@@ -59,7 +59,7 @@ async function main() {
   const b = bridge();
   const { browser, page } = await programPage(loader, wasm, "", (p) => expose(p, b, pki.ca));
   const got = await page.evaluate(async ({ tlsPort, startPort }) => {
-    if (typeof WebAssembly.Suspending !== "function") return null;
+    if (typeof WebAssembly.Suspending !== "function" && !window.okayNoJspi) return null;
     const { loadOkayScript } = await import("/okay_loader.js");
     const provider = window.okayTcpProvider(async (name, kind) =>
       (kind === "A" && (name === "localhost" || name === "wrong.test") ? ["127.0.0.1"] : []));

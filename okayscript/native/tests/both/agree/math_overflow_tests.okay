@@ -1,0 +1,25 @@
+// okay.math's overflow tests and type limits on both sides (design note 240): AddOverflows .. DivOverflows (a divisor of 0
+// too), MinValue<T>() and MaxValue<T>(). The expected lines were worked out by hand from each type's range.
+import okay.math
+long big = 9223372036854775807
+print(math.AddOverflows(big, 1))
+print(math.SubOverflows(big, 1))
+long three = 3000000000
+print(math.MulOverflows(three, 4))
+print(math.MulOverflows(three, 4000000000))
+int small = 7
+print(math.DivOverflows(small, 0))
+print(math.MulOverflows(small, 300000000))
+int lowest = -2147483648
+print(math.DivOverflows(lowest, -1))
+print(math.SubOverflows(lowest, 1))
+print(math.MinValue<long>())
+print(math.MaxValue<int>())
+print(math.MinValue<short>())
+print(math.SaturatingAdd(big, 5))
+long fits = 300
+long tooBig = 5000000000
+print(math.Narrow<int>(fits))
+print(math.Narrow<int>(tooBig))
+int negative = -1
+print(math.Narrow<long>(negative))

@@ -1,0 +1,14 @@
+// Compare on numbers and chars, as natively: below 0, 0 or above 0; a NaN gives 0; unsigned compares as unsigned
+// (design note 242).
+print((3).Compare(8))
+print((2.5).Compare(2.5))
+print('b'.Compare('a'))
+double nan = 0.0 / 0.0
+print(nan.Compare(1.0))
+unsigned long big = 18000000000000000000
+print(big.Compare(1))
+long neg = -4
+print(neg.Compare(2))
+List<string_view> words = List<string_view>()
+words.Push("pear")
+print(words.Get(0))

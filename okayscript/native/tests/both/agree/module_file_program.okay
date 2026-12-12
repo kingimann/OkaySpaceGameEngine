@@ -1,0 +1,16 @@
+module module_file_program
+
+// A module file with `function main()` runs under `okayscript script` as under `okayscript run` (design note 242): its
+// variables are module variables, which its functions see, and main runs.
+long count = 0
+const long STEP = 2
+
+function Bump() {
+    count += STEP
+}
+
+function main() {
+    Bump()
+    Bump()
+    print(count)
+}

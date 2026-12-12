@@ -1,0 +1,182 @@
+module smtp_client
+import okay.mime
+import okay.net
+import okay.smtp
+import okay.time
+
+// okay.smtp against a pretend server on 127.0.0.1 run by a thread, which plays a written script of replies and keeps
+// every byte the client sent; the test prints those bytes (CRLF shown as "|"), so the commands, the AUTH tokens and the
+// dot-stuffed DATA are checked exactly. linux-x64 and windows-x64 (the AArch64 simulator runs threads in turns on one
+// host thread, so a server thread blocked in Accept would stop them all). Expected lines worked out by hand from RFC
+// 5321 (commands, 4.2 replies, 4.5.2 dot-stuffing), RFC 4954 and RFC 4616 (AUTH PLAIN: base64 of NUL user NUL password,
+// worked out bit by bit) and the LOGIN draft.
+
+// The pretend server: the first reply is the greeting; each later one answers one command line (or, after a 354, the
+// data up to "\r\n.\r\n"). An empty reply sends nothing. Then it reads until the client closes. Gives what it read.
+function Script(net.TcpListener l, List<string> replies) -> string throws net.NetError {
+    net.TcpStream c = try l.Accept()
+    c.SetTimeout(5000)
+    string got = string("")
+    if (replies.Length() > 0 && replies.Get(0).Length() > 0) {
+        try c.Write(replies.Get(0).AsStr())
+    }
+    for (unsigned long i = 1; i < replies.Length(); i++) {
+        string_view end = if (replies.Get(i - 1).AsStr().StartsWith("354")) "\r\n.\r\n" else "\r\n"
+        while (!got.AsStr().EndsWith(end)) {
+            if (try c.Read(ref got, 1) == 0) {
+                return got
+            }
+        }
+        if (replies.Get(i).Length() > 0) {
+            try c.Write(replies.Get(i).AsStr())
+        }
+    }
+    while (try c.Read(ref got, 256) > 0) {}
+    return got
+}
+
+function Replies(string_view all) -> List<string> {
+    List<string> out = List<string>()
+    foreach (r in Split(all, "#")) {
+        out.Push(string(r))
+    }
+    return out
+}
+
+function Show(string_view what, string got) {
+    print($"{what} sent:")
+    print(got.AsStr().Replace("\r\n", "|\n").AsStr())
+}
+
+function Problem(smtp.SmtpError e, smtp.Client c) {
+    print($"error: {smtp.ErrorText(e).AsStr()} [{c.lastText.AsStr()}]")
+}
+
+function main() {
+    try {
+        // 1. a whole session: a greeting of two lines, EHLO with extensions, AUTH refused without permission and then
+        //    PLAIN, a message to three recipients (one refused), QUIT
+        net.TcpListener l1 = try net.Listen(net.Loopback4(0))
+        net.Address a1 = try l1.LocalAddress()
+        List<string> r1 = Replies("220-fake.test greets you\r\n220 ready\r\n#250-fake.test\r\n250-8BITMIME\r\n250-STARTTLS\r\n250-AUTH LOGIN PLAIN\r\n250 SIZE 1000\r\n#235 2.7.0 ok\r\n#250 ok\r\n#250 ok\r\n#550 5.1.1 no such user\r\n#251 will forward\r\n#354 go on\r\n#250 queued as 7\r\n#221 bye\r\n")
+        var h1 = spawn () => Script(l1, r1) catch string("server failed")
+        smtp.Client c = smtp.Client()
+        try {
+            try c.Open("127.0.0.1", a1.port, "[127.0.0.1]", 5000)
+            print($"greeting {c.lastCode}; extensions {c.extensions.Join(", ").AsStr()}")
+            print($"8bitmime {c.HasExtension("8bitmime")} starttls {c.OffersStartTls()} plain {c.OffersAuth("plain")} cram {c.OffersAuth("CRAM-MD5")} size {c.HasExtension("SIZE")}")
+            try {
+                try c.Login("ann", "secret")
+            } catch (smtp.SmtpError e) {
+                print($"login without permission: {smtp.ErrorText(e).AsStr()}")
+            }
+            c.allowPlainAuth = true
+            try c.Login("ann", "secret")
+            print($"login {c.lastCode} {c.lastText.AsStr()}")
+            mime.Message m = mime.Message()
+            m.from = mime.Mailbox("Ann", "ann@fake.test")
+            m.to.Push(string("bob@fake.test"))
+            m.to.Push(string("nobody@fake.test"))
+            m.bcc.Push(string("carol@other.test"))
+            m.subject = string("Dots")
+            m.SetDate(time.FromUnix(1700000000))
+            m.messageId = string("1@fake.test")
+            m.text = string(".starts with a dot\n..two\nend\n")
+            unsigned long n = try c.SendMessage(m)
+            print($"accepted {n}, refused {c.refused.Join(" ").AsStr()}, {c.lastCode} {c.lastText.AsStr()}")
+            try c.Quit()
+            print($"quit {c.lastCode}, open {c.IsOpen()}")
+        } catch (smtp.SmtpError e) {
+            Problem(e, c)
+        }
+        Show("session", h1.Join())
+
+        // 2. a server that does not know EHLO (502): HELO, so no AUTH to log in with; every recipient refused (RSET
+        //    follows, and the refusal's code and text are kept); an address that could add a command (nothing is
+        //    sent); an 8-bit body without 8BITMIME (no BODY=8BITMIME) from the null reverse-path
+        net.TcpListener l2 = try net.Listen(net.Loopback4(0))
+        net.Address a2 = try l2.LocalAddress()
+        List<string> r2 = Replies("220 old\r\n#502 what\r\n#250 old.test\r\n#250 ok\r\n#550 no\r\n#250 reset\r\n#250 ok\r\n#250 ok\r\n#354 go\r\n#250 done\r\n#221 bye\r\n")
+        var h2 = spawn () => Script(l2, r2) catch string("server failed")
+        smtp.Client d = smtp.Client()
+        try {
+            try d.Open("127.0.0.1", a2.port, "client.test", 5000)
+            print($"helo {d.lastCode}, extensions {d.extensions.Length()}, login offered {d.OffersAuth("LOGIN")}")
+            d.allowPlainAuth = true
+            try {
+                try d.Login("ann", "secret")
+            } catch (smtp.SmtpError e) {
+                print($"login: {smtp.ErrorText(e).AsStr()}")
+            }
+            List<string> to = List<string>()
+            to.Push(string("x@y"))
+            try {
+                try d.Send("a@b", to, "x")
+            } catch (smtp.SmtpError e) {
+                Problem(e, d)
+            }
+            List<string> bad = List<string>()
+            bad.Push(string("x@y>\r\nRCPT TO:<evil@z"))
+            try {
+                try d.Send("a@b", bad, "x")
+            } catch (smtp.SmtpError e) {
+                Problem(e, d)
+            }
+            try d.Send("", to, "caf\xc3\xa9")
+            print($"sent with the null reverse-path: {d.lastCode} {d.lastText.AsStr()}")
+            try d.Quit()
+        } catch (smtp.SmtpError e) {
+            Problem(e, d)
+        }
+        Show("helo session", h2.Join())
+
+        // 3. AUTH LOGIN (the older "AUTH=" form of the keyword), its two challenges, and the server refusing the password
+        net.TcpListener l3 = try net.Listen(net.Loopback4(0))
+        net.Address a3 = try l3.LocalAddress()
+        List<string> r3 = Replies("220 hi\r\n#250-login.test\r\n250 AUTH=LOGIN\r\n#334 VXNlcm5hbWU6\r\n#334 UGFzc3dvcmQ6\r\n#535 5.7.8 bad credentials\r\n#221 bye\r\n")
+        var h3 = spawn () => Script(l3, r3) catch string("server failed")
+        smtp.Client g = smtp.Client()
+        try {
+            try g.Open("127.0.0.1", a3.port, "c.test", 5000)
+            g.allowPlainAuth = true
+            print($"login offered {g.OffersAuth("login")}, plain offered {g.OffersAuth("PLAIN")}")
+            try {
+                try g.Login("ann", "secret")
+            } catch (smtp.SmtpError e) {
+                Problem(e, g)
+            }
+            try g.Quit()
+        } catch (smtp.SmtpError e) {
+            Problem(e, g)
+        }
+        Show("login session", h3.Join())
+
+        // 4. replies that are wrong: a refused greeting, a reply that is not SMTP, codes that change inside one reply,
+        //    and no reply at all (the timeout)
+        string_view[4] scripts = ["554 go away\r\n", "hello there\r\n", "220-a\r\n250 b\r\n", ""]
+        for (unsigned long k = 0; k < 4; k++) {
+            net.TcpListener l = try net.Listen(net.Loopback4(0))
+            net.Address a = try l.LocalAddress()
+            List<string> r = List<string>()
+            r.Push(string(scripts[k]))
+            var h = spawn () => Script(l, r) catch string("server failed")
+            smtp.Client e = smtp.Client()
+            try {
+                try e.Open("127.0.0.1", a.port, "c", 300)
+                print("opened?")
+            } catch (smtp.SmtpError x) {
+                Problem(x, e)
+            }
+            e.Close()
+            h.Join()
+        }
+        smtp.Client never = smtp.Client()
+        try {
+            try never.Send("a@b", List<string>(), "x")
+        } catch (smtp.SmtpError x) {
+            Problem(x, never)
+        }
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+}

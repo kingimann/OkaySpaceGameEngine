@@ -144,6 +144,15 @@ private:
         end.d = lineNow;
         if (!method.empty()) end.c = Str(method);
     }
+    // `d["a"]["b"] = v`: the `[ ]` reads on the way to the place are the places' own (a dynamic adds a missing key as
+    // null there and makes a null a map, as natively AtKey does; design note 236). Index op a = 1 marks them.
+    std::unordered_set<const Expr*> placeIndexes;
+    void PlaceIndexes(const Expr* e) {
+        while (e && e->kind == ExprKind::Index) {
+            placeIndexes.insert(e);
+            e = static_cast<const IndexExpr*>(e)->arr.get();
+        }
+    }
     void GuardStep(const Expr& ex) {
         if (guardSteps.empty() || !guardSteps.count(&ex)) return;
         c.code[Emit(Op::PlaceGuard, 2)].d = lineNow;
@@ -471,7 +480,7 @@ private:
                 const bool simple = SimpleIndex(*e.index);
                 if (!simple) { skip = Emit(Op::SkipUnlessIndexable); c.code[skip].b = 1; c.code[skip].c = 0; }
                 Expression(*e.index);
-                Emit(Op::Index);
+                Emit(Op::Index, placeIndexes.count(&ex) ? 1 : 0);   // 1: the object of an assignment (design note 236)
                 Drop();
                 const int end = Here();
                 if (!simple) PatchTo(skip, end);
@@ -481,6 +490,7 @@ private:
             }
             case ExprKind::IndexAssign: {
                 auto& e = static_cast<const IndexAssignExpr&>(ex);
+                PlaceIndexes(e.arr.get());
                 GuardedObject(*e.arr);
                 Kept(*e.value);
                 const bool simple = SimpleIndex(*e.index);
@@ -494,6 +504,7 @@ private:
             }
             case ExprKind::IndexCompoundAssign: {
                 auto& e = static_cast<const IndexCompoundAssignExpr&>(ex);
+                PlaceIndexes(e.arr.get());
                 GuardedObject(*e.arr);
                 Expression(*e.value);
                 const std::size_t skip = Emit(Op::SkipUnlessIndexable);
@@ -724,6 +735,21 @@ private:
         if (e.kind == ExprKind::Assign && static_cast<const AssignExpr&>(e).plain) {
             auto& a = static_cast<const AssignExpr&>(e);
             GuardName(a.n);
+            // `s.Append(x)` on a local (`s = s + __text_piece("Append", x)`, design note 221): the piece is worked
+            // out, then added to the slot in place (design note 241). Nothing in the piece can change s first: a
+            // slot is never a lambda's (a captured name is boxed), and an assignment to s in it keeps the long form.
+            const int to = SlotOf(a.n);
+            if (to >= 0 && a.value->kind == ExprKind::Binary) {
+                auto& b = static_cast<const BinaryExpr&>(*a.value);
+                if (b.op == Tok::Plus && b.l->kind == ExprKind::Var && static_cast<const VarExpr&>(*b.l).n == a.n &&
+                    b.r->kind == ExprKind::Call && static_cast<const CallExpr&>(*b.r).name == "__text_piece" &&
+                    !AssignsName(*b.r, a.n)) {
+                    Expression(*b.r);
+                    c.code[Emit(Op::AppendSlot, to, Str(a.n))].b = NewCache();
+                    Drop();
+                    return;
+                }
+            }
             Kept(*a.value);
             const int slot = SlotOf(a.n);
             c.code[Emit(slot >= 0 ? Op::StoreSlotPop : Op::StorePop, slot, Str(a.n))].b = NewCache();
@@ -1129,6 +1155,7 @@ const char* OpName(Op op) {
         case Op::Await: return "await"; case Op::Emit: return "emit";
         case Op::RangeStart: return "range_start";
         case Op::CopyValue: return "copy_value"; case Op::PlaceGuard: return "place_guard";
+        case Op::AppendSlot: return "append_slot";
         case Op::Count: break;
     }
     return "?";
@@ -1206,6 +1233,7 @@ std::string Disassemble(const Chunk& c) {
             case Op::CompoundStore:
                 o << ' ' << str(in.k); break;
             case Op::LoadSlot: case Op::StoreSlot: case Op::StoreSlotPop: case Op::DefineSlot: case Op::DefineTyped:
+            case Op::AppendSlot:
                 o << ' ' << in.a << ' ' << str(in.k); break;
             case Op::StaticSetJump: o << ' ' << str(in.k) << ' ' << in.a; break;
             case Op::New: o << ' ' << str(in.k) << '/' << in.a; break;

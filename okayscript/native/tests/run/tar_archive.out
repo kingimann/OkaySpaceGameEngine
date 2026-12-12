@@ -1,0 +1,22 @@
+2048
+hi.txt kind 0 size 5 mode 420 time 1700000000 link [] data [hello]
+damaged archive: header checksum mismatch
+damaged archive: an entry's data runs past the end
+damaged archive: the archive ends without its end blocks
+0
+docs/ kind 1 size 0 mode 493 time 1700000000 link [] data []
+docs/readme.txt kind 0 size 8 mode 420 time 1700000000 link [] data [read me
+]
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/name.txt kind 0 size 6 mode 420 time 0 link [] data [prefix]
+qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq kind 0 size 3 mode 420 time 0 link [] data [pax]
+a/b.txt kind 0 size 11 mode 420 time 0 link [] data [inside gzip]
+larger than the limit of 100 bytes
+unsafe entry name "../up.txt"
+unsafe entry name "/abs.txt"
+unsafe entry name "c:\win.txt"
+../hi.txt kind 0 size 5 mode 420 time 1700000000 link [] data [hello]
+unsafe entry name "../hi.txt"
+1
+deep
+true
+larger than the limit of 3 bytes

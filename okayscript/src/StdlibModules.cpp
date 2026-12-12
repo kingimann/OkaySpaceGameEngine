@@ -5,17 +5,16 @@
 // maps each name to it (BasicRuntime::library). A library object (a Rng, a DateTime, a Logger, a Set) is a map with
 // "__lib": its type's native name, and its methods are the natives "<type>.<Method>" (BasicRuntime::LibraryMethod).
 //
-// The maths are the C++ standard library's <cmath> (the VM's C++ helpers), not a second copy of okay.math: the exact
-// functions (Sqrt, Floor, Fma, Ldexp, ...) give the same bits as okay.math; the others are worked out in long double
-// (64 bits of significand on x86, 113 on ARM64) and rounded once to double, which is the correctly rounded answer
-// except next to a halfway point, as okay.math's are (within 0.54 ulp): the two agree on nearly every input, and are
-// never more than 1 ulp apart. The generator is PCG32 with the native library's seeding, streams and ranges (okayscript/okay/random.okay, from
+// The maths: the exact functions (Sqrt, Floor, Fma, Ldexp, ...) are the C++ standard library's <cmath>, which gives the
+// same bits as okay.math (IEEE 754 rounds them correctly); the others are okay.math's own compiled code (design note
+// 235: src/MathKernels.okay), so a script gives the bits a program gives. The generator is PCG32 with the native library's seeding, streams and ranges (okayscript/okay/random.okay, from
 // O'Neill's PCG paper), so a seed gives the same numbers on both sides; the calendar is okay.time's (days from the
 // civil date by the 400-year cycle). Written for this project from the native library's documented rules; no code of
 // another project.
 #include "StdlibShared.hpp"
 #include "okayscript/Stdlib.hpp"
 #include "okayscript/CoreBuiltins.hpp"
+#include "okayscript/Dynamic.hpp"
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/detail/Text.hpp"
 #include <cerrno>
@@ -90,35 +89,51 @@ void InstallMath(Interpreter& in) {
     m.Const("E", V::MakeReal(2.718281828459045, RealKind::F64));
     m.Const("INF", V::MakeReal(HUGE_VAL, RealKind::F64));
     m.Const("NAN", V::MakeReal(std::nan(""), RealKind::F64));
-    // One-argument functions of a float or double: a float is worked out in double and rounded once.
+    // The exact ones (IEEE 754 rounds them correctly, so the C library and okay.math give the same bits): <cmath>.
     struct Unary { const char* name; double (*f)(double); };
     static const Unary unary[] = {
         {"Sqrt", [](double x) { return std::sqrt(x); }},   {"Floor", [](double x) { return std::floor(x); }},
         {"Ceil", [](double x) { return std::ceil(x); }},   {"Trunc", [](double x) { return std::trunc(x); }},
         {"Round", [](double x) { return std::round(x); }}, {"RoundEven", [](double x) { return std::nearbyint(x); }},
-        {"Exp", [](double x) { return (double)std::exp((long double)x); }},     {"Exp2", [](double x) { return (double)std::exp2((long double)x); }},
-        {"Log", [](double x) { return (double)std::log((long double)x); }},     {"Log2", [](double x) { return (double)std::log2((long double)x); }},
-        {"Log10", [](double x) { return (double)std::log10((long double)x); }}, {"Sin", [](double x) { return (double)std::sin((long double)x); }},
-        {"Cos", [](double x) { return (double)std::cos((long double)x); }},     {"Tan", [](double x) { return (double)std::tan((long double)x); }},
-        {"Asin", [](double x) { return (double)std::asin((long double)x); }},   {"Acos", [](double x) { return (double)std::acos((long double)x); }},
-        {"Atan", [](double x) { return (double)std::atan((long double)x); }},   {"Sinh", [](double x) { return (double)std::sinh((long double)x); }},
-        {"Cosh", [](double x) { return (double)std::cosh((long double)x); }},   {"Tanh", [](double x) { return (double)std::tanh((long double)x); }},
-        {"Asinh", [](double x) { return (double)std::asinh((long double)x); }}, {"Acosh", [](double x) { return (double)std::acosh((long double)x); }},
-        {"Atanh", [](double x) { return (double)std::atanh((long double)x); }}, {"Cbrt", [](double x) { return (double)std::cbrt((long double)x); }},
-        {"Expm1", [](double x) { return (double)std::expm1((long double)x); }}, {"Log1p", [](double x) { return (double)std::log1p((long double)x); }},
-        {"Erf", [](double x) { return (double)std::erf((long double)x); }},     {"Erfc", [](double x) { return (double)std::erfc((long double)x); }},
-        {"Gamma", [](double x) { return (double)std::tgamma((long double)x); }}, {"LogGamma", [](double x) { return (double)std::lgamma((long double)x); }},
     };
     for (const Unary& u : unary) {
         double (*f)(double) = u.f;
         m.Fn(u.name, [f](Args& a) { bool f32 = false; const double x = FloatArg(a, 0, f32); return Real(f(x), f32); },
              Arity::Exactly(1));
     }
+    // The others: okay.math's own compiled code (design note 235), so a script gives a program's bits (a float in
+    // okay.math's float algorithm, not the double one rounded); a build without it stops with a message.
+    static const char* const unaryNames[] = {
+#define OKAYSCRIPT_NAME(N, C) #N,
+        OKAYSCRIPT_MATH_KERNELS_1(OKAYSCRIPT_NAME)
+    };
+    static const char* const binaryNames[] = {OKAYSCRIPT_MATH_KERNELS_2(OKAYSCRIPT_NAME)};
+#undef OKAYSCRIPT_NAME
+    auto kernels = [](Args& a) -> const MathKernelTable& {
+        const MathKernelTable* t = LinkedMathKernels();
+        if (!t)
+            a.Fail("okay.math's compiled code is not linked into this okayscript (a bootstrap build, made to compile it): "
+                   "build okayscript with okayscript/native/build.sh or CMake");
+        return *t;
+    };
+    for (std::size_t i = 0; i < sizeof unaryNames / sizeof unaryNames[0]; ++i) {
+        m.Fn(unaryNames[i], [i, kernels](Args& a) {
+            bool f32 = false;
+            const double x = FloatArg(a, 0, f32);
+            const MathKernelTable& t = kernels(a);
+            return f32 ? Real((double)t.f1[i]((float)x), true) : Real(t.d1[i](x), false);
+        }, Arity::Exactly(1));
+    }
+    for (std::size_t i = 0; i < sizeof binaryNames / sizeof binaryNames[0]; ++i) {
+        m.Fn(binaryNames[i], [i, kernels](Args& a) {
+            bool f1 = false, f2 = false;
+            const double x = FloatArg(a, 0, f1), y = FloatArg(a, 1, f2);
+            const MathKernelTable& t = kernels(a);
+            return f1 && f2 ? Real((double)t.f2[i]((float)x, (float)y), true) : Real(t.d2[i](x, y), false);
+        }, Arity::Exactly(2));
+    }
     struct Binary { const char* name; double (*f)(double, double); };
     static const Binary binary[] = {
-        {"Pow", [](double x, double y) { return (double)std::pow((long double)x, (long double)y); }},
-        {"Atan2", [](double y, double x) { return (double)std::atan2((long double)y, (long double)x); }},
-        {"Hypot", [](double x, double y) { return (double)std::hypot((long double)x, (long double)y); }},
         {"Fmod", [](double x, double y) { return std::fmod(x, y); }},
         {"CopySign", [](double x, double y) { return std::copysign(x, y); }},
     };
@@ -238,6 +253,34 @@ void InstallMath(Interpreter& in) {
         r = v;
         return v >= lo && v <= hi;
     };
+    // MinValue<T>(), MaxValue<T>() and Narrow<To>(x) (design note 240): the type written comes as the first argument
+    auto wholeType = [](Args& a, const std::string& fn, const char* param, std::size_t values) -> IntKind {
+        if (a.Size() != values + 1 || !a[0].IsString())
+            throw RuntimeError("error OS2053: cannot tell what `" + std::string(param) + "` is for `" + fn + "`: write " + fn +
+                               "<" + param + ">(" + (values ? ".." : "") + ")", 0);
+        switch (TypeKind(a[0].AsString()) & 0x0F) {
+            case KI8: return IntKind::I8; case KI16: return IntKind::I16; case KI32: return IntKind::I32;
+            case KI64: return IntKind::I64; case KU8: return IntKind::U8; case KU16: return IntKind::U16;
+            case KU32: return IntKind::U32; case KU64: return IntKind::U64;
+            default: throw RuntimeError("error OS2062: " + a[0].AsString() + " does not implement math.Integer, which " + fn +
+                                        " needs of `" + param + "`", 0);
+        }
+    };
+    for (const bool max : {false, true})
+        m.Fn(max ? "MaxValue" : "MinValue", [max, wholeType](Args& a) {
+            const IntKind k = wholeType(a, max ? "MaxValue" : "MinValue", "T", 0);
+            return detail::MakeTypedInt(max ? detail::MaxOf(k) : detail::MinOf(k), k);
+        }, Arity::Between(0, 1));
+    // Narrow<To>(x): x as To when To has that value, else None (never the low bits)
+    m.Fn("Narrow", [wholeType](Args& a) {
+        const IntKind k = wholeType(a, "Narrow", "To", 1);
+        const Int64* x = a[1].IntValuePtr();
+        if (!x) a.Fail("argument 1 must be a whole number, got " + std::string(detail::ValueKindName(a[1])));
+        const detail::Wide w = x->kind == IntKind::U64 ? (detail::Wide)(U64)x->v : (detail::Wide)x->v;
+        if (!detail::Fits(w, k)) return MakeOptional<V>(nullptr);
+        const V v = detail::MakeTypedInt(w, k);
+        return MakeOptional<V>(&v);
+    }, Arity::Between(1, 2));
     const std::pair<const char*, Op> kOps[] = {{"Add", kAdd}, {"Sub", kSub}, {"Mul", kMul}, {"Div", kDiv}};
     for (const auto& o : kOps) {
         const Op op = o.second;
@@ -247,6 +290,13 @@ void InstallMath(Interpreter& in) {
             if (!exact(a, op, k, r)) return MakeOptional<V>(nullptr);
             const V v = Typed(r, k);
             return MakeOptional<V>(&v);
+        }, Arity::Exactly(2));
+        // AddOverflows .. DivOverflows: whether the exact result is no value of T (a divisor of 0 too), as the
+        // compiler's own tests (design note 240)
+        m.Fn(std::string(o.first) + "Overflows", [exact, op](Args& a) {
+            IntKind k;
+            std::int64_t r = 0;
+            return V{!exact(a, op, k, r)};
         }, Arity::Exactly(2));
         if (op == kDiv) continue;
         m.Fn(std::string("Saturating") + o.first, [exact, op](Args& a) {
@@ -1544,6 +1594,107 @@ void InstallAsync(Interpreter& in) {
     }, Arity::Exactly(0));
 }
 
+// okay.sync in scripts (design note 239): Order, Fence and Atomic<T> with okay.sync's answers. A script has one thread,
+// so an Atomic is a plain value read and changed in place; the orders are checked as natively (a load cannot release,
+// a store cannot acquire) and otherwise change nothing. Add and Sub wrap in T's width, as the hardware's add does;
+// And, Or and Xor act on the bits; each gives the value from before. Mutex, Channel and the waiting kinds need threads,
+// which scripts do not have.
+constexpr const char* kAtomic = "okay.sync.Atomic";
+const std::vector<std::string> kOrders = {"Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"};
+std::string OrderName(Args& a, std::size_t i) {   // a case of Order (its number, when it was made with the model off)
+    auto m = i < a.Size() ? a[i].AsMap() : nullptr;
+    if (m && m->count("__enum") && (*m)["__enum"].AsString() == "Order") return (*m)["name"].AsString();
+    if (!m && i < a.Size() && a[i].IsNumber()) {
+        const double n = a[i].AsNumber();
+        if (n >= 0 && n < (double)kOrders.size() && n == std::floor(n)) return kOrders[(std::size_t)n];
+    }
+    a.Fail("argument " + std::to_string(i + 1) + " must be a sync.Order");
+}
+unsigned char KindOfInt(IntKind k) {   // the declaration kind of a whole-number type
+    switch (k) {
+        case IntKind::I8: return KI8; case IntKind::I16: return KI16; case IntKind::I64: return KI64;
+        case IntKind::U8: return KU8; case IntKind::U16: return KU16; case IntKind::U32: return KU32;
+        case IntKind::U64: return KU64; case IntKind::Char: return KChar; default: return KI32;
+    }
+}
+// v as the Atomic's type: a whole number converted to it (as natively a literal takes T), anything else as it is.
+V AtomicValue(Args& a, const Value::MapRef& self, std::size_t i) {
+    const V& held = (*self)["value"];
+    const Int64* h = held.IntValuePtr();
+    if (!h) return a[i];
+    if (!detail::IntOf(a[i])) a.Fail("argument " + std::to_string(i + 1) + " must be a whole number, as the Atomic holds");
+    V out;
+    if (!detail::TypedCoerce(KindOfInt(h->kind), a[i], out)) a.Fail("the value does not fit the Atomic's type");
+    return out;
+}
+V AtomicBits(Args& a, char op) {
+    auto self = Self(a, kAtomic);
+    OrderName(a, 2);
+    V& held = (*self)["value"];
+    const Int64* h = held.IntValuePtr();
+    if (!h) a.Fail("this operation needs an Atomic of a whole number");
+    const V old = held;
+    const V v = AtomicValue(a, self, 1);
+    const std::int64_t x = h->v, y = *detail::IntOf(v);
+    std::int64_t r = 0;
+    if (op == '+') r = (std::int64_t)((U64)x + (U64)y);
+    else if (op == '-') r = (std::int64_t)((U64)x - (U64)y);
+    else if (op == '&') r = x & y;
+    else if (op == '|') r = x | y;
+    else r = x ^ y;
+    held = detail::MakeTypedInt(detail::WrapTo(h->kind == IntKind::U64 ? (detail::Wide)(U64)r : (detail::Wide)r, h->kind), h->kind);
+    return old;
+}
+void InstallSync(Interpreter& in) {
+    ModuleBuilder m{in, "sync"};
+    m.Const("Order", EnumConst("Order", kOrders));
+    m.Fn("Fence", [](Args& a) { OrderName(a, 0); return V{}; }, Arity::Exactly(1));
+    m.Fn("Atomic", [](Args& a) {   // `sync.Atomic<long>(0)`: the type written comes first
+        V o = Object(kAtomic);
+        const bool typed2 = a.Size() > 1 && a[0].IsString();
+        V start = typed2 ? a[1] : a[0];
+        const unsigned char k = typed2 ? (unsigned char)(TypeKind(a[0].AsString()) & 0x0F) : (unsigned char)0;
+        V typed;
+        if (k && IsExactNumberKind(k) && detail::TypedCoerce(k, start, typed)) start = typed;
+        else if (const Int64* p = start.IntValuePtr(); p && p->kind == IntKind::Lit) start = V::Int(p->v, IntKind::I32);
+        (*o.AsMap())["value"] = start;
+        return o;
+    }, Arity::Between(1, 2));
+    const std::string T = kAtomic;
+    m.Method(T, "Load", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        const std::string o = OrderName(a, 1);
+        if (o == "Release" || o == "AcqRel") throw PanicError("an Atomic load cannot take Order.Release or Order.AcqRel", 0);
+        return (*self)["value"];
+    }, Arity::Exactly(2));
+    m.Method(T, "Store", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        const std::string o = OrderName(a, 2);
+        if (o == "Acquire" || o == "AcqRel") throw PanicError("an Atomic store cannot take Order.Acquire or Order.AcqRel", 0);
+        (*self)["value"] = AtomicValue(a, self, 1);
+        return V{};
+    }, Arity::Exactly(3));
+    m.Method(T, "Exchange", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        OrderName(a, 2);
+        V old = (*self)["value"];
+        (*self)["value"] = AtomicValue(a, self, 1);
+        return old;
+    }, Arity::Exactly(3));
+    m.Method(T, "CompareExchange", [](Args& a) {   // the value seen; desired stored when it was the one expected
+        auto self = Self(a, kAtomic);
+        OrderName(a, 3);
+        V old = (*self)["value"];
+        if (ValuesEqual(old, AtomicValue(a, self, 1))) (*self)["value"] = AtomicValue(a, self, 2);
+        return old;
+    }, Arity::Exactly(4));
+    m.Method(T, "Add", [](Args& a) { return AtomicBits(a, '+'); }, Arity::Exactly(3));
+    m.Method(T, "Sub", [](Args& a) { return AtomicBits(a, '-'); }, Arity::Exactly(3));
+    m.Method(T, "And", [](Args& a) { return AtomicBits(a, '&'); }, Arity::Exactly(3));
+    m.Method(T, "Or", [](Args& a) { return AtomicBits(a, '|'); }, Arity::Exactly(3));
+    m.Method(T, "Xor", [](Args& a) { return AtomicBits(a, '^'); }, Arity::Exactly(3));
+}
+
 } // namespace libmod
 
 void InstallLibraryModules(Interpreter& in) {
@@ -1552,6 +1703,7 @@ void InstallLibraryModules(Interpreter& in) {
     InstallText(in);
     InstallBase64(in);
     InstallAsync(in);
+    InstallSync(in);
     InstallRandom(in);
     InstallTime(in);
     InstallJson(in);
@@ -1560,7 +1712,9 @@ void InstallLibraryModules(Interpreter& in) {
     InstallListMethods(in);
     InstallStringConstructor(in);
     InstallMoreCollections(in);
+    { ModuleBuilder collections{in, "collections"}; }   // `import okay.collections`: the prelude's names (design note 242)
     InstallDataModules(in);
+    InstallDynamic(in);
 }
 
 } // namespace okayscript

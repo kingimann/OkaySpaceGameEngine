@@ -287,7 +287,10 @@ jobs:
             exit 0
           fi
           if [ ! -f build-win/okayscript-native/okayscript.exe ]; then
-            JOBS=2 bash okayscript/native/build.sh --windows
+            # the host okayscript the Windows build already made writes okay.math's object (design note 235)
+            host=""
+            if [ -x build-win/okayscript-native/okayscript ]; then host="$PWD/build-win/okayscript-native/okayscript"; fi
+            OKAYSCRIPT_HOST="$host" JOBS=2 bash okayscript/native/build.sh --windows
             test "$(head -c2 okayscript/native/build-win/okayscript.exe)" = "MZ"
             cp okayscript/native/build-win/okayscript.exe build-win-dist/Tools/okayscript.exe
             mkdir -p build-win-dist/Tools/okay

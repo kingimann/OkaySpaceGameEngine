@@ -1,0 +1,11 @@
+// okay.math in scripts gives a program's bits (L-46, design note 235): inputs where the C library's long double result,
+// rounded, was 1 ulp from okay.math's (Sin(2.5)), and the float versions, which okay.math works out its own way.
+import okay.math
+double[8] xs = [2.5, 0.1, 1.0e-300, 1.0e300, 700.0, -3.75, 1.5707963267948966, 123456.789]
+for i in 0..8 {
+    double x = xs[i]
+    print($"{x}: {math.Sin(x)} {math.Cos(x)} {math.Tan(x)} {math.Exp(x / 100.0)} {math.Log(math.Abs(x))}")
+    print($"  {math.Atan(x)} {math.Sinh(x / 1000.0)} {math.Cbrt(x)} {math.Pow(math.Abs(x), 0.3)} {math.Atan2(x, 3.0)}")
+    float f = x as float
+    print($"  {math.Sin(f)} {math.Cos(f)} {math.Exp(f / 100.0)} {math.Log(math.Abs(f))} {math.Pow(math.Abs(f), 0.3 as float)}")
+}

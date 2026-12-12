@@ -1,0 +1,17 @@
+module tracer
+
+// A panic's stack on wasm32 (run_wasm.sh `trace`): three calls deep, an index out of bounds. The loader prints the
+// failed check's position and then the WebAssembly frames by function name; trace.expect is standard error.
+
+function Inner(int i) -> int {
+    int[3] a
+    return a[i]
+}
+
+function Outer(int i) -> int {
+    return Inner(i + 1) + 1
+}
+
+function main() {
+    print(Outer(5))
+}

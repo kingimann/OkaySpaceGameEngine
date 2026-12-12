@@ -1,0 +1,2452 @@
+module okay.image
+import okay.math
+import okay.checksum  // CRC-32 of PNG chunks
+import okay.compress  // zlib's DEFLATE of PNG image data
+
+// okay.image: pictures in memory (an Image: width, height, 1 to 4 channels of 8 bits, rows from the top), the
+// everyday changes (pixels, crop, flips, quarter turns, resizing, channel conversion, premultiplied alpha, pasting with
+// alpha blending, filled rectangles), and the Netpbm, BMP, TGA and PNG files, with GIF and JPEG read. Our own code,
+// written from:
+//   - Netpbm: the format descriptions of PBM, PGM, PPM and PAM (P1 to P7: whitespace-separated header, `#` comments,
+//     maxval up to 65535, two bytes per sample big-endian above 255, one whitespace byte before a binary raster).
+//   - BMP: Microsoft's documentation of BITMAPFILEHEADER, BITMAPINFOHEADER, BITMAPV4HEADER and BITMAPV5HEADER (rows
+//     padded to 4 bytes, bottom-up unless the height is negative, BI_RGB and BI_BITFIELDS, RGBQUAD palettes).
+//   - TGA: the Truevision TGA File Format Specification version 2.0 (the 18-byte header, colour maps, image types 1, 2,
+//     3 and their run-length forms 9, 10, 11, the image descriptor's origin and attribute bits).
+//   - PNG: the row filters of the PNG specification (ISO/IEC 15948, W3C PNG second edition, section 9), moved here from
+//     the engine port okayscript/engine/core/png_filter.okay (one copy; the engine keeps only its C interface there and
+//     tests/okayscript_compare/interop/png_filter_compare.cpp still checks it against the C++). PNG files (2026-12-12):
+//     the signature, chunks with their CRC-32 (section 5), IHDR, PLTE, tRNS, IDAT and IEND (section 11), every colour
+//     type and bit depth, Adam7 interlacing (section 8), with zlib's DEFLATE from okay.compress.
+//   - Grey from colour: ITU-R BT.601's weights 0.299, 0.587, 0.114, as 77, 150 and 29 out of 256.
+//   - GIF (read only, 2026-12-12): the GIF89a specification (CompuServe, 1990): sections 17 to 27 (header, Logical
+//     Screen Descriptor, colour tables, Image Descriptor, Graphic Control Extension, the other extensions, trailer),
+//     section 22 and Appendix F (variable-length-code LZW), Appendix E (interlaced row order).
+//   - JPEG (read only, 2026-12-12): ITU-T T.81 | ISO/IEC 10918-1 (1992): Annex A (DCT and sampling), Annex B (markers
+//     and segments), Annex C (Huffman tables), Annex F (sequential decoding), Annex G (progressive decoding); JFIF 1.02
+//     (YCbCr to RGB); the Adobe APP14 colour transform byte; Exif 2.3 and TIFF 6.0 for the Orientation tag.
+// Input files are untrusted: every size is checked against the bytes there before anything is made from it, images
+// above MAX_PIXELS are refused, and no file makes a reader panic or read outside its bytes.
+
+public const int GRAY = 1
+public const int GRAY_ALPHA = 2
+public const int RGB = 3
+public const int RGBA = 4
+
+// The largest image a reader makes (2^28 pixels: 16384 x 16384).
+public const unsigned long MAX_PIXELS = 1 << 28
+
+// One pixel as 8-bit red, green, blue and alpha (255 opaque), not premultiplied.
+public struct Color {
+    public unsigned char r
+    public unsigned char g
+    public unsigned char b
+    public unsigned char a
+}
+
+public function Rgba(int r, int g, int b, int a = 255) -> Color {
+    return Color { r = Byte(r), g = Byte(g), b = Byte(b), a = Byte(a) }
+}
+
+function Byte(long v) -> unsigned char {
+    if (v < 0) { return 0 }
+    if (v > 255) { return 255 }
+    return v as unsigned char
+}
+
+// The grey level of a colour: (77 r + 150 g + 29 b + 128) / 256 (BT.601's weights; white stays 255).
+public function Luma(Color c) -> unsigned char {
+    unsigned int y = 77 * (c.r as unsigned int) + 150 * (c.g as unsigned int) + 29 * (c.b as unsigned int) + 128
+    return (y >> 8) as unsigned char
+}
+
+// A picture: `channels` bytes a pixel (GRAY, GRAY_ALPHA, RGB or RGBA, in that order inside a pixel), rows from the top,
+// each row width * channels bytes with nothing between rows.
+public struct Image {
+    public int width
+    public int height
+    public int channels
+    public List<unsigned char> pixels
+
+    // Bytes a row.
+    public function Stride(this) -> unsigned long {
+        return (width as unsigned long) * (channels as unsigned long)
+    }
+    public function Inside(this, int x, int y) -> bool {
+        return x >= 0 && y >= 0 && x < width && y < height
+    }
+    // The pixel at (x, y) as a Color (grey images give r = g = b; no alpha channel gives 255). Outside the image is a
+    // mistake in the program (panic).
+    public function Get(this, int x, int y) -> Color {
+        if (!Inside(x, y)) { panic("image.Get: the pixel is outside the image") }
+        unsigned long at = (y as unsigned long) * Stride() + (x as unsigned long) * (channels as unsigned long)
+        unsigned char p0 = pixels.Get(at)
+        if (channels == 1) { return Color { r = p0, g = p0, b = p0, a = 255 } }
+        if (channels == 2) { return Color { r = p0, g = p0, b = p0, a = pixels.Get(at + 1) } }
+        unsigned char a = if (channels == 4) pixels.Get(at + 3) else 255
+        return Color { r = p0, g = pixels.Get(at + 1), b = pixels.Get(at + 2), a = a }
+    }
+    // Sets the pixel at (x, y) (a grey image takes the colour's Luma; no alpha channel drops the alpha).
+    public function Set(ref this, int x, int y, Color c) {
+        if (!Inside(x, y)) { panic("image.Set: the pixel is outside the image") }
+        unsigned long at = (y as unsigned long) * Stride() + (x as unsigned long) * (channels as unsigned long)
+        if (channels <= 2) {
+            pixels[at] = Luma(c)
+            if (channels == 2) { pixels[at + 1] = c.a }
+            return
+        }
+        pixels[at] = c.r
+        pixels[at + 1] = c.g
+        pixels[at + 2] = c.b
+        if (channels == 4) { pixels[at + 3] = c.a }
+    }
+    // A copy with its own pixels.
+    public function Copy(this) -> Image {
+        return Image { width = width, height = height, channels = channels, pixels = pixels.Copy() }
+    }
+}
+
+// A width x height image with every byte 0 (black; transparent when there is alpha).
+public function Blank(int width, int height, int channels = RGBA) -> Image {
+    if (width < 0 || height < 0) { panic("image.Blank: the size must not be negative") }
+    if (channels < 1 || channels > 4) { panic("image.Blank: channels must be 1 to 4") }
+    unsigned long n = (width as unsigned long) * (height as unsigned long) * (channels as unsigned long)
+    return Image { width = width, height = height, channels = channels, pixels = ListOf(n, 0 as unsigned char) }
+}
+
+// ---- cutting, flipping and turning (the channels stay as they are)
+
+// The part of the image from (x, y), w x h pixels, cut down to what is inside the image (an empty image when none is).
+public function Crop(Image img, int x, int y, int w, int h) -> Image {
+    int x0 = math.Max(x, 0)
+    int y0 = math.Max(y, 0)
+    int x1 = math.Min(x + w, img.width)
+    int y1 = math.Min(y + h, img.height)
+    if (x1 <= x0 || y1 <= y0) { return Blank(0, 0, img.channels) }
+    Image out = Blank(x1 - x0, y1 - y0, img.channels)
+    unsigned long ch = img.channels as unsigned long
+    unsigned long rowBytes = out.Stride()
+    for (int yy = y0; yy < y1; yy++) {
+        unsigned long src = (yy as unsigned long) * img.Stride() + (x0 as unsigned long) * ch
+        unsigned long dst = ((yy - y0) as unsigned long) * rowBytes
+        for (unsigned long k = 0; k < rowBytes; k++) { out.pixels[dst + k] = img.pixels.Get(src + k) }
+    }
+    return out
+}
+
+// Copies pixel (sx, sy) of `src` to (dx, dy) of `dst` (the same channels).
+function MovePixel(Image src, int sx, int sy, ref Image dst, int dx, int dy) {
+    unsigned long ch = src.channels as unsigned long
+    unsigned long s = (sy as unsigned long) * src.Stride() + (sx as unsigned long) * ch
+    unsigned long d = (dy as unsigned long) * dst.Stride() + (dx as unsigned long) * ch
+    for (unsigned long k = 0; k < ch; k++) { dst.pixels[d + k] = src.pixels.Get(s + k) }
+}
+
+// Left and right swapped.
+public function FlipHorizontal(Image img) -> Image {
+    Image out = Blank(img.width, img.height, img.channels)
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) { MovePixel(img, x, y, ref out, img.width - 1 - x, y) }
+    }
+    return out
+}
+
+// Top and bottom swapped.
+public function FlipVertical(Image img) -> Image {
+    Image out = Blank(img.width, img.height, img.channels)
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) { MovePixel(img, x, y, ref out, x, img.height - 1 - y) }
+    }
+    return out
+}
+
+// Turned a quarter clockwise: the left column becomes the top row.
+public function Rotate90(Image img) -> Image {
+    Image out = Blank(img.height, img.width, img.channels)
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) { MovePixel(img, x, y, ref out, img.height - 1 - y, x) }
+    }
+    return out
+}
+
+// Turned half round.
+public function Rotate180(Image img) -> Image {
+    Image out = Blank(img.width, img.height, img.channels)
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) { MovePixel(img, x, y, ref out, img.width - 1 - x, img.height - 1 - y) }
+    }
+    return out
+}
+
+// Turned a quarter anticlockwise: the top row becomes the left column.
+public function Rotate270(Image img) -> Image {
+    Image out = Blank(img.height, img.width, img.channels)
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) { MovePixel(img, x, y, ref out, y, img.width - 1 - x) }
+    }
+    return out
+}
+
+// ---- resizing
+
+// How Resize works out the new pixels.
+//   Nearest   the source pixel under each new pixel's centre.
+//   Bilinear  the four source pixels around each new pixel's centre, weighted by distance (the edge pixels repeated
+//             past the edge). Good for growing and for shrinking by up to half.
+//   Box       the average of the source area each new pixel covers, each source pixel weighted by how much of it is
+//             covered (exact whole-number weights). The one for shrinking a lot.
+// Each channel is worked out on its own and rounded to the nearest (halves up). With soft alpha, Premultiply first and
+// Unpremultiply after, so transparent pixels' colours do not bleed in.
+public enum Filter { Nearest, Bilinear, Box }
+
+public function Resize(Image img, int width, int height, Filter filter = Filter.Bilinear) -> Image {
+    if (width < 0 || height < 0) { panic("image.Resize: the size must not be negative") }
+    Image out = Blank(width, height, img.channels)
+    if (width == 0 || height == 0 || img.width == 0 || img.height == 0) { return out }
+    if (filter == Filter.Nearest) {
+        for (int y = 0; y < height; y++) {
+            int sy = ((2 * (y as long) + 1) * (img.height as long) / (2 * (height as long))) as int
+            for (int x = 0; x < width; x++) {
+                int sx = ((2 * (x as long) + 1) * (img.width as long) / (2 * (width as long))) as int
+                MovePixel(img, sx, sy, ref out, x, y)
+            }
+        }
+        return out
+    }
+    if (filter == Filter.Bilinear) {
+        ResizeBilinear(img, ref out)
+        return out
+    }
+    ResizeBox(img, ref out)
+    return out
+}
+
+// The source position of a new pixel's centre on one axis, and the two source pixels around it with the weight of the
+// second.
+function BilinearAxis(int i, int from, int to, ref int i0, ref int i1, ref double t) {
+    double s = ((i as double) + 0.5) * (from as double) / (to as double) - 0.5
+    if (s < 0.0) { s = 0.0 }
+    double f = math.Floor(s)
+    i0 = f as int
+    if (i0 > from - 1) { i0 = from - 1 }
+    i1 = if (i0 + 1 < from) i0 + 1 else i0
+    t = s - (i0 as double)
+    if (i1 == i0) { t = 0.0 }
+}
+
+function ResizeBilinear(Image img, ref Image out) {
+    unsigned long ch = img.channels as unsigned long
+    for (int y = 0; y < out.height; y++) {
+        int y0 = 0
+        int y1 = 0
+        double ty = 0.0
+        BilinearAxis(y, img.height, out.height, ref y0, ref y1, ref ty)
+        for (int x = 0; x < out.width; x++) {
+            int x0 = 0
+            int x1 = 0
+            double tx = 0.0
+            BilinearAxis(x, img.width, out.width, ref x0, ref x1, ref tx)
+            unsigned long p00 = (y0 as unsigned long) * img.Stride() + (x0 as unsigned long) * ch
+            unsigned long p01 = (y0 as unsigned long) * img.Stride() + (x1 as unsigned long) * ch
+            unsigned long p10 = (y1 as unsigned long) * img.Stride() + (x0 as unsigned long) * ch
+            unsigned long p11 = (y1 as unsigned long) * img.Stride() + (x1 as unsigned long) * ch
+            unsigned long d = (y as unsigned long) * out.Stride() + (x as unsigned long) * ch
+            for (unsigned long k = 0; k < ch; k++) {
+                double top = (img.pixels.Get(p00 + k) as double) * (1.0 - tx) + (img.pixels.Get(p01 + k) as double) * tx
+                double bottom = (img.pixels.Get(p10 + k) as double) * (1.0 - tx) + (img.pixels.Get(p11 + k) as double) * tx
+                double v = top * (1.0 - ty) + bottom * ty
+                out.pixels[d + k] = Byte(math.Floor(v + 0.5) as long)
+            }
+        }
+    }
+}
+
+// Box: on each axis, new pixel i covers [i * from, (i + 1) * from) and source pixel j covers [j * to, (j + 1) * to),
+// in units of 1/to of a source pixel, so each overlap is a whole number and the weights of one new pixel add up to
+// `from`. Rows first (sums kept whole), then columns; the total is divided once, by from_x * from_y.
+function ResizeBox(Image img, ref Image out) {
+    unsigned long ch = img.channels as unsigned long
+    unsigned long sw = img.width as unsigned long
+    unsigned long sh = img.height as unsigned long
+    unsigned long dw = out.width as unsigned long
+    unsigned long dh = out.height as unsigned long
+    // the rows pass: dw x sh sums
+    List<unsigned long> rows = ListOf(dw * sh * ch, 0 as unsigned long)
+    for (unsigned long x = 0; x < dw; x++) {
+        unsigned long a = x * sw
+        unsigned long b = (x + 1) * sw
+        for (unsigned long j = a / dw; j * dw < b && j < sw; j++) {
+            unsigned long w = math.Min(b, (j + 1) * dw) - math.Max(a, j * dw)
+            for (unsigned long y = 0; y < sh; y++) {
+                unsigned long s = y * sw * ch + j * ch
+                unsigned long d = y * dw * ch + x * ch
+                for (unsigned long k = 0; k < ch; k++) {
+                    rows[d + k] = rows[d + k] + w * (img.pixels.Get(s + k) as unsigned long)
+                }
+            }
+        }
+    }
+    unsigned long total = sw * sh
+    for (unsigned long y = 0; y < dh; y++) {
+        unsigned long a = y * sh
+        unsigned long b = (y + 1) * sh
+        for (unsigned long x = 0; x < dw; x++) {
+            for (unsigned long k = 0; k < ch; k++) {
+                unsigned long sum = 0
+                for (unsigned long j = a / dh; j * dh < b && j < sh; j++) {
+                    unsigned long w = math.Min(b, (j + 1) * dh) - math.Max(a, j * dh)
+                    sum += w * rows.Get(j * dw * ch + x * ch + k)
+                }
+                out.pixels[y * dw * ch + x * ch + k] = ((sum + total / 2) / total) as unsigned char
+            }
+        }
+    }
+}
+
+// ---- channels and alpha
+
+// The image with another number of channels: to grey takes Luma, from grey copies it to red, green and blue, a new
+// alpha channel is 255 and a dropped one is dropped (no blending with a background).
+public function Convert(Image img, int channels) -> Image {
+    if (channels < 1 || channels > 4) { panic("image.Convert: channels must be 1 to 4") }
+    if (channels == img.channels) { return img.Copy() }
+    Image out = Blank(img.width, img.height, channels)
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) { out.Set(x, y, img.Get(x, y)) }
+    }
+    return out
+}
+
+// Colour channels times alpha / 255, rounded (for blending and resizing with soft edges). Images with no alpha
+// channel are left as they are.
+public function Premultiply(ref Image img) {
+    if (img.channels != 2 && img.channels != 4) { return }
+    unsigned long ch = img.channels as unsigned long
+    unsigned long n = img.pixels.Length()
+    for (unsigned long p = 0; p < n; p += ch) {
+        unsigned int a = img.pixels[p + ch - 1] as unsigned int
+        for (unsigned long k = 0; k + 1 < ch; k++) {
+            img.pixels[p + k] = (((img.pixels[p + k] as unsigned int) * a + 127) / 255) as unsigned char
+        }
+    }
+}
+
+// Undoes Premultiply: colour channels times 255 / alpha, rounded and at most 255 (alpha 0 leaves black). Colours lose
+// precision where alpha was small.
+public function Unpremultiply(ref Image img) {
+    if (img.channels != 2 && img.channels != 4) { return }
+    unsigned long ch = img.channels as unsigned long
+    unsigned long n = img.pixels.Length()
+    for (unsigned long p = 0; p < n; p += ch) {
+        unsigned int a = img.pixels[p + ch - 1] as unsigned int
+        for (unsigned long k = 0; k + 1 < ch; k++) {
+            unsigned int v = if (a == 0) 0 else ((img.pixels[p + k] as unsigned int) * 255 + a / 2) / a
+            img.pixels[p + k] = (if (v > 255) 255 else v) as unsigned char
+        }
+    }
+}
+
+// `src` drawn over `dst` (straight, not premultiplied alpha; Porter and Duff's "over"): alpha
+// out = sa + da (1 - sa) and colour out = (sc sa + dc da (1 - sa)) / alpha out, worked in whole numbers and rounded.
+public function Over(Color src, Color dst) -> Color {
+    unsigned long sa = src.a as unsigned long
+    unsigned long da = dst.a as unsigned long
+    if (sa == 255) { return src }
+    if (sa == 0) { return dst }
+    unsigned long outA = sa * 255 + da * (255 - sa)   // alpha out, times 255
+    if (outA == 0) { return Color { r = 0, g = 0, b = 0, a = 0 } }
+    unsigned long ws = sa * 255
+    unsigned long wd = da * (255 - sa)
+    return Color {
+        r = ((ws * (src.r as unsigned long) + wd * (dst.r as unsigned long) + outA / 2) / outA) as unsigned char,
+        g = ((ws * (src.g as unsigned long) + wd * (dst.g as unsigned long) + outA / 2) / outA) as unsigned char,
+        b = ((ws * (src.b as unsigned long) + wd * (dst.b as unsigned long) + outA / 2) / outA) as unsigned char,
+        a = ((outA + 127) / 255) as unsigned char
+    }
+}
+
+// `src` put into `dst` with its top-left corner at (x, y); the parts outside `dst` are left out. blend: drawn Over
+// what is there; otherwise the pixels are replaced. The channels are converted as Get and Set do.
+public function Paste(ref Image dst, Image src, int x, int y, bool blend = true) {
+    int x0 = math.Max(x, 0)
+    int y0 = math.Max(y, 0)
+    int x1 = math.Min(x + src.width, dst.width)
+    int y1 = math.Min(y + src.height, dst.height)
+    for (int yy = y0; yy < y1; yy++) {
+        for (int xx = x0; xx < x1; xx++) {
+            Color c = src.Get(xx - x, yy - y)
+            if (blend) { c = Over(c, dst.Get(xx, yy)) }
+            dst.Set(xx, yy, c)
+        }
+    }
+}
+
+// The rectangle from (x, y), w x h pixels (cut down to the image), set to `color`, or drawn Over it with blend.
+public function FillRect(ref Image img, int x, int y, int w, int h, Color color, bool blend = false) {
+    int x0 = math.Max(x, 0)
+    int y0 = math.Max(y, 0)
+    int x1 = math.Min(x + w, img.width)
+    int y1 = math.Min(y + h, img.height)
+    for (int yy = y0; yy < y1; yy++) {
+        for (int xx = x0; xx < x1; xx++) {
+            Color c = if (blend) Over(color, img.Get(xx, yy)) else color
+            img.Set(xx, yy, c)
+        }
+    }
+}
+
+// ======== files
+
+// What the readers throw: what was wrong with the file.
+public enum ImageError {
+    Invalid(string_view reason)
+}
+
+public function Describe(ImageError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(reason) => out.Append(reason)
+    }
+    return out
+}
+
+// Any file this module reads, told apart by its first bytes: "BM" is BMP, "P1" to "P7" Netpbm, the PNG signature
+// PNG, "GIF8" GIF (its first picture), FF D8 FF JPEG, and anything else is tried as TGA (which has no signature).
+public function Read(string_view bytes) -> Image throws ImageError {
+    unsigned long n = bytes.length
+    if (n >= 4 && bytes[0] == 71 && bytes[1] == 73 && bytes[2] == 70 && bytes[3] == 56) { return try ReadGif(bytes) }
+    if (n >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) { return try ReadJpeg(bytes) }
+    if (n >= 2 && bytes[0] == 66 && bytes[1] == 77) { return try ReadBmp(bytes) }
+    if (n >= 2 && bytes[0] == 80 && bytes[1] >= 49 && bytes[1] <= 55) { return try ReadNetpbm(bytes) }
+    if (n >= 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71) { return try ReadPng(bytes) }
+    return try ReadTga(bytes)
+}
+
+function CheckSize(long w, long h) throws ImageError {
+    if (w < 1 || h < 1) { throw ImageError.Invalid("the width and height must be at least 1") }
+    if (w > (MAX_PIXELS as long) || h > (MAX_PIXELS as long) || (w as unsigned long) * (h as unsigned long) > MAX_PIXELS) {
+        throw ImageError.Invalid("the image is larger than MAX_PIXELS")
+    }
+}
+
+function U16le(string_view d, unsigned long p) -> unsigned long {
+    return (d[p] as unsigned long) | ((d[p + 1] as unsigned long) << 8)
+}
+function U32le(string_view d, unsigned long p) -> unsigned long {
+    return U16le(d, p) | (U16le(d, p + 2) << 16)
+}
+function S32le(string_view d, unsigned long p) -> long {
+    long v = U32le(d, p) as long
+    return if (v >= 2147483648) v - 4294967296 else v
+}
+function Put16(ref string out, unsigned long v) {
+    out.PushByte((v & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+}
+function Put32(ref string out, unsigned long v) {
+    Put16(ref out, v & 65535)
+    Put16(ref out, (v >> 16) & 65535)
+}
+
+// ---- Netpbm
+
+function IsSpace(unsigned char c) -> bool { return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 }
+
+// Skips whitespace and `#` comments (to the end of the line).
+function SkipSpace(string_view d, ref unsigned long p) {
+    while (p < d.length) {
+        if (IsSpace(d[p])) {
+            p++
+        } else if (d[p] == 35) {
+            while (p < d.length && d[p] != 10 && d[p] != 13) { p++ }
+        } else {
+            return
+        }
+    }
+}
+
+// Whether bytes start .. end of `d` are `word` (compared byte by byte: a file's bytes need not be UTF-8).
+function IsWord(string_view d, unsigned long start, unsigned long end, string_view word) -> bool {
+    if (end - start != word.length) { return false }
+    for (unsigned long i = 0; i < word.length; i++) {
+        if (d[start + i] != word[i]) { return false }
+    }
+    return true
+}
+
+// Bytes from .. to of `d` added to `out` one by one (a string_view range must fall on UTF-8 character boundaries;
+// pixel bytes need not).
+function AppendBytes(ref string out, string_view d, unsigned long from, unsigned long to) {
+    for (unsigned long i = from; i < to; i++) { out.PushByte(d[i]) }
+}
+
+// A decimal number of the header or of a plain (ASCII) raster.
+function ReadNumber(string_view d, ref unsigned long p) -> long throws ImageError {
+    SkipSpace(d, ref p)
+    if (p >= d.length || d[p] < 48 || d[p] > 57) { throw ImageError.Invalid("Netpbm: a number was expected") }
+    long v = 0
+    while (p < d.length && d[p] >= 48 && d[p] <= 57) {
+        v = v * 10 + ((d[p] - 48) as long)
+        if (v > 4294967295) { throw ImageError.Invalid("Netpbm: a number is too large") }
+        p++
+    }
+    return v
+}
+
+// A sample of 0 .. maxval as 0 .. 255, rounded.
+function Scale(long v, long maxval) -> unsigned char {
+    return ((v * 255 + maxval / 2) / maxval) as unsigned char
+}
+
+// A Netpbm file: P1 and P4 (bitmaps: 1 is black), P2 and P5 (grey), P3 and P6 (colour), each plain (ASCII) or raw,
+// and P7 (PAM, 1 to 4 channels: DEPTH). Samples above 255 are scaled to 8 bits; only the first image of a file is read.
+public function ReadNetpbm(string_view d) -> Image throws ImageError {
+    if (d.length < 2 || d[0] != 80 || d[1] < 49 || d[1] > 55) { throw ImageError.Invalid("not a Netpbm file") }
+    int kind = (d[1] - 48) as int
+    unsigned long p = 2
+    long w = 0
+    long h = 0
+    long maxval = 1
+    int channels = 1
+    if (kind == 7) {
+        // PAM: lines of "KEYWORD value" up to ENDHDR
+        long depth = 0
+        bool done = false
+        while (!done) {
+            SkipSpace(d, ref p)
+            unsigned long start = p
+            while (p < d.length && !IsSpace(d[p])) { p++ }
+            if (p == start) { throw ImageError.Invalid("PAM: the header has no ENDHDR") }
+            if (IsWord(d, start, p, "ENDHDR")) {
+                done = true
+                // the raster starts after the end of this line
+                while (p < d.length && d[p] != 10) { p++ }
+                p++
+            } else if (IsWord(d, start, p, "WIDTH")) {
+                w = try ReadNumber(d, ref p)
+            } else if (IsWord(d, start, p, "HEIGHT")) {
+                h = try ReadNumber(d, ref p)
+            } else if (IsWord(d, start, p, "DEPTH")) {
+                depth = try ReadNumber(d, ref p)
+            } else if (IsWord(d, start, p, "MAXVAL")) {
+                maxval = try ReadNumber(d, ref p)
+            } else if (IsWord(d, start, p, "TUPLTYPE")) {
+                while (p < d.length && d[p] != 10) { p++ }
+            } else {
+                throw ImageError.Invalid("PAM: an unknown header line")
+            }
+        }
+        if (depth < 1 || depth > 4) { throw ImageError.Invalid("PAM: DEPTH must be 1 to 4") }
+        channels = depth as int
+    } else {
+        w = try ReadNumber(d, ref p)
+        h = try ReadNumber(d, ref p)
+        if (kind != 1 && kind != 4) { maxval = try ReadNumber(d, ref p) }
+        if (kind == 3 || kind == 6) { channels = 3 }
+        if (kind >= 4) {
+            // exactly one whitespace byte before a raw raster
+            if (p >= d.length || !IsSpace(d[p])) { throw ImageError.Invalid("Netpbm: no whitespace before the raster") }
+            p++
+        }
+    }
+    try CheckSize(w, h)
+    if (maxval < 1 || maxval > 65535) { throw ImageError.Invalid("Netpbm: maxval must be 1 to 65535") }
+    unsigned long width = w as unsigned long
+    unsigned long height = h as unsigned long
+    unsigned long count = width * height * (channels as unsigned long)
+    if (kind == 4) {
+        unsigned long rowBytes = (width + 7) / 8
+        if (p > d.length || d.length - p < rowBytes * height) { throw ImageError.Invalid("Netpbm: the raster is cut short") }
+    } else if (kind >= 5) {
+        unsigned long bytesPer = if (maxval > 255) 2 else 1
+        if (p > d.length || d.length - p < count * bytesPer) { throw ImageError.Invalid("Netpbm: the raster is cut short") }
+    } else if (d.length - math.Min(p, d.length) < count) {
+        // a plain raster has at least one byte a sample (P1's may have no spaces between them)
+        throw ImageError.Invalid("Netpbm: the raster is cut short")
+    }
+    Image img = Blank(w as int, h as int, channels)
+    if (kind == 1 || kind == 4) {
+        for (unsigned long y = 0; y < height; y++) {
+            for (unsigned long x = 0; x < width; x++) {
+                bool black = false
+                if (kind == 4) {
+                    unsigned char byte = d[p + y * ((width + 7) / 8) + x / 8]
+                    black = ((byte >> (7 - (x % 8))) & 1) != 0
+                } else {
+                    SkipSpace(d, ref p)
+                    if (p >= d.length || (d[p] != 48 && d[p] != 49)) { throw ImageError.Invalid("PBM: 0 or 1 was expected") }
+                    black = d[p] == 49
+                    p++
+                }
+                img.pixels[y * width + x] = if (black) 0 else 255
+            }
+        }
+        return img
+    }
+    for (unsigned long i = 0; i < count; i++) {
+        long v = 0
+        if (kind >= 5) {
+            if (maxval > 255) {
+                v = (((d[p] as long) << 8) | (d[p + 1] as long))
+                p += 2
+            } else {
+                v = d[p] as long
+                p++
+            }
+        } else {
+            v = try ReadNumber(d, ref p)
+        }
+        if (v > maxval) { throw ImageError.Invalid("Netpbm: a sample is above maxval") }
+        img.pixels[i] = Scale(v, maxval)
+    }
+    return img
+}
+
+// The image as a raw Netpbm file with maxval 255: P5 for grey, P6 for RGB, and P7 (PAM, with TUPLTYPE
+// GRAYSCALE_ALPHA or RGB_ALPHA) for the two with alpha.
+public function WriteNetpbm(Image img) -> string {
+    string out = string("")
+    if (img.channels == 1 || img.channels == 3) {
+        out.Append($"P{if (img.channels == 1) 5 else 6}\n{img.width} {img.height}\n255\n")
+    } else {
+        string_view tuple = if (img.channels == 2) "GRAYSCALE_ALPHA" else "RGB_ALPHA"
+        out.Append($"P7\nWIDTH {img.width}\nHEIGHT {img.height}\nDEPTH {img.channels}\nMAXVAL 255\nTUPLTYPE {tuple}\nENDHDR\n")
+    }
+    out.Reserve(out.Length() + img.pixels.Length())
+    foreach (b in img.pixels.Items()) { out.PushByte(b) }
+    return out
+}
+
+// ---- BMP
+
+// A colour mask's lowest bit and width; a field read with it, scaled to 0 .. 255.
+function MaskShift(unsigned long m) -> unsigned long {
+    unsigned long s = 0
+    while (s < 32 && ((m >> s) & 1) == 0) { s++ }
+    return s
+}
+function MaskWidth(unsigned long m) -> unsigned long {
+    unsigned long n = 0
+    unsigned long v = m >> MaskShift(m)
+    while ((v & 1) != 0) {
+        n++
+        v = v >> 1
+    }
+    return n
+}
+function FromMask(unsigned long px, unsigned long m) -> unsigned char {
+    if (m == 0) { return 0 }
+    unsigned long width = MaskWidth(m)
+    unsigned long top = (1 << width) - 1
+    unsigned long v = (px & m) >> MaskShift(m)
+    if (v > top) { v = top }   // a mask with holes: its lowest run only
+    return ((v * 255 + top / 2) / top) as unsigned char
+}
+
+// A BMP file: BITMAPINFOHEADER (40 bytes), the V2/V3 forms (52, 56), BITMAPV4HEADER (108) or BITMAPV5HEADER (124);
+// 1, 4 and 8-bit paletted, 16-bit (5-5-5 or BI_BITFIELDS masks), 24-bit and 32-bit pixels; bottom-up or top-down
+// (negative height). RGB, or RGBA when BI_BITFIELDS gives an alpha mask (BI_RGB's fourth byte is unused, as the
+// documentation says). Not read: run-length (BI_RLE8, BI_RLE4) and embedded JPEG or PNG, and the OS/2 12-byte header.
+public function ReadBmp(string_view d) -> Image throws ImageError {
+    unsigned long n = d.length
+    if (n < 18 || d[0] != 66 || d[1] != 77) { throw ImageError.Invalid("not a BMP file") }
+    unsigned long off = U32le(d, 10)
+    unsigned long hs = U32le(d, 14)
+    if (hs == 12) { throw ImageError.Invalid("BMP: the OS/2 header is not read") }
+    if (hs != 40 && hs != 52 && hs != 56 && hs != 108 && hs != 124) { throw ImageError.Invalid("BMP: unknown header size") }
+    if (n < 14 + hs) { throw ImageError.Invalid("BMP: the header is cut short") }
+    long w = S32le(d, 18)
+    long hRaw = S32le(d, 22)
+    unsigned long planes = U16le(d, 26)
+    unsigned long bits = U16le(d, 28)
+    unsigned long comp = U32le(d, 30)
+    unsigned long used = U32le(d, 46)
+    bool topDown = hRaw < 0
+    long h = if (topDown) -hRaw else hRaw
+    if (planes != 1) { throw ImageError.Invalid("BMP: planes must be 1") }
+    if (comp == 1 || comp == 2) { throw ImageError.Invalid("BMP: run-length compression is not read") }
+    if (comp == 4 || comp == 5) { throw ImageError.Invalid("BMP: JPEG or PNG inside a BMP is not read") }
+    if (comp != 0 && comp != 3 && comp != 6) { throw ImageError.Invalid("BMP: unknown compression") }
+    if (bits != 1 && bits != 4 && bits != 8 && bits != 16 && bits != 24 && bits != 32) {
+        throw ImageError.Invalid("BMP: unsupported bits per pixel")
+    }
+    try CheckSize(w, h)
+    // the masks
+    unsigned long rm = 0
+    unsigned long gm = 0
+    unsigned long bm = 0
+    unsigned long am = 0
+    unsigned long paletteAt = 14 + hs
+    if (comp == 3 || comp == 6) {
+        if (bits != 16 && bits != 32) { throw ImageError.Invalid("BMP: bit-field masks need 16 or 32 bits per pixel") }
+        unsigned long at = 54   // in the V2 to V5 headers, and right after a 40-byte one
+        unsigned long masks = if (comp == 6 || hs >= 56) 4 else 3
+        if (hs == 40) { paletteAt += masks * 4 }
+        if (n < at + masks * 4) { throw ImageError.Invalid("BMP: the colour masks are cut short") }
+        rm = U32le(d, at)
+        gm = U32le(d, at + 4)
+        bm = U32le(d, at + 8)
+        if (masks == 4) { am = U32le(d, at + 12) }
+    } else if (bits == 16) {
+        rm = 0x7C00
+        gm = 0x03E0
+        bm = 0x001F
+    }
+    // the palette
+    List<Color> palette = List<Color>()
+    if (bits <= 8) {
+        unsigned long most = (1 as unsigned long) << bits
+        unsigned long count = if (used == 0 || used > most) most else used
+        if (paletteAt > n || (n - paletteAt) / 4 < count) { throw ImageError.Invalid("BMP: the palette is cut short") }
+        for (unsigned long i = 0; i < count; i++) {
+            unsigned long q = paletteAt + 4 * i
+            palette.Push(Color { r = d[q + 2], g = d[q + 1], b = d[q], a = 255 })
+        }
+    }
+    unsigned long width = w as unsigned long
+    unsigned long height = h as unsigned long
+    unsigned long stride = ((bits * width + 31) / 32) * 4
+    if (off > n || (n - off) / stride < height) { throw ImageError.Invalid("BMP: the pixels are cut short") }
+    int channels = if (am != 0) 4 else 3
+    Image img = Blank(w as int, h as int, channels)
+    for (unsigned long row = 0; row < height; row++) {
+        unsigned long y = if (topDown) row else height - 1 - row
+        unsigned long base = off + row * stride
+        for (unsigned long x = 0; x < width; x++) {
+            Color c = Color { r = 0, g = 0, b = 0, a = 255 }
+            if (bits <= 8) {
+                unsigned long bitAt = x * bits
+                unsigned long byte = d[base + bitAt / 8] as unsigned long
+                unsigned long idx = (byte >> (8 - bits - (bitAt % 8))) & (((1 as unsigned long) << bits) - 1)
+                if (idx >= palette.Length()) { throw ImageError.Invalid("BMP: a palette index is past the palette") }
+                c = palette.Get(idx)
+            } else if (bits == 24) {
+                unsigned long q = base + 3 * x
+                c = Color { r = d[q + 2], g = d[q + 1], b = d[q], a = 255 }
+            } else if (bits == 32 && comp == 0) {
+                unsigned long q = base + 4 * x
+                c = Color { r = d[q + 2], g = d[q + 1], b = d[q], a = 255 }
+            } else {
+                unsigned long px = if (bits == 16) U16le(d, base + 2 * x) else U32le(d, base + 4 * x)
+                c = Color { r = FromMask(px, rm), g = FromMask(px, gm), b = FromMask(px, bm),
+                            a = if (am != 0) FromMask(px, am) else 255 }
+            }
+            img.Set(x as int, y as int, c)
+        }
+    }
+    return img
+}
+
+// The image as a bottom-up BMP: 24-bit BI_RGB with a BITMAPINFOHEADER when it has no alpha (grey is written as
+// colour), 32-bit BI_BITFIELDS with a BITMAPV4HEADER (masks 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000; colour
+// space sRGB) when it has. 2835 pixels a metre (72 a inch).
+public function WriteBmp(Image img) -> string {
+    bool alpha = img.channels == 2 || img.channels == 4
+    unsigned long bits = if (alpha) 32 else 24
+    unsigned long hs = if (alpha) 108 else 40
+    unsigned long width = img.width as unsigned long
+    unsigned long height = img.height as unsigned long
+    unsigned long stride = ((bits * width + 31) / 32) * 4
+    unsigned long off = 14 + hs
+    unsigned long size = off + stride * height
+    string out = string("")
+    out.Reserve(size)
+    out.Append("BM")
+    Put32(ref out, size)
+    Put32(ref out, 0)
+    Put32(ref out, off)
+    Put32(ref out, hs)
+    Put32(ref out, width)
+    Put32(ref out, height)
+    Put16(ref out, 1)
+    Put16(ref out, bits)
+    Put32(ref out, if (alpha) 3 else 0)
+    Put32(ref out, stride * height)
+    Put32(ref out, 2835)
+    Put32(ref out, 2835)
+    Put32(ref out, 0)
+    Put32(ref out, 0)
+    if (alpha) {
+        Put32(ref out, 0x00FF0000)
+        Put32(ref out, 0x0000FF00)
+        Put32(ref out, 0x000000FF)
+        Put32(ref out, 0xFF000000)
+        Put32(ref out, 0x73524742)   // LCS_sRGB, "sRGB"
+        for (int i = 0; i < 12; i++) { Put32(ref out, 0) }   // the end points (36 bytes) and three gammas
+    }
+    for (unsigned long row = 0; row < height; row++) {
+        int y = (height - 1 - row) as int
+        for (int x = 0; x < img.width; x++) {
+            Color c = img.Get(x, y)
+            out.PushByte(c.b)
+            out.PushByte(c.g)
+            out.PushByte(c.r)
+            if (alpha) { out.PushByte(c.a) }
+        }
+        for (unsigned long k = width * (bits / 8); k < stride; k++) { out.PushByte(0) }
+    }
+    return out
+}
+
+// ---- TGA
+
+// A 15 or 16-bit TGA pixel (A1 R5 G5 B5, little-endian) as a Color; the top bit is alpha only when `useAlpha`.
+function From16(unsigned long v, bool useAlpha) -> Color {
+    unsigned long r = (v >> 10) & 31
+    unsigned long g = (v >> 5) & 31
+    unsigned long b = v & 31
+    unsigned char a = if (!useAlpha || (v & 0x8000) != 0) 255 else 0
+    return Color { r = ((r * 255 + 15) / 31) as unsigned char, g = ((g * 255 + 15) / 31) as unsigned char,
+                   b = ((b * 255 + 15) / 31) as unsigned char, a = a }
+}
+
+// One pixel's bytes (`bytes` of them at p: 1 grey, 2 grey and alpha or 16-bit colour, 3 BGR, 4 BGRA) as a Color.
+function TgaPixel(string_view d, unsigned long p, unsigned long bytes, bool gray, bool useAlpha) -> Color {
+    if (gray) {
+        unsigned char v = d[p]
+        unsigned char a = if (bytes == 2 && useAlpha) d[p + 1] else 255
+        return Color { r = v, g = v, b = v, a = a }
+    }
+    if (bytes == 2) { return From16(U16le(d, p), useAlpha) }
+    unsigned char a = if (bytes == 4 && useAlpha) d[p + 3] else 255
+    return Color { r = d[p + 2], g = d[p + 1], b = d[p], a = a }
+}
+
+// A TGA file: image types 1, 2 and 3 (colour-mapped, true-colour, grey) and their run-length forms 9, 10 and 11;
+// 8-bit indexes into 15, 16, 24 or 32-bit colour maps, 15, 16, 24 and 32-bit colour, 8 and 16-bit grey; any of the
+// four origins. Alpha comes from the descriptor's attribute bits (0 bits: no alpha, the fourth byte is ignored).
+public function ReadTga(string_view d) -> Image throws ImageError {
+    unsigned long n = d.length
+    if (n < 18) { throw ImageError.Invalid("TGA: the header is cut short") }
+    unsigned long idLen = d[0] as unsigned long
+    unsigned long mapType = d[1] as unsigned long
+    unsigned long type = d[2] as unsigned long
+    unsigned long mapFirst = U16le(d, 3)
+    unsigned long mapLen = U16le(d, 5)
+    unsigned long mapBits = d[7] as unsigned long
+    long w = U16le(d, 12) as long
+    long h = U16le(d, 14) as long
+    unsigned long depth = d[16] as unsigned long
+    unsigned long desc = d[17] as unsigned long
+    unsigned long attrBits = desc & 15
+    bool rle = type == 9 || type == 10 || type == 11
+    unsigned long base = if (rle) type - 8 else type
+    if (base != 1 && base != 2 && base != 3) { throw ImageError.Invalid("TGA: unknown image type") }
+    if (mapType > 1) { throw ImageError.Invalid("TGA: unknown colour map type") }
+    if (base == 1 && mapType != 1) { throw ImageError.Invalid("TGA: a colour-mapped image has no colour map") }
+    try CheckSize(w, h)
+    bool gray = base == 3
+    if (base == 1 && depth != 8) { throw ImageError.Invalid("TGA: colour map indexes must be 8 bits") }
+    if (base == 2 && depth != 15 && depth != 16 && depth != 24 && depth != 32) {
+        throw ImageError.Invalid("TGA: true-colour pixels must be 15, 16, 24 or 32 bits")
+    }
+    if (gray && depth != 8 && depth != 16) { throw ImageError.Invalid("TGA: grey pixels must be 8 or 16 bits") }
+    unsigned long p = 18 + idLen
+    // the colour map
+    List<Color> map = List<Color>()
+    bool mapAlpha = false
+    if (mapType == 1) {
+        if (mapBits != 15 && mapBits != 16 && mapBits != 24 && mapBits != 32) {
+            throw ImageError.Invalid("TGA: colour map entries must be 15, 16, 24 or 32 bits")
+        }
+        unsigned long eb = (mapBits + 7) / 8
+        if (p > n || (n - p) / eb < mapLen) { throw ImageError.Invalid("TGA: the colour map is cut short") }
+        mapAlpha = (mapBits == 32 || mapBits == 16) && attrBits > 0
+        for (unsigned long i = 0; i < mapLen; i++) { map.Push(TgaPixel(d, p + i * eb, eb, false, mapAlpha)) }
+        p += mapLen * eb
+    }
+    unsigned long bytes = (depth + 7) / 8
+    bool useAlpha = attrBits > 0 && (depth == 32 || depth == 16)
+    int channels = 3
+    if (base == 1) {
+        channels = if (mapAlpha) 4 else 3
+    } else if (gray) {
+        channels = if (depth == 16 && useAlpha) 2 else 1
+    } else if (useAlpha) {
+        channels = 4
+    }
+    unsigned long width = w as unsigned long
+    unsigned long height = h as unsigned long
+    unsigned long total = width * height
+    if (!rle && (p > n || (n - p) / bytes < total)) { throw ImageError.Invalid("TGA: the pixels are cut short") }
+    // a run-length packet is at least 1 + bytes long and gives at most 128 pixels: a file far too short for its size is
+    // refused before the image is made
+    if (rle && (p > n || (n - p) / (1 + bytes) < (total + 127) / 128)) {
+        throw ImageError.Invalid("TGA: the run-length data is cut short")
+    }
+    Image img = Blank(w as int, h as int, channels)
+    bool rightToLeft = (desc & 0x10) != 0
+    bool topFirst = (desc & 0x20) != 0
+    unsigned long done = 0
+    while (done < total) {
+        unsigned long count = 1
+        bool run = false
+        if (rle) {
+            if (p >= n) { throw ImageError.Invalid("TGA: the run-length data is cut short") }
+            unsigned long head = d[p] as unsigned long
+            p++
+            count = (head & 127) + 1
+            run = (head & 128) != 0
+            if (count > total - done) { throw ImageError.Invalid("TGA: a run goes past the end of the image") }
+        }
+        unsigned long need = if (run) bytes else count * bytes
+        if (p > n || n - p < need) { throw ImageError.Invalid("TGA: the pixels are cut short") }
+        for (unsigned long k = 0; k < count; k++) {
+            unsigned long at = if (run) p else p + k * bytes
+            Color c = Color { r = 0, g = 0, b = 0, a = 255 }
+            if (base == 1) {
+                unsigned long idx = d[at] as unsigned long
+                if (idx < mapFirst || idx - mapFirst >= map.Length()) {
+                    throw ImageError.Invalid("TGA: a colour map index is outside the map")
+                }
+                c = map.Get(idx - mapFirst)
+            } else {
+                c = TgaPixel(d, at, bytes, gray, useAlpha)
+            }
+            unsigned long i = done + k
+            unsigned long x = i % width
+            unsigned long y = i / width
+            if (rightToLeft) { x = width - 1 - x }
+            if (!topFirst) { y = height - 1 - y }
+            img.Set(x as int, y as int, c)
+        }
+        p += need
+        done += count
+    }
+    return img
+}
+
+// Whether pixel i and i + 1 of a row (in TGA byte order) are the same.
+function SameBytes(string_view row, unsigned long i, unsigned long j, unsigned long bytes) -> bool {
+    for (unsigned long k = 0; k < bytes; k++) {
+        if (row[i * bytes + k] != row[j * bytes + k]) { return false }
+    }
+    return true
+}
+
+// The image as a TGA file with its first row at the top (descriptor bit 5): type 3 (grey, 8 bits) for grey, type 2
+// (true colour) with 24 bits for RGB and 32 bits with 8 attribute (alpha) bits for the two with alpha (grey with alpha
+// is written as colour). rle: types 11 and 10, packets kept inside a row (as version 2.0 of the specification asks).
+public function WriteTga(Image img, bool rle = false) -> string {
+    if (img.width > 65535 || img.height > 65535) { panic("image.WriteTga: TGA images are at most 65535 pixels a side") }
+    bool gray = img.channels == 1
+    bool alpha = img.channels == 2 || img.channels == 4
+    unsigned long bytes = if (gray) 1 else if (alpha) 4 else 3
+    string out = string("")
+    out.PushByte(0)                                        // no image ID
+    out.PushByte(0)                                        // no colour map
+    out.PushByte(((if (gray) 3 else 2) + (if (rle) 8 else 0)) as unsigned char)
+    for (int i = 0; i < 5; i++) { out.PushByte(0) }        // colour map specification
+    Put16(ref out, 0)                                      // x origin
+    Put16(ref out, 0)                                      // y origin
+    Put16(ref out, img.width as unsigned long)
+    Put16(ref out, img.height as unsigned long)
+    out.PushByte((bytes * 8) as unsigned char)
+    out.PushByte((0x20 | (if (alpha) 8 else 0)) as unsigned char)
+    string row = string("")
+    for (int y = 0; y < img.height; y++) {
+        row.Clear()
+        for (int x = 0; x < img.width; x++) {
+            Color c = img.Get(x, y)
+            if (gray) {
+                row.PushByte(c.r)
+            } else {
+                row.PushByte(c.b)
+                row.PushByte(c.g)
+                row.PushByte(c.r)
+                if (alpha) { row.PushByte(c.a) }
+            }
+        }
+        string_view r = row.AsStr()
+        if (!rle) {
+            AppendBytes(ref out, r, 0, r.length)
+            continue
+        }
+        unsigned long w = img.width as unsigned long
+        unsigned long i = 0
+        while (i < w) {
+            // a run of two or more equal pixels: one run packet
+            unsigned long j = i + 1
+            while (j < w && j - i < 128 && SameBytes(r, i, j, bytes)) { j++ }
+            if (j - i >= 2) {
+                out.PushByte((128 | (j - i - 1)) as unsigned char)
+                AppendBytes(ref out, r, i * bytes, (i + 1) * bytes)
+                i = j
+                continue
+            }
+            // raw pixels up to the next pair of equal ones
+            j = i + 1
+            while (j < w && j - i < 128 && !(j + 1 < w && SameBytes(r, j, j + 1, bytes))) { j++ }
+            out.PushByte((j - i - 1) as unsigned char)
+            AppendBytes(ref out, r, i * bytes, j * bytes)
+            i = j
+        }
+    }
+    return out
+}
+
+// ======== PNG row filters (PNG specification section 9), the part of PNG that needs no DEFLATE
+
+// |v| of a filtered byte read as a signed 8-bit number.
+function Weight(unsigned long r) -> unsigned long {
+    if (r < 128) {
+        return r
+    }
+    return 256 - r
+}
+
+// The Paeth predictor (PNG specification section 9.4): of left a, up b and up-left c, the one nearest a + b - c, a
+// first, then b, on ties.
+public function Paeth(unsigned long a, unsigned long b, unsigned long c) -> unsigned long {
+    long p = (a as long) + (b as long) - (c as long)
+    long pa = p - (a as long)
+    long pb = p - (b as long)
+    long pc = p - (c as long)
+    if (pa < 0) {
+        pa = -pa
+    }
+    if (pb < 0) {
+        pb = -pb
+    }
+    if (pc < 0) {
+        pc = -pc
+    }
+    if (pa <= pb && pa <= pc) {
+        return a
+    }
+    if (pb <= pc) {
+        return b
+    }
+    return c
+}
+
+// The filtered byte of `cur` at i with filter f, given its left (a), up (b) and up-left (c) neighbours.
+function Filtered(unsigned long f, unsigned long x, unsigned long a, unsigned long b, unsigned long c) -> unsigned long {
+    if (f == 0) {
+        return x
+    }
+    if (f == 1) {
+        return (x + 256 - a) & 255
+    }
+    if (f == 2) {
+        return (x + 256 - b) & 255
+    }
+    if (f == 3) {
+        return (x + 256 - ((a + b) >> 1)) & 255
+    }
+    return (x + 256 - Paeth(a, b, c)) & 255
+}
+
+// The writer's side: `h` rows of `stride` bytes (bpp bytes a pixel, at least 1) from `pixels` into `raw`, each row as
+// its filter's number and then its stride filtered bytes, h * (stride + 1) bytes in all. Each row gets whichever of the
+// five filters (None, Sub, Up, Average, Paeth) gives the smallest sum of its bytes read as signed numbers and made
+// positive, the first one on a tie (the engine's choice, okay::png in engine/include/okay/Core/PngFilter.hpp). The
+// five sums are made in one pass and the chosen filter written in a second, so it needs no memory of its own.
+public function PngFilterRows(unsigned char[] pixels, unsigned long stride, unsigned long h, unsigned long bpp,
+                              unsigned char[] raw) {
+    if (pixels.length / math.Max(stride, 1 as unsigned long) < h || raw.length / (stride + 1) < h) {
+        panic("image.PngFilterRows: the slices are shorter than the rows")
+    }
+    unsafe {
+        ptr<unsigned char> src = pixels.Data()
+        ptr<unsigned char> dstAll = raw.Data()
+        for y in 0..h {
+            ptr<unsigned char> cur = src + y * stride
+            ptr<unsigned char> up = cur - stride   // read only when y > 0
+            unsigned long s0 = 0
+            unsigned long s1 = 0
+            unsigned long s2 = 0
+            unsigned long s3 = 0
+            unsigned long s4 = 0
+            for i in 0..stride {
+                unsigned long x = cur[i] as unsigned long
+                unsigned long a = 0
+                unsigned long b = 0
+                unsigned long c = 0
+                if (i >= bpp) {
+                    a = cur[i - bpp] as unsigned long
+                }
+                if (y > 0) {
+                    b = up[i] as unsigned long
+                    if (i >= bpp) {
+                        c = up[i - bpp] as unsigned long
+                    }
+                }
+                s0 += Weight(x)
+                s1 += Weight((x + 256 - a) & 255)
+                s2 += Weight((x + 256 - b) & 255)
+                s3 += Weight((x + 256 - ((a + b) >> 1)) & 255)
+                s4 += Weight((x + 256 - Paeth(a, b, c)) & 255)
+            }
+            unsigned long best = 0
+            unsigned long bestScore = s0
+            if (s1 < bestScore) {
+                best = 1
+                bestScore = s1
+            }
+            if (s2 < bestScore) {
+                best = 2
+                bestScore = s2
+            }
+            if (s3 < bestScore) {
+                best = 3
+                bestScore = s3
+            }
+            if (s4 < bestScore) {
+                best = 4
+            }
+            ptr<unsigned char> dst = dstAll + y * (stride + 1)
+            dst[0] = best as unsigned char
+            for i in 0..stride {
+                unsigned long a = 0
+                unsigned long b = 0
+                unsigned long c = 0
+                if (i >= bpp) {
+                    a = cur[i - bpp] as unsigned long
+                }
+                if (y > 0) {
+                    b = up[i] as unsigned long
+                    if (i >= bpp) {
+                        c = up[i - bpp] as unsigned long
+                    }
+                }
+                dst[i + 1] = Filtered(best, cur[i] as unsigned long, a, b, c) as unsigned char
+            }
+        }
+    }
+}
+
+// The reader's side: undoes filter `ft` on the row `cur` (bpp bytes a pixel, at least 1), given the row above already
+// undone in `prev` (zeros for the first row; at least as long as `cur`). False for a filter number above 4 (the row is
+// left as it was). Up adds 8 bytes at a time (each byte's own sum, no carry between them); the other filters depend on
+// the byte before and go one byte at a time.
+public function PngUnfilterRow(int ft, unsigned char[] curRow, unsigned char[] prevRow, unsigned long bpp) -> bool {
+    unsigned long stride = curRow.length
+    if (prevRow.length < stride) { panic("image.PngUnfilterRow: the row above is shorter than the row") }
+    unsafe {
+        ptr<unsigned char> cur = curRow.Data()
+        ptr<unsigned char> prev = prevRow.Data()
+        if (ft == 0) {
+            return true
+        }
+        if (ft == 1) {
+            for (unsigned long i = bpp; i < stride; i++) {
+                cur[i] = ((cur[i] as unsigned long + cur[i - bpp] as unsigned long) & 255) as unsigned char
+            }
+            return true
+        }
+        if (ft == 2) {
+            unsigned long i = 0
+            while (i + 8 <= stride) {   // 8 lanes at once: each byte's own sum, no carry between them
+                unsigned long x = ((cur + i) as ptr<unsigned long>)[0]
+                unsigned long y = ((prev + i) as ptr<unsigned long>)[0]
+                unsigned long low = (x & 0x7F7F7F7F7F7F7F7F) + (y & 0x7F7F7F7F7F7F7F7F)
+                ((cur + i) as ptr<unsigned long>)[0] = low ^ ((x ^ y) & 0x8080808080808080)
+                i += 8
+            }
+            while (i < stride) {
+                cur[i] = ((cur[i] as unsigned long + prev[i] as unsigned long) & 255) as unsigned char
+                i++
+            }
+            return true
+        }
+        if (ft == 3) {
+            unsigned long n = bpp
+            if (n > stride) {
+                n = stride
+            }
+            for i in 0..n {
+                cur[i] = ((cur[i] as unsigned long + (prev[i] as unsigned long >> 1)) & 255) as unsigned char
+            }
+            for (unsigned long i = n; i < stride; i++) {
+                unsigned long a = cur[i - bpp] as unsigned long
+                cur[i] = ((cur[i] as unsigned long + ((a + prev[i] as unsigned long) >> 1)) & 255) as unsigned char
+            }
+            return true
+        }
+        if (ft == 4) {
+            unsigned long n = bpp
+            if (n > stride) {
+                n = stride
+            }
+            for (unsigned long i = 0; i < n; i++) {   // no left pixel: a = c = 0, so Paeth picks b
+                cur[i] = ((cur[i] as unsigned long + prev[i] as unsigned long) & 255) as unsigned char
+            }
+            for (unsigned long i = n; i < stride; i++) {
+                unsigned long p = Paeth(cur[i - bpp] as unsigned long, prev[i] as unsigned long, prev[i - bpp] as unsigned long)
+                cur[i] = ((cur[i] as unsigned long + p) & 255) as unsigned char
+            }
+            return true
+        }
+        return false
+    }
+}
+
+// ======== PNG files (ISO/IEC 15948, W3C PNG second edition)
+
+function U32be(string_view d, unsigned long p) -> unsigned long {
+    return ((d[p] as unsigned long) << 24) | ((d[p + 1] as unsigned long) << 16) | ((d[p + 2] as unsigned long) << 8) |
+        (d[p + 3] as unsigned long)
+}
+function Put32be(ref string out, unsigned long v) {
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+// CRC-32 of bytes from .. to of `d` (section 5.5: over the chunk's type and data).
+function CrcOf(string_view d, unsigned long from, unsigned long to) -> unsigned int {
+    unsafe {
+        return checksum.Crc32(d.Data()[from..to], 0)
+    }
+}
+function IsType(string_view d, unsigned long p, string_view t) -> bool {
+    return d[p] == t[0] && d[p + 1] == t[1] && d[p + 2] == t[2] && d[p + 3] == t[3]
+}
+
+// Adam7's seven passes (section 8.2): the first column and row of each, and the steps between them.
+int[7] kPassX = [0, 4, 0, 2, 0, 1, 0]
+int[7] kPassY = [0, 0, 4, 0, 2, 0, 1]
+int[7] kPassDx = [8, 8, 4, 4, 2, 2, 1]
+int[7] kPassDy = [8, 8, 8, 4, 4, 2, 2]
+
+// How many columns or rows a pass has in a size of `n` from `start` in steps of `step`.
+function PassCount(int n, int start, int step) -> unsigned long {
+    if (n <= start) { return 0 }
+    return ((n - start + step - 1) / step) as unsigned long
+}
+
+// A PNG file: every colour type (grey, RGB, palette, grey with alpha, RGBA) and bit depth (1, 2, 4, 8, 16; 16-bit
+// samples keep their high byte), interlaced or not, a tRNS chunk as an alpha channel. The result's channels: grey 1,
+// grey with alpha 2, RGB and palette 3, RGBA 4, and one more (alpha) when there is a tRNS chunk. Chunks this reader
+// does not need are passed over when their name says they may be (a lower-case first letter); an unknown critical one
+// is refused. Every chunk's CRC-32 is checked; the image data may not decode to more bytes than the image needs.
+public function ReadPng(string_view d) -> Image throws ImageError {
+    if (d.length < 8 || d[0] != 137 || d[1] != 80 || d[2] != 78 || d[3] != 71 || d[4] != 13 || d[5] != 10 ||
+        d[6] != 26 || d[7] != 10) {
+        throw ImageError.Invalid("not a PNG file")
+    }
+    unsigned long p = 8
+    long width = 0
+    long height = 0
+    int depth = 0
+    int colorType = -1
+    int interlace = 0
+    List<unsigned char> palette = List<unsigned char>()     // r g b per entry
+    List<unsigned char> paletteAlpha = List<unsigned char>()
+    bool hasKey = false
+    unsigned long[3] key                                     // tRNS colour of a grey or RGB image, at the file's depth
+    string data = string()
+    bool ended = false
+    bool first = true
+    while (!ended) {
+        if (d.length - p < 12) { throw ImageError.Invalid("PNG: the file ends inside a chunk") }
+        unsigned long len = U32be(d, p)
+        if (len > 2147483647 || d.length - p - 12 < len) { throw ImageError.Invalid("PNG: a chunk is longer than the file") }
+        unsigned long body = p + 8
+        if (U32be(d, body + len) != (CrcOf(d, p + 4, body + len) as unsigned long)) {
+            throw ImageError.Invalid("PNG: a chunk's CRC-32 does not match")
+        }
+        if (first && !IsType(d, p + 4, "IHDR")) { throw ImageError.Invalid("PNG: the first chunk is not IHDR") }
+        if (IsType(d, p + 4, "IHDR")) {
+            if (!first || len != 13) { throw ImageError.Invalid("PNG: a misplaced or wrong-sized IHDR") }
+            width = U32be(d, body) as long
+            height = U32be(d, body + 4) as long
+            depth = d[body + 8] as int
+            colorType = d[body + 9] as int
+            interlace = d[body + 12] as int
+            if (d[body + 10] != 0 || d[body + 11] != 0 || interlace > 1) {
+                throw ImageError.Invalid("PNG: an unknown compression, filter or interlace method")
+            }
+            bool okDepth = (colorType == 0 && (depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16)) ||
+                (colorType == 3 && (depth == 1 || depth == 2 || depth == 4 || depth == 8)) ||
+                ((colorType == 2 || colorType == 4 || colorType == 6) && (depth == 8 || depth == 16))
+            if (!okDepth) { throw ImageError.Invalid("PNG: a colour type and bit depth that do not go together") }
+            try CheckSize(width, height)
+        } else if (IsType(d, p + 4, "PLTE")) {
+            if (len == 0 || len % 3 != 0 || len > 768) { throw ImageError.Invalid("PNG: a palette of a wrong size") }
+            for k in 0..len { palette.Push(d[body + k]) }
+        } else if (IsType(d, p + 4, "tRNS")) {
+            if (colorType == 3) {
+                if (len > palette.Length() / 3) { throw ImageError.Invalid("PNG: more transparency entries than colours") }
+                for k in 0..len { paletteAlpha.Push(d[body + k]) }
+            } else if (colorType == 0 && len == 2) {
+                hasKey = true
+                key[0] = ((d[body] as unsigned long) << 8) | (d[body + 1] as unsigned long)
+            } else if (colorType == 2 && len == 6) {
+                hasKey = true
+                for (unsigned long k = 0; k < 3; k++) { key[k] = ((d[body + 2 * k] as unsigned long) << 8) | (d[body + 2 * k + 1] as unsigned long) }
+            } else {
+                throw ImageError.Invalid("PNG: a tRNS chunk that does not fit the colour type")
+            }
+        } else if (IsType(d, p + 4, "IDAT")) {
+            for k in 0..len { data.PushByte(d[body + k]) }
+        } else if (IsType(d, p + 4, "IEND")) {
+            ended = true
+        } else if ((d[p + 4] & 32) == 0) {
+            throw ImageError.Invalid("PNG: an unknown critical chunk")
+        }
+        first = false
+        p = body + len + 4
+    }
+    if (colorType == 3 && palette.Length() == 0) { throw ImageError.Invalid("PNG: a palette image without a palette") }
+    if (data.Length() == 0) { throw ImageError.Invalid("PNG: no image data") }
+    int samples = if (colorType == 0 || colorType == 3) 1 else if (colorType == 4) 2 else if (colorType == 2) 3 else 4
+    unsigned long bitsPerPixel = (samples * depth) as unsigned long
+    unsigned long bpp = if (bitsPerPixel < 8) 1 else bitsPerPixel / 8
+    int w = width as int
+    int h = height as int
+    // the bytes the filtered rows need, pass by pass: the decoded data may not be longer
+    unsigned long need = 0
+    int passes = if (interlace == 1) 7 else 1
+    for (int k = 0; k < passes; k++) {
+        unsigned long cols = if (interlace == 1) PassCount(w, kPassX[k as unsigned long], kPassDx[k as unsigned long]) else w as unsigned long
+        unsigned long rows = if (interlace == 1) PassCount(h, kPassY[k as unsigned long], kPassDy[k as unsigned long]) else h as unsigned long
+        if (cols > 0 && rows > 0) { need += rows * ((cols * bitsPerPixel + 7) / 8 + 1) }
+    }
+    string raw = string()
+    try {
+        raw = try compress.DecompressZlib(data.AsStr(), need)
+    } catch (compress.DecompressError e) {
+        throw ImageError.Invalid("PNG: the image data is damaged or too long")
+    }
+    if (raw.Length() != need) { throw ImageError.Invalid("PNG: the image data is shorter than the image") }
+    bool alpha = colorType == 4 || colorType == 6 || hasKey || paletteAlpha.Length() > 0
+    int outCh = if (colorType == 0 || colorType == 4) 1 else 3
+    if (alpha) { outCh++ }
+    var img = Blank(w, h, outCh)
+    unsigned char[] out = img.pixels.Items()
+    List<unsigned char> rowBuf = List<unsigned char>()
+    List<unsigned char> prevBuf = List<unsigned char>()
+    unsigned long at = 0
+    for (int k = 0; k < passes; k++) {
+        unsigned long ki = k as unsigned long
+        int x0 = if (interlace == 1) kPassX[ki] else 0
+        int y0 = if (interlace == 1) kPassY[ki] else 0
+        int dx = if (interlace == 1) kPassDx[ki] else 1
+        int dy = if (interlace == 1) kPassDy[ki] else 1
+        unsigned long cols = PassCount(w, x0, dx)
+        unsigned long rows = PassCount(h, y0, dy)
+        if (cols == 0 || rows == 0) { continue }
+        unsigned long stride = (cols * bitsPerPixel + 7) / 8
+        rowBuf = ListOf(stride, 0 as unsigned char)
+        prevBuf = ListOf(stride, 0 as unsigned char)
+        for r in 0..rows {
+            int ft = raw.AsStr()[at] as int
+            unsigned char[] cur = rowBuf.Items()
+            for i in 0..stride { cur[i] = raw.AsStr()[at + 1 + i] }
+            at += stride + 1
+            if (!PngUnfilterRow(ft, cur, prevBuf.Items(), bpp)) { throw ImageError.Invalid("PNG: an unknown row filter") }
+            int y = y0 + (r as int) * dy
+            for c in 0..cols {
+                int x = x0 + (c as int) * dx
+                unsigned long o = ((y as unsigned long) * (w as unsigned long) + (x as unsigned long)) * (outCh as unsigned long)
+                // the samples of pixel c, scaled to 8 bits (a palette index stays an index)
+                unsigned long[4] v
+                unsigned long[4] full    // at the file's depth, for the tRNS key
+                for sIdx in 0..(samples as unsigned long) {
+                    unsigned long sv = 0
+                    if (depth == 16) {
+                        unsigned long q = (c * (samples as unsigned long) + sIdx) * 2
+                        sv = ((cur[q] as unsigned long) << 8) | (cur[q + 1] as unsigned long)
+                        v[sIdx] = sv >> 8
+                    } else if (depth == 8) {
+                        sv = cur[c * (samples as unsigned long) + sIdx] as unsigned long
+                        v[sIdx] = sv
+                    } else {
+                        unsigned long bit = c * (depth as unsigned long)
+                        unsigned long shift = 8 - (bit % 8) - (depth as unsigned long)
+                        sv = ((cur[bit / 8] as unsigned long) >> shift) & (((1 as unsigned long) << (depth as unsigned long)) - 1)
+                        v[sIdx] = if (colorType == 3) sv else sv * 255 / (((1 as unsigned long) << (depth as unsigned long)) - 1)
+                    }
+                    full[sIdx] = sv
+                }
+                if (colorType == 3) {
+                    unsigned long idx = v[0]
+                    if (idx * 3 + 2 >= palette.Length()) { throw ImageError.Invalid("PNG: a palette index past the palette") }
+                    out[o] = palette.Get(idx * 3)
+                    out[o + 1] = palette.Get(idx * 3 + 1)
+                    out[o + 2] = palette.Get(idx * 3 + 2)
+                    if (alpha) { out[o + 3] = if (idx < paletteAlpha.Length()) paletteAlpha.Get(idx) else 255 }
+                } else {
+                    unsigned long colours = if (colorType == 0 || colorType == 4) 1 else 3
+                    for j in 0..colours { out[o + j] = v[j] as unsigned char }
+                    if (colorType == 4 || colorType == 6) {
+                        out[o + colours] = v[colours] as unsigned char
+                    } else if (hasKey) {
+                        bool same = full[0] == key[0] && (colours == 1 || (full[1] == key[1] && full[2] == key[2]))
+                        out[o + colours] = if (same) 0 else 255
+                    }
+                }
+            }
+            unsigned char[] pv = prevBuf.Items()
+            for i in 0..stride { pv[i] = cur[i] }
+        }
+    }
+    return img
+}
+
+// `img` as a PNG file: 8 bits a sample, the colour type its channels give (grey 0, grey with alpha 4, RGB 2, RGBA 6),
+// not interlaced, each row's filter chosen as PngFilterRows does, the data in one zlib IDAT chunk.
+public function WritePng(Image img) -> string {
+    if (img.width < 1 || img.height < 1) { panic("image.WritePng: the image is empty") }
+    unsigned long stride = img.Stride()
+    unsigned long h = img.height as unsigned long
+    List<unsigned char> raw = ListOf(h * (stride + 1), 0 as unsigned char)
+    PngFilterRows(img.pixels.Items(), stride, h, img.channels as unsigned long, raw.Items())
+    string rawText = string()
+    rawText.Reserve(raw.Length())
+    foreach (b in raw.Items()) { rawText.PushByte(b) }
+    string z = compress.CompressZlib(rawText.AsStr())
+    string out = string()
+    unsigned char[8] sig = [137, 80, 78, 71, 13, 10, 26, 10]
+    foreach (b in sig) { out.PushByte(b) }
+    string ihdr = string()
+    Put32be(ref ihdr, img.width as unsigned long)
+    Put32be(ref ihdr, img.height as unsigned long)
+    int[5] types = [0, 0, 4, 2, 6]
+    ihdr.PushByte(8)
+    ihdr.PushByte(types[img.channels as unsigned long] as unsigned char)
+    ihdr.PushByte(0)
+    ihdr.PushByte(0)
+    ihdr.PushByte(0)
+    PutChunk(ref out, "IHDR", ihdr.AsStr())
+    PutChunk(ref out, "IDAT", z.AsStr())
+    PutChunk(ref out, "IEND", "")
+    return out
+}
+
+// One chunk: its length, type, data and the CRC-32 of type and data.
+function PutChunk(ref string out, string_view type, string_view data) {
+    Put32be(ref out, data.length)
+    unsigned long start = out.Length()
+    out.Append(type)
+    for i in 0..data.length { out.PushByte(data[i]) }
+    Put32be(ref out, CrcOf(out.AsStr(), start, out.Length()) as unsigned long)
+}
+
+// ======== GIF files (the GIF89a specification, CompuServe 1990; GIF87a files are read the same way)
+
+// One picture of a GIF file. `image` is the whole canvas (RGBA, the logical screen's size) as it looks once this frame
+// is drawn on what the frames before it left; `delay` is how long it stays, in hundredths of a second (the Graphic
+// Control Extension's Delay Time, 0 when there is none); `disposal` is what happens to the frame's rectangle before the
+// next frame is drawn (the extension's Disposal Method: 0 not given and 1 left as it is, 2 cleared, 3 put back as it was
+// before this frame; 4 to 7 are not defined and are treated as 1). `left`, `top`, `width` and `height` are the frame's
+// rectangle on the canvas (from its Image Descriptor; it may reach past the canvas, which cuts it).
+public struct GifFrame {
+    public Image image
+    public int delay
+    public int disposal
+    public int left
+    public int top
+    public int width
+    public int height
+}
+
+// The first picture of a GIF file, drawn on a transparent canvas of the logical screen's size: RGBA, with alpha 0 where
+// the frame does not reach and where its pixels have the transparent colour index. ReadGifFrames has every frame.
+public function ReadGif(string_view d) -> Image throws ImageError {
+    List<GifFrame> frames = try GifDecode(d, false)
+    return frames.Get(0).image.Copy()
+}
+
+// Every picture of a GIF file in order, each the whole canvas as it looks once that frame is drawn (see GifFrame).
+// The canvas starts transparent; disposal 2 clears the frame's rectangle back to transparent (the specification says
+// "restore to background color"; like most viewers, the background is taken as transparent and the Background Color
+// Index is not used) and disposal 3 puts the canvas back as it was before the frame. All the frames together may hold
+// at most MAX_PIXELS pixels.
+public function ReadGifFrames(string_view d) -> List<GifFrame> throws ImageError {
+    return try GifDecode(d, true)
+}
+
+// The sub-blocks from p (each a size byte and that many bytes, a size of 0 ending them; specification section 15):
+// added to `out` when `keep`, otherwise passed over.
+function GifBlocks(string_view d, ref unsigned long p, ref string out, bool keep) throws ImageError {
+    while (true) {
+        if (p >= d.length) { throw ImageError.Invalid("GIF: the file ends inside a data block") }
+        unsigned long len = d[p] as unsigned long
+        p++
+        if (len == 0) { return }
+        if (d.length - p < len) { throw ImageError.Invalid("GIF: the file ends inside a data block") }
+        if (keep) { AppendBytes(ref out, d, p, p + len) }
+        p += len
+    }
+}
+
+// A colour table (sections 19 and 21): `count` entries of red, green and blue at p.
+function GifTable(string_view d, ref unsigned long p, unsigned long count) -> List<Color> throws ImageError {
+    if (p > d.length || (d.length - p) / 3 < count) { throw ImageError.Invalid("GIF: the colour table is cut short") }
+    List<Color> table = List<Color>()
+    for i in 0..count {
+        unsigned long q = p + 3 * i
+        table.Push(Color { r = d[q], g = d[q + 1], b = d[q + 2], a = 255 })
+    }
+    p += 3 * count
+    return table
+}
+
+// GIF's LZW with variable-length codes (specification section 22 and Appendix F): codes are packed from the lowest bit
+// of each byte up; they start minSize + 1 bits wide; code 2^minSize clears the table and the code after it ends the
+// data; every other code after the first adds one entry (the previous code's string and the first index of this one,
+// or of the previous one when the code is the entry being made), and the width grows by one bit when the next entry
+// would not fit, up to 12 bits (4096 entries; when the table is full no entries are added until a clear code). At most
+// `count` indexes are written to `out` (the frame's pixels; more are dropped); the number written is given back.
+function GifLzw(string_view data, unsigned long minSize, unsigned long count, unsigned char[] out) -> unsigned long throws ImageError {
+    unsigned long clear = (1 as unsigned long) << minSize
+    unsigned long stop = clear + 1
+    List<unsigned short> prefix = ListOf(4096, 0 as unsigned short)
+    List<unsigned char> suffix = ListOf(4096, 0 as unsigned char)
+    List<unsigned char> head = ListOf(4096, 0 as unsigned char)   // the first index of each entry's string
+    List<unsigned short> size = ListOf(4096, 0 as unsigned short) // each entry's length
+    for i in 0..clear {
+        suffix[i] = i as unsigned char
+        head[i] = i as unsigned char
+        size[i] = 1
+    }
+    unsigned long width = minSize + 1
+    unsigned long next = clear + 2
+    long prev = -1
+    unsigned long got = 0
+    unsigned long pos = 0
+    unsigned long buf = 0
+    unsigned long bits = 0
+    while (got < count) {
+        while (bits < width && pos < data.length) {
+            buf = buf | ((data[pos] as unsigned long) << bits)
+            bits += 8
+            pos++
+        }
+        if (bits < width) { break }    // the data ends without an end code
+        unsigned long code = buf & (((1 as unsigned long) << width) - 1)
+        buf = buf >> width
+        bits -= width
+        if (code == clear) {
+            width = minSize + 1
+            next = clear + 2
+            prev = -1
+            continue
+        }
+        if (code == stop) { break }
+        if (prev < 0) {
+            if (code > clear) { throw ImageError.Invalid("GIF: an LZW code out of range") }
+        } else if (code < next || (code == next && next < 4096)) {
+            if (next < 4096) {
+                unsigned long p = prev as unsigned long
+                prefix[next] = p as unsigned short
+                suffix[next] = if (code < next) head.Get(code) else head.Get(p)
+                head[next] = head.Get(p)
+                size[next] = size.Get(p) + 1
+                next++
+                if (next == ((1 as unsigned long) << width) && width < 12) { width++ }
+            }
+        } else {
+            throw ImageError.Invalid("GIF: an LZW code out of range")
+        }
+        // the code's string, written from its last index back to its first
+        unsigned long len = size.Get(code) as unsigned long
+        unsigned long at = got + len
+        unsigned long c = code
+        while (at > got) {
+            at--
+            if (at < count) { out[at] = suffix.Get(c) }
+            c = prefix.Get(c) as unsigned long
+        }
+        got = math.Min(got + len, count)
+        prev = code as long
+    }
+    return got
+}
+
+// The rows of an interlaced frame in the order they are stored (section 20 and Appendix E): every 8th row from 0, every
+// 8th from 4, every 4th from 2, every 2nd from 1.
+function GifRows(unsigned long h, bool interlaced) -> List<unsigned long> {
+    List<unsigned long> rows = List<unsigned long>()
+    if (!interlaced) {
+        for y in 0..h { rows.Push(y) }
+        return rows
+    }
+    unsigned long[4] start = [0, 4, 2, 1]
+    unsigned long[4] step = [8, 8, 4, 2]
+    for (unsigned long k = 0; k < 4; k++) {
+        for (unsigned long y = start[k]; y < h; y += step[k]) { rows.Push(y) }
+    }
+    return rows
+}
+
+// The blocks of a GIF file (sections 17 to 27): the header, the Logical Screen Descriptor and its Global Color Table,
+// then Image Descriptors (each with its Local Color Table and LZW data), extensions and the Trailer. A Graphic Control
+// Extension (section 23) gives the next picture its transparent index, delay and disposal; other extensions (comments,
+// plain text, applications such as the NETSCAPE2.0 loop count) are passed over. Only the first frame when !all.
+function GifDecode(string_view d, bool all) -> List<GifFrame> throws ImageError {
+    unsigned long n = d.length
+    if (n < 13 || d[0] != 71 || d[1] != 73 || d[2] != 70 || d[3] != 56 || (d[4] != 55 && d[4] != 57) || d[5] != 97) {
+        throw ImageError.Invalid("not a GIF file")
+    }
+    long w = U16le(d, 6) as long
+    long h = U16le(d, 8) as long
+    try CheckSize(w, h)
+    unsigned long packed = d[10] as unsigned long
+    unsigned long p = 13
+    List<Color> global = List<Color>()
+    bool hasGlobal = (packed & 0x80) != 0
+    if (hasGlobal) { global = try GifTable(d, ref p, (2 as unsigned long) << (packed & 7)) }
+    unsigned long canvasPixels = (w as unsigned long) * (h as unsigned long)
+    Image canvas = Blank(w as int, h as int, RGBA)
+    List<GifFrame> frames = List<GifFrame>()
+    // the Graphic Control Extension waiting for the next picture
+    bool hasKey = false
+    unsigned long key = 0
+    int delay = 0
+    int disposal = 0
+    bool ended = false
+    while (!ended) {
+        if (p >= n) {
+            // a file whose trailer is missing but whose last block is whole is still read
+            if (frames.Length() > 0) { break }
+            throw ImageError.Invalid("GIF: the file ends before its first picture")
+        }
+        unsigned long kind = d[p] as unsigned long
+        p++
+        if (kind == 0x3B) {
+            ended = true
+        } else if (kind == 0x21) {
+            if (p >= n) { throw ImageError.Invalid("GIF: the file ends inside an extension") }
+            unsigned long label = d[p] as unsigned long
+            p++
+            string unused = string()
+            if (label == 0xF9) {
+                if (n - p < 6 || d[p] != 4) { throw ImageError.Invalid("GIF: a Graphic Control Extension of a wrong size") }
+                unsigned long flags = d[p + 1] as unsigned long
+                disposal = ((flags >> 2) & 7) as int
+                delay = U16le(d, p + 2) as int
+                hasKey = (flags & 1) != 0
+                key = d[p + 4] as unsigned long
+                p += 5
+                try GifBlocks(d, ref p, ref unused, false)
+            } else {
+                try GifBlocks(d, ref p, ref unused, false)
+                if (label == 0x01) {
+                    // a Plain Text Extension is a picture of its own (not drawn here): the control block was for it
+                    hasKey = false
+                    delay = 0
+                    disposal = 0
+                }
+            }
+        } else if (kind == 0x2C) {
+            if (n - p < 9) { throw ImageError.Invalid("GIF: an Image Descriptor is cut short") }
+            unsigned long fx = U16le(d, p)
+            unsigned long fy = U16le(d, p + 2)
+            unsigned long fw = U16le(d, p + 4)
+            unsigned long fh = U16le(d, p + 6)
+            unsigned long fp = d[p + 8] as unsigned long
+            p += 9
+            if (fw * fh > MAX_PIXELS) { throw ImageError.Invalid("GIF: a frame is larger than MAX_PIXELS") }
+            List<Color> local = List<Color>()
+            bool hasLocal = (fp & 0x80) != 0
+            if (hasLocal) { local = try GifTable(d, ref p, (2 as unsigned long) << (fp & 7)) }
+            if (p >= n) { throw ImageError.Invalid("GIF: the file ends before the image data") }
+            unsigned long minSize = d[p] as unsigned long
+            p++
+            // the code size is the bits of a colour index: more than 8 would give indexes no table can hold
+            if (minSize < 1 || minSize > 8) { throw ImageError.Invalid("GIF: the LZW minimum code size must be 1 to 8") }
+            string data = string()
+            try GifBlocks(d, ref p, ref data, true)
+            if (all) {
+                if (frames.Length() + 1 > MAX_PIXELS / canvasPixels) {
+                    throw ImageError.Invalid("GIF: the frames together are larger than MAX_PIXELS")
+                }
+            }
+            unsigned long count = fw * fh
+            List<unsigned char> idx = ListOf(count, 0 as unsigned char)
+            unsigned long got = try GifLzw(data.AsStr(), minSize, count, idx.Items())
+            if (got < count) { throw ImageError.Invalid("GIF: the image data ends before the frame is full") }
+            if (!hasLocal && !hasGlobal) { throw ImageError.Invalid("GIF: a frame has no colour table") }
+            Image before = if (disposal == 3 && all) canvas.Copy() else Blank(0, 0, RGBA)
+            // the frame drawn on the canvas, the part outside cut off
+            List<unsigned long> rows = GifRows(fh, (fp & 0x40) != 0)
+            unsigned long cw = w as unsigned long
+            unsigned long ch = h as unsigned long
+            for r in 0..fh {
+                unsigned long y = fy + rows.Get(r)
+                if (y >= ch) { continue }
+                for c in 0..fw {
+                    unsigned long x = fx + c
+                    if (x >= cw) { continue }
+                    unsigned long v = idx.Get(r * fw + c) as unsigned long
+                    if (hasKey && v == key) { continue }
+                    if (v >= (if (hasLocal) local.Length() else global.Length())) {
+                        throw ImageError.Invalid("GIF: a colour index is past the colour table")
+                    }
+                    Color col = if (hasLocal) local.Get(v) else global.Get(v)
+                    unsigned long o = (y * cw + x) * 4
+                    canvas.pixels[o] = col.r
+                    canvas.pixels[o + 1] = col.g
+                    canvas.pixels[o + 2] = col.b
+                    canvas.pixels[o + 3] = 255
+                }
+            }
+            frames.Push(GifFrame { image = canvas.Copy(), delay = delay, disposal = disposal, left = fx as int,
+                                   top = fy as int, width = fw as int, height = fh as int })
+            if (!all) { break }
+            // the frame's disposal, before the next one is drawn
+            if (disposal == 2) {
+                FillRect(ref canvas, fx as int, fy as int, fw as int, fh as int, Color { r = 0, g = 0, b = 0, a = 0 })
+            } else if (disposal == 3) {
+                canvas = before.Copy()
+            }
+            hasKey = false
+            delay = 0
+            disposal = 0
+        } else {
+            throw ImageError.Invalid("GIF: an unknown block")
+        }
+    }
+    if (frames.Length() == 0) { throw ImageError.Invalid("GIF: the file has no picture") }
+    return frames
+}
+
+// ======== JPEG files (ITU-T T.81 | ISO/IEC 10918-1, 1992; JFIF 1.02; Exif's orientation tag)
+
+// What ReadJpegInfo finds in a JPEG file's headers. `orientation` is the Exif Orientation tag (TIFF 6.0 tag 274: 1 the
+// rows are as stored, 2 mirrored left to right, 3 turned half round, 4 mirrored top to bottom, 5 mirrored along the
+// top-left to bottom-right diagonal, 6 to be turned a quarter clockwise to show it, 7 mirrored along the other diagonal,
+// 8 to be turned a quarter anticlockwise), 1 when the file has none. ReadJpeg does not turn the picture: the caller
+// decides (Rotate90 for 6, Rotate270 for 8, Rotate180 for 3, the flips for the others).
+public struct JpegInfo {
+    public int width
+    public int height
+    public int components      // 1 grey, 3 colour
+    public bool progressive    // SOF2
+    public int orientation
+    public bool jfif           // an APP0 "JFIF" segment
+    public bool adobe          // an APP14 "Adobe" segment
+    public int adobeTransform  // its colour transform: 0 none (RGB), 1 YCbCr, 2 YCCK; -1 with no Adobe segment
+}
+
+// One Huffman table (T.81 Annex C and section F.2.2.3): for each code length l (1 to 16) the largest code of that
+// length (-1 when there is none) and what turns a code of that length into an index into `vals`.
+struct JpegHuff {
+    public bool defined
+    public long[17] maxCode
+    public long[17] offset
+    public unsigned char[256] vals
+}
+
+// One component of the frame (section B.2.2) and, once a scan has it, its coefficients: bw x bh blocks of 64, in
+// natural (row by row) order inside a block, as decoded (not yet multiplied by the quantisation table, which is taken
+// when the component's first scan starts, into q in natural order).
+struct JpegComp {
+    public int id
+    public unsigned long h
+    public unsigned long v
+    public unsigned long tq
+    public unsigned long td
+    public unsigned long ta
+    public long pred
+    public unsigned long bw
+    public unsigned long bh
+    public List<short> coef
+    public List<long> q
+}
+
+// The entropy-coded data being read (sections F.1.2.3 and F.2.2.5): bits from the top of `buf`, a 0xFF byte followed
+// by 0x00 is one 0xFF byte, and a marker (0xFF and anything else) or the end of the file gives zero bits, counted in
+// `fake`: a decoder that needs one of them has found the data cut short. `eobrun` is the progressive end-of-band run.
+struct JpegBits {
+    public unsigned long pos
+    public unsigned long buf
+    public long cnt
+    public long fake
+    public bool atMarker
+    public long eobrun
+}
+
+// Everything a JPEG file has told the reader so far.
+struct JpegState {
+    public JpegInfo info
+    public bool frame
+    public bool scanned
+    public unsigned long hmax
+    public unsigned long vmax
+    public unsigned long mcux
+    public unsigned long mcuy
+    public unsigned long restart
+    public List<JpegComp> comps
+    public List<JpegHuff> huff       // 0 to 3 DC tables, 4 to 7 AC tables
+    public List<long> quant          // 4 tables of 64 values, in zig-zag order
+    public List<bool> quantSet
+}
+
+// The zig-zag order (T.81 Figure 5): kZigzag[k] is the natural index (row * 8 + column) of the k-th coefficient.
+function MakeZigzag() -> unsigned long[64] {
+    unsigned long[64] z
+    unsigned long k = 0
+    for (unsigned long s = 0; s < 15; s++) {
+        // diagonal s: the cells with row + column = s; odd diagonals go down-left, even ones up-right
+        unsigned long lo = if (s > 7) s - 7 else 0
+        unsigned long hi = if (s < 7) s else 7
+        for i in 0..(hi - lo + 1) {
+            unsigned long row = if (s % 2 == 1) lo + i else hi - i
+            z[k] = row * 8 + (s - row)
+            k++
+        }
+    }
+    return z
+}
+unsigned long[64] kZigzag = MakeZigzag()
+
+// The inverse DCT of section A.3.3 split into two passes of eight: kIdct[x * 8 + u] = C(u) / 2 * cos((2x + 1) u pi / 16),
+// with C(0) = 1 / sqrt(2) and C(u) = 1 otherwise, so a block is the columns' sums of the rows' sums.
+function MakeIdct() -> double[64] {
+    double[64] t
+    for (unsigned long x = 0; x < 8; x++) {
+        for (unsigned long u = 0; u < 8; u++) {
+            double cu = if (u == 0) 0.7071067811865476 else 1.0
+            t[x * 8 + u] = cu / 2.0 * math.Cos(((2 * x + 1) * u) as double * math.PI / 16.0)
+        }
+    }
+    return t
+}
+double[64] kIdct = MakeIdct()
+
+function U16be(string_view d, unsigned long p) -> unsigned long {
+    return ((d[p] as unsigned long) << 8) | (d[p + 1] as unsigned long)
+}
+
+// A JPEG file: baseline and extended sequential DCT (SOF0, SOF1) and progressive DCT (SOF2, with spectral selection and
+// successive approximation, Annex G), 8-bit samples, Huffman coding; 1 component (grey) or 3 (YCbCr as JFIF says, or
+// RGB when an Adobe APP14 segment says there is no colour transform), any sampling factors 1 to 4; restart intervals
+// (DRI, RST0 to RST7); 8 and 16-bit quantisation tables. The result is GRAY or RGB. The inverse DCT is the formula of
+// section A.3.3 worked in double precision and rounded once, so a flat block comes back exactly; chroma is spread to
+// the full size by repeating each sample over the pixels it covers. Refused with an ImageError naming what it is:
+// lossless, hierarchical and arithmetic-coded files, 12-bit samples, 2 or 4 components (CMYK, YCCK), and a height given
+// only by a DNL marker. The Exif orientation is not applied (ReadJpegInfo gives it).
+public function ReadJpeg(string_view d) -> Image throws ImageError {
+    JpegState s = NewJpegState()
+    try JpegWalk(d, ref s, true)
+    return try JpegFinish(ref s)
+}
+
+// The headers of a JPEG file up to its first scan: its size, components, whether it is progressive, the Exif
+// orientation and the JFIF and Adobe segments. The scans are not decoded.
+public function ReadJpegInfo(string_view d) -> JpegInfo throws ImageError {
+    JpegState s = NewJpegState()
+    try JpegWalk(d, ref s, false)
+    if (!s.frame) { throw ImageError.Invalid("JPEG: the file has no frame header") }
+    return s.info
+}
+
+function NewJpegState() -> JpegState {
+    List<JpegHuff> huff = List<JpegHuff>()
+    long[17] noCodes
+    for (unsigned long l = 0; l < 17; l++) { noCodes[l] = -1 }
+    long[17] noOffsets
+    unsigned char[256] noVals
+    for (unsigned long i = 0; i < 8; i++) { huff.Push(JpegHuff { defined = false, maxCode = noCodes, offset = noOffsets, vals = noVals }) }
+    return JpegState {
+        info = JpegInfo { width = 0, height = 0, components = 0, progressive = false, orientation = 1, jfif = false,
+                          adobe = false, adobeTransform = -1 },
+        frame = false, scanned = false, hmax = 1, vmax = 1, mcux = 0, mcuy = 0, restart = 0,
+        comps = List<JpegComp>(), huff = huff, quant = ListOf(256, 0 as long), quantSet = ListOf(4, false)
+    }
+}
+
+// The segments of the file (section B.1.1.2 and Table B.1): every marker but SOI, EOI, RSTn and TEM is followed by a
+// two-byte length that counts itself. With !scans the walk stops at the first SOS.
+function JpegWalk(string_view d, ref JpegState s, bool scans) throws ImageError {
+    unsigned long n = d.length
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) { throw ImageError.Invalid("not a JPEG file") }
+    unsigned long p = 2
+    bool afterScan = false
+    while (true) {
+        if (p >= n) {
+            // a file cut short, even between the scans of a progressive picture, is refused
+            if (s.scanned) { throw ImageError.Invalid("JPEG: the file ends without an end-of-image marker") }
+            throw ImageError.Invalid("JPEG: the file ends before its image data")
+        }
+        if (d[p] != 0xFF) {
+            // only the end of an entropy-coded segment may have bytes before the next marker
+            if (afterScan) {
+                p++
+                continue
+            }
+            throw ImageError.Invalid("JPEG: a marker was expected")
+        }
+        while (p < n && d[p] == 0xFF) { p++ }   // fill bytes
+        if (p >= n) { continue }
+        unsigned long m = d[p] as unsigned long
+        p++
+        if (m == 0 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) {
+            if (m == 0 && !afterScan) { throw ImageError.Invalid("JPEG: a marker was expected") }
+            continue      // a stuffed byte or a stray RSTn after a scan, or TEM: nothing follows them
+        }
+        if (m == 0xD9) {
+            if (!s.scanned && scans) { throw ImageError.Invalid("JPEG: the file has no scan") }
+            return
+        }
+        if (m == 0xD8) { throw ImageError.Invalid("JPEG: a second start-of-image marker") }
+        if (n - p < 2) { throw ImageError.Invalid("JPEG: a segment is cut short") }
+        unsigned long len = U16be(d, p)
+        if (len < 2 || n - p < len) { throw ImageError.Invalid("JPEG: a segment is longer than the file") }
+        unsigned long body = p + 2
+        unsigned long blen = len - 2
+        afterScan = false
+        if (m == 0xC0 || m == 0xC1 || m == 0xC2) {
+            try JpegFrame(d, body, blen, m == 0xC2, ref s)
+        } else if (m == 0xC3 || m == 0xC7 || m == 0xCB || m == 0xCF) {
+            throw ImageError.Invalid("JPEG: lossless JPEG is not read")
+        } else if (m == 0xC5 || m == 0xC6 || m == 0xDE || m == 0xDF) {
+            throw ImageError.Invalid("JPEG: hierarchical JPEG is not read")
+        } else if (m == 0xC9 || m == 0xCA || m == 0xCD || m == 0xCE || m == 0xCC) {
+            throw ImageError.Invalid("JPEG: arithmetic coding is not read")
+        } else if (m == 0xC4) {
+            try JpegHuffTables(d, body, blen, ref s)
+        } else if (m == 0xDB) {
+            try JpegQuantTables(d, body, blen, ref s)
+        } else if (m == 0xDD) {
+            if (blen != 2) { throw ImageError.Invalid("JPEG: a DRI segment of a wrong size") }
+            s.restart = U16be(d, body)
+        } else if (m == 0xDA) {
+            if (!scans) {
+                if (!s.frame) { throw ImageError.Invalid("JPEG: a scan before the frame header") }
+                return
+            }
+            p = try JpegScan(d, body, blen, ref s)
+            afterScan = true
+            continue
+        } else if (m == 0xDC) {
+            throw ImageError.Invalid("JPEG: a height given by a DNL marker is not read")
+        } else if (m == 0xE0) {
+            if (blen >= 5 && d[body] == 74 && d[body + 1] == 70 && d[body + 2] == 73 && d[body + 3] == 70 && d[body + 4] == 0) {
+                s.info.jfif = true
+            }
+        } else if (m == 0xE1) {
+            JpegExif(d, body, blen, ref s.info)
+        } else if (m == 0xEE) {
+            if (blen >= 12 && d[body] == 65 && d[body + 1] == 100 && d[body + 2] == 111 && d[body + 3] == 98 && d[body + 4] == 101) {
+                s.info.adobe = true
+                s.info.adobeTransform = d[body + 11] as int
+            }
+        } else if (m >= 0xE0 && m <= 0xEF) {
+            // other application segments: not needed
+        } else if (m == 0xFE) {
+            // a comment
+        } else {
+            throw ImageError.Invalid("JPEG: an unknown marker")
+        }
+        p = body + blen
+    }
+}
+
+// SOF0, SOF1 and SOF2 (section B.2.2): precision, height, width and the components with their sampling factors and
+// quantisation table numbers.
+function JpegFrame(string_view d, unsigned long p, unsigned long len, bool progressive, ref JpegState s) throws ImageError {
+    if (s.frame) { throw ImageError.Invalid("JPEG: a second frame header") }
+    if (len < 6) { throw ImageError.Invalid("JPEG: the frame header is cut short") }
+    if (d[p] != 8) { throw ImageError.Invalid("JPEG: only 8-bit samples are read") }
+    long h = U16be(d, p + 1) as long
+    long w = U16be(d, p + 3) as long
+    unsigned long nc = d[p + 5] as unsigned long
+    if (h == 0) { throw ImageError.Invalid("JPEG: a height given by a DNL marker is not read") }
+    try CheckSize(w, h)
+    if (nc == 4) { throw ImageError.Invalid("JPEG: 4-component (CMYK or YCCK) pictures are not read") }
+    if (nc != 1 && nc != 3) { throw ImageError.Invalid("JPEG: only 1 or 3 components are read") }
+    if (len != 6 + 3 * nc) { throw ImageError.Invalid("JPEG: the frame header has a wrong size") }
+    for i in 0..nc {
+        unsigned long q = p + 6 + 3 * i
+        unsigned long hs = (d[q + 1] as unsigned long) >> 4
+        unsigned long vs = (d[q + 1] as unsigned long) & 15
+        unsigned long tq = d[q + 2] as unsigned long
+        if (hs < 1 || hs > 4 || vs < 1 || vs > 4) { throw ImageError.Invalid("JPEG: sampling factors must be 1 to 4") }
+        if (tq > 3) { throw ImageError.Invalid("JPEG: a quantisation table number above 3") }
+        for j in 0..s.comps.Length() {
+            if (s.comps.Get(j).id == (d[q] as int)) { throw ImageError.Invalid("JPEG: two components with one identifier") }
+        }
+        s.comps.Push(JpegComp { id = d[q] as int, h = hs, v = vs, tq = tq, td = 0, ta = 0, pred = 0, bw = 0, bh = 0,
+                                coef = List<short>(), q = List<long>() })
+        s.hmax = math.Max(s.hmax, hs)
+        s.vmax = math.Max(s.vmax, vs)
+    }
+    unsigned long uw = w as unsigned long
+    unsigned long uh = h as unsigned long
+    s.mcux = (uw + 8 * s.hmax - 1) / (8 * s.hmax)
+    s.mcuy = (uh + 8 * s.vmax - 1) / (8 * s.vmax)
+    for i in 0..nc {
+        ref var c = s.comps.At(i)
+        c.bw = s.mcux * c.h
+        c.bh = s.mcuy * c.v
+    }
+    s.info.width = w as int
+    s.info.height = h as int
+    s.info.components = nc as int
+    s.info.progressive = progressive
+    s.frame = true
+}
+
+// DHT (section B.2.4.2): one or more tables, each its class (0 DC, 1 AC), number, 16 counts of codes by length and its
+// values. The codes are given out as Annex C says: in order of length, each length's codes counting up from the last
+// code of the length before, doubled. A table whose codes do not fit in their lengths is refused.
+function JpegHuffTables(string_view d, unsigned long from, unsigned long len, ref JpegState s) throws ImageError {
+    unsigned long p = from
+    unsigned long end = p + len
+    while (p < end) {
+        if (end - p < 17) { throw ImageError.Invalid("JPEG: a Huffman table is cut short") }
+        unsigned long tc = (d[p] as unsigned long) >> 4
+        unsigned long th = (d[p] as unsigned long) & 15
+        if (tc > 1 || th > 3) { throw ImageError.Invalid("JPEG: a Huffman table of an unknown class or number") }
+        unsigned long total = 0
+        for (unsigned long l = 1; l < 17; l++) { total += d[p + l] as unsigned long }
+        if (total > 256 || end - p - 17 < total) { throw ImageError.Invalid("JPEG: a Huffman table is cut short or too long") }
+        ref var t = s.huff.At(tc * 4 + th)
+        long code = 0
+        long k = 0
+        for (unsigned long l = 1; l < 17; l++) {
+            long count = d[p + l] as long
+            if (count == 0) {
+                t.maxCode[l] = -1
+                t.offset[l] = 0
+            } else {
+                t.offset[l] = k - code
+                code += count
+                k += count
+                t.maxCode[l] = code - 1
+                if (code > ((1 as long) << (l as long))) { throw ImageError.Invalid("JPEG: a Huffman table whose codes do not fit") }
+            }
+            code = code * 2
+        }
+        for i in 0..total { t.vals[i] = d[p + 17 + i] }
+        t.defined = true
+        p += 17 + total
+    }
+}
+
+// DQT (section B.2.4.1): tables of 64 values in zig-zag order, 8 bits (Pq 0) or 16 bits (Pq 1) each.
+function JpegQuantTables(string_view d, unsigned long from, unsigned long len, ref JpegState s) throws ImageError {
+    unsigned long p = from
+    unsigned long end = p + len
+    while (p < end) {
+        unsigned long pq = (d[p] as unsigned long) >> 4
+        unsigned long tq = (d[p] as unsigned long) & 15
+        if (pq > 1 || tq > 3) { throw ImageError.Invalid("JPEG: a quantisation table of an unknown precision or number") }
+        unsigned long size = if (pq == 0) 64 else 128
+        if (end - p - 1 < size) { throw ImageError.Invalid("JPEG: a quantisation table is cut short") }
+        for (unsigned long k = 0; k < 64; k++) {
+            long v = if (pq == 0) d[p + 1 + k] as long else U16be(d, p + 1 + 2 * k) as long
+            s.quant[tq * 64 + k] = v
+        }
+        s.quantSet[tq] = true
+        p += 1 + size
+    }
+}
+
+// The Exif APP1 segment's Orientation (Exif 2.3 section 4.6.4, TIFF 6.0): "Exif" and two zero bytes, then a TIFF
+// header (II or MM byte order, 42, the offset of the first IFD), and in that IFD a tag 274 of type SHORT. A damaged or
+// missing tag leaves the orientation at 1; it never stops the picture from being read.
+function JpegExif(string_view d, unsigned long p, unsigned long len, ref JpegInfo info) {
+    if (len < 14 || d[p] != 69 || d[p + 1] != 120 || d[p + 2] != 105 || d[p + 3] != 102 || d[p + 4] != 0 || d[p + 5] != 0) {
+        return
+    }
+    unsigned long t = p + 6
+    unsigned long tl = len - 6
+    bool little = d[t] == 73 && d[t + 1] == 73
+    bool big = d[t] == 77 && d[t + 1] == 77
+    if (!little && !big) { return }
+    unsigned long magic = if (little) U16le(d, t + 2) else U16be(d, t + 2)
+    if (magic != 42) { return }
+    unsigned long ifd = if (little) U32le(d, t + 4) else U32be(d, t + 4)
+    if (ifd > tl || tl - ifd < 2) { return }
+    unsigned long count = if (little) U16le(d, t + ifd) else U16be(d, t + ifd)
+    for i in 0..count {
+        unsigned long e = ifd + 2 + 12 * i
+        if (e > tl || tl - e < 12) { return }
+        unsigned long tag = if (little) U16le(d, t + e) else U16be(d, t + e)
+        unsigned long type = if (little) U16le(d, t + e + 2) else U16be(d, t + e + 2)
+        if (tag == 274 && type == 3) {
+            unsigned long v = if (little) U16le(d, t + e + 8) else U16be(d, t + e + 8)
+            if (v >= 1 && v <= 8) { info.orientation = v as int }
+            return
+        }
+    }
+}
+
+// n bits (1 to 16) of the entropy-coded data, the first one highest.
+function JpegGet(ref JpegBits br, string_view d, long n) -> unsigned long throws ImageError {
+    if (br.cnt < n) {
+        while (br.cnt <= 56) {
+            unsigned long b = 0
+            bool real = false
+            if (!br.atMarker && br.pos < d.length) {
+                unsigned long c = d[br.pos] as unsigned long
+                if (c != 0xFF) {
+                    b = c
+                    real = true
+                    br.pos++
+                } else if (br.pos + 1 < d.length && d[br.pos + 1] == 0) {
+                    b = 0xFF
+                    real = true
+                    br.pos += 2
+                } else {
+                    br.atMarker = true
+                }
+            }
+            br.buf = br.buf | (b << ((56 - br.cnt) as unsigned long))
+            br.cnt += 8
+            if (!real) { br.fake += 8 }
+        }
+    }
+    if (br.cnt - n < br.fake) { throw ImageError.Invalid("JPEG: the compressed data ends early") }
+    unsigned long v = br.buf >> ((64 - n) as unsigned long)
+    br.buf = br.buf << (n as unsigned long)
+    br.cnt -= n
+    return v
+}
+
+// One Huffman-coded value (section F.2.2.3): a bit at a time until the code is one of its length's codes.
+function JpegDecode(ref JpegBits br, string_view d, JpegHuff t) -> long throws ImageError {
+    long code = 0
+    for (unsigned long l = 1; l < 17; l++) {
+        code = code * 2 + (try JpegGet(ref br, d, 1) as long)
+        if (code <= t.maxCode[l]) { return t.vals[(t.offset[l] + code) as unsigned long] as long }
+    }
+    throw ImageError.Invalid("JPEG: a Huffman code that is not in its table")
+}
+
+// s more bits as a signed value (sections F.2.2.1, RECEIVE and EXTEND): below 2^(s-1) is negative.
+function JpegValue(ref JpegBits br, string_view d, long s) -> long throws ImageError {
+    if (s == 0) { return 0 }
+    long v = try JpegGet(ref br, d, s) as long
+    if (v < ((1 as long) << ((s - 1) as unsigned long))) { v = v - ((1 as long) << (s as unsigned long)) + 1 }
+    return v
+}
+
+function Clamp16(long v) -> short {
+    if (v < -32768) { return -32768 }
+    if (v > 32767) { return 32767 }
+    return v as short
+}
+
+// One 8x8 block of the scan into c's coefficients at `at`. kind: 0 sequential (section F.2.2), 1 DC first, 2 DC
+// refinement, 3 AC first, 4 AC refinement (sections G.1.2.1 to G.1.2.3); ss and se the spectral band, al the bit position.
+function JpegBlock(ref JpegBits br, string_view d, ref JpegComp c, unsigned long at, JpegHuff dc, JpegHuff ac, int kind,
+                   long ss, long se, long al) throws ImageError {
+    short[] blk = c.coef.Items()[at..at + 64]
+    if (kind == 0 || kind == 1) {
+        long t = try JpegDecode(ref br, d, dc)
+        if (t > 15) { throw ImageError.Invalid("JPEG: a DC difference category above 15") }
+        c.pred += try JpegValue(ref br, d, t)
+        blk[0] = Clamp16(c.pred * ((1 as long) << (al as unsigned long)))
+        if (kind == 1) { return }
+        long k = 1
+        while (k < 64) {
+            long rs = try JpegDecode(ref br, d, ac)
+            long r = rs >> 4
+            long sz = rs & 15
+            if (sz == 0) {
+                if (r != 15) { break }
+                k += 16
+                continue
+            }
+            k += r
+            if (k > 63) { throw ImageError.Invalid("JPEG: a run of zeros past the end of a block") }
+            blk[kZigzag[k as unsigned long]] = Clamp16(try JpegValue(ref br, d, sz))
+            k++
+        }
+        return
+    }
+    if (kind == 2) {
+        if ((try JpegGet(ref br, d, 1)) == 1) { blk[0] = Clamp16((blk[0] as long) | ((1 as long) << (al as unsigned long))) }
+        return
+    }
+    if (kind == 3) {
+        if (br.eobrun > 0) {
+            br.eobrun--
+            return
+        }
+        long k = ss
+        while (k <= se) {
+            long rs = try JpegDecode(ref br, d, ac)
+            long r = rs >> 4
+            long sz = rs & 15
+            if (sz == 0) {
+                if (r < 15) {
+                    // EOBr: this block and 2^r - 1 + the next r bits more end here
+                    br.eobrun = ((1 as long) << (r as unsigned long)) - 1
+                    if (r > 0) { br.eobrun += try JpegGet(ref br, d, r) as long }
+                    break
+                }
+                k += 16
+                continue
+            }
+            k += r
+            if (k > se) { throw ImageError.Invalid("JPEG: a run of zeros past the end of the band") }
+            blk[kZigzag[k as unsigned long]] = Clamp16((try JpegValue(ref br, d, sz)) * ((1 as long) << (al as unsigned long)))
+            k++
+        }
+        return
+    }
+    // AC refinement (section G.1.2.3): coefficients that are already non-zero get one correction bit each as they are
+    // passed; a new coefficient (always +-1 at this bit) goes after `r` zero coefficients
+    long one = (1 as long) << (al as unsigned long)
+    long k = ss
+    if (br.eobrun == 0) {
+        while (k <= se) {
+            long rs = try JpegDecode(ref br, d, ac)
+            long r = rs >> 4
+            long sz = rs & 15
+            long value = 0
+            if (sz == 0) {
+                if (r < 15) {
+                    br.eobrun = (1 as long) << (r as unsigned long)
+                    if (r > 0) { br.eobrun += try JpegGet(ref br, d, r) as long }
+                    break
+                }
+                // ZRL: 16 zero coefficients
+            } else {
+                if (sz != 1) { throw ImageError.Invalid("JPEG: a refinement value that is not 1 bit") }
+                value = if ((try JpegGet(ref br, d, 1)) == 1) one else -one
+            }
+            while (k <= se) {
+                unsigned long z = kZigzag[k as unsigned long]
+                long cur = blk[z] as long
+                k++
+                if (cur != 0) {
+                    if ((try JpegGet(ref br, d, 1)) == 1 && (cur & one) == 0) {
+                        blk[z] = Clamp16(if (cur >= 0) cur + one else cur - one)
+                    }
+                } else {
+                    if (r == 0) {
+                        if (value != 0) { blk[z] = Clamp16(value) }
+                        break
+                    }
+                    r--
+                }
+            }
+        }
+    }
+    if (br.eobrun > 0) {
+        // the rest of the band: only correction bits
+        while (k <= se) {
+            unsigned long z = kZigzag[k as unsigned long]
+            long cur = blk[z] as long
+            if (cur != 0 && (try JpegGet(ref br, d, 1)) == 1 && (cur & one) == 0) {
+                blk[z] = Clamp16(if (cur >= 0) cur + one else cur - one)
+            }
+            k++
+        }
+        br.eobrun--
+    }
+}
+
+// After a restart interval: the bits left are dropped and the next marker must be RST0 to RST7 (section F.1.2.3).
+function JpegRestart(ref JpegBits br, string_view d) throws ImageError {
+    unsigned long p = br.pos
+    while (p + 1 < d.length && !(d[p] == 0xFF && d[p + 1] != 0 && d[p + 1] != 0xFF)) { p++ }
+    if (p + 1 >= d.length || d[p + 1] < 0xD0 || d[p + 1] > 0xD7) { throw ImageError.Invalid("JPEG: a restart marker was expected") }
+    br.pos = p + 2
+    br.buf = 0
+    br.cnt = 0
+    br.fake = 0
+    br.atMarker = false
+    br.eobrun = 0
+}
+
+// SOS (section B.2.3) and its entropy-coded data: the components of the scan with their table numbers, the spectral
+// band and the successive-approximation bits. Interleaved scans go MCU by MCU (each component's h x v blocks in turn,
+// section A.2.3); a scan of one component goes block by block over the blocks its own size needs (section A.2.2).
+// Gives the position after the data.
+function JpegScan(string_view d, unsigned long p, unsigned long len, ref JpegState s) -> unsigned long throws ImageError {
+    if (!s.frame) { throw ImageError.Invalid("JPEG: a scan before the frame header") }
+    if (len < 1) { throw ImageError.Invalid("JPEG: the scan header is cut short") }
+    unsigned long ns = d[p] as unsigned long
+    if (ns < 1 || ns > 4 || len != 4 + 2 * ns) { throw ImageError.Invalid("JPEG: the scan header has a wrong size") }
+    List<unsigned long> which = List<unsigned long>()
+    for i in 0..ns {
+        int id = d[p + 1 + 2 * i] as int
+        unsigned long found = s.comps.Length()
+        for j in 0..s.comps.Length() {
+            if (s.comps.Get(j).id == id) { found = j }
+        }
+        if (found == s.comps.Length()) { throw ImageError.Invalid("JPEG: a scan names a component the frame does not have") }
+        ref var c = s.comps.At(found)
+        c.td = (d[p + 2 + 2 * i] as unsigned long) >> 4
+        c.ta = (d[p + 2 + 2 * i] as unsigned long) & 15
+        if (c.td > 3 || c.ta > 3) { throw ImageError.Invalid("JPEG: a Huffman table number above 3") }
+        which.Push(found)
+    }
+    unsigned long q = p + 1 + 2 * ns
+    long ss = d[q] as long
+    long se = d[q + 1] as long
+    long ah = (d[q + 2] as long) >> 4
+    long al = (d[q + 2] as long) & 15
+    int kind = 0
+    if (!s.info.progressive) {
+        if (ss != 0 || se != 63 || ah != 0 || al != 0) { throw ImageError.Invalid("JPEG: a sequential scan must cover all 64 coefficients") }
+    } else {
+        if (ss == 0) {
+            if (se != 0) { throw ImageError.Invalid("JPEG: a progressive DC scan with AC coefficients") }
+            kind = if (ah == 0) 1 else 2
+        } else {
+            if (se < ss || se > 63 || ns != 1) { throw ImageError.Invalid("JPEG: a progressive AC scan of a wrong band or with more than one component") }
+            kind = if (ah == 0) 3 else 4
+        }
+        if (ah > 13 || al > 13) { throw ImageError.Invalid("JPEG: successive approximation past 13 bits") }
+    }
+    // the blocks of the scan; the data must have at least a bit for each (every block codes its DC or a refinement bit)
+    unsigned long blocks = 0
+    if (ns == 1) {
+        blocks = JpegCompBlocksW(s, which.Get(0)) * JpegCompBlocksH(s, which.Get(0))
+    } else {
+        foreach (ci in which.Items()) { blocks += s.mcux * s.mcuy * s.comps.Get(ci).h * s.comps.Get(ci).v }
+    }
+    unsigned long start = p + len
+    foreach (ci in which.Items()) {
+        ref var c = s.comps.At(ci)
+        bool needDc = kind <= 1
+        bool needAc = kind == 0 || kind >= 3
+        if (needDc && !s.huff.Get(c.td).defined) { throw ImageError.Invalid("JPEG: a scan uses a DC Huffman table that is not defined") }
+        if (needAc && !s.huff.Get(4 + c.ta).defined) { throw ImageError.Invalid("JPEG: a scan uses an AC Huffman table that is not defined") }
+        if (c.coef.Length() == 0) {
+            if (kind >= 3) { throw ImageError.Invalid("JPEG: an AC scan before the component's DC scan") }
+            if ((d.length - start) * 8 < blocks) { throw ImageError.Invalid("JPEG: the compressed data is too short for the picture") }
+            if (!s.quantSet.Get(c.tq)) { throw ImageError.Invalid("JPEG: a quantisation table is used before it is defined") }
+            c.coef = ListOf(c.bw * c.bh * 64, 0 as short)
+            c.q = ListOf(64, 0 as long)
+            for (unsigned long k = 0; k < 64; k++) { c.q[kZigzag[k]] = s.quant.Get(c.tq * 64 + k) }
+        }
+        c.pred = 0
+    }
+    var br = JpegBits { pos = start, buf = 0, cnt = 0, fake = 0, atMarker = false, eobrun = 0 }
+    unsigned long done = 0
+    if (ns == 1) {
+        unsigned long ci = which.Get(0)
+        unsigned long bw = JpegCompBlocksW(s, ci)
+        unsigned long bh = JpegCompBlocksH(s, ci)
+        unsigned long td = s.comps.Get(ci).td
+        unsigned long ta = 4 + s.comps.Get(ci).ta
+        for by in 0..bh {
+            for bx in 0..bw {
+                if (s.restart > 0 && done > 0 && done % s.restart == 0) {
+                    try JpegRestart(ref br, d)
+                    s.comps.At(ci).pred = 0
+                }
+                unsigned long at = (by * s.comps.Get(ci).bw + bx) * 64
+                try JpegBlock(ref br, d, ref s.comps.At(ci), at, s.huff.Get(td), s.huff.Get(ta), kind, ss, se, al)
+                done++
+            }
+        }
+    } else {
+        for my in 0..s.mcuy {
+            for mx in 0..s.mcux {
+                if (s.restart > 0 && done > 0 && done % s.restart == 0) {
+                    try JpegRestart(ref br, d)
+                    foreach (ci in which.Items()) { s.comps.At(ci).pred = 0 }
+                }
+                foreach (ci in which.Items()) {
+                    unsigned long hh = s.comps.Get(ci).h
+                    unsigned long vv = s.comps.Get(ci).v
+                    unsigned long td = s.comps.Get(ci).td
+                    unsigned long ta = 4 + s.comps.Get(ci).ta
+                    for by in 0..vv {
+                        for bx in 0..hh {
+                            unsigned long at = ((my * vv + by) * s.comps.Get(ci).bw + mx * hh + bx) * 64
+                            try JpegBlock(ref br, d, ref s.comps.At(ci), at, s.huff.Get(td), s.huff.Get(ta), kind, ss, se, al)
+                        }
+                    }
+                }
+                done++
+            }
+        }
+    }
+    s.scanned = true
+    return br.pos
+}
+
+// The blocks across and down a component needs for its own size (section A.2.2: ceil(ceil(X * h / hmax) / 8)).
+function JpegCompBlocksW(JpegState s, unsigned long ci) -> unsigned long {
+    unsigned long cw = ((s.info.width as unsigned long) * s.comps.Get(ci).h + s.hmax - 1) / s.hmax
+    return (cw + 7) / 8
+}
+function JpegCompBlocksH(JpegState s, unsigned long ci) -> unsigned long {
+    unsigned long ch = ((s.info.height as unsigned long) * s.comps.Get(ci).v + s.vmax - 1) / s.vmax
+    return (ch + 7) / 8
+}
+
+// The picture from the coefficients: each block multiplied by its quantisation table, the inverse DCT (section A.3.3),
+// 128 added back (the level shift of section A.3.1), rounded and kept to 0 .. 255; then the components put together at
+// full size and YCbCr turned into RGB with JFIF 1.02's equations (R = Y + 1.402 (Cr - 128), G = Y - 0.344136 (Cb - 128)
+// - 0.714136 (Cr - 128), B = Y + 1.772 (Cb - 128)), worked in whole numbers scaled by 65536 and rounded.
+function JpegFinish(ref JpegState s) -> Image throws ImageError {
+    if (!s.frame) { throw ImageError.Invalid("JPEG: the file has no frame header") }
+    if (!s.scanned) { throw ImageError.Invalid("JPEG: the file has no scan") }
+    unsigned long nc = s.comps.Length()
+    List<List<unsigned char>> planes = List<List<unsigned char>>()
+    double[64] f
+    double[64] tmp
+    for ci in 0..nc {
+        ref var c = s.comps.At(ci)
+        if (c.coef.Length() == 0) { throw ImageError.Invalid("JPEG: a component has no scan") }
+        unsigned long pw = c.bw * 8
+        List<unsigned char> plane = ListOf(pw * c.bh * 8, 0 as unsigned char)
+        for by in 0..c.bh {
+            for bx in 0..c.bw {
+                unsigned long at = (by * c.bw + bx) * 64
+                for (unsigned long i = 0; i < 64; i++) { f[i] = ((c.coef.Get(at + i) as long) * c.q.Get(i)) as double }
+                // rows: tmp[y * 8 + x] = sum over u of kIdct[x * 8 + u] * f[y * 8 + u]
+                for (unsigned long y = 0; y < 8; y++) {
+                    for (unsigned long x = 0; x < 8; x++) {
+                        double sum = 0.0
+                        for (unsigned long u = 0; u < 8; u++) { sum += kIdct[x * 8 + u] * f[y * 8 + u] }
+                        tmp[y * 8 + x] = sum
+                    }
+                }
+                // columns, then the level shift
+                for (unsigned long x = 0; x < 8; x++) {
+                    for (unsigned long y = 0; y < 8; y++) {
+                        double sum = 0.0
+                        for (unsigned long v = 0; v < 8; v++) { sum += kIdct[y * 8 + v] * tmp[v * 8 + x] }
+                        plane[(by * 8 + y) * pw + bx * 8 + x] = Byte(math.Floor(sum + 128.5) as long)
+                    }
+                }
+            }
+        }
+        planes.Push(plane)
+    }
+    unsigned long w = s.info.width as unsigned long
+    unsigned long h = s.info.height as unsigned long
+    int channels = if (nc == 1) GRAY else RGB
+    Image img = Blank(w as int, h as int, channels)
+    bool ycc = !(s.info.adobe && s.info.adobeTransform == 0)
+    List<unsigned long> pws = List<unsigned long>()
+    List<unsigned long> hs = List<unsigned long>()
+    List<unsigned long> vs = List<unsigned long>()
+    for ci in 0..nc {
+        pws.Push(s.comps.Get(ci).bw * 8)
+        hs.Push(s.comps.Get(ci).h)
+        vs.Push(s.comps.Get(ci).v)
+    }
+    for y in 0..h {
+        for x in 0..w {
+            unsigned long o = (y * w + x) * nc
+            if (nc == 1) {
+                img.pixels[o] = planes.Get(0).Get(y * pws.Get(0) + x)
+                continue
+            }
+            long[3] smp
+            for (unsigned long ci = 0; ci < 3; ci++) {
+                unsigned long cx = x * hs.Get(ci) / s.hmax
+                unsigned long cy = y * vs.Get(ci) / s.vmax
+                smp[ci] = planes.Get(ci).Get(cy * pws.Get(ci) + cx) as long
+            }
+            if (!ycc) {
+                for (unsigned long ci = 0; ci < 3; ci++) { img.pixels[o + ci] = smp[ci] as unsigned char }
+                continue
+            }
+            long cb = smp[1] - 128
+            long cr = smp[2] - 128
+            img.pixels[o] = Byte(smp[0] + ((91881 * cr + 32768) >> 16))
+            img.pixels[o + 1] = Byte(smp[0] + ((-22554 * cb - 46802 * cr + 32768) >> 16))
+            img.pixels[o + 2] = Byte(smp[0] + ((116130 * cb + 32768) >> 16))
+        }
+    }
+    return img
+}

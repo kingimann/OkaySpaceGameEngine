@@ -234,38 +234,69 @@ unsigned long[28] sodiumFns
 unsigned long opensslState = 0
 unsigned long[3] opensslFns  // SHA1, PKCS5_PBKDF2_HMAC, EVP_sha256
 
-// The address of libsodium's function `i`, loading the library on first use.
-function Sodium(int i) -> unsigned long throws CryptoError {
-    unsafe {
-        unsigned long state = sys.AtomicLoad(&sodiumState)
-        if (state == 2) {
-            return sys.AtomicLoad(&sodiumFns[i])
+// wasm32 (docs/design/okayscript_wasm.md 7a): the host's Web Crypto (crypto.subtle, the browser's or Deno's), reached
+// through the loader's okay_crypto_wait while the program waits. `kind`: 1 SHA-1, 2 SHA-256, 3 SHA-512 of a; 4 HMAC-SHA-256,
+// 5 HMAC-SHA-512 with key a of data b; 6 PBKDF2-HMAC-SHA-256 of password a and salt b. A JavaScript call takes at most
+// six arguments here, so the kind, the result's size (up to 1024 bytes) and the iterations share the first:
+// kind + 16 * size + 16384 * iterations. 0 when it worked, less than 0 when the host has no Web Crypto or cannot wait.
+when os == web {
+    extern "C" function okay_crypto_wait(long op, ptr<unsigned char> a, unsigned long an, ptr<unsigned char> b, unsigned long bn,
+                                    ptr<unsigned char> out) -> int
+
+    function Web(int kind, unsigned long size, unsigned int iterations, string_view a, string_view b) -> string throws CryptoError {
+        unsigned char[1024] out
+        long op = (kind as long) + 16 * (size as long) + 16384 * (iterations as long)
+        int r = 0
+        unsafe {
+            r = okay_crypto_wait(op, a.Data(), a.Length(), b.Data(), b.Length(), &out[0])
         }
-    }
-    dylib.Library lib = try OpenFirst(SodiumFiles())
-    for (int k = 0; k < kSodiumCount; k++) {
-        unsigned long at = 0
-        try {
-            unsafe {
-                at = (try lib.Symbol(SodiumName(k))) as unsigned long
-            }
-        } catch (dylib.LibraryError e) {
-            string why = string("libsodium has no ")
-            why.Append(SodiumName(k))
-            why.Append(" (version 1.0.15 or later is needed)")
-            throw CryptoError.Unavailable(why)
+        if (r != 0) {
+            throw CryptoError.Unavailable(string("the host has no Web Crypto it can wait for (crypto.subtle and JSPI)"))
         }
         unsafe {
-            sys.AtomicStore(&sodiumFns[k], at)
+            return Take2(&out[0], size)
         }
     }
-    unsafe {
-        var init = (sys.AtomicLoad(&sodiumFns[kSodiumInit]) as ptr<unsigned char>) as extern "C" () => int
-        if (init() < 0) {
-            throw CryptoError.Unavailable(string("libsodium could not start (sodium_init)"))
+}
+
+// The address of libsodium's function `i`, loading the library on first use.
+function Sodium(int i) -> unsigned long throws CryptoError {
+    when os == web {
+        // on wasm32 okay.crypto has Sha1, Sha256, Sha512, HmacSha256, HmacSha512, Pbkdf2Sha256, RandomBytes, RandomBelow
+        // and Equal (Web Crypto); the rest needs libsodium
+        throw CryptoError.Unavailable(string("libsodium is not in a WebAssembly program"))
+    } else {
+        unsafe {
+            unsigned long state = sys.AtomicLoad(&sodiumState)
+            if (state == 2) {
+                return sys.AtomicLoad(&sodiumFns[i])
+            }
         }
-        sys.AtomicStore(&sodiumState, 2)
-        return sys.AtomicLoad(&sodiumFns[i])
+        dylib.Library lib = try OpenFirst(SodiumFiles())
+        for (int k = 0; k < kSodiumCount; k++) {
+            unsigned long at = 0
+            try {
+                unsafe {
+                    at = (try lib.Symbol(SodiumName(k))) as unsigned long
+                }
+            } catch (dylib.LibraryError e) {
+                string why = string("libsodium has no ")
+                why.Append(SodiumName(k))
+                why.Append(" (version 1.0.15 or later is needed)")
+                throw CryptoError.Unavailable(why)
+            }
+            unsafe {
+                sys.AtomicStore(&sodiumFns[k], at)
+            }
+        }
+        unsafe {
+            var init = (sys.AtomicLoad(&sodiumFns[kSodiumInit]) as ptr<unsigned char>) as extern "C" () => int
+            if (init() < 0) {
+                throw CryptoError.Unavailable(string("libsodium could not start (sodium_init)"))
+            }
+            sys.AtomicStore(&sodiumState, 2)
+            return sys.AtomicLoad(&sodiumFns[i])
+        }
     }
 }
 
@@ -299,39 +330,43 @@ function OpenFirst(List<string_view> names) -> dylib.Library throws CryptoError 
 
 // OpenSSL's libcrypto (Linux) for SHA-1 and PBKDF2; function `i` of opensslFns.
 function OpenSsl(int i) -> unsigned long throws CryptoError {
-    unsafe {
-        if (sys.AtomicLoad(&opensslState) == 2) {
-            return sys.AtomicLoad(&opensslFns[i])
-        }
-    }
-    List<string_view> names = List<string_view>()
-    when os == windows {
-        throw CryptoError.Unavailable(string("Windows uses bcrypt.dll for this"))
+    when os == web {
+        throw CryptoError.Unavailable(string("OpenSSL is not in a WebAssembly program (wasm32 uses the host's Web Crypto)"))
     } else {
-        names.Push("libcrypto.so.3")
-        names.Push("libcrypto.so.1.1")
-        names.Push("libcrypto.so")
-    }
-    dylib.Library lib = try OpenFirst(names)
-    for (int k = 0; k < 3; k++) {
-        string_view name = if (k == 0) "SHA1" else if (k == 1) "PKCS5_PBKDF2_HMAC" else "EVP_sha256"
-        unsigned long at = 0
-        try {
-            unsafe {
-                at = (try lib.Symbol(name)) as unsigned long
+        unsafe {
+            if (sys.AtomicLoad(&opensslState) == 2) {
+                return sys.AtomicLoad(&opensslFns[i])
             }
-        } catch (dylib.LibraryError e) {
-            string why = string("OpenSSL's crypto library has no ")
-            why.Append(name)
-            throw CryptoError.Unavailable(why)
+        }
+        List<string_view> names = List<string_view>()
+        when os == windows {
+            throw CryptoError.Unavailable(string("Windows uses bcrypt.dll for this"))
+        } else {
+            names.Push("libcrypto.so.3")
+            names.Push("libcrypto.so.1.1")
+            names.Push("libcrypto.so")
+        }
+        dylib.Library lib = try OpenFirst(names)
+        for (int k = 0; k < 3; k++) {
+            string_view name = if (k == 0) "SHA1" else if (k == 1) "PKCS5_PBKDF2_HMAC" else "EVP_sha256"
+            unsigned long at = 0
+            try {
+                unsafe {
+                    at = (try lib.Symbol(name)) as unsigned long
+                }
+            } catch (dylib.LibraryError e) {
+                string why = string("OpenSSL's crypto library has no ")
+                why.Append(name)
+                throw CryptoError.Unavailable(why)
+            }
+            unsafe {
+                sys.AtomicStore(&opensslFns[k], at)
+            }
         }
         unsafe {
-            sys.AtomicStore(&opensslFns[k], at)
+            sys.AtomicStore(&opensslState, 2)
+            return sys.AtomicLoad(&opensslFns[i])
         }
-    }
-    unsafe {
-        sys.AtomicStore(&opensslState, 2)
-        return sys.AtomicLoad(&opensslFns[i])
     }
 }
 
@@ -387,23 +422,31 @@ function Need(string_view what, string_view v, unsigned long size) throws Crypto
 
 // SHA-256 (FIPS 180-4) of `data`: 32 bytes.
 public function Sha256(string_view data) -> string throws CryptoError {
-    unsigned long f = try Sodium(kSha256)
-    unsigned char[32] out
-    unsafe {
-        var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
-        h(&out[0], data.Data(), data.Length())
-        return Take2(&out[0], 32)
+    when os == web {
+        return try Web(2, 32, 0, data, "")
+    } else {
+        unsigned long f = try Sodium(kSha256)
+        unsigned char[32] out
+        unsafe {
+            var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+            h(&out[0], data.Data(), data.Length())
+            return Take2(&out[0], 32)
+        }
     }
 }
 
 // SHA-512 (FIPS 180-4) of `data`: 64 bytes.
 public function Sha512(string_view data) -> string throws CryptoError {
-    unsigned long f = try Sodium(kSha512)
-    unsigned char[64] out
-    unsafe {
-        var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
-        h(&out[0], data.Data(), data.Length())
-        return Take2(&out[0], 64)
+    when os == web {
+        return try Web(3, 64, 0, data, "")
+    } else {
+        unsigned long f = try Sodium(kSha512)
+        unsigned char[64] out
+        unsafe {
+            var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+            h(&out[0], data.Data(), data.Length())
+            return Take2(&out[0], 64)
+        }
     }
 }
 
@@ -443,42 +486,50 @@ public function HmacSha512(string_view key, string_view data) -> string throws C
 }
 
 function Hmac(string_view key, string_view data, int first, unsigned long size) -> string throws CryptoError {
-    unsigned long fs = try Sodium(first)
-    unsafe {
-        var stateBytes = (fs as ptr<unsigned char>) as extern "C" () => unsigned long
-        var init = (sys.AtomicLoad(&sodiumFns[first + 1]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
-        var update = (sys.AtomicLoad(&sodiumFns[first + 2]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
-        var final = (sys.AtomicLoad(&sodiumFns[first + 3]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>) => int
-        unsigned long sb = stateBytes() + 64  // room to align the state to 64 bytes
-        ptr<unsigned char> raw = mem.Alloc(sb)
-        ptr<unsigned char> st = ((raw as unsigned long + 63) / 64 * 64) as ptr<unsigned char>
-        unsigned char[64] out
-        init(st, key.Data(), key.Length())
-        update(st, data.Data(), data.Length())
-        final(st, &out[0])
-        Zero(raw, sb)
-        mem.Free(raw, sb)
-        return Take2(&out[0], size)
+    when os == web {
+        return try Web(if (size == 32) 4 else 5, size, 0, key, data)
+    } else {
+        unsigned long fs = try Sodium(first)
+        unsafe {
+            var stateBytes = (fs as ptr<unsigned char>) as extern "C" () => unsigned long
+            var init = (sys.AtomicLoad(&sodiumFns[first + 1]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+            var update = (sys.AtomicLoad(&sodiumFns[first + 2]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+            var final = (sys.AtomicLoad(&sodiumFns[first + 3]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>) => int
+            unsigned long sb = stateBytes() + 64  // room to align the state to 64 bytes
+            ptr<unsigned char> raw = mem.Alloc(sb)
+            ptr<unsigned char> st = ((raw as unsigned long + 63) / 64 * 64) as ptr<unsigned char>
+            unsigned char[64] out
+            init(st, key.Data(), key.Length())
+            update(st, data.Data(), data.Length())
+            final(st, &out[0])
+            Zero(raw, sb)
+            mem.Free(raw, sb)
+            return Take2(&out[0], size)
+        }
     }
 }
 
 // SHA-1 (FIPS 180-4) of `data`: 20 bytes. NOT FOR SECURITY: SHA-1 collisions can be made. Only for protocols that
 // require it (the WebSocket handshake's Sec-WebSocket-Accept, RFC 6455 section 4.2.2) and old formats.
 public function Sha1(string_view data) -> string throws CryptoError {
-    unsigned char[20] out
-    when os == windows {
-        unsafe {
-            try WinHash("SHA1", data, &out[0], 20)
-        }
+    when os == web {
+        return try Web(1, 20, 0, data, "")
     } else {
-        unsigned long f = try OpenSsl(0)
-        unsafe {
-            var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, unsigned long, ptr<unsigned char>) => ptr<unsigned char>
-            h(data.Data(), data.Length(), &out[0])
+        unsigned char[20] out
+        when os == windows {
+            unsafe {
+                try WinHash("SHA1", data, &out[0], 20)
+            }
+        } else {
+            unsigned long f = try OpenSsl(0)
+            unsafe {
+                var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, unsigned long, ptr<unsigned char>) => ptr<unsigned char>
+                h(data.Data(), data.Length(), &out[0])
+            }
         }
-    }
-    unsafe {
-        return Take2(&out[0], 20)
+        unsafe {
+            return Take2(&out[0], 20)
+        }
     }
 }
 
@@ -490,38 +541,42 @@ public function Pbkdf2Sha256(string_view password, string_view salt, unsigned in
         iterations > 2147483647) {
         throw CryptoError.BadInput(string("Pbkdf2Sha256 needs 1 or more iterations and a size of 1 to 1024 bytes"))
     }
-    unsafe {
-        ptr<unsigned char> out = mem.Alloc(size)
-        int ok = 0
-        when os == windows {
-            try {
-                ok = try WinPbkdf2(password, salt, iterations, out, size)
-            } catch (CryptoError e) {
+    when os == web {
+        return try Web(6, size, iterations, password, salt)
+    } else {
+        unsafe {
+            ptr<unsigned char> out = mem.Alloc(size)
+            int ok = 0
+            when os == windows {
+                try {
+                    ok = try WinPbkdf2(password, salt, iterations, out, size)
+                } catch (CryptoError e) {
+                    Zero(out, size)
+                    mem.Free(out, size)
+                    throw e
+                }
+            } else {
+                unsigned long f = 0
+                unsigned long md = 0
+                try {
+                    f = try OpenSsl(1)
+                    md = try OpenSsl(2)
+                } catch (CryptoError e) {
+                    mem.Free(out, size)
+                    throw e
+                }
+                var evp = (md as ptr<unsigned char>) as extern "C" () => ptr<unsigned char>
+                var pb = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, int, ptr<unsigned char>, int, int, ptr<unsigned char>, int, ptr<unsigned char>) => int
+                ok = pb(password.Data(), password.Length() as int, salt.Data(), salt.Length() as int, iterations as int, evp(),
+                        size as int, out)
+            }
+            if (ok != 1) {
                 Zero(out, size)
                 mem.Free(out, size)
-                throw e
+                throw CryptoError.Failed(string("PBKDF2 failed"))
             }
-        } else {
-            unsigned long f = 0
-            unsigned long md = 0
-            try {
-                f = try OpenSsl(1)
-                md = try OpenSsl(2)
-            } catch (CryptoError e) {
-                mem.Free(out, size)
-                throw e
-            }
-            var evp = (md as ptr<unsigned char>) as extern "C" () => ptr<unsigned char>
-            var pb = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, int, ptr<unsigned char>, int, int, ptr<unsigned char>, int, ptr<unsigned char>) => int
-            ok = pb(password.Data(), password.Length() as int, salt.Data(), salt.Length() as int, iterations as int, evp(),
-                    size as int, out)
+            return Take(out, size, size)
         }
-        if (ok != 1) {
-            Zero(out, size)
-            mem.Free(out, size)
-            throw CryptoError.Failed(string("PBKDF2 failed"))
-        }
-        return Take(out, size, size)
     }
 }
 
@@ -835,10 +890,17 @@ public function Equal(string_view a, string_view b) -> bool throws CryptoError {
     if (a.Length() == 0) {
         return true
     }
-    unsigned long f = try Sodium(kMemcmp)
-    unsafe {
-        var cmp = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
-        return cmp(a.Data(), b.Data(), a.Length()) == 0
+    when os == web {
+        // no constant-time compare in Web Crypto: both are given an HMAC under a fresh random key and the HMACs are
+        // compared, so a comparison's time tells nothing about a or b
+        string key = try RandomBytes(32)
+        return (try HmacSha256(key.AsStr(), a)).AsStr() == (try HmacSha256(key.AsStr(), b)).AsStr()
+    } else {
+        unsigned long f = try Sodium(kMemcmp)
+        unsafe {
+            var cmp = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+            return cmp(a.Data(), b.Data(), a.Length()) == 0
+        }
     }
 }
 

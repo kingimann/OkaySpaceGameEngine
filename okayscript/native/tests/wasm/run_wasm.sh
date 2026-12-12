@@ -4,7 +4,9 @@
 # the pre-installed headless Chromium (browser_run.js) and their output compared with what the native programs print.
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
-# JavaScript interop test (interop/) and the okay.web page test (web/).
+# JavaScript interop test (interop/), the okay.web page test (web/), the calls that wait (wait/)
+# TCP sockets (net/), a server run as an Edge Function (edge/), secure random bytes (random/)
+# okay.crypto through Web Crypto (crypto/) and okay.tls through the host's TLS (tls/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
 # is the wasm32 answer where the target shows, as build_values prints os and arch), and panic/ of both/ (exit 70, the
 # output without its "  at" lines = .out).
@@ -141,6 +143,68 @@ if [[ -z "$FILTER" || "todo" == *"$FILTER"* ]]; then
     pass=$((pass + 1))
   else
     echo "FAIL wasm web/todo: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# the calls that wait (wait/): a sleep and standard input given later, with the page running meanwhile (JSPI)
+if [[ -z "$FILTER" || "wait" == *"$FILTER"* ]]; then
+  if (cd "$HERE/wait" && "$OK" build --target wasm32 wait.okay -o "$W/wait.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/wait.wasm" > /dev/null &&
+     timeout 300 node "$HERE/wait/run_wait.js" "$W/wait.js" "$W/wait.wasm" "$HERE/wait/wait.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm wait: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# TCP sockets through the loader's provider (net/): a client, a refused connection, a server, a waiting export
+if [[ -z "$FILTER" || "net" == *"$FILTER"* ]]; then
+  if (cd "$HERE/net" && "$OK" build --target wasm32 tcp.okay -o "$W/tcp.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/tcp.wasm" > /dev/null &&
+     timeout 300 node "$HERE/net/run_net.js" "$W/tcp.js" "$W/tcp.wasm" "$HERE/net/tcp.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm net: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# a server program as an Edge Function (edge/): requests handed in as connections, its answers as Responses
+if [[ -z "$FILTER" || "edge" == *"$FILTER"* ]]; then
+  if (cd "$HERE/edge" && "$OK" build --target wasm32 server.okay -o "$W/server.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/server.wasm" > /dev/null &&
+     timeout 300 node "$HERE/edge/run_edge.js" "$W/server.js" "$W/server.wasm"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm edge: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# okay.crypto through the host's Web Crypto (crypto/): the same bytes as libsodium and OpenSSL on linux-x64
+if [[ -z "$FILTER" || "crypto" == *"$FILTER"* ]]; then
+  if (cd "$HERE/crypto" && "$OK" build --target wasm32 crypto.okay -o "$W/crypto.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/crypto.wasm" > /dev/null &&
+     timeout 300 node "$HERE/browser_run.js" "$W/crypto.js" "$W/crypto.wasm" &&
+     cmp -s "$W/crypto.wasm.out" "$HERE/crypto/crypto.expect" && [[ "$(cat "$W/crypto.wasm.code")" == 0 ]]; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm crypto: $(head -c 300 "$W/build.txt") $(head -c 300 "$W/crypto.wasm.out" 2>/dev/null)"; fail=$((fail + 1))
+  fi
+fi
+# okay.tls through the host's TLS (tls/): a verified connection, STARTTLS, a wrong name refused
+if [[ -z "$FILTER" || "tls" == *"$FILTER"* ]]; then
+  if (cd "$HERE/tls" && "$OK" build --target wasm32 tls.okay -o "$W/tls.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/tls.wasm" > /dev/null &&
+     timeout 300 node "$HERE/tls/run_tls.js" "$W/tls.js" "$W/tls.wasm" "$HERE/tls/tls.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm tls: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# the platform's secure random source (random/): getrandom answered by crypto.getRandomValues
+if [[ -z "$FILTER" || "random" == *"$FILTER"* ]]; then
+  if (cd "$HERE/random" && "$OK" build --target wasm32 random.okay -o "$W/random.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/random.wasm" > /dev/null &&
+     timeout 300 node "$HERE/browser_run.js" "$W/random.js" "$W/random.wasm" &&
+     cmp -s "$W/random.wasm.out" "$HERE/random/random.expect" && [[ "$(cat "$W/random.wasm.code")" == 0 ]]; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm random: $(head -c 300 "$W/build.txt") $(head -c 300 "$W/random.wasm.out" 2>/dev/null)"; fail=$((fail + 1))
   fi
 fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"

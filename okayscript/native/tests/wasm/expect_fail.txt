@@ -22,6 +22,7 @@ run/db_sqlite_file files: a browser page has no file system (okay.fs answers ENO
 run/osm_errors files: a browser page has no file system (okay.fs answers ENOSYS)
 run/osm_stream files: a browser page has no file system (okay.fs answers ENOSYS)
 run/xml_pull_file files: a browser page has no file system (okay.fs answers ENOSYS)
+run/http_files files: a browser page has no file system (okay.fs answers ENOSYS)
 run/async_process processes: a page cannot start programs
 run/async_net sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
 run/http_messages sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
@@ -30,5 +31,6 @@ run/net_poller sockets: a page has no TCP or UDP sockets (okay.net answers ENOSY
 run/net_tcp sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
 run/net_udp sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
 run/thread_async_echo sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
-run/db_postgres_protocol sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
 run/db_redis_client sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/http_stream sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/http_websocket sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)

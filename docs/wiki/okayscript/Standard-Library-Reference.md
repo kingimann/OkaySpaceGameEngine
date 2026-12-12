@@ -1859,6 +1859,9 @@ checked
 File: `okayscript/okay/os.okay`; `import okay.os`. The process: arguments, environment, clocks, sleeping, exiting,
 running other programs, the current folder, the CPU count, and the error type `IoError` that `okay.os` and `okay.fs`
 use. All three targets; the work is done by `okay.os.layer` (one file per system).
+In `okayscript script` (the command line's script VM) `Args`, `Env`, `SetEnv`, `UnsetEnv`, `EnvList`, `MonotonicNs`,
+`UnixTimeNs`, `SleepMs` and `Exit` give the same answers (since 2026-12-12, design note 219; the Windows parts not
+run here).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|

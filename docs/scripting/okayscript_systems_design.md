@@ -13645,3 +13645,27 @@ from a call ran.
 **Tests.** `both/agree/tuple_types`; `both/refuse/tuple_item_type`, `tuple_unpack_call_count`.
 
 **Written from, and IP.** Our own round E6 rules and VM code. **Possible IP conflicts:** none found.
+
+## 219. One library surface, fourth step: okay.os's process functions in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-4, L-5, L-8, L-9, L-10, L-13, L-19, L-22 (work order step 9). Each native okay.os and
+okay.fs function of these rows was run through both sides with the same program. Clocks (`MonotonicNs`, `UnixTimeNs`),
+`Args`, `Env` and the file functions (`ReadAll`, `WriteAll`, `Append`, `Stat`, `Exists`, `IsDir`) already gave the
+same answers (design notes 178 and 182); `SleepMs`, `SetEnv`, `UnsetEnv`, `EnvList` and `Exit` were "not in okay.os (in
+the script VM)".
+
+**What changed** (`src/StdlibSystem.cpp`, the command line's okay.os): `SleepMs(ms)` (nanosleep, Windows `Sleep`; no
+`<thread>`, rule 21a), `SetEnv(name, value)` and `UnsetEnv(name)` (setenv/unsetenv, Windows `_putenv_s`; a name that
+is empty or has `=` or a zero byte is IoError.InvalidInput, a failure the system's error), `EnvList()` ("NAME=value" in
+the system's order; Windows' hidden "=C:" entries left out, as natively) and `Exit(code)` (the process ends with the
+code's low eight bits, as natively, through the runner's own exit). The VM's lowercase builtins (`exit`, `env`, `clock`,
+`now`, `sleep`, `file_*`) stay beside them for older scripts.
+
+**Not verified:** the Windows branches (`Sleep`, `_putenv_s`, `_environ`) were not compiled here (no MinGW in this
+machine) or run on Windows.
+
+**Tests.** `both/agree/lib_os_process` (SleepMs, SetEnv, Env, EnvList, UnsetEnv, MonotonicNs, UnixTimeNs, Args, Exit
+ending the program); `both/agree/lib_fs_os` (the files).
+
+**Written from, and IP.** Written from our own `okay/os.okay` and the POSIX and Microsoft C runtime documentation of
+nanosleep, setenv, unsetenv, environ and _putenv_s. **Possible IP conflicts:** none found.

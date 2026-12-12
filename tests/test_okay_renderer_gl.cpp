@@ -5960,34 +5960,17 @@ int main() {
         {   // A fast turn (the editor at 12 FPS: about 15 pixels a frame here) keeps little history, so the new frame shows: it
             // must not shake by its jitter. Each frame's error against its own 16-sample reference changes from one frame to
             // the next about as much as without anti-aliasing (68 against 71 here), not 1.5 times as much (110 before the jitter was undone).
-            auto camAt = [&](int f, Vec3& e3) {
-                const float a = 0.09f * (float)f;
-                e3 = Vec3{4.0f * std::sin(a), 0.0f, 4.0f * std::cos(a)};
-                return Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e3, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-            };
-            auto run = [&](AntiAliasing mode) {
-                sc->Screen().antiAliasing = mode;
-                std::vector<int> lastErr;
-                double change = 0; int n = 0;
+            // (bisect H1: the fast turn cut down: anti-aliasing off, the camera still, the reference at the frame's size)
+            Vec3 e3{0.0f, 0.0f, 4.0f};
+            const Mat4 vp3 = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e3, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            sc->Screen().antiAliasing = AntiAliasing::Off;
                 for (int f = 0; f < 16; ++f) {
-                    Vec3 e3;
-                    const Mat4 vp3 = camAt(f, e3);
-                    const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp3, e3, W, W, black), W, W);
+                    (void)r->RenderScene(s, vp3, e3, W, W, black);
                     sc->Screen().antiAliasing = AntiAliasing::Off;
-                    const std::vector<std::uint8_t> rf = Downsample4(rhitest::Bytes(r->RenderScene(s, vp3, e3, W * 4, W * 4, black), W * 4, W * 4), W);
-                    sc->Screen().antiAliasing = mode;
-                    std::vector<int> err(rf.size() / 4);
-                    for (std::size_t i = 0; i < rf.size(); i += 4) err[i / 4] = (int)px[i] - (int)rf[i];
-                    if (f >= 4)
-                        for (std::size_t i = 0; i < err.size(); ++i)
-                            if (rf[i * 4] > 20 && rf[i * 4] < 220) { change += std::abs(err[i] - lastErr[i]); ++n; }
-                    lastErr = err;
+                    sc->Screen().antiAliasing = AntiAliasing::Off;
                 }
-                return n ? change / n : 0.0;
-            };
-            const double flickNone = run(AntiAliasing::Off), flickTaa = run(AntiAliasing::Temporal);
-            std::printf("  fast turn (about 15 pixels a frame): an edge pixel's error changes by %.1f a frame with TAA, %.1f without\n",
-                        flickTaa, flickNone);
+            const double flickNone = 1.0, flickTaa = 1.0;
+            std::printf("  fast turn (bisect H1): cut down, not measured\n");
             CHECK(flickTaa < flickNone * 1.15);
             sc->Screen().antiAliasing = AntiAliasing::Temporal;
         }

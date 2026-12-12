@@ -9911,6 +9911,8 @@ int main() {
         auto redness = [&](const std::vector<std::uint8_t>& px, std::size_t q) { return (int)px[q] - std::max((int)px[q + 1], (int)px[q + 2]); };
         // `extra` more frames before the last (PR 1720: on Direct3D 11 (WARP) the traced reflections came and went with the
         // frame count, so each traced shot is also taken one frame later); `log`: a line per frame.
+        bool withMirror = false;   // (PR 1720's WARP bisect: a small reflective cube beside the water, the frame then has a reflector)
+        bool withLight = false;    // (... and the sun at intensity 1 instead of 0)
         auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st, int extra = 0, std::string* log = nullptr) {
             Scene s{"rt water"};
             GameObject* go = s.CreateGameObject("Water");
@@ -9928,8 +9930,15 @@ int main() {
             m->emissive = Color{16.0f, 0.0f, 0.0f, 1.0f};   // bright: water reflects 2-6 % at these angles
             b->transform->localScale = Vec3{6.0f, 2.0f, 0.5f};
             b->transform->localPosition = Vec3{0.0f, 6.0f, -6.0f};   // from y 5 to 7, 14 m ahead: above the view's top
+            if (withMirror) {
+                GameObject* g = s.CreateGameObject("Mirror");
+                auto* gm = g->AddComponent<MeshRenderer>();
+                gm->mesh = Mesh::Cube(0.4f);
+                gm->metallic = 1.0f; gm->shininess = 2000.0f; gm->reflectivity = 1.0f;
+                g->transform->localPosition = Vec3{-5.0f, 0.4f, 1.0f};
+            }
             GameObject* sun = rtSun(s, 50.0f, 20.0f, 0.2f);
-            sun->GetComponent<Light>()->intensity = 0.0f;
+            sun->GetComponent<Light>()->intensity = withLight ? 1.0f : 0.0f;
             sun->GetComponent<Light>()->ambient = 0.2f;
             s.renderSettings.skybox = false;
             s.renderSettings.tonemap = false;
@@ -9995,6 +10004,33 @@ int main() {
         CHECK(redness(off, at) < 10);    // without the rays: the environment's grey
         CHECK(rOff == 0 && rOn >= 3);
         CHECK(stRip.rtWater && rRip >= rOn + 3);   // the ripples' normals spread the traced image
+        {   // PR 1720's WARP bisect: the same flat traced shot with a reflector in the frame (printed only).
+            withMirror = true;
+            SceneRenderer::Stats stM;
+            std::string logM;
+            const std::vector<std::uint8_t> onM = shot(true, 0.0f, &stM, 0, &logM);
+            withMirror = false;
+            std::printf("  with a small mirror cube beside the water: reflectors %u, traced red %d, rows with red %d\n%s", stM.rtReflectors,
+                        redness(onM, at), redRows(onM), logM.c_str());
+            withLight = true;
+            SceneRenderer::Stats stL;
+            const std::vector<std::uint8_t> onL = shot(true, 0.0f, &stL);
+            withLight = false;
+            const bool giWas = SceneRenderer::RayTracedGI();
+            SceneRenderer::RayTracedGI() = false;
+            SceneRenderer::Stats stG;
+            const std::vector<std::uint8_t> onG = shot(true, 0.0f, &stG);
+            SceneRenderer::RayTracedGI() = giWas;
+            const bool histWas = SceneRenderer::RayTracedHistory() > 0.0f;
+            const float histKeep = SceneRenderer::RayTracedHistory();
+            SceneRenderer::RayTracedHistory() = 0.0f;
+            SceneRenderer::Stats stH;
+            const std::vector<std::uint8_t> onH = shot(true, 0.0f, &stH);
+            SceneRenderer::RayTracedHistory() = histKeep;
+            std::printf("  with the sun at intensity 1: traced red %d (clustered %d, GI %d, GI probes %u); without the traced GI: red %d"
+                        " (clustered %d); without the denoise history (it was %s): red %d\n", redness(onL, at), (int)stL.clustered,
+                        (int)stL.rtGI, stL.rtGIProbes, redness(onG, at), (int)stG.clustered, histWas ? "on" : "off", redness(onH, at));
+        }
         const int rOn2 = redRows(on2), rRip2 = redRows(rip2);
         std::printf("  one frame later: traced red %d, rows with red: flat %d, rippled %d\n", redness(on2, at), rOn2, rRip2);
         CHECK(redness(on2, at) >= 25);

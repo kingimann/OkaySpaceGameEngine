@@ -2,7 +2,7 @@ url http://example.test/a/b?x=1#frag: host example.test port 80 authority exampl
 url HTTP://127.0.0.1:8080: host 127.0.0.1 port 8080 authority 127.0.0.1:8080 target /
 url http://[::1]:81?q: host ::1 port 81 authority [::1]:81 target /?q
 url http://host:/p: host host port 80 authority host: target /p
-url https://example.test/: not supported: https (okay.http has no TLS)
+url https://example.test/: not supported: https here: import okay.https (https.Get, https.Send) for TLS
 url ftp://example.test/: bad URL: only http URLs
 url example.test/: bad URL: no scheme (http://...)
 url http://user@example.test/: bad URL: user information is not allowed in an http URL
@@ -73,5 +73,5 @@ POST /form?a=1 HTTP/1.1\r\nHost: example.test\r\nContent-Length: 3\r\n\r\nx=1GET
 last Date has 29 characters, ends with GMT: GMT; then \r\n\r\n
 write a bad target: bad message: a bad request target
 write a CRLF in a value: bad message: a control character in a field value
-Get https: not supported: https (okay.http has no TLS)
+Get https: not supported: https here: import okay.https (https.Get, https.Send) for TLS
 Get a closed port: network: connection refused -> 0

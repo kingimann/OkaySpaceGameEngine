@@ -68,7 +68,7 @@ files (run on linux-x64, the linux-arm64 simulator and the windows-x64 stand-ins
 
 Changes to existing modules: `text.PercentDecode` gained `keepBad` (WHATWG's lenient decoding), in the native library and
 the script VM alike (`okayscript/src/StdlibModules.cpp`; test `tests/both/agree/text_percent_keep_bad`); `http.Connection`
-gained `ReadBytes` and `WriteBytes` (raw bytes after a 101 answer) and `StartStream`, `WriteChunk` and `EndStream` (a response in pieces), in blocks of their own at the end of the struct, with the `Stream` struct and `AppendHexSize` just after it.
+gained `ReadBytes` and `WriteBytes` (raw bytes after a 101 answer) and `StartStream`, `WriteChunk` and `EndStream` (a response in pieces), in blocks of their own at the end of the struct, with the `Stream` struct just after it; the chunks themselves are written by `WriteChunk(data)` and `EndChunks()`, shared with chunked uploads (merged from the systems branch).
 
 **Hooks that wait on the cryptography module (another branch; rule 18, the owner allows third-party code only for
 cryptography):** the WebSocket accept value needs SHA-1 (`websocket.AcceptValue` takes the 20-byte digest of

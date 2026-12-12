@@ -1,0 +1,96 @@
+module net_unix
+import okay.net as net
+import okay.fs as fs
+import okay.os as os
+import okay.thread
+
+// Unix domain sockets in okay.net (2026-12-12): a server thread and the main thread exchange data over a socket file,
+// then over a Linux abstract name; the socket file stays after the listener closes and RemoveUnixPath takes it away;
+// each error: a missing path, a path that is too long, a regular file, a name in use. linux-x64 and linux-arm64
+// (net_unix.targets: Windows' AF_UNIX was not run here).
+
+function Serve(own net.TcpListener l) -> long {
+    try {
+        net.TcpStream c = try l.Accept()
+        string got = string("")
+        try c.ReadExact(ref got, 5)
+        string answer = string("echo:")
+        answer.Append(got)
+        try c.Write(answer)
+        try c.Close()
+        return got.Length() as long
+    } catch (net.NetError e) {
+        print(net.ErrorText(e))
+        return -1
+    }
+}
+
+function Exchange(string_view name, bool replace) throws net.NetError {
+    net.TcpListener l = try net.ListenUnix(name, replace)
+    var server = spawn Serve(l)
+    net.TcpStream c = try net.ConnectUnix(name, 5000)
+    try c.Write("hello")
+    string back = string("")
+    try c.ReadExact(ref back, 10)
+    print(back)
+    try c.Close()
+    print(server.Join())
+}
+
+function Show(net.NetError e) {
+    print(net.ErrorText(e))
+}
+
+function main() throws net.NetError {
+    string dir = string("")
+    os.Env("OKAY_TEST_DIR", ref dir)
+    string path = fs.Join(dir.AsStr(), "s.sock")
+    try Exchange(path, false)                       // echo:hello, 5
+    print(fs.Exists(path))                          // true: the file stays
+    try {
+        net.TcpListener again = try net.ListenUnix(path)
+        print(again.IsOpen())
+    } catch (net.NetError e) {
+        Show(e)                                     // address in use
+    }
+    try Exchange(path, true)                        // echo:hello, 5 (the old file replaced)
+    print(net.RemoveUnixPath(path))                 // true
+    print(fs.Exists(path))                          // false
+    print(net.RemoveUnixPath(path))                 // false
+    try Exchange("@okayscript-net-unix-test", false)  // echo:hello, 5 (abstract: no file)
+    try {
+        net.TcpStream c = try net.ConnectUnix(path)
+        print(c.IsOpen())
+    } catch (net.NetError e) {
+        Show(e)                                     // not found
+    }
+    string long = string("/tmp/")
+    for (int i = 0; i < 110; i++) {
+        long.Append("x")
+    }
+    try {
+        net.TcpStream c = try net.ConnectUnix(long)
+        print(c.IsOpen())
+    } catch (net.NetError e) {
+        Show(e)                                     // invalid argument
+    }
+    string plain = fs.Join(dir.AsStr(), "plain.txt")
+    try {
+        try fs.WriteAll(plain.AsStr(), "not a socket")
+    } catch (os.IoError e) {
+        print("could not write")
+    }
+    try {
+        net.TcpStream c = try net.ConnectUnix(plain)
+        print(c.IsOpen())
+    } catch (net.NetError e) {
+        Show(e)                                     // connection refused (ECONNREFUSED for a file that is no socket)
+    }
+    print(net.RemoveUnixPath(plain))                // false: not a socket file
+    try {
+        net.TcpListener l = try net.ListenUnix(plain, true)
+        print(l.IsOpen())
+    } catch (net.NetError e) {
+        Show(e)                                     // address in use
+    }
+}

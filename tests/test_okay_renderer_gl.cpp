@@ -755,6 +755,49 @@ void CombinationTest(OkayRenderer& r, const char* shots, const float clear[4]) {
     CourtyardSwitches(*sc, false, keep);
 }
 
+// PR 1720's WARP bisect: the courtyard's traced mirror image of the sail (red over green, the reddest within 4 pixels of
+// the mirror point; the mean of the last 8 of 48 frames), with the rays and without, at a point of the run. On Direct3D 11
+// (WARP) the combination step read 15 with the PR and 27 on main; this shows after which steps it changes. Printed only.
+void CourtyardMirrorProbe(OkayRenderer& r, const char* where, const float clear[4]) {
+    SceneRenderer* sc = r.Scene3D();
+    if (!sc || !r.GetDevice()->GetComputeCaps().compute || !sc->RayTracingReady()) return;
+    ComboSwitches keep;
+    CourtyardSwitches(*sc, true, keep);   // dup-allow: temporary PR 1720 WARP bisect probe, removed with the fix
+    const int W = 256, H = 144;
+    Courtyard c;
+    Scene s{"courtyard"};
+    BuildCourtyard(s, c, 0.3f);
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    const Mat4 vp = Mat4::Perspective(65.0f, (float)W / H, 0.1f, 400.0f) * Mat4::LookAt(c.eye, c.target, Vec3{0, 1, 0});
+    const Vec3 sailAt = c.sail->transform->localPosition;
+    const Vec3 image{sailAt.x, -sailAt.y, sailAt.z};
+    const long at = CourtyardPixel(vp, W, H, c.eye + (image - c.eye) * (c.eye.y / (c.eye.y - image.y)));
+    auto mirror = [&](int frames) {
+        std::vector<std::uint32_t> sum;
+        for (int k = 0; k < frames; ++k) {
+            const std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H);   // dup-allow: temporary PR 1720 WARP bisect probe
+            if (k + 8 < frames) continue;
+            if (sum.empty()) sum.assign(px.size(), 0);
+            for (std::size_t i = 0; i < px.size(); ++i) sum[i] += px[i];
+        }
+        int best = -255;
+        if (at < 0 || sum.empty()) return best;
+        const int x0 = (int)((at / 4) % W), y0 = (int)((at / 4) / W);
+        for (int y = std::max(y0 - 4, 0); y <= std::min(y0 + 4, H - 1); ++y)
+            for (int x = std::max(x0 - 4, 0); x <= std::min(x0 + 4, W - 1); ++x) {
+                const std::size_t i = ((std::size_t)y * W + (std::size_t)x) * 4;
+                best = std::max(best, (int)((sum[i] + 4) / 8) - (int)((sum[i + 1] + 4) / 8));
+            }
+        return best;
+    };
+    const int traced = mirror(48);
+    SceneRenderer::RayTracing() = false;
+    const int plain = mirror(12);
+    std::printf("  [mirror probe] %s: %d traced, %d without the rays (ray tracing history %.2f, the TAA jitter undone %s)\n",
+                where, traced, plain, SceneRenderer::RayTracedHistory(), ScreenEffects::UndoJitter() ? "yes" : "no");
+    CourtyardSwitches(*sc, false, keep);
+}
+
 // The owner's showcase (1280 x 720, only with OKAY_TEST_SHOTS): the courtyard at sunset with everything on, and with
 // everything new off (no rays, no GI, no SSR, no TAA, the flat fog, the gradient sky, no clouds, no glass or clear coat,
 // no light clusters).
@@ -2825,7 +2868,9 @@ int main() {
     const Caps& caps = r->GetDevice()->GetCaps();
     std::printf("  renderer %s, %s, depth %s, origin %s, max texture %u\n", caps.rendererName.c_str(), caps.adapter.c_str(),
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
-    const char* shots = std::getenv("OKAY_TEST_SHOTS") ? std::getenv("OKAY_TEST_SHOTS") : std::getenv("OKAY_SHOT_DIR");   // optional: save the pictures there
+    const char* shots = std::getenv("OKAY_TEST_SHOTS") ? std::getenv("OKAY_TEST_SHOTS") : std::getenv("OKAY_SHOT_DIR");
+    // PR 1720's WARP bisect: the whole run with TAA reading its own texel (ScreenEffects::UndoJitter off).
+    if (std::getenv("OKAY_TEST_TAA_OWN_TEXEL")) ScreenEffects::UndoJitter() = false;   // optional: save the pictures there
     // Ray tracing is on by default where the device has compute; the steps before the ray tracing ones check the shadow
     // maps and compare pictures with the old OpenGL renderer, so they take the shadow maps (the ray tracing steps below
     // turn it on and compare the two).
@@ -2891,6 +2936,7 @@ int main() {
         CHECK(okr[corner + 3] == 0);
     }
 
+    CourtyardMirrorProbe(*r, "first (after the box scene)", clear);
     TEST_STEP("the same scene against the old OpenGL renderer (the reference picture)");
     {
         std::unique_ptr<platform::Window> win;
@@ -3187,6 +3233,7 @@ int main() {
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_local.png", rhitest::FlipRows(on.data(), SW, SH), SW, SH);
     }
 
+    CourtyardMirrorProbe(*r, "before the area light step", clear);
     TEST_STEP("a rectangle area light and a light mask (cookie) on a spot light");
     {
         Scene s{"panels and masks"};
@@ -3615,6 +3662,7 @@ int main() {
         }
     }
 
+    CourtyardMirrorProbe(*r, "before the glow step", clear);
     TEST_STEP("glow strength and glow in nits: the emissive colour scaled, the nits on the lights' lux scale");
     {
         auto glow = [&](float strength, float nits) {
@@ -4866,6 +4914,7 @@ int main() {
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_pbr_reflection.png", rhitest::FlipRows(px.data(), PW, PH), PW, PH);
     }
 
+    CourtyardMirrorProbe(*r, "before the light probes step", clear);
     TEST_STEP("light probes on the GPU: the baked grid colours the ambient, and follows the grid");
     {
         Scene s{"probes"};
@@ -5476,6 +5525,7 @@ int main() {
         ts.GetSettings().plan.budgetBytes = budget;
     }
 
+    CourtyardMirrorProbe(*r, "before the TAA step", clear);
     TEST_STEP("temporal anti-aliasing: a still frame converges to a supersampled reference; a moving box leaves no trail");
     {
         SceneRenderer* sc = r->Scene3D();
@@ -5659,6 +5709,7 @@ int main() {
         sc->Screen() = keep;
     }
 
+    CourtyardMirrorProbe(*r, "after the TAA step", clear);
     TEST_STEP("render scale: at 50 % TAA brings the edges close to a full-size frame's; a moving box leaves no trail");
     {
         // A rotated white box and thin bars: the 16-sample reference at 64 x 64, TAA at full size, and TAA drawing a 32 x 32
@@ -5916,6 +5967,7 @@ int main() {
         sc->Screen() = keep;
     }
 
+    CourtyardMirrorProbe(*r, "after the render scale step", clear);
     TEST_STEP("TAA on a skinned arm (GPU and CPU skinning): last frame's joints / positions give the arm its own motion, no ghost");
     for (int gpuPass = 1; gpuPass >= 0; --gpuPass) {
         const bool gpu = gpuPass == 1;
@@ -7001,6 +7053,7 @@ int main() {
         SceneRenderer::OcclusionCulling() = true;
     }
 
+    CourtyardMirrorProbe(*r, "before the geometry streaming step", clear);
     TEST_STEP("geometry streaming: the mesh upload cap spreads a burst of new meshes over frames");
     {
         auto burst = [&](std::uint64_t cap, float salt, double& worstMs, int& framesToAll) {
@@ -8095,6 +8148,7 @@ int main() {
         }
     }
 
+    CourtyardMirrorProbe(*r, "before the soft traced shadows step", clear);
     TEST_STEP("ray tracing: soft shadows are hard where the caster touches and softer away from it");
     {
         // A tall thin post on the floor, the sun low from one side with wide Soft Edges, seen from straight above: across
@@ -8701,6 +8755,7 @@ int main() {
         }
     }
 
+    CourtyardMirrorProbe(*r, "before the traced GI leak step", clear);
     TEST_STEP("ray-traced global illumination: light does not leak through a closed wall");
     {
         // Two closed rooms side by side sharing a wall; a bright lamp in the left one only. The camera is in the right one:
@@ -9472,6 +9527,7 @@ int main() {
         std::printf("  (OKAY_TEST_SHOTS not set: not drawn)\n");
     }
 
+    CourtyardMirrorProbe(*r, "just before the combination step", clear);
     TEST_STEP("everything at once: the courtyard with ray tracing, GI, decals, glass, clear coat, sky, clouds, TAA, SSR, fog");
     CombinationTest(*r, shots, clear);
     TEST_STEP("the courtyard showcase at 1280 x 720, everything on and off (only with OKAY_TEST_SHOTS)");

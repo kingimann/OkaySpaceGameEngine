@@ -6,7 +6,7 @@
 //   node run_hydrate.js <loader.js> <client.wasm> <body.html> <client.expect>
 // Our own code.
 const fs = require("fs");
-const { programPage } = require("../browser_page.js");
+const { programPage, startAndCheck } = require("../browser_page.js");
 
 async function main() {
   const [loader, wasm, bodyFile, expect] = process.argv.slice(2);
@@ -17,17 +17,7 @@ async function main() {
     all.forEach((n, i) => { n.okayTag = i; });
     return { count: all.length, labels: Array.from(document.querySelectorAll(".label")).map((n) => n.textContent) };
   });
-  const started = await page.evaluate(async () => {
-    const { loadOkayScript } = await import("/okay_loader.js");
-    let out = "";
-    const prog = await loadOkayScript("/prog.wasm", { output: (fd, bytes) => { out += new TextDecoder().decode(bytes); } });
-    const code = prog.run();
-    return { code, out };
-  });
-  const problems = [];
-  const want = fs.readFileSync(expect, "utf8");
-  if (started.code !== null) problems.push("run() gave " + started.code + ", not null (web.Run keeps it running)");
-  if (started.out !== want) problems.push("the program printed:\n" + started.out);
+  const problems = await startAndCheck(page, expect);
   const kept = await page.evaluate(() => {
     const all = Array.from(document.body.querySelectorAll("*"));
     return { count: all.length, tagged: all.every((n, i) => n.okayTag === i),

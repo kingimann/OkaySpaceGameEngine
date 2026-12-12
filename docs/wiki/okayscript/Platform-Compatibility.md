@@ -30,7 +30,7 @@ functions a Windows program calls, used to run Windows code on Linux.
 | `windows-x64` (Windows 10/11, x86-64) | **Experimental** | runs with the kernel32 stand-ins: 203 / 45 / 281 pass (2026-12-04, after #1552); every real `.exe` is checked by `check_pe` | the same 36 programs and 11 interop programs on a GitHub Windows runner (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
 | macOS, Windows on ARM, iOS | **Planned**, parked (CLAUDE.md rule 14) | none | none |
 | Android | **Incomplete**: no Android target; ARM64 objects for an Android `.so` are written but never linked or run on a device | | none |
-| `wasm32` (WebAssembly in a browser) | **Experimental** (2026-12-12) | runs in headless Chromium: 646 of the 678 programs of `tests/both` and `tests/run` give the native output; 32 need files, sockets, processes or a deeper stack than a page has (`tests/wasm/expect_fail.txt`) | Chromium only (the headless one in our test container); not yet Firefox, Safari or a phone |
+| `wasm32` (WebAssembly in a browser) | **Experimental** (2026-12-12) | runs in headless Chromium: 655 of the 689 programs of `tests/both` and `tests/run` give the native output; 34 need files, sockets, processes or a deeper stack than a page has (`tests/wasm/expect_fail.txt`) | Chromium only (the headless one in our test container); not yet Firefox, Safari or a phone |
 
 "Experimental" here means: the code generation and the operating-system layer for the target are written and every
 test passes in the simulator or with stand-ins, and a selected set of programs runs correctly on real machines, but most

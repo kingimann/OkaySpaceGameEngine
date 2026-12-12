@@ -478,3 +478,6 @@ function main() {
 - **Document and geospatial databases:** not implemented; the plan is in `docs/design/okayscript_db.md`.
 - **TLS** for every client, and PostgreSQL's MD5 and SCRAM-SHA-256 sign-in: wait for the crypto module.
 - The SQLite gaps listed above; the pool is for one thread.
+- **Threads:** a program that uses a driver on a thread it starts with `spawn` is refused today (OS2084), because the
+  number reader the drivers use (okay.text's `ParseF64Status`) is not yet safe to share between threads; that fix is
+  under way in the library.

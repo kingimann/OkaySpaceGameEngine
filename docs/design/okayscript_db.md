@@ -72,6 +72,7 @@ production-ready: it is new, unreviewed, and has had no use by real programs yet
 | SQLite query planning | Partially implemented | rowid lookups and an index's first column for `=` (also inside joins); everything else is a full scan; GROUP BY and DISTINCT compare rows one by one (quadratic) |
 | PostgreSQL client | Tested and functional | trust and clear-text password; MD5, SCRAM-SHA-256 and TLS wait for the crypto module; no COPY, LISTEN/NOTIFY, cancel |
 | PostgreSQL for hosted servers (Supabase): `DATABASE_URL`, URL options, pooler mode, SSLRequest | Partially implemented | `ConnectEnv`, `sslmode`, `pooled` (statements kept on the client for transaction-mode poolers) tested live; the TLS handshake after the server says yes, and SCRAM, wait for the crypto module, so Supabase itself cannot be reached yet |
+| Using the drivers on threads (`spawn`) | Not implemented | refused while compiling (OS2084): okay.text's `ParseF64Status` reads a shared table, and both drivers read numbers with it; the thread-safe parser is another session's fix; `tests/run/db_threads` is ready and skipped until then |
 | PostgreSQL over a Unix domain socket (peer sign-in) | Not implemented | waits for Unix sockets in `okay.net` (branch `claude/okayscript-systems`) |
 | Redis client (RESP2/RESP3, pipelines, MULTI/EXEC, pub/sub) | Tested and functional | no TLS (crypto), no Cluster or Sentinel, no async calls |
 | MySQL and MariaDB client | Not implemented | next: client/server protocol; `caching_sha2_password` and `mysql_native_password` need the crypto module |

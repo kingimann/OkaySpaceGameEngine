@@ -1,0 +1,14 @@
+// `import okay.collections` (with or without `as`) in a script: its names are the prelude's (design note 242).
+import okay.collections as c
+
+function Fresh() -> c.List<long> {
+    c.List<long> xs = c.List<long>()
+    xs.Push(4)
+    xs.Push(5)
+    return xs
+}
+c.List<long> got = Fresh()
+print(got.Get(1))
+c.Deque<int> d = c.Deque<int>()
+d.PushBack(3)
+print(d.Length())

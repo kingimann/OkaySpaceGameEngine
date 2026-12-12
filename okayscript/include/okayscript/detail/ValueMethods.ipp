@@ -85,6 +85,21 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             std::uint64_t h = 0;
             if (NumberOrTextHash(v, h)) { out = V::Int((std::int64_t)h, IntKind::U64); return true; }
         }
+    if constexpr (HasInt<V>::value)   // a number's or char's Compare(other): below 0, 0 or above 0, as okay.text's
+        if (m == "Compare" && a.size() == 1 && TypedNumbersOn() && v.IsNumber() && arg(0).IsNumber()) {   // (note 242)
+            int c = 0;
+            const Int64* x = v.IntValuePtr();
+            const Int64* y = arg(0).IntValuePtr();
+            if (x && y) {
+                if (x->kind >= IntKind::U8 && x->kind <= IntKind::Char) c = (std::uint64_t)x->v < (std::uint64_t)y->v ? -1 : (std::uint64_t)x->v > (std::uint64_t)y->v;
+                else c = x->v < y->v ? -1 : x->v > y->v;
+            } else {   // a NaN on either side gives 0
+                const double p = v.AsNumber(), q = arg(0).AsNumber();
+                c = p < q ? -1 : p > q ? 1 : 0;
+            }
+            out = V::Int(c, IntKind::I32);
+            return true;
+        }
     if (m == "CompareTo") { float x = v.AsFloat(), y = arg(0).AsFloat(); out = V{x < y ? -1.0f : (x > y ? 1.0f : 0.0f)}; return true; }
     if (v.IsString()) {
         const std::string str = v.AsString();
@@ -304,7 +319,7 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         }
         // the native List's other methods (L-52, design note 214): an item, two items swapped, room kept, a new
         // length with a value for the new items, every item set, and a copy
-        if (m == "At" && a.size() == 1) {
+        if ((m == "At" || m == "Get") && a.size() == 1) {   // Get: the item to read (design note 242)
             const int i = SafeInt(arg(0).AsFloat());
             if (i < 0 || i >= (int)arr->size()) { if (strict) IndexPanic(arg(0), arr->size()); return true; }
             out = (*arr)[(std::size_t)i];

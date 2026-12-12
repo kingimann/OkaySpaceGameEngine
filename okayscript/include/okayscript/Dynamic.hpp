@@ -28,6 +28,9 @@ inline bool IsDynamic(const Value& v) {
     const ValueMap* m = v.MapPtr();
     return m && !m->empty() && m->begin()->first.size() == 9 && m->begin()->first == "__dynamic";
 }
+/// IsDynamic out of line, for the paths off the machine's fast ones (text beside a dynamic, AppendSlot's long form;
+/// design note 241): more inline calls of IsDynamic made the -O1 build stop inlining it on the hot `x[i]` read.
+bool HoldsDynamic(const Value& v);
 /// The dynamic that holds v: a dynamic as it is, a bool, a whole number (a long; an unsigned long past the longs a
 /// double, as FromUnsigned), a float or a double (a double), text (a string). Anything else is OS2002, as natively.
 Value From(const Value& v);

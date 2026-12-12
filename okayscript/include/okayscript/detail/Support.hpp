@@ -368,6 +368,7 @@ template <class V> unsigned char ItemKindOf(const V& c) {
 template <class V> V OptionalValue(V v, unsigned char kind);
 template <class V> V AsItem(unsigned char kind, const V& v, bool ofMap = false) {
     if constexpr (HasInt<V>::value) {
+        if (kind == kDynamicItems && TypedNumbersOn()) return dyn::From(v);   // `List<dynamic>` (design note 241)
         if ((kind & kOptionalItems) && TypedNumbersOn()) return OptionalValue(v, (unsigned char)(kind & 0x0F));   // a `T?` item
         const unsigned char k = (unsigned char)(kind & 0x0F);
         if (k == KAny || !TypedNumbersOn()) return v;
@@ -409,12 +410,15 @@ template <class V> V TypedCollection(V v, unsigned char items, bool ownCopy = fa
     if constexpr (HasInt<V>::value) {
         if (!items || !TypedNumbersOn()) return v;
         if (items == kDynamicValue) return dyn::From(v);   // `dynamic d = 5` (design note 236)
-        if (items & kOptionalItems) return OptionalValue(std::move(v), (unsigned char)(items & 0x0F));   // design note 138
+        const bool dynamicItems = (items & 0xD0) == kDynamicItems;   // `List<dynamic>`, `Map<K, dynamic>` (note 241)
+        if ((items & kOptionalItems) && !dynamicItems) return OptionalValue(std::move(v), (unsigned char)(items & 0x0F));   // design note 138
         // a list's or map's items of a `T?` (design note 192) are kept as kOptionalItems with T's kind
-        const unsigned char k = (items & kOptionalListItems) ? (unsigned char)(kOptionalItems | (items & 0x0F))
+        const unsigned char k = dynamicItems ? kDynamicItems
+                              : (items & kOptionalListItems) ? (unsigned char)(kOptionalItems | (items & 0x0F))
                                                              : (unsigned char)(items & 0x0F);
         const bool isMap = (items & 0x20) != 0;
         auto word = [](unsigned char kind) {
+            if (kind == kDynamicItems) return std::string("dynamic");
             std::string s = KindName((unsigned char)(kind & 0x0F), true);
             const std::size_t sp = s.find(' ');
             if (sp != std::string::npos) s = s.substr(sp + 1);

@@ -1,6 +1,7 @@
 // async/await on the script's own scheduler, and events with emit (design note 73). The top level waits for a task with
-// t.Wait() (`await` is for async functions, as natively; design note 238), and the handlers that change `log` are
-// lambdas of the top level: a function cannot use a top-level variable (OS2112, design note 237).
+// t.Wait() (`await` is for async functions, as natively; design note 238), and the handlers that change the log are
+// `own` lambdas that keep the Bus object: a function cannot use a top-level variable (OS2112, design note 237), and
+// an event keeps its handlers longer than a lambda may borrow one (OS2064, design note 241).
 async function Square(n) {
     return n * n
 }
@@ -38,19 +39,22 @@ Catches().Wait()
 var t = Square(9)
 print(t.done())
 print(t.Wait(), t.done())
-event Tick
-var log = ""
-var first = n => { log += "first" + n + " " }
-var second = n => { log += "second" + n + " " }
-Tick += first
-var remover = n => { log += "remover "; Tick -= second; Tick += first }
-Tick += remover
-Tick += second
-emit Tick(1)
-print(log)
-log = ""
-emit Tick(2)
-print(log)
+class Bus {
+    public event Tick
+    public var log = ""
+}
+var bus = new Bus()
+var first = own n => { bus.log += "first" + n + " " }
+var second = own n => { bus.log += "second" + n + " " }
+bus.Tick += first
+var remover = own n => { bus.log += "remover "; bus.Tick -= second; bus.Tick += first }
+bus.Tick += remover
+bus.Tick += second
+emit bus.Tick(1)
+print(bus.log)
+bus.log = ""
+emit bus.Tick(2)
+print(bus.log)
 class Enemy {
     public event Died
 }

@@ -1,0 +1,439 @@
+module okay.tiles
+import okay.math
+
+// okay.tiles: Web Mercator (EPSG:3857) and the XYZ tile grid of web maps. Written from the EPSG:3857 definition
+// ("WGS 84 / Pseudo-Mercator": spherical Mercator on a sphere of radius 6378137 m, x = R * lon, y = R * ln(tan(pi/4 +
+// lat/2)), lon and lat in radians), the OpenStreetMap wiki page "Slippy map tilenames" (zoom z has 2^z x 2^z tiles,
+// x from 0 at 180 degrees west, y from 0 at the north edge; x = (lon + 180) / 360 * 2^z, y = (1 - ln(tan(lat) +
+// sec(lat)) / pi) / 2 * 2^z; the grid stops at the latitude where the map is square, atan(sinh(pi)) = about
+// 85.0511287798 degrees) and the Bing Maps article "Bing Maps Tile System" (quadkeys: one digit 0-3 per zoom level,
+// from the top, made of the x bit plus twice the y bit, so tile 3,5 at level 3 is "213").
+//
+//   Tile t = try tiles.TileAt(lon, lat, 15)       the tile holding a point (clamped to the grid)
+//   tiles.Key(t) -> "15/x/y"   tiles.Quadkey(t)   tiles.TileBounds(t) (degrees)   tiles.TileMeters(t) (metres)
+//   var g = try tiles.GridOf(t, 4096)   g.Local(lon, lat) -> (px, py)   whole-number coordinates inside the tile, y down
+//
+// Latitudes are clamped to +-MAX_LATITUDE and longitudes to +-180 wherever a tile is found, so every point on Earth
+// (and past it) falls in a tile. Zoom levels are 0 to 30 (2^30 tiles a side: x and y fit in a long, and the tile-local
+// coordinates of an extent up to 2^20 stay exact in a double). NaN or infinite coordinates, a zoom outside 0..30, a
+// tile outside its grid, bad quadkeys and keys are a TileError. Our own code.
+
+public const double EARTH_RADIUS = 6378137.0
+// Half the width of the map in metres: pi * EARTH_RADIUS.
+public const double HALF_WORLD = 20037508.342789244
+// atan(sinh(pi)) in degrees: the latitude of the grid's top and bottom edges.
+public const double MAX_LATITUDE = 85.0511287798066
+public const int MAX_ZOOM = 30
+
+// A tile: zoom level, column (from the west), row (from the north).
+public struct Tile : Equality, Hashing {
+    public int z
+    public long x
+    public long y
+
+    public function Equals(this, Tile o) -> bool {
+        return z == o.z && x == o.x && y == o.y
+    }
+    public function Hash(this) -> unsigned long {
+        return ((x as unsigned long) *% 1000003) ^ ((y as unsigned long) *% 998244353) ^ (z as unsigned long)
+    }
+    public function AppendText(this, ref string out) {
+        out.Append($"{z}/{x}/{y}")
+    }
+}
+
+// An area: west/south/east/north in degrees, or the same edges in metres (west is the smallest x, south the
+// smallest y).
+public struct Bounds {
+    public double west
+    public double south
+    public double east
+    public double north
+
+    // "west south east north".
+    public function AppendText(this, ref string out) {
+        out.Append($"{west} {south} {east} {north}")
+    }
+}
+
+public enum TileError {
+    BadZoom(long zoom),                         // not 0 to 30, or not a level Parent, Children or Ancestor can give
+    BadTile(int z, long x, long y),             // x or y outside 0 .. 2^z - 1
+    BadCoordinate,                              // NaN or infinite
+    BadBounds,                                  // west > east or south > north (a box across 180 degrees is two boxes)
+    BadQuadkey(unsigned long offset),           // a character other than 0-3 at this offset, or more than 30 of them
+    BadKey(unsigned long offset),               // "z/x/y" text that is not three whole numbers at this offset
+    TooManyTiles(unsigned long count, unsigned long cap),
+    BadExtent(unsigned int extent)              // a tile grid's extent is not 1 to 2^20
+}
+
+// What went wrong, in words.
+public function Describe(TileError e) -> string {
+    string out = string()
+    match (e) {
+        BadZoom(z) => out.Append($"zoom {z} is outside 0 to 30, or past the top or bottom of the tile tree")
+        BadTile(z, x, y) => out.Append($"tile {z}/{x}/{y} is outside the grid of zoom {z}")
+        BadCoordinate => out.Append("a coordinate is NaN or infinite")
+        BadBounds => out.Append("the bounds have west > east or south > north")
+        BadQuadkey(at) => out.Append($"quadkey: character {at} is not 0, 1, 2 or 3 (or there are more than 30)")
+        BadKey(at) => out.Append($"tile key: byte {at} is not where z/x/y expects it")
+        TooManyTiles(count, cap) => out.Append($"{count} tiles, more than the cap of {cap}")
+        BadExtent(extent) => out.Append($"extent {extent} is not 1 to 2^20")
+    }
+    return out
+}
+
+// ---- checks
+
+public function CheckZoom(int z) throws TileError {
+    if (z < 0 || z > MAX_ZOOM) {
+        throw TileError.BadZoom(z as long)
+    }
+}
+// The tile is on its zoom's grid.
+public function Check(Tile t) throws TileError {
+    try CheckZoom(t.z)
+    long n = 1 << (t.z as long)
+    if (t.x < 0 || t.x >= n || t.y < 0 || t.y >= n) {
+        throw TileError.BadTile(t.z, t.x, t.y)
+    }
+}
+// How many tiles a side zoom z has (2^z; z must be 0 to 30).
+public function TilesPerSide(int z) -> long throws TileError {
+    try CheckZoom(z)
+    return 1 << (z as long)
+}
+
+// ---- the projection
+
+public function ClampLatitude(double lat) -> double {
+    return math.Clamp(lat, -MAX_LATITUDE, MAX_LATITUDE)
+}
+
+// Longitude and latitude (degrees) to EPSG:3857 metres. The latitude is clamped to +-MAX_LATITUDE first.
+public function LonLatToMeters(double lon, double lat) -> (double, double) {
+    double phi = ClampLatitude(lat) * (math.PI / 180.0)
+    double y = EARTH_RADIUS * math.Log(math.Tan(math.PI / 4.0 + phi / 2.0))
+    return (EARTH_RADIUS * lon * (math.PI / 180.0), y)
+}
+
+// EPSG:3857 metres to longitude and latitude (degrees): lat = atan(sinh(y / R)).
+public function MetersToLonLat(double x, double y) -> (double, double) {
+    double lon = x / EARTH_RADIUS * (180.0 / math.PI)
+    double lat = math.Atan(math.Sinh(y / EARTH_RADIUS)) * (180.0 / math.PI)
+    return (lon, lat)
+}
+
+// The point's place on zoom z's grid as fractions of tiles (0 to 2^z each way, y down), after clamping it to the grid.
+public function FractionalTile(double lon, double lat, int z) -> (double, double) throws TileError {
+    try CheckZoom(z)
+    if (!math.IsFinite(lon) || !math.IsFinite(lat)) {
+        throw TileError.BadCoordinate
+    }
+    double n = ((1 as long) << (z as long)) as double
+    double fx = (math.Clamp(lon, -180.0, 180.0) + 180.0) / 360.0 * n
+    double phi = ClampLatitude(lat) * (math.PI / 180.0)
+    double fy = (1.0 - math.Log(math.Tan(phi) + 1.0 / math.Cos(phi)) / math.PI) / 2.0 * n
+    return (math.Clamp(fx, 0.0, n), math.Clamp(fy, 0.0, n))
+}
+
+// The same from EPSG:3857 metres.
+public function FractionalTileMeters(double x, double y, int z) -> (double, double) throws TileError {
+    try CheckZoom(z)
+    if (!math.IsFinite(x) || !math.IsFinite(y)) {
+        throw TileError.BadCoordinate
+    }
+    double n = ((1 as long) << (z as long)) as double
+    double fx = (x + HALF_WORLD) / (2.0 * HALF_WORLD) * n
+    double fy = (HALF_WORLD - y) / (2.0 * HALF_WORLD) * n
+    return (math.Clamp(fx, 0.0, n), math.Clamp(fy, 0.0, n))
+}
+
+function TileOfFraction(double fx, double fy, int z) -> Tile {
+    long last = ((1 as long) << (z as long)) - 1
+    long x = math.Clamp(math.Floor(fx) as long, 0, last)
+    long y = math.Clamp(math.Floor(fy) as long, 0, last)
+    return Tile { z = z, x = x, y = y }
+}
+
+// The tile at zoom z that holds the point (a point on an edge between tiles is in the tile east or south of it; the
+// last row and column take the grid's east and south edges).
+public function TileAt(double lon, double lat, int z) -> Tile throws TileError {
+    var (fx, fy) = try FractionalTile(lon, lat, z)
+    return TileOfFraction(fx, fy, z)
+}
+public function TileAtMeters(double x, double y, int z) -> Tile throws TileError {
+    var (fx, fy) = try FractionalTileMeters(x, y, z)
+    return TileOfFraction(fx, fy, z)
+}
+
+// The longitude of a grid column edge and the latitude of a row edge (degrees), at zoom z (no checks).
+function EdgeLon(long x, double n) -> double {
+    return (x as double) / n * 360.0 - 180.0
+}
+function EdgeLat(long y, double n) -> double {
+    return math.Atan(math.Sinh(math.PI * (1.0 - 2.0 * (y as double) / n))) * (180.0 / math.PI)
+}
+
+// A tile's edges in degrees.
+public function TileBounds(Tile t) -> Bounds throws TileError {
+    try Check(t)
+    double n = ((1 as long) << (t.z as long)) as double
+    return Bounds { west = EdgeLon(t.x, n), south = EdgeLat(t.y + 1, n), east = EdgeLon(t.x + 1, n), north = EdgeLat(t.y, n) }
+}
+// A tile's edges in EPSG:3857 metres.
+public function TileMeters(Tile t) -> Bounds throws TileError {
+    try Check(t)
+    double size = 2.0 * HALF_WORLD / (((1 as long) << (t.z as long)) as double)
+    return Bounds {
+        west = -HALF_WORLD + (t.x as double) * size,
+        south = HALF_WORLD - ((t.y + 1) as double) * size,
+        east = -HALF_WORLD + ((t.x + 1) as double) * size,
+        north = HALF_WORLD - (t.y as double) * size
+    }
+}
+
+// ---- names of tiles
+
+// "z/x/y".
+public function Key(Tile t) -> string {
+    return $"{t.z}/{t.x}/{t.y}"
+}
+// A "z/x/y" key back to its tile (which must be on its grid).
+public function ParseKey(string_view key) -> Tile throws TileError {
+    long[3] parts
+    unsigned long at = 0
+    for k in 0..(3 as unsigned long) {
+        unsigned long start = at
+        long v = 0
+        while (at < key.length && key[at] >= 48 && key[at] <= 57) {
+            if (v > 100000000000) {
+                throw TileError.BadKey(at)  // far past any grid
+            }
+            v = v * 10 + ((key[at] - 48) as long)
+            at++
+        }
+        if (at == start) {
+            throw TileError.BadKey(at)
+        }
+        parts[k] = v
+        if (k < 2) {
+            if (at >= key.length || key[at] != 47) {
+                throw TileError.BadKey(at)
+            }
+            at++
+        }
+    }
+    if (at != key.length) {
+        throw TileError.BadKey(at)
+    }
+    if (parts[0] > (MAX_ZOOM as long)) {
+        throw TileError.BadZoom(parts[0])
+    }
+    Tile t = Tile { z = parts[0] as int, x = parts[1], y = parts[2] }
+    try Check(t)
+    return t
+}
+
+// The Bing Maps quadkey: one digit per zoom level, from the top (zoom 0 is the empty text).
+public function Quadkey(Tile t) -> string throws TileError {
+    try Check(t)
+    string out = string()
+    long i = t.z as long
+    while (i > 0) {
+        long mask = 1 << (i - 1)
+        unsigned char digit = 48
+        if ((t.x & mask) != 0) {
+            digit += 1
+        }
+        if ((t.y & mask) != 0) {
+            digit += 2
+        }
+        out.PushByte(digit)
+        i--
+    }
+    return out
+}
+public function QuadkeyToTile(string_view key) -> Tile throws TileError {
+    if (key.length > (MAX_ZOOM as unsigned long)) {
+        throw TileError.BadQuadkey(MAX_ZOOM as unsigned long)
+    }
+    long x = 0
+    long y = 0
+    for i in 0..key.length {
+        unsigned char c = key[i]
+        if (c < 48 || c > 51) {
+            throw TileError.BadQuadkey(i)
+        }
+        long d = (c - 48) as long
+        x = (x << 1) | (d & 1)
+        y = (y << 1) | (d >> 1)
+    }
+    return Tile { z = key.length as int, x = x, y = y }
+}
+
+// ---- the tile tree
+
+// The tile one zoom level up that holds this one (zoom 0 has none: BadZoom(-1)).
+public function Parent(Tile t) -> Tile throws TileError {
+    try Check(t)
+    if (t.z == 0) {
+        throw TileError.BadZoom(-1)
+    }
+    return Tile { z = t.z - 1, x = t.x >> 1, y = t.y >> 1 }
+}
+// The four tiles one zoom level down, in quadkey order: north-west, north-east, south-west, south-east (zoom 30 has
+// none: BadZoom(31)).
+public function Children(Tile t) -> Tile[4] throws TileError {
+    try Check(t)
+    if (t.z >= MAX_ZOOM) {
+        throw TileError.BadZoom((t.z + 1) as long)
+    }
+    int z = t.z + 1
+    long x = t.x * 2
+    long y = t.y * 2
+    Tile[4] out = [Tile { z = z, x = x, y = y }, Tile { z = z, x = x + 1, y = y }, Tile { z = z, x = x, y = y + 1 },
+        Tile { z = z, x = x + 1, y = y + 1 }]
+    return out
+}
+// The tile at zoom `z` (at most t's own) that holds t.
+public function Ancestor(Tile t, int z) -> Tile throws TileError {
+    try Check(t)
+    if (z < 0 || z > t.z) {
+        throw TileError.BadZoom(z as long)
+    }
+    long d = (t.z - z) as long
+    return Tile { z = z, x = t.x >> d, y = t.y >> d }
+}
+
+// ---- tiles over an area
+
+// A block of tiles of one zoom level, walked row by row (`foreach (t in range)`).
+public struct TileRange {
+    public int z
+    public long minX
+    public long minY
+    public long maxX
+    public long maxY
+    internal long nextX
+    internal long nextY
+
+    // How many tiles it holds.
+    public function Count(this) -> unsigned long {
+        return ((maxX - minX + 1) as unsigned long) * ((maxY - minY + 1) as unsigned long)
+    }
+    public function Next(ref this) -> Tile? {
+        if (nextY > maxY) {
+            return None
+        }
+        Tile t = Tile { z = z, x = nextX, y = nextY }
+        if (nextX == maxX) {
+            nextX = minX
+            nextY++
+        } else {
+            nextX++
+        }
+        return t
+    }
+}
+
+function RangeOfFractions(double fx0, double fy0, double fx1, double fy1, int z) -> TileRange {
+    Tile a = TileOfFraction(fx0, fy0, z)
+    // the east and south edges: a box that ends exactly on a tile edge does not take the tile past it
+    long maxX = math.Ceil(fx1) as long - 1
+    long maxY = math.Ceil(fy1) as long - 1
+    long last = ((1 as long) << (z as long)) - 1
+    maxX = math.Clamp(maxX, a.x, last)
+    maxY = math.Clamp(maxY, a.y, last)
+    return TileRange { z = z, minX = a.x, minY = a.y, maxX = maxX, maxY = maxY, nextX = a.x, nextY = a.y }
+}
+
+// The tiles of zoom z that cover a box in degrees (clamped to the grid). A box that ends exactly on a tile edge does
+// not take the tile past it; a box of no size gives the one tile that holds it.
+public function Covering(Bounds box, int z) -> TileRange throws TileError {
+    try CheckZoom(z)
+    if (!math.IsFinite(box.west) || !math.IsFinite(box.south) || !math.IsFinite(box.east) || !math.IsFinite(box.north)) {
+        throw TileError.BadCoordinate
+    }
+    if (box.west > box.east || box.south > box.north) {
+        throw TileError.BadBounds
+    }
+    var (fx0, fy0) = try FractionalTile(box.west, box.north, z)
+    var (fx1, fy1) = try FractionalTile(box.east, box.south, z)
+    return RangeOfFractions(fx0, fy0, fx1, fy1, z)
+}
+// The same for a box in EPSG:3857 metres.
+public function CoveringMeters(Bounds box, int z) -> TileRange throws TileError {
+    try CheckZoom(z)
+    if (!math.IsFinite(box.west) || !math.IsFinite(box.south) || !math.IsFinite(box.east) || !math.IsFinite(box.north)) {
+        throw TileError.BadCoordinate
+    }
+    if (box.west > box.east || box.south > box.north) {
+        throw TileError.BadBounds
+    }
+    var (fx0, fy0) = try FractionalTileMeters(box.west, box.north, z)
+    var (fx1, fy1) = try FractionalTileMeters(box.east, box.south, z)
+    return RangeOfFractions(fx0, fy0, fx1, fy1, z)
+}
+// The covering tiles as a list, row by row; more than `cap` of them is TooManyTiles (nothing is made).
+public function CoveringList(Bounds box, int z, unsigned long cap) -> List<Tile> throws TileError {
+    var range = try Covering(box, z)
+    unsigned long count = range.Count()
+    if (count > cap) {
+        throw TileError.TooManyTiles(count, cap)
+    }
+    List<Tile> out = List<Tile>()
+    out.Reserve(count)
+    foreach (t in range) {
+        out.Push(t)
+    }
+    return out
+}
+
+// ---- coordinates inside a tile
+
+// A tile's own whole-number grid of `extent` x `extent` units (vector tiles use 4096), y down from the tile's north
+// edge. Points outside the tile get coordinates outside 0..extent (below 0 or above extent), as a tile's buffer needs.
+public struct Grid {
+    public Tile tile
+    public unsigned int extent
+    internal double n // tiles a side at the tile's zoom
+    internal double scale // units per tile: extent
+
+    // Whole-number coordinates of a point (degrees), rounded to the nearest unit (halves away from zero).
+    public function Local(this, double lon, double lat) -> (long, long) {
+        var (fx, fy) = LocalFraction(lon, lat)
+        return (math.Round(fx) as long, math.Round(fy) as long)
+    }
+    // The same without rounding.
+    public function LocalFraction(this, double lon, double lat) -> (double, double) {
+        double fx = (math.Clamp(lon, -180.0, 180.0) + 180.0) / 360.0 * n
+        double phi = ClampLatitude(lat) * (math.PI / 180.0)
+        double fy = (1.0 - math.Log(math.Tan(phi) + 1.0 / math.Cos(phi)) / math.PI) / 2.0 * n
+        return ((fx - (tile.x as double)) * scale, (fy - (tile.y as double)) * scale)
+    }
+    // From EPSG:3857 metres.
+    public function LocalMeters(this, double x, double y) -> (long, long) {
+        double fx = (x + HALF_WORLD) / (2.0 * HALF_WORLD) * n
+        double fy = (HALF_WORLD - y) / (2.0 * HALF_WORLD) * n
+        return (math.Round((fx - (tile.x as double)) * scale) as long, math.Round((fy - (tile.y as double)) * scale) as long)
+    }
+    // A tile-local point back to longitude and latitude (degrees).
+    public function ToLonLat(this, double px, double py) -> (double, double) {
+        double fx = (tile.x as double) + px / scale
+        double fy = (tile.y as double) + py / scale
+        double lon = fx / n * 360.0 - 180.0
+        double lat = math.Atan(math.Sinh(math.PI * (1.0 - 2.0 * fy / n))) * (180.0 / math.PI)
+        return (lon, lat)
+    }
+}
+
+// The grid of a tile with `extent` units a side (1 to 2^20).
+public function GridOf(Tile t, unsigned int extent) -> Grid throws TileError {
+    try Check(t)
+    if (extent == 0 || extent > 1048576) {
+        throw TileError.BadExtent(extent)
+    }
+    double n = ((1 as long) << (t.z as long)) as double
+    return Grid { tile = t, extent = extent, n = n, scale = extent as double }
+}

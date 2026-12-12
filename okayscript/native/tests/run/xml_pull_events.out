@@ -1,0 +1,47 @@
+2:1 d0 Comment [ c1 ]
+3:1 d0 ProcessingInstruction pi [some data ]
+4:1 d1 StartElement root a=[1] b=[x & y]
+4:27 d1 Text [\n  ]
+5:3 d2 StartElement e
+5:3 d2 EndElement e
+5:7 d1 Text [\n  t<A]
+6:13 d1 CData [<raw>]
+6:30 d1 Text [more]
+6:34 d1 Comment [in]
+6:43 d1 ProcessingInstruction p []
+6:48 d1 EndElement root
+7:1 d0 Comment [after]
+7:13 d0 EndDocument
+-- without space-only text, comments and processing instructions
+4:1 d1 StartElement root a=[1] b=[x & y]
+5:3 d2 StartElement e
+5:3 d2 EndElement e
+5:7 d1 Text [\n  t<A]
+6:13 d1 CData [<raw>]
+6:30 d1 Text [more]
+6:48 d1 EndElement root
+7:13 d0 EndDocument
+--
+1:1 d1 StartElement a
+1:4 d1 Text [\n]
+2:1 d2 StartElement b x=[1 2 3]
+3:6 d3 StartElement c
+3:6 d3 EndElement c
+3:10 d2 EndElement b
+3:14 d1 Text [x\ny]
+4:2 d1 EndElement a
+4:6 d0 EndDocument
+--
+1:1 d1 StartElement r
+1:1 d1 EndElement r
+1:5 d0 EndDocument
+--
+1:1 d1 StartElement r
+1:4 d1 Text [𐀀]
+1:13 d1 EndElement r
+1:17 d0 EndDocument
+-- attributes by name, and EndDocument again
+StartElement 7 v [none] true false
+EndElement n 0
+EndDocument
+EndDocument

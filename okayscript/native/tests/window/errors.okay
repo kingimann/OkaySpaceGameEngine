@@ -1,0 +1,18 @@
+import okay.os
+import okay.window
+
+// What Open says when it cannot reach a display: each line is the error's text.
+function Try(string_view name) {
+    try {
+        window.Display d = try window.OpenNamed(name)
+        print("opened")
+        d.Close()
+    } catch (window.WindowError e) {
+        print(window.ErrorText(e))
+    }
+}
+
+Try("nocolon")
+Try("host:")
+Try("127.0.0.1:x")
+Try(os.Args()[1].AsStr())

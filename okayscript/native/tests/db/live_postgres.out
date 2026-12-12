@@ -1,0 +1,60 @@
+connected: true, dialect postgres: true
+insert with RETURNING id:
+  columns: id; 1 rows, affected 1, lastId 1
+  1
+the injection text went in as data: lastId 2
+two rows inserted: 2
+all rows:
+  columns: id, name, score, alive, data, big, price, born; 4 rows, affected 4, lastId 0
+  1 | 'Ann' | 2.5 | 1 | X'0001FF7A' | 9223372036854775807 | 12.34 | '2000-02-29'
+  2 | '''; DROP TABLE players; --' | NULL | 0 | NULL | -9223372036854775808 | NULL | NULL
+  3 | 'Cy' | NULL | NULL | NULL | NULL | NULL | NULL
+  4 | 'Dee 😀 é' | NULL | NULL | NULL | NULL | NULL | NULL
+found by the injection text:
+  columns: name; 1 rows, affected 1, lastId 0
+  '''; DROP TABLE players; --'
+special doubles, an empty blob, an untyped text:
+  columns: a, b, c, d, e; 1 rows, affected 1, lastId 0
+  inf | -inf | 0.1 | X'' | 'plain'
+types read from text:
+  columns: a, b, c, d, e, f, g, h; 1 rows, affected 1, lastId 0
+  1 | 2 | 3 | 1.5 | nan | 1 | NULL | '{"k": 1}'
+update: affected 1
+two statements, the last one's result:
+  columns: two, three; 1 rows, affected 1, lastId 0
+  2 | 'x'
+empty text: 0 columns, 0 rows
+$n marks: 42
+jsonb ?: 1
+run 1: 'Ann' | 3.5
+run 2: '''; DROP TABLE players; --' | NULL
+run 3: 'Cy' | NULL
+run after forget: 26000: prepared statement "okay_s1" does not exist
+player 1 Ann 3.5
+player 2 '; DROP TABLE players; -- -1.0
+after a commit with an inner rollback: 'Eve'
+rows after a rolled-back delete: 5
+syntax: 42601: syntax error at or near "SELEC"
+unique: constraint failed (23505): duplicate key value violates unique constraint "players_name_key" (Key (name)=(Ann) already exists.)
+divide: 22012: division by zero
+in a transaction: 42703: column "nope" does not exist
+after it: 25P02: current transaction is aborted, commands ignored until end of transaction block
+still usable: 'ok'
+copy: not supported: COPY ... TO STDOUT is not supported by okay.db.postgres
+usable after copy: 7
+after close: the connection is closed
+clear-text password: 'okay_pw'
+wrong password: cannot connect: 28P01: password authentication failed for user "okay_pw"
+no password: cannot connect: the server asks for a password and none was given
+scram: not supported: the server wants a SCRAM-SHA-256 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now
+by address: 'postgres'
+2.5 * 4: 10.0
+typed row: '7 3'
+sslmode=prefer: 1
+sslmode=require: cannot connect: the server does not offer TLS, and sslmode=require
+pooled: 0 on the server
+  'run 1!'
+  'run 2!'
+folder: 001_a.sql 002_b.sql
+folder again: 0
+sum: 3, locks held: 0

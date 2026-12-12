@@ -172,7 +172,18 @@
      "args": {
       "template": "tree",
       "name": "BenchPalm",
-      "start": "palm"
+      "start": "palm",
+      "values": {
+       "height": 12,
+       "trunkRadius": 0.25,
+       "lean": 0.05
+      }
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchPalm"
      }
     },
     {

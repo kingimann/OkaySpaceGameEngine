@@ -1342,7 +1342,8 @@ File: `okayscript/okay/dynamic.okay`. Since 2026-12-04 (design note section 62).
 the prelude of every program that writes the word `dynamic` anywhere (no `import` needed); other programs never read it.
 How the language uses the type (literals, `as`, `d[i]`, `d["key"]`, operators, `foreach`, `print`) is on
 [Data Types and Variables](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running); this table lists
-the names.
+the names. `okayscript script` has every name here too, with the same answers and panics (since 2026-12-12, design
+note 236).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|

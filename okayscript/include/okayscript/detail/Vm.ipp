@@ -366,6 +366,14 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     }
                     case Op::Index: {
                         V& a = bp[sp - 2];
+                        if constexpr (detail::HasInt<V>::value) {   // the object of an assignment (design note 236)
+                            if (in.a == 1 && dyn::IsDynamic(a) && detail::TypedNumbersOn()) {
+                                V r = dyn::IndexRead(a, bp[sp - 1], true);
+                                a = std::move(r);
+                                --sp;
+                                break;
+                            }
+                        }
                         V r = IndexRead(a, bp[sp - 1]);
                         a = std::move(r);
                         --sp;
@@ -583,6 +591,8 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         }
                         if constexpr (detail::HasInt<V>::value)   // text: its characters, as natively (design note 222)
                             if (detail::TypedNumbersOn() && st.coll.IsString()) st.coll = detail::Utf8Chars<V>(st.coll.AsString());
+                        if constexpr (detail::HasInt<V>::value)   // a dynamic list's items, a map's values (design note 236)
+                            if (dyn::IsDynamic(st.coll) && detail::TypedNumbersOn()) st.coll = dyn::LoopItems(st.coll);
                         if (auto arr = st.coll.AsArray()) st.n = arr->size();
                         else if (auto m = st.coll.AsMap()) {
                             st.keys.reserve(m->size());

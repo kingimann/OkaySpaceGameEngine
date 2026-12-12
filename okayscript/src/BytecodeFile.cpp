@@ -665,10 +665,11 @@ private:
     }
     // A list or map's item type byte (CollectionItems): 0, or 0x40 with 0x20 for a map and a kind below 16; from format
     // 1.5 also a `T?` (kOptionalItems and a kind below 16, design note 138); from 1.6 the items of a list or map may be a
-    // `T?` (kOptionalListItems, design note 192).
+    // `T?` (kOptionalListItems, design note 192); from 1.9 a `dynamic` (kDynamicValue, design note 236).
     unsigned char Items(In& in) const {
         const unsigned v = in.U8();
         const bool optional = m_minor >= 5 && (v & 0xF0) == kOptionalItems;
+        if (m_minor >= 9 && v == kDynamicValue) return (unsigned char)v;   // a `dynamic` (format 1.9, design note 236)
         if (v != 0 && !optional && (v & 0x80 || !(v & 0x40))) in.Bad("an item type is " + std::to_string(v));
         if ((v & 0xC0) == 0x40 && (v & kOptionalListItems) && m_minor < 6)   // `List<T?>` items: format 1.6 (design note 192)
             in.Bad("an item type is " + std::to_string(v));

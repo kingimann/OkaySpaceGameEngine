@@ -1,0 +1,5 @@
+// Reading a key a dynamic map does not have panics (ask Has first); writing one adds it (design note 236).
+dynamic m = DynamicMap()
+m["a"] = 1
+print(m.Has("b"))
+print(m["b"] as long)

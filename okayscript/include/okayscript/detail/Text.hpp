@@ -417,8 +417,11 @@ inline long CharCode(const std::string& s) {
     return (long)cps[0];
 }
 
-inline std::string Base64Encode(const std::string& in) {
-    static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";   // dup-allow: okayscript_lang may not depend on the engine (okayscript_no_engine), so it cannot use the engine's copy
+/// RFC 4648 Base64 of the bytes: section 4's alphabet with '=' padding by default, section 5's URL-safe alphabet with
+/// `url`, and section 3.2's text without '=' when `pad` is false (okay.base64's EncodeText, design note 228).
+inline std::string Base64Encode(const std::string& in, bool url = false, bool pad = true) {
+    const char* t = url ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                        : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";   // dup-allow: okayscript_lang may not depend on the engine (okayscript_no_engine), so it cannot use the engine's copy
     std::string out;
     std::size_t i = 0;
     for (; i + 2 < in.size(); i += 3) {
@@ -427,12 +430,57 @@ inline std::string Base64Encode(const std::string& in) {
     }
     if (i + 1 == in.size()) {
         const std::uint32_t n = (unsigned char)in[i] << 16;
-        out += t[(n >> 18) & 63]; out += t[(n >> 12) & 63]; out += "==";
+        out += t[(n >> 18) & 63]; out += t[(n >> 12) & 63];
+        if (pad) out += "==";
     } else if (i + 2 == in.size()) {
         const std::uint32_t n = ((unsigned char)in[i] << 16) | ((unsigned char)in[i + 1] << 8);
-        out += t[(n >> 18) & 63]; out += t[(n >> 12) & 63]; out += t[(n >> 6) & 63]; out += '=';
+        out += t[(n >> 18) & 63]; out += t[(n >> 12) & 63]; out += t[(n >> 6) & 63];
+        if (pad) out += '=';
     }
     return out;
+}
+/// The value 0..63 of a character in the standard or (`url`) URL-safe alphabet, or -1 (okay.base64's Value).
+inline int Base64Value(unsigned char c, bool url) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == (url ? '-' : '+')) return 62;
+    if (c == (url ? '_' : '/')) return 63;
+    return -1;
+}
+/// okay.base64's strict DecodeText: with `pad`, DecodePadded's rules (only alphabet characters, then at most two '=' at
+/// the very end, a length that is a multiple of 4); without, DecodeUnpadded's (no '=', a length that is not 1 more
+/// than a multiple of 4, the unused low bits of the last character zero). False on broken text.
+inline bool Base64DecodeStrict(const std::string& in, std::string& out, bool url, bool pad) {
+    out.clear();
+    std::uint32_t acc = 0;
+    if (pad) {
+        int have = 0, eq = 0;
+        for (unsigned char c : in) {
+            int v = 0;
+            if (c == '=') { if (++eq > 2) return false; }
+            else if ((v = Base64Value(c, url)) < 0 || eq != 0) return false;
+            acc = (acc << 6) | (std::uint32_t)v;
+            if (++have == 4) {
+                out += (char)((acc >> 16) & 255);
+                if (eq < 2) out += (char)((acc >> 8) & 255);
+                if (eq < 1) out += (char)(acc & 255);
+                have = 0;
+                acc = 0;
+            }
+        }
+        return have == 0 && in.size() % 4 == 0;
+    }
+    if (in.size() % 4 == 1) return false;
+    unsigned bits = 0;
+    for (unsigned char c : in) {
+        const int v = Base64Value(c, url);
+        if (v < 0) return false;
+        acc = (acc << 6) | (std::uint32_t)v;
+        bits += 6;
+        if (bits >= 8) { bits -= 8; out += (char)((acc >> bits) & 255); }
+    }
+    return (acc & ((1u << bits) - 1)) == 0;
 }
 /// False when `in` is not base64 (spaces and line breaks are skipped).
 inline bool Base64Decode(const std::string& in, std::string& out) {

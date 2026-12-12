@@ -13858,3 +13858,26 @@ none found.
 **Tests.** `both/refuse/text_slice_of_string_field`, `text_slice_of_string_param`, `enum_case_value_without_name`.
 
 **Written from, and IP.** The native parser's and checker's rules. **Possible IP conflicts:** none found.
+
+## 228. okay.base64 in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-93 (work order step 9). Both sides had Base64 under different names: programs
+`okay.base64` (design note 120; strict decoders), scripts the lenient `base64_encode`/`base64_decode` builtins, and
+`import okay.base64` was "not in the script VM".
+
+**What changed.** `okayscript script` has `import okay.base64` with `STANDARD`, `URL`, `Value`, `Chars`,
+`EncodedLength`, `DecodedLimit`, `EncodeText(bytes, alphabet, pad)` and `DecodeText(text, ref out, alphabet, pad)`
+with the native strict rules (padded: a length that is a multiple of 4 and at most two '=' at the very end; unpadded:
+no '=', not 1 more than a multiple of 4, the unused bits zero; `out` unchanged when false). The VM's one Base64
+encoder (`detail::Base64Encode`) takes the alphabet and padding now instead of a second copy; the strict decoder is
+`detail::Base64DecodeStrict` beside the lenient one the old builtins keep. okay.text's HexEncode, HexDecode,
+PercentEncode and PercentDecode already agreed.
+
+**Not done.** The slice functions (`Encode`, `DecodeLenient`, `DecodePadded`, `DecodeUnpadded` into a caller's byte
+array) are programs only.
+
+**Tests.** `both/agree/lib_base64_encodings` (RFC 4648's test vectors, both alphabets, with and without padding, bad
+lengths, stray characters, nonzero unused bits, hex and percent decoding of broken text). The VM test of the module list
+in a refusal now names okay.base64.
+
+**Written from, and IP.** RFC 4648 and our own okay/base64.okay. **Possible IP conflicts:** none found.

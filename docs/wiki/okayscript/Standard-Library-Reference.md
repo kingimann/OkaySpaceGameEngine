@@ -805,7 +805,8 @@ File: `okayscript/okay/base64.okay`; `import okay.base64`. **Implemented** (desi
 Base64 of RFC 4648: the standard alphabet with `=` padding (section 4), the URL and file name alphabet (`-` and `_`,
 section 5) and text without padding (section 3.2). Moved here from `engine.core.base64` (the port of the engine's
 `okay::base64`; that module keeps only its C interface, and `base64_compare` still checks every function against the
-C++). `EncodeText` and `DecodeText` work on whole texts; the slice functions write into a buffer the caller gives.
+C++). `EncodeText` and `DecodeText` work on whole texts; the slice functions write into a buffer the caller gives. In `okayscript script` (since 2026-12-12, design note 228) `STANDARD`, `URL`, `Value`, `Chars`, `EncodedLength`,
+`DecodedLimit`, `EncodeText` and `DecodeText` give the same answers; the slice functions are programs only.
 
 | Name | Signature | What it does | Panics |
 |---|---|---|---|

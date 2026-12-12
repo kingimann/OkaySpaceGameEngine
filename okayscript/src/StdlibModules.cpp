@@ -1391,12 +1391,40 @@ void InstallSet(Interpreter& in) {
 }
 
 } // namespace
+// ---- okay.base64 (design note 228): the whole-text functions and the alphabet; the slice functions (Encode,
+// DecodeLenient, DecodePadded, DecodeUnpadded into a caller's byte array) are programs only.
+void InstallBase64(Interpreter& in) {
+    ModuleBuilder m{in, "base64"};
+    m.Const("STANDARD", Int(0));
+    m.Const("URL", Int(1));
+    m.Fn("Value", [](Args& a) { return Int(detail::Base64Value((unsigned char)IntArg(a, 0), IntArg(a, 1) == 1)); }, Arity::Exactly(2));
+    m.Fn("Chars", [](Args& a) {
+        return V{std::string(IntArg(a, 0) == 1 ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                                               : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")};   // dup-allow: the alphabet as text, okay.base64's Chars
+    }, Arity::Exactly(1));
+    m.Fn("EncodedLength", [](Args& a) {
+        const U64 n = (U64)IntArg(a, 0);
+        return ULong(a.Bool(1) ? (n + 2) / 3 * 4 : n / 3 * 4 + (n % 3 * 4 + 2) / 3);
+    }, Arity::Exactly(2));
+    m.Fn("DecodedLimit", [](Args& a) { return ULong((U64)IntArg(a, 0) / 4 * 3 + 3); }, Arity::Exactly(1));
+    m.Fn("EncodeText", [](Args& a) {
+        return V{detail::Base64Encode(a.String(0), IntOr(a, 1, 0) == 1, a.Size() > 2 ? a.Bool(2) : true)};
+    }, Arity::Between(1, 3));
+    m.Fn("DecodeText", [](Args& a) {
+        V out = RefIn(a, 1);
+        std::string got;
+        const bool ok = detail::Base64DecodeStrict(a.String(0), got, IntOr(a, 2, 0) == 1, a.Size() > 3 ? a.Bool(3) : true);
+        return RefReturn(a, V{ok}, {{1, ok ? V{got} : out}});
+    }, Arity::Between(2, 4));
+}
+
 } // namespace libmod
 
 void InstallLibraryModules(Interpreter& in) {
     using namespace libmod;
     InstallMath(in);
     InstallText(in);
+    InstallBase64(in);
     InstallRandom(in);
     InstallTime(in);
     InstallJson(in);

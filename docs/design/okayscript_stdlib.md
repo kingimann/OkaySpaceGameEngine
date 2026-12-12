@@ -45,8 +45,8 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 | Collections | Tested and functional | List, Map, Set, Deque, PriorityQueue, SortedMap/SortedSet, sorting (stable and partial), binary search, query adaptors (L-52..L-60) | hash not randomised (hash flooding); no custom allocators (L-68); no lazy zip/chunks |
 | Strings and text processing | Tested and functional | `string`, `string_view`, search, split, replace, trim, align, case (ASCII), parse and format numbers, hex and percent encoding (L-26..L-41, L-93) | no run-time format strings; Unicode case mapping waits on data tables (rule 19a) |
 | Regular expressions | Tested and functional | `okay.regex`, linear time (L-95) | back-references and look-arounds (impossible in linear time), named groups, flags, Unicode classes |
-| Dates and times | Partially implemented | `okay.time`: UTC calendar, ISO 8601 both ways, HTTP dates, `Format` (L-11) | durations and calendar arithmetic (add months), ISO weeks, local time |
-| Time zones | Not implemented | - | read the OS's TZif files (RFC 8536) at run time; nothing bundled (L-12) |
+| Dates and times | Tested and functional | `okay.time`: UTC calendar, ISO 8601 / RFC 3339 both ways (offsets too), HTTP dates, `Format` and `ParseFormat`, `Duration`, adding days, months and years, ISO week dates (L-11; `run/time_calendar`) | the VM lacks the 2026-12-12 additions |
+| Time zones | Tested and functional (Linux) | `okay.zone`: the OS's TZif files (RFC 8536) and POSIX TZ rules read at run time, nothing bundled; local time both ways with gaps and repeated hours (L-12; `run/time_zone`) | Windows reads no registry zones (POSIX rules only); leap-second files |
 | File systems | Tested and functional | `okay.fs`: files, handles, seek, folders, walk, temp files, paths (L-19..L-25) | permissions, symbolic links, file locks, watching for changes |
 | Networking | Tested and functional | `okay.net`: TCP, UDP, poller, addresses, DNS; `okay.http` client and server (L-79..L-84) | TLS/HTTPS and Unix sockets (claude/okayscript-systems); WebSockets (claude/okayscript-web); multicast |
 | JSON | Tested and functional | `okay.json` typed, `okay.dynamic` (L-87..L-89) | VM's dynamic JSON is lenient |
@@ -57,17 +57,17 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 | Archives | Not implemented | - | ZIP (PKWARE APPNOTE), tar (POSIX ustar) |
 | Cryptography | Not implemented in the library | libsodium in the engine (rule 18) | owned by `claude/okayscript-systems` (vetted third-party code allowed for cryptography only, owner 2026-12-12) |
 | Unicode | Partially implemented (encodings Tested and functional) | UTF-8 decode/encode, validity, `CharCount`, `Chars` (okay.text, L-29); `okay.unicode` (2026-12-12): UTF-16 and UTF-32 bytes in both byte orders, byte-order marks, Latin-1, repair, cutting on boundaries, cell width (moved from `engine.core.utf8`, one copy; `run/unicode_encodings`, `utf8_compare`) | normalization, case mapping, categories, collation wait on the owner (Unicode data tables, rule 19a) |
-| Localization | Not implemented | `text.GroupDigits` | message catalogs, plural rules from the catalog's own expression, language tags; locale data (CLDR) waits on the owner (rule 19a) |
-| Configuration | Partially implemented | the readers (`okay.toml`, `okay.ini`, `okay.json`), `os.Env`, `okay.os.cmdline` (L-6, L-8) | one layered module over them (defaults, files, environment, command line) |
+| Localization | Tested and functional | `okay.locale`: PO catalogs with their own plural rules, fallback chains, BCP 47 tags, named placeholders, number marks (L-112) | CLDR locale data waits on the owner (rule 19a) |
+| Configuration | Tested and functional | `okay.config`: defaults, TOML/INI/JSON files, environment, `--key=value`, typed and required getters, where each value came from (L-113) | - |
 | Error handling | Tested and functional | typed errors (enums, `throws`, `try`, `catch`), panics with stack traces, `Optional<T>` (L-63, L-100, L-101) | VM differs (any value can be thrown) |
 | Logging | Tested and functional | `okay.log` (levels, UTC times, rotation) (L-102) | structured (key=value / JSON) lines |
 | Testing | Tested and functional (linux-x64) | `okay.test`, `okayscript test` (L-103) | test runner work belongs to `claude/okayscript-workflow` |
 | Random number generation | Tested and functional | `okay.random.Rng` (PCG32), the engine's generator (L-94) | random numbers from the OS for secrets (cryptography lane) |
 | Image manipulation | Not implemented in the library | engine C++ image code; `engine/core/png_filter.okay` port | `okay.image`: an image type, crop/resize/rotate/convert, PPM/BMP/TGA, PNG once `okay.compress` exists |
 | Audio manipulation | Not implemented in the library | engine ports `engine/audio/wav.okay`, `flac.okay`, `mixer_math.okay` | `okay.audio`: sample buffers, WAV both ways, mixing, resampling, gain |
-| PDF and document generation | Not implemented | - | `okay.pdf` writer from ISO 32000-1 |
-| Email protocols | Not implemented | `okay.net` TCP, `okay.base64` | `okay.mime` (RFC 5322, 2045-2047), `okay.smtp` (RFC 5321) client; STARTTLS waits on TLS; POP3/IMAP |
-| Geographical calculations | Not implemented | - | `okay.geo`: haversine, bearings, Vincenty on WGS 84, geohash |
+| PDF and document generation | Tested and functional | `okay.pdf`: a PDF 1.7 writer (standard fonts, text, paths, images, info, exact xref; L-114) | compressed streams (waits on `okay.compress`); proportional font widths (Adobe AFM data: owner) |
+| Email protocols | Partially implemented | `okay.mime` (build and parse RFC 5322/MIME messages) and `okay.smtp` (RFC 5321 client, tested against a scripted server) (L-115) | STARTTLS/SMTPS wait on TLS; POP3, IMAP; never run against a real mail server |
+| Geographical calculations | Tested and functional | `okay.geo`: haversine, bearings, Vincenty on WGS 84, DMS, geohash, Web Mercator, boxes (L-111) | UTM |
 | Concurrency | Tested and functional (native) | threads, atomics, Mutex, Channel, RwLock, Condition, Once, WaitGroup, pool, async/await (L-70..L-78) | Semaphore, Barrier; async cancellation and select; the VM is single-threaded |
 | Process management | Partially implemented | `os.Run`, `RunCapture`, `okay.process` with pipes, wait, time limits, Kill (L-16, L-17) | signals (L-18); environment and working folder for a child |
 

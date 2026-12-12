@@ -28,6 +28,7 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [okayscript fmt](#okayscript-fmt)
 - [okayscript test](#okayscript-test)
 - [okayscript doc](#okayscript-doc)
+- [okayscript serve](#okayscript-serve)
 - [okayscript bench and okayscript repl](#okayscript-bench-and-okayscript-repl)
 - [Debugging with gdb](#debugging-with-gdb)
 - [Debugging on Windows: the PDB](#debugging-on-windows-the-pdb)
@@ -1198,6 +1199,25 @@ example.) Not done yet: the methods an `extend` block adds, links between pages.
 | 2 | a file has a mistake (the other files are still done) |
 | 64 | usage: no file, an unknown option |
 | 66 / 73 | a file cannot be read / a page cannot be written |
+
+## okayscript serve
+
+**Status: Implemented** 2026-12-12 (branch `local/okayscript-web-3`; tested on Linux x86-64 by
+`okayscript/native/tests/web_dev/run_dev.sh`; not run on Windows yet).
+
+```text
+okayscript serve <folder> [--port N] [--api <server.okay>]
+```
+
+The development server for a web front end and its OkayScript back end (stage W6 of
+`docs/design/okayscript_web.md`). It serves the folder's files on `http://127.0.0.1:N` (8000 when no port is given) with
+no caching, and every open HTML page reloads itself when a file in the folder changes (`okay.http.dev`'s live reload).
+With `--api`, it also builds the back end with this same compiler, starts it with the `PORT` environment variable set to
+a free port (the back end listens on 127.0.0.1 at that port), and forwards every request to `/api` or `/api/...` to it,
+so the page and its back end share one origin. When a file under the back end's folder changes, the back end is rebuilt
+and restarted; a change that does not build keeps the old one running and prints the compiler's message. Ctrl+C stops
+it. The server itself is an OkayScript program kept inside the compiler (`okayscript/native/src/serve.okay`), built for
+this machine each time.
 
 ## okayscript bench and okayscript repl
 

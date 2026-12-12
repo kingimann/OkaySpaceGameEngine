@@ -21,5 +21,9 @@ const char* StandInSource();
 // .wasm (docs/design/okayscript_wasm.md).
 const char* WebLoaderSource();
 
+// okayscript/native/src/serve.okay: the development server `okayscript serve` builds and runs (Driver.cpp, ServeCommand;
+// docs/design/okayscript_web.md, W6).
+const char* ServeSource();
+
 }  // namespace native
 }  // namespace okayscript

@@ -1,6 +1,7 @@
 module okay.validate
 import okay.json
 import okay.meta
+import okay.regex
 import okay.text
 
 // okay.validate: rules declared on a message's fields and one checker for all of them (docs/design/okayscript_web.md,
@@ -19,9 +20,15 @@ import okay.text
 // The rules: `@range(lo, hi)` a number from lo to hi (both included; any number type); `@length(lo, hi)` a string with
 // lo to hi characters (Unicode scalar values, as a person counts them, not bytes), or a List or array with lo to hi
 // items; `@nonblank` a string with something other than spaces, tabs and line breaks; `@oneof("a,b,c")` a string that is
-// one of the words (exactly, comma-separated). A rule on a field of a type it does not fit is a compile error at that
-// field. A problem names the field as its JSON key (`@json("key")`, else the field's name), as the front end knows it.
-// Not there yet: rules across fields, patterns (regular expressions), nested structs checked inside.
+// one of the words (exactly, comma-separated); `@pattern("regex")` a string the whole of which the regular expression
+// matches (okay.regex's syntax; a pattern that does not compile is a problem of its own, "pattern", so a typo is seen).
+// A rule on a field of a type it does not fit is a compile error at that field. A problem names the field as its JSON
+// key (`@json("key")`, else the field's name), as the front end knows it.
+//
+// Rules across fields are code: a type that lists `validate.Rules` writes `function CheckAll(this, ref List<Problem>
+// out)`, which Check calls after the field rules, and adds problems with `validate.Add(ref out, "field", "rule",
+// "message")` (a password and its repeat, a start before an end, one of two fields given). Nested structs that list
+// Rules or carry rules are not checked inside yet.
 //
 // Our own design, on okay.meta (rules read while compiling, so each check is the code a person would write by hand).
 
@@ -29,6 +36,18 @@ public attribute range
 public attribute length
 public attribute nonblank
 public attribute oneof
+public attribute pattern
+
+// Rules across fields, as code (see the top of the file).
+public interface Rules {
+    // Add a Problem for each rule across fields that `this` breaks.
+    function CheckAll(this, ref List<Problem> out)
+}
+
+// A problem added to `out` (for Rules.CheckAll).
+public function Add(ref List<Problem> out, string_view field, string_view rule, string_view message) {
+    out.Push(Problem { field = string(field), rule = string(rule), message = string(message) })
+}
 
 // One rule a value broke.
 public struct Problem : json.Fields {
@@ -60,12 +79,23 @@ public function Check<T>(T value) -> List<Problem> {
                                    message = string("must not be empty or only spaces") })
             }
         }
+        if (f.Has(@pattern)) {
+            int verdict = Matches(f.Get(value).AsStr(), f.Argument(@pattern, 0))
+            if (verdict != 1) {
+                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("pattern"),
+                                   message = if (verdict == 0) string("does not have the form asked for")
+                                             else $"has a rule whose pattern does not compile: {f.Argument(@pattern, 0)}" })
+            }
+        }
         if (f.Has(@oneof)) {
             if (!OneOf(f.Get(value).AsStr(), f.Argument(@oneof, 0))) {
                 out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("oneof"),
                                    message = $"must be one of: {f.Argument(@oneof, 0)}" })
             }
         }
+    }
+    when T : Rules {
+        value.CheckAll(ref out)
     }
     return out
 }
@@ -104,6 +134,16 @@ function Unit<V>(V v) -> string_view {
     } else {
         return "items"
     }
+}
+
+// 1 when the whole of `s` matches `pattern`, 0 when not, -1 when the pattern does not compile.
+function Matches(string_view s, string_view pattern) -> int {
+    try {
+        regex.Regex r = try regex.Compile(pattern)
+        return if (r.Match(s)) 1 else 0
+    } catch (regex.PatternError e) {
+    }
+    return -1
 }
 
 // Whether `s` is one of the comma-separated words of `words`.

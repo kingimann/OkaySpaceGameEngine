@@ -10,3 +10,11 @@
 0 problem(s), valid true
 422 application/json
 {"error":"t: must not be empty or only spaces; tags: must have 0 to 3 items; stars: must be from 1 to 5; weight: must be from 0.0 to 1.0; state: must be one of: draft,public","problems":[{"field":"t","rule":"nonblank","message":"must not be empty or only spaces"},{"field":"tags","rule":"length","message":"must have 0 to 3 items"},{"field":"stars","rule":"range","message":"must be from 1 to 5"},{"field":"weight","rule":"range","message":"must be from 0.0 to 1.0"},{"field":"state","rule":"oneof","message":"must be one of: draft,public"}]}
+0 problem(s)
+5 problem(s)
+  user (pattern): does not have the form asked for
+  email (pattern): does not have the form asked for
+  password (length): must have 8 to 64 characters
+  again (same): must be the same as password
+  toDay (order): must not be before fromDay
+broken pattern: pattern: has a rule whose pattern does not compile: (unclosed

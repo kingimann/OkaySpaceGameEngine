@@ -124,6 +124,11 @@ public:
     ScreenEffects(const ScreenEffects&) = delete;
     ScreenEffects& operator=(const ScreenEffects&) = delete;
 
+    /// TAA at full scale reads the new frame with its jitter undone (bilinearly at each pixel's own point; taa.okayshader).
+    /// false: the frame is read at the pixel's own texel, unfiltered (as before the owner's flicker report of 2.904.0.976);
+    /// for tests that compare the two.
+    static bool& UndoJitter() { static bool on = true; return on; }
+
     bool Init(Device& dev);
     void Destroy();
     bool Ready() const { return m_dev != nullptr; }

@@ -717,6 +717,31 @@ void CombinationTest(OkayRenderer& r, const char* shots, const float clear[4]) {
                 " by the red wall red over green %d, %d without; the sunlit floor %.1f under an overcast sky, %.1f without clouds\n",
                 sailOnScreen < 0 ? "outside" : "INSIDE", reddest(base, atMirror), reddest(noRt, atMirror), redness(base, atBleed),
                 redness(noGi, atBleed), Luma(overcast, (std::size_t)std::max(atSunlit, 0L)), Luma(noClouds, (std::size_t)std::max(atSunlit, 0L)));
+    {   // The traced mirror image under each way of reading the frame (PR 1720: on Direct3D 11 (WARP) it fell from 27 to
+        // 15 red over green with the jitter undone, on OpenGL it stayed 28). Printed, not checked: which part loses it.
+        const AntiAliasing aaWas = sc->Screen().antiAliasing;
+        const bool ssrWas = sc->Screen().ssr.on;
+        auto mirrorNow = [&](int frames) { return reddest(settle(frames), atMirror); };
+        const int taaNow = mirrorNow(48);
+        sc->Screen().antiAliasing = AntiAliasing::Off;
+        const int noAa = mirrorNow(16);
+        sc->Screen().antiAliasing = aaWas;
+        ScreenEffects::UndoJitter() = false;
+        const int texel = mirrorNow(48);
+        ScreenEffects::UndoJitter() = true;
+        sc->Screen().ssr.on = false;
+        const int noSsr = mirrorNow(48);
+        sc->Screen().ssr.on = ssrWas;
+        sc->RestartHistory();
+        const int fresh = mirrorNow(48);
+        sc->RestartHistory();
+        ScreenEffects::UndoJitter() = false;
+        const int freshTexel = mirrorNow(48);
+        ScreenEffects::UndoJitter() = true;
+        std::printf("  the mirror image (red over green, reddest within 4 pixels): TAA with the jitter undone %d (again %d), without"
+                    " anti-aliasing %d, TAA reading its own texel %d, TAA without SSR %d; after RestartHistory: undone %d, own texel %d\n",
+                    reddest(base, atMirror), taaNow, noAa, texel, noSsr, fresh, freshTexel);
+    }
     CHECK(blueness(base, atBanner) > blueness(offPx[0], atBanner) + 30);
     CHECK(edgeGlass >= 0.0f && edgeNoGlass >= 0.0f && std::fabs(edgeGlass - edgeNoGlass) >= 0.5f);
     CHECK(coatOn > coatOff + 8.0f);

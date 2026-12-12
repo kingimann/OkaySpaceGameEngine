@@ -10,8 +10,8 @@ import okay.os
 // file format; the SQL language pages; "Datatypes In SQLite" for type affinity and comparisons; the core and aggregate
 // function pages) and nothing else: no SQLite source was read or used.
 //
-//   var c = try sqlite.Open("game.db")      // a file (made if missing)
-//   var m = sqlite.Memory()                 // a database in memory
+//   var c = db.Open(try sqlite.Open("game.db"))   // a file (made if missing)
+//   var m = db.Open(sqlite.Memory())                // a database in memory
 //
 // Both give a db.Connection<sqlite.Driver>; every okay.db call works on it. What is supported and what is not is listed
 // in docs/design/okayscript_db.md and on the wiki page Databases.
@@ -81,6 +81,13 @@ function Err(string_view message) -> db.DbError {
 function ErrText(own string message) -> db.DbError {
     return db.DbError.Query(string("SQLITE_ERROR"), message)
 }
+// sqlite_schema and sqlite_sequence change only through the statements that own them.
+function RefuseInternal(string_view name) throws db.DbError {
+    if (db.SameName(name, "sqlite_schema") || db.SameName(name, "sqlite_master") || db.SameName(name, "sqlite_sequence")) {
+        throw ErrText($"table {name} may not be modified")
+    }
+}
+
 function ConstraintErr(own string message) -> db.DbError {
     return db.DbError.Constraint(string("SQLITE_CONSTRAINT"), message)
 }
@@ -138,7 +145,7 @@ function Apply(int affinity, own db.Value v) -> db.Value {
             Text(t) => {
                 db.Value? n = WholeNumber(t.AsStr())
                 match (n) {
-                    Has(x) => return IntegralReal(x)
+                    Has(x) => return IntegralReal(x.Copy())
                     None => return v
                 }
             }
@@ -155,7 +162,7 @@ function Apply(int affinity, own db.Value v) -> db.Value {
                     Has(x) => {
                         match (x) {
                             Int(i) => return db.Value.Real(i as double)
-                            _ => return x
+                            _ => return x.Copy()
                         }
                     }
                     None => return v
@@ -449,7 +456,7 @@ public struct Ctx {
 }
 
 // A FROM source as a plan sees it.
-struct Source {
+struct Source : Copying {
     public string name     // the alias, or the table's name
     public List<string> cols
     public long table = -1 // position in Engine.tables, or -1 for a subquery's rows
@@ -477,11 +484,33 @@ public struct Engine {
     public long totalChanges
     List<Source> sources            // the plan being run (outer queries' sources first)
 
+    public constructor(own file.File ff) {
+        f = ff
+        tables = List<Table>()
+        indexes = List<Index>()
+        autocommit = true
+        savepoints = List<string>()
+        savepointMarks = List<unsigned long>()
+        savepointBegan = false
+        lastRowid = 0
+        changes = 0
+        totalChanges = 0
+        sources = List<Source>()
+    }
+
     // ---- the schema, read from sqlite_schema (page 1)
 
     public function LoadSchema(ref this) throws db.DbError {
         tables.Clear()
         indexes.Clear()
+        // the schema table itself, readable as sqlite_schema (and its old name sqlite_master)
+        Table schema = Table()
+        schema.name = string("sqlite_schema")
+        schema.root = 1
+        schema.sql = string("CREATE TABLE sqlite_schema(type text, name text, tbl_name text, rootpage integer, sql text)")
+        schema.defs = try parse.Parse(schema.sql.AsStr())
+        try this.DefineColumns(ref schema)
+        tables.Push(schema)
         List<List<db.Value>> rows = List<List<db.Value>>()
         file.Cursor c = file.OpenCursor(1)
         try c.First(ref f)
@@ -500,16 +529,6 @@ public struct Engine {
                 t.name = TextOf(rows[i][1])
                 t.root = IntOf(rows[i][3]) as unsigned long
                 t.sql = TextOf(rows[i][4])
-                if (db.SameName(t.name.AsStr(), "sqlite_sequence")) {
-                    Column a = Column()
-                    a.name = string("name")
-                    Column b = Column()
-                    b.name = string("seq")
-                    t.cols.Push(a)
-                    t.cols.Push(b)
-                    tables.Push(t)
-                    continue
-                }
                 t.defs = try parse.Parse(t.sql.AsStr())
                 if (t.defs.stmts.Length() != 1 || t.defs.stmts[0].kind != parse.StmtKind.CreateTable) {
                     throw file.Corrupt($"the schema of {t.name} is not a CREATE TABLE")
@@ -538,7 +557,7 @@ public struct Engine {
                     string_view nm = x.name.AsStr()
                     long under = nm.FindLast("_")
                     long n = 0
-                    if (under < 0 || !ParseI64(ByteRange(nm, (under + 1) as unsigned long, nm.length), ref n) || n < 1 || n as unsigned long > groups.Length()) {
+                    if (under < 0 || !ParseI64(ByteRange(nm, (under + 1) as unsigned long, nm.length), ref n) || n < 1 || (n as unsigned long) > groups.Length()) {
                         throw file.Corrupt($"the automatic index {x.name} does not match its table's constraints")
                     }
                     x.cols = groups[(n - 1) as unsigned long].Copy()
@@ -656,6 +675,9 @@ public struct Engine {
     }
 
     public function FindTable(this, string_view name) -> long {
+        if (db.SameName(name, "sqlite_master")) {
+            return 0
+        }
         for (unsigned long i = 0; i < tables.Length(); i++) {
             if (db.SameName(tables[i].name.AsStr(), name)) {
                 return i as long
@@ -682,7 +704,7 @@ public struct Engine {
         }
         if (kind == parse.ExprKind.Param) {
             long p = a.exprs[e as unsigned long].param
-            if (p < 0 || p as unsigned long >= c.params.Length()) {
+            if (p < 0 || (p as unsigned long) >= c.params.Length()) {
                 throw Err("a parameter has no value")
             }
             return c.params[p as unsigned long].Copy()
@@ -700,7 +722,7 @@ public struct Engine {
             if (col < 0) {
                 return db.Value.Int(c.rowids[si])
             }
-            if (col as unsigned long >= c.rows[si].Length()) {
+            if ((col as unsigned long) >= c.rows[si].Length()) {
                 return db.Value.Null
             }
             return c.rows[si][col as unsigned long].Copy()
@@ -969,7 +991,7 @@ public struct Engine {
                     return kAffInteger
                 }
                 long t = sources[s as unsigned long].table
-                if (t >= 0 && col as unsigned long < tables[t as unsigned long].cols.Length()) {
+                if (t >= 0 && (col as unsigned long) < tables[t as unsigned long].cols.Length()) {
                     return tables[t as unsigned long].cols[col as unsigned long].affinity
                 }
             }
@@ -1273,14 +1295,14 @@ public struct Engine {
                 return db.Value.Null
             }
             foreach (ch in s.AsStr()) {
-                return db.Value.Int(ch as long)
+                return db.Value.Int((ch as unsigned int) as long)
             }
             return db.Value.Null
         }
         if (n == "CHAR") {
             string out = string("")
             for (unsigned long i = 0; i < v.Length(); i++) {
-                out.Push(IntOf(v[i]) as char)
+                out.Push((IntOf(v[i]) as unsigned int) as char)
             }
             return db.Value.Text(out)
         }
@@ -1299,7 +1321,7 @@ public struct Engine {
     }
 
     // An aggregate over the rows of the group in c.group (each made current in turn).
-    function Aggregate(ref this, ref parse.Ast a, ref Ctx c, long e) throws db.DbError -> db.Value {
+    function Aggregate(ref this, ref parse.Ast a, ref Ctx c, long e) -> db.Value throws db.DbError {
         string name = a.exprs[e as unsigned long].name.Copy()
         string_view n = name.AsStr()
         List<long> args = a.exprs[e as unsigned long].args.Copy()
@@ -1917,8 +1939,8 @@ public struct Engine {
             c.group.Clear()
             c.groupIds.Clear()
         }
-        result.rows = scan.out
-        keys = scan.keys
+        result.rows = scan.out.Copy()
+        keys = scan.keys.Copy()
         if (a.selects[si].distinct) {
             List<List<db.Value>> rows = List<List<db.Value>>()
             List<List<db.Value>> ks = List<List<db.Value>>()
@@ -2199,7 +2221,8 @@ public struct Engine {
     function RowOf(ref this, unsigned long t, string_view record) -> List<db.Value> throws db.DbError {
         List<db.Value> v = try file.DecodeRecord(record)
         while (v.Length() < tables[t].cols.Length()) {
-            v.Push(tables[t].cols[v.Length()].defaultValue.Copy())
+            unsigned long next = v.Length()
+            v.Push(tables[t].cols[next].defaultValue.Copy())
         }
         return v
     }
@@ -2375,7 +2398,7 @@ public struct Engine {
         }
         if (tables[t].checks.Length() > 0) {
             parse.Ast defs = tables[t].defs.Copy()
-            unsigned long keep = sources.Length()
+            List<Source> saved = sources.Copy()
             Source s = Source()
             s.name = tables[t].name.Copy()
             s.table = t as long
@@ -2389,26 +2412,26 @@ public struct Engine {
             c.rows.Push(row.Copy())
             c.rowids.Push(rowid)
             c.nulls.Push(false)
-            List<Source> saved = List<Source>()
+            bool ok = true
             try {
                 for (unsigned long i = 0; i < tables[t].checks.Length(); i++) {
                     long e = tables[t].checks[i]
                     try this.Resolve(ref defs, e, 0)
                     if (Truth(try this.Eval(ref defs, ref c, e)) == 0) {
                         if (conflict == "IGNORE") {
-                            sources.Clear()
-                            return false
+                            ok = false
+                            break
                         }
                         throw ConstraintErr($"CHECK constraint failed: {defs.exprs[e as unsigned long].text}")
                     }
                 }
             } catch (db.DbError err) {
-                sources.Clear()
+                sources = saved
                 throw err
             }
-            sources.Clear()
-            if (keep != 0) {
-                // CheckRow runs only from INSERT and UPDATE, whose sources are rebuilt per statement
+            sources = saved
+            if (!ok) {
+                return false
             }
         }
         for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
@@ -2475,7 +2498,8 @@ public struct Engine {
     function NextRowid(ref this, unsigned long t) -> long throws db.DbError {
         long top = try f.MaxRowid(tables[t].root)
         if (tables[t].autoIncrement) {
-            long seq = try this.SequenceOf(tables[t].name.AsStr())
+            string nm = tables[t].name.Copy()
+            long seq = try this.SequenceOf(nm.AsStr())
             if (seq > top) {
                 top = seq
             }
@@ -2624,7 +2648,7 @@ public struct Engine {
             target.Clear()
         } else if (s.select >= 0) {
             db.Result r = try this.RunSelect(ref a, ref c, s.select)
-            incoming = r.rows
+            incoming = r.rows.Copy()
         } else {
             for (unsigned long r = 0; r < s.rows.Length(); r++) {
                 List<db.Value> row = List<db.Value>()
@@ -2711,7 +2735,8 @@ public struct Engine {
             }
             try this.WriteRow(t, row, rowid)
             if (tables[t].autoIncrement) {
-                try this.SetSequence(tables[t].name.AsStr(), rowid)
+                string nm = tables[t].name.Copy()
+                try this.SetSequence(nm.AsStr(), rowid)
             }
             lastRowid = rowid
             written++
@@ -2791,7 +2816,7 @@ public struct Engine {
         if (!apply) {
             return
         }
-        try this.ChangeRow(t, rowid, old, row)
+        try this.ChangeRow(t, rowid, old, row.Copy())
         try this.ReturningRow(ref a, s.returning, t, row, rowid, ref out)
     }
 
@@ -2836,6 +2861,7 @@ public struct Engine {
             throw ErrText($"no such table: {s.table}")
         }
         unsigned long t = tf as unsigned long
+        try RefuseInternal(tables[t].name.AsStr())
         List<long> ids = List<long>()
         List<List<db.Value>> rows = List<List<db.Value>>()
         unsigned long keep = sources.Length()
@@ -2867,7 +2893,7 @@ public struct Engine {
                 unsigned long col = cols[k] as unsigned long
                 row.At(col) = Apply(tables[t].cols[col].affinity, try this.Eval(ref a, ref c, s.setExprs[k]))
             }
-            try this.ChangeRow(t, ids[i], old, row)
+            try this.ChangeRow(t, ids[i], old, row.Copy())
             done++
             if (s.returning.Length() > 0) {
                 long id = ids[i]
@@ -2900,6 +2926,7 @@ public struct Engine {
             throw ErrText($"no such table: {s.table}")
         }
         unsigned long t = tf as unsigned long
+        try RefuseInternal(tables[t].name.AsStr())
         unsigned long keep = sources.Length()
         List<long> ids = List<long>()
         List<List<db.Value>> rows = List<List<db.Value>>()
@@ -2924,7 +2951,7 @@ public struct Engine {
     // ---- the schema changed by statements
 
     // A row of sqlite_schema.
-    function AddSchemaRow(ref this, string_view kind, string_view name, string_view table, unsigned long root, db.Value sql) throws db.DbError {
+    function AddSchemaRow(ref this, string_view kind, string_view name, string_view table, unsigned long root, own db.Value sql) throws db.DbError {
         List<db.Value> row = List<db.Value>()
         row.Push(db.Text(kind))
         row.Push(db.Text(name))
@@ -3050,6 +3077,7 @@ public struct Engine {
             x.unique = true
             indexes.Push(x)
         }
+        try this.LoadSchema()
     }
 
     function CreateIndex(ref this, ref parse.Stmt s) throws db.DbError {
@@ -3077,7 +3105,10 @@ public struct Engine {
             x.cols.Push(col)
         }
         x.root = try f.CreateTree(true)
-        try this.AddSchemaRow("index", s.name.AsStr(), tables[t].name.AsStr(), x.root, db.Value.Text(s.sql.Copy()))
+        string tableName = tables[t].name.Copy()
+        try this.AddSchemaRow("index", s.name.AsStr(), tableName.AsStr(), x.root, db.Value.Text(s.sql.Copy()))
+        bool unique = x.unique
+        unsigned long xroot = x.root
         indexes.Push(x)
         unsigned long ix = indexes.Length() - 1
         // the keys of the rows already there
@@ -3093,11 +3124,12 @@ public struct Engine {
         }
         for (unsigned long i = 0; i < ids.Length(); i++) {
             List<db.Value> key = this.KeyOf(ix, rows[i], ids[i], tables[t].rowidAlias)
-            if (x.unique && (try this.UniqueClash(ix, key, ids[i])) != 0) {
+            if (unique && (try this.UniqueClash(ix, key, ids[i])) != 0) {
                 throw ConstraintErr($"UNIQUE constraint failed: index {s.name}")
             }
-            try f.IndexInsert(x.root, key)
+            try f.IndexInsert(xroot, key)
         }
+        try this.LoadSchema()
     }
 
     function DropTable(ref this, ref parse.Stmt s) throws db.DbError {
@@ -3109,8 +3141,8 @@ public struct Engine {
             throw ErrText($"no such table: {s.name}")
         }
         string name = tables[tf as unsigned long].name.Copy()
-        if (db.SameName(name.AsStr(), "sqlite_sequence")) {
-            throw Err("table sqlite_sequence may not be dropped")
+        if (tables[tf as unsigned long].root == 1 || db.SameName(name.AsStr(), "sqlite_sequence")) {
+            throw ErrText($"table {name} may not be dropped")
         }
         for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
             if (db.SameName(indexes[ix].table.AsStr(), name.AsStr())) {
@@ -3178,6 +3210,7 @@ public struct Engine {
         }
         unsigned long t = tf as unsigned long
         string old = tables[t].name.Copy()
+        try RefuseInternal(old.AsStr())
         if (s.kind == parse.StmtKind.AlterAdd) {
             if (ColumnIndex(tables[t], s.added.name.AsStr()) >= 0) {
                 throw ErrText($"duplicate column name: {s.added.name}")
@@ -3388,7 +3421,9 @@ public struct Engine {
         List<unsigned long> roots = List<unsigned long>()
         roots.Push(1)
         for (unsigned long i = 0; i < tables.Length(); i++) {
-            roots.Push(tables[i].root)
+            if (tables[i].root != 1) {
+                roots.Push(tables[i].root)
+            }
         }
         for (unsigned long i = 0; i < indexes.Length(); i++) {
             roots.Push(indexes[i].root)
@@ -3401,12 +3436,12 @@ public struct Engine {
         unsigned long guard = 0
         while (trunk != 0 && guard <= count) {
             try this.Use(trunk, ref used, ref problems)
-            string_view tp = try f.pager.Page(trunk)
-            unsigned long leaves = file.Get32(tp, 4)
+            string tp = string(try f.pager.Page(trunk))
+            unsigned long leaves = file.Get32(tp.AsStr(), 4)
             for (unsigned long k = 0; k < leaves; k++) {
-                try this.Use(file.Get32(tp, 8 + k * 4), ref used, ref problems)
+                try this.Use(file.Get32(tp.AsStr(), 8 + k * 4), ref used, ref problems)
             }
-            trunk = file.Get32(tp, 0)
+            trunk = file.Get32(tp.AsStr(), 0)
             guard++
         }
         unsigned long lock = 1073741824 / f.pager.PageSize() + 1
@@ -3493,7 +3528,11 @@ public struct Engine {
                 throw Err("cannot start a transaction within a transaction")
             }
             autocommit = false
+            bool changed = try f.pager.Refresh()
             f.pager.Begin()
+            if (changed) {
+                try this.LoadSchema()
+            }
             return db.Result()
         }
         if (kind == parse.StmtKind.Commit) {
@@ -3519,7 +3558,11 @@ public struct Engine {
         }
         if (kind == parse.StmtKind.Savepoint) {
             if (autocommit) {
+                bool changed = try f.pager.Refresh()
                 f.pager.Begin()
+                if (changed) {
+                    try this.LoadSchema()
+                }
                 autocommit = false
                 savepointBegan = true
             } else if (savepoints.Length() == 0) {
@@ -3565,7 +3608,11 @@ public struct Engine {
         // every other statement is atomic: in its own transaction, or inside a savepoint of the open one
         bool own = autocommit
         if (own) {
+            bool changed = try f.pager.Refresh()
             f.pager.Begin()
+            if (changed) {
+                try this.LoadSchema()
+            }
         }
         unsigned long mark = f.pager.Mark()
         long changesBefore = totalChanges
@@ -3701,7 +3748,7 @@ function OutputColumn(ref parse.Ast a, long e, List<string> names) -> long {
     if (x.kind == parse.ExprKind.Literal) {
         match (x.value) {
             Int(n) => {
-                if (n >= 1 && n as unsigned long <= names.Length()) {
+                if (n >= 1 && (n as unsigned long) <= names.Length()) {
                     return n - 1
                 }
                 return -1
@@ -4032,6 +4079,12 @@ public struct Driver : db.Driver {
     internal List<parse.Ast> prepared
     internal List<bool> live
 
+    public constructor(own file.File ff) {
+        e = Engine(ff)
+        prepared = List<parse.Ast>()
+        live = List<bool>()
+    }
+
     public function Execute(ref this, string_view sql, List<db.Value> params) -> db.Result throws db.DbError {
         parse.Ast a = try parse.Parse(sql)
         if (a.stmts.Length() == 0) {
@@ -4059,7 +4112,7 @@ public struct Driver : db.Driver {
         return (prepared.Length() - 1) as long
     }
     public function Run(ref this, long statement, List<db.Value> params) -> db.Result throws db.DbError {
-        if (statement < 0 || statement as unsigned long >= prepared.Length() || !live[statement as unsigned long]) {
+        if (statement < 0 || (statement as unsigned long) >= prepared.Length() || !live[statement as unsigned long]) {
             throw Err("no such prepared statement")
         }
         parse.Ast a = prepared[statement as unsigned long].Copy()
@@ -4094,28 +4147,25 @@ public struct Driver : db.Driver {
     }
 }
 
-// A database in memory, gone when the connection ends.
-public function Memory() -> db.Connection<Driver> {
-    Driver d = Driver()
-    d.e.f = file.File { pager = file.Memory() }
+// A database in memory, gone when the connection ends: `var c = db.Open(sqlite.Memory())`.
+public function Memory() -> Driver {
+    Driver d = Driver(file.File { pager = file.Memory() })
     d.e.autocommit = true
-    return db.Connection<Driver>(d)
+    return d
 }
 
-// The database file at `path`, made if missing.
-public function Open(string_view path) -> db.Connection<Driver> throws db.DbError {
-    Driver d = Driver()
-    d.e.f = file.File { pager = try file.Open(path) }
+// The database file at `path`, made if missing: `var c = db.Open(try sqlite.Open("game.db"))`.
+public function Open(string_view path) -> Driver throws db.DbError {
+    Driver d = Driver(file.File { pager = try file.Open(path) })
     d.e.autocommit = true
     try d.e.LoadSchema()
-    return db.Connection<Driver>(d)
+    return d
 }
 
 // The file only read: every statement that would change it fails with SQLITE_READONLY.
-public function OpenReadOnly(string_view path) -> db.Connection<Driver> throws db.DbError {
-    Driver d = Driver()
-    d.e.f = file.File { pager = try file.Open(path, true) }
+public function OpenReadOnly(string_view path) -> Driver throws db.DbError {
+    Driver d = Driver(file.File { pager = try file.Open(path, true) })
     d.e.autocommit = true
     try d.e.LoadSchema()
-    return db.Connection<Driver>(d)
+    return d
 }

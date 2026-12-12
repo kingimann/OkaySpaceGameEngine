@@ -19,7 +19,7 @@ public struct Token : Copying {
 
 public function SyntaxError(string_view sql, unsigned long at, string_view what) -> db.DbError {
     unsigned long end = at
-    while (end < sql.length && end < at + 20 && sql[end] != 10) {
+    while (end < sql.length && end < at + 40 && sql[end] != 10 && (end == at || (sql[end] != 32 && sql[end] != 9 && sql[end] != 13))) {
         end++
     }
     if (at >= sql.length) {

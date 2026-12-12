@@ -1,0 +1,180 @@
+module db_sqlite_file
+import okay.db
+import okay.db.sqlite
+import okay.fs
+import okay.os
+
+// okay.db.sqlite with a database file: rows written, the file closed and opened again; a commit that "stopped" after
+// writing its pages (the rollback journal is built here by hand from the file format page, section 4.1: the 8 magic
+// bytes, the record count, nonce, old size in pages, sector size and page size, then per page its number, its old
+// bytes and the checksum: nonce plus the bytes at page size - 200, - 400, ...) played back when the file opens again;
+// two connections to one file (what one commits, the other reads); the okay.db layer on top: typed rows (db.Row), prepared statements, the query builder, migrations and the pool.
+// Expected output worked out by hand.
+
+struct Item : db.Row {
+    public long id
+    public string name
+    public long? qty
+    @db("price") public double cost
+}
+
+struct Files : db.Opener<sqlite.Driver> {
+    public string path
+    public function Open(this) -> db.Connection<sqlite.Driver> throws db.DbError {
+        return db.Open(try sqlite.Open(path.AsStr()))
+    }
+}
+
+function Put32(ref string out, unsigned long v) {
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+// The journal that would hold every page of `old` (a database file's bytes before a commit).
+function Journal(string_view old, unsigned long pageSize) -> string {
+    string j = string("\xd9\xd5\x05\xf9\x20\xa1\x63\xd7")
+    unsigned long pages = old.length / pageSize
+    Put32(ref j, pages)
+    Put32(ref j, 7)   // nonce
+    Put32(ref j, pages)
+    Put32(ref j, 512)
+    Put32(ref j, pageSize)
+    while (j.Length() < 512) {
+        j.PushByte(0)
+    }
+    for (unsigned long n = 1; n <= pages; n++) {
+        Put32(ref j, n)
+        string_view page = ByteRange(old, (n - 1) * pageSize, n * pageSize)
+        j.Append(page)
+        unsigned long sum = 7
+        long at = (pageSize as long) - 200
+        while (at > 0) {
+            sum = sum + (page[at as unsigned long] as unsigned long)
+            at = at - 200
+        }
+        Put32(ref j, sum & 4294967295)
+    }
+    return j
+}
+
+function ReadFile(string_view path) -> string throws db.DbError {
+    try {
+        return try fs.ReadAll(path)
+    } catch (os.IoError e) {
+        throw db.DbError.Io(string(e.Name()))
+    }
+}
+
+function WriteFile(string_view path, string_view data) throws db.DbError {
+    try {
+        try fs.WriteAll(path, data)
+    } catch (os.IoError e) {
+        throw db.DbError.Io(string(e.Name()))
+    }
+}
+
+function Count<D: db.Driver>(ref db.Connection<D> c) -> string throws db.DbError {
+    return db.Show(try c.Scalar("SELECT count(*) FROM item"))
+}
+
+function main() -> int {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base = fs.TempDir()
+    }
+    string path = fs.Join(base.AsStr(), "db_sqlite_file.db")
+    string journal = $"{path}-journal"
+    try {
+        if (fs.Exists(path.AsStr())) {
+            try fs.Remove(path.AsStr())
+        }
+    } catch (os.IoError e) {
+    }
+    try {
+        // write, close, open again
+        var c = db.Open(try sqlite.Open(path.AsStr()))
+        try c.Script("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT NOT NULL, qty INTEGER, price REAL)")
+        var ins = try c.Prepare("INSERT INTO item (name, qty, price) VALUES (?, ?, ?)")
+        try c.Run(ins, db.Args().Text("rope").Int(3).Real(2.5))
+        try c.Run(ins, db.Args().Text("lamp").Null().Real(10.0))
+        try c.Run(ins, db.Args().Text("it's").Int(1).Int(4))
+        try c.Forget(ins)
+        try c.Close()
+        var d = db.Open(try sqlite.Open(path.AsStr()))
+        List<Item> items = try d.Rows<Item>("SELECT * FROM item ORDER BY id")
+        foreach (it in items) {
+            print($"{it.id} {it.name} {it.qty ?? -1} {it.cost}")
+        }
+        // the query builder, its values bound
+        db.Query q = db.From("item").Pick("name").Where("price", ">=", db.Real(4.0)).OrderBy("name", true).Build(d.Dialect())
+        print(q.sql)
+        db.Result r = try d.Do(q)
+        foreach (row in r.rows) {
+            print(db.Show(row[0]))
+        }
+        db.Query up = db.Update("item").Set("qty", db.Int(9)).Where("name", "=", db.Text("lamp")).Build(d.Dialect())
+        print((try d.Do(up)).affected)
+        try d.Close()
+
+        // a commit that stopped after writing its pages: the journal brings the old file back
+        string old = try ReadFile(path.AsStr())
+        var e = db.Open(try sqlite.Open(path.AsStr()))
+        try e.Script("INSERT INTO item (name) VALUES ('new'); DELETE FROM item WHERE id = 1; CREATE TABLE extra (x)")
+        print(try Count(ref e))
+        try e.Close()
+        try WriteFile(journal.AsStr(), (Journal(old.AsStr(), 4096)).AsStr())
+        var g = db.Open(try sqlite.Open(path.AsStr()))
+        print(try Count(ref g))
+        print(fs.Exists(journal.AsStr()))
+        print(db.Show(try g.Scalar("SELECT count(*) FROM sqlite_schema WHERE name = 'extra'")))
+        print(db.Show(try g.Scalar("SELECT qty FROM item WHERE name = 'lamp'")))
+        print(db.Show(try g.Scalar("PRAGMA integrity_check")))
+        try g.Close()
+
+        // migrations: two steps, then a third later; a failing step leaves nothing behind
+        var m = db.Open(try sqlite.Open(path.AsStr()))
+        List<db.Migration> steps = List<db.Migration>()
+        steps.Push(db.Step(1, "players", "CREATE TABLE player (id INTEGER PRIMARY KEY, name TEXT)"))
+        steps.Push(db.Step(2, "scores", "ALTER TABLE player ADD COLUMN score INTEGER DEFAULT 0; INSERT INTO player (name) VALUES ('ann')"))
+        print(try db.Migrate(ref m, steps))
+        print(try db.Migrate(ref m, steps))
+        steps.Push(db.Step(3, "broken", "CREATE TABLE half (x); INSERT INTO nowhere VALUES (1)"))
+        try {
+            try db.Migrate(ref m, steps)
+        } catch (db.DbError err) {
+            print(db.Describe(err))
+        }
+        print(try db.SchemaVersion(ref m))
+        print(db.Show(try m.Scalar("SELECT count(*) FROM sqlite_schema WHERE name = 'half'")))
+        print(db.Show(try m.Scalar("SELECT name || ' ' || score FROM player")))
+        try m.Close()
+
+        // the pool: at most two open, one given back and taken again
+        db.Pool<sqlite.Driver, Files> pool = db.Pool<sqlite.Driver, Files>(Files { path = path.Copy() }, 2)
+        var p1 = try pool.Take()
+        var p2 = try pool.Take()
+        try {
+            var p3 = try pool.Take()
+        } catch (db.DbError err) {
+            print(db.Describe(err))
+        }
+        try p1.Begin()
+        try p1.Execute("DELETE FROM item")
+        pool.Give(p1)
+        print($"{pool.Idle()} {pool.InUse()}")
+        var again = try pool.Take()
+        print(try Count(ref again))
+        // two connections to one file: what one commits, the other reads (the change counter drops its stale pages)
+        try p2.Execute("INSERT INTO item (name) VALUES ('seen')")
+        print(try Count(ref again))
+        pool.Give(again)
+        pool.Give(p2)
+        pool.CloseIdle()
+        print(pool.Idle())
+    } catch (db.DbError err) {
+        print(db.Describe(err))
+    }
+    return 0
+}

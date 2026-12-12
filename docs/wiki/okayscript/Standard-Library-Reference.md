@@ -52,6 +52,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.os.layer (internal)](#okayoslayer-internal)
 - [okay.net.layer (internal)](#okaynetlayer-internal)
 - [okay.arch.linux_x64 (low level)](#okayarchlinux_x64-low-level)
+- [okay.db and its drivers (databases)](#okaydb-and-its-drivers-databases)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
 - [Sources](#sources)
@@ -2789,6 +2790,15 @@ written by a system call
 25
 -9
 ```
+
+## okay.db and its drivers (databases)
+
+Files: `okayscript/okay/db.okay` and `okayscript/okay/db/` (`sqlite.okay`, `sqlite/file.okay`, `sqlite/parse.okay`,
+`postgres.okay`, `redis.okay`). **Implemented** (native compiler; all three targets, Windows through stand-ins). One
+database interface (`okay.db`: connections, `?` parameters sent apart from the SQL text, prepared statements,
+transactions and savepoints, rows into structs, a query builder, migrations, a pool) with drivers for SQLite (our own
+file format and SQL engine), PostgreSQL (protocol 3.0) and Redis (RESP2/RESP3). Every name, example and limit is on
+[Databases](Databases).
 
 ## Not in the library
 

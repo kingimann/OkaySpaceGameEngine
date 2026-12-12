@@ -535,6 +535,41 @@ public struct Pager {
         }
     }
 
+    // Whether another connection changed the file since these pages were read (the header's change counter, offset
+    // 24, is not the one in memory); if so, every cached page is dropped and read again when used. Called before a
+    // transaction begins.
+    public function Refresh(ref this) -> bool throws db.DbError {
+        if (path.Length() == 0 || inTransaction || pages.Length() == 0 || pages[0].Length() != pageSize) {
+            return false
+        }
+        string head = string("")
+        unsigned long size = 0
+        try {
+            try file.ReadAt(ref head, 100, 0)
+            size = try file.Seek(0, fs.SeekFrom.End)
+        } catch (os.IoError e) {
+            throw db.DbError.Io($"reading the header: {e.Name()}")
+        }
+        if (head.Length() < 100) {
+            return false
+        }
+        if (Get32(head.AsStr(), 24) == Get32(pages[0].AsStr(), 24)) {
+            return false
+        }
+        unsigned long n = Get32(head.AsStr(), 28)
+        if (n == 0 || Get32(head.AsStr(), 24) != Get32(head.AsStr(), 92)) {
+            n = size / pageSize
+        }
+        pages.Clear()
+        dirty.Clear()
+        count = n
+        for (unsigned long i = 0; i < n; i++) {
+            pages.Push(string(""))
+            dirty.Push(false)
+        }
+        return true
+    }
+
     // A savepoint inside the transaction; its level for RollbackToMark and ReleaseMark.
     public function Mark(ref this) -> unsigned long {
         marks.Push(Map<unsigned long, string>())
@@ -1412,13 +1447,20 @@ public struct File {
                 if (fill > 0 && !lastPart && (fill + size > target || fill + size > cap)) {
                     // part ends before cell i
                     if (!(leaf && table)) {
-                        // cell i moves up as the divider; the next part starts after it
+                        // cell i moves up as the divider and the next part starts after it; when i is the last cell,
+                        // the cell before it moves up instead, so the last part is not empty
+                        if (i + 1 >= node.cells.Length()) {
+                            if (i - 1 <= starts[starts.Length() - 1]) {
+                                ok = false
+                                break
+                            }
+                            divs.Push(i - 1)
+                            starts.Push(i)
+                            fill = 0
+                            continue
+                        }
                         divs.Push(i)
                         i++
-                        if (i >= node.cells.Length()) {
-                            ok = false
-                            break
-                        }
                         starts.Push(i)
                     } else {
                         starts.Push(i)

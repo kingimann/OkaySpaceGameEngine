@@ -1,0 +1,1934 @@
+module okay.compress
+import okay.mem
+import okay.checksum  // CRC-32 and Adler-32 for the zlib and gzip trailers
+
+// DEFLATE compression (RFC 1951) and its two wrappers, zlib (RFC 1950) and gzip (RFC 1952), both ways. The engine's one
+// decoder and one encoder: moved here from engine.core.inflate (the port of okay::inflate in
+// engine/include/okay/Core/Inflate.hpp) and engine.core.deflate (the port of okay::ImageWrite::Deflate in
+// engine/src/Core/ImageWrite.cpp), so the library and the engine have one copy. The two engine modules keep only their
+// C interfaces on top of this one (InflateInto, DeflateInto below), and
+// tests/okayscript_compare/interop/inflate_compare.cpp and deflate_compare.cpp still check them against the C++: the same
+// bytes, results and error messages.
+//
+// For programs: CompressRaw / CompressZlib / CompressGzip and DecompressRaw / DecompressZlib / DecompressGzip, bytes in
+// a string_view, bytes out in a string. Decompressing always takes a limit on the output size (a few bytes of DEFLATE
+// can stand for up to 1032 times as many: a "decompression bomb"), and a stream that would decode to more is refused
+// with DecompressError.OverLimit before the extra bytes are made.
+//
+// The decoder: canonical Huffman codes decoded through a direct table of the first 10 bits, a slower search by code
+// length for longer codes; a fast path for the middle of a block. The encoder: LZ77 with hash chains (32 KiB window,
+// chains of at most 48, the longest match, 65,536 tokens a block), then one dynamic-Huffman block, or stored blocks
+// when those are smaller. There is one compression setting besides storing (NORMAL): no levels. Written from the three
+// RFCs and our own C++. Our own code.
+
+// How to compress: STORED keeps the bytes as they are (stored blocks, RFC 1951 section 3.2.4: 5 bytes more per 65,535);
+// NORMAL looks for repeats and Huffman-codes the result, and still stores a block that would come out larger.
+public const int STORED = 0
+public const int NORMAL = 1
+
+// What a decompression throws. Damaged: the bytes are not a valid stream of that kind (the reason in words, such as
+// "invalid deflate code" or "gzip checksum mismatch"). OverLimit: the stream is valid so far but decodes to more than
+// `limit` bytes.
+public enum DecompressError {
+    Damaged(string_view reason),
+    OverLimit(unsigned long limit)
+}
+
+// The error in words: the reason, or "decoded data larger than the limit of N bytes".
+public function Describe(DecompressError e) -> string {
+    string out = string("")
+    match (e) {
+        Damaged(reason) => out.Append(reason)
+        OverLimit(limit) => out.Append($"decoded data larger than the limit of {limit} bytes")
+    }
+    return out
+}
+
+// ---- RFC 1951 section 3.2.5: length and distance symbols, derived from the rule (computed while compiling, note 57)
+function LenExtraOf(unsigned int i) -> unsigned int {
+    if (i < 8 || i == 28) {
+        return 0
+    }
+    return i / 4 - 1
+}
+function LenBaseOf(unsigned int i) -> unsigned int {
+    if (i == 28) {
+        return 258   // the one exception: 285 means exactly 258, not 227 + 32
+    }
+    unsigned int b = 3
+    for k in 0..i {
+        b += 1 << LenExtraOf(k)
+    }
+    return b
+}
+function DistExtraOf(unsigned int j) -> unsigned int {
+    if (j < 4) {
+        return 0
+    }
+    return j / 2 - 1
+}
+function DistBaseOf(unsigned int j) -> unsigned int {
+    unsigned int b = 1
+    for k in 0..j {
+        b += 1 << DistExtraOf(k)
+    }
+    return b
+}
+function MakeLenExtra() -> unsigned int[29] {
+    unsigned int[29] t
+    for (unsigned int i = 0; i < 29; i++) {
+        t[i] = LenExtraOf(i)
+    }
+    return t
+}
+function MakeLenBase() -> unsigned int[29] {
+    unsigned int[29] t
+    for (unsigned int i = 0; i < 29; i++) {
+        t[i] = LenBaseOf(i)
+    }
+    return t
+}
+function MakeDistExtra() -> unsigned int[30] {
+    unsigned int[30] t
+    for (unsigned int j = 0; j < 30; j++) {
+        t[j] = DistExtraOf(j)
+    }
+    return t
+}
+function MakeDistBase() -> unsigned int[30] {
+    unsigned int[30] t
+    for (unsigned int j = 0; j < 30; j++) {
+        t[j] = DistBaseOf(j)
+    }
+    return t
+}
+unsigned int[29] lenExtra = MakeLenExtra()
+unsigned int[29] lenBase = MakeLenBase()
+unsigned int[30] distExtra = MakeDistExtra()
+unsigned int[30] distBase = MakeDistBase()
+
+// The order in which the code-length code's own lengths are stored (RFC 1951 section 3.2.7).
+unsigned int[19] clOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+const int kBadCode = -1
+const int kStarved = -2
+// Shapes of a code (Kraft sum): over-subscribed, incomplete, complete.
+const int kOver = 0
+const int kIncomplete = 1
+const int kComplete = 2
+// What a code's symbols mean, for the extra fields of a table entry.
+const int kPlain = 0
+const int kLitLen = 1
+const int kDist = 2
+
+// ---- bit reader: least significant bit first; bits of `buf` above `cnt` are zero
+struct BitReader {
+    public ptr<unsigned char> src
+    public unsigned long len
+    public unsigned long pos
+    public unsigned long buf
+    public unsigned long cnt
+    public bool starved
+
+    public unsafe function Refill(ref this) {
+        if (cnt <= 56 && len - pos >= 8) {   // whole bytes at once while 8 input bytes remain
+            unsigned long w = ((src + pos) as ptr<unsigned long>)[0]   // little-endian, as everywhere in the engine
+            unsigned long take = (63 - cnt) >> 3   // bytes that fit above `cnt`: 0 to 7
+            buf = buf | ((w & ((1 << (take * 8)) - 1)) << cnt)
+            pos += take
+            cnt += take * 8
+            return
+        }
+        while (cnt <= 56 && pos < len) {
+            buf = buf | ((src[pos] as unsigned long) << cnt)
+            pos++
+            cnt += 8
+        }
+    }
+    // The next n bits (n <= 16), or 0 and `starved` when the input has fewer.
+    public unsafe function Take(ref this, unsigned long n) -> unsigned long {
+        if (cnt < n) {
+            Refill()
+            if (cnt < n) {
+                starved = true
+                return 0
+            }
+        }
+        unsigned long v = buf & ((1 << n) - 1)
+        buf = buf >> n
+        cnt -= n
+        return v
+    }
+    // Throw away the rest of the current byte, and hand whole unread bytes back to the input.
+    public function AlignToByte(ref this) {
+        pos -= cnt >> 3
+        buf = 0
+        cnt = 0
+    }
+    // Input bytes used once the stream is over (a partly used byte counts as used).
+    public function BytesUsed(this) -> unsigned long {
+        return pos - (cnt >> 3)
+    }
+}
+
+// The low `bits` bits of v (bits <= 16) in reverse order.
+function Reverse(unsigned int x, unsigned int bits) -> unsigned int {
+    unsigned int v = x & ((1 << bits) - 1)
+    v = ((v >> 1) & 0x5555) | ((v & 0x5555) << 1)
+    v = ((v >> 2) & 0x3333) | ((v & 0x3333) << 2)
+    v = ((v >> 4) & 0x0F0F) | ((v & 0x0F0F) << 4)
+    v = ((v >> 8) & 0x00FF) | ((v & 0x00FF) << 8)
+    return v >> (16 - bits)
+}
+
+// ---- canonical Huffman decoder
+// Entry layout: bits 0-3 code length, bits 4-7 extra bits after the code, bits 8-22 base value, bits 23-31 symbol.
+// 0 means no code of at most `bits` bits. Every real entry has a code length of at least 1, so it is never 0, and
+// "entry - 1 < (S << 23) - 1" asks "a table hit with a symbol below S" in one compare.
+struct Decoder {
+    public unsigned int[1024] quick           // the entry for the code whose reversed bits are the low `bits` bits of the index
+    unsigned long bits                 // table width in use (1..widest)
+    public unsigned long mask                 // (1 << bits) - 1
+    unsigned short[288] sorted         // symbols ordered by (length, symbol)
+    unsigned int[16] lowestCode        // first canonical code of each length
+    unsigned int[16] slotBase          // index in `sorted` of the first symbol of each length
+    unsigned int[16] countOf
+    public unsigned int used                  // symbols that have a code
+
+    // `widest`: the most table bits (10 for literal/length and distance codes, 7 for the code-length code).
+    public unsafe function Build(ref this, ptr<unsigned char> lens, unsigned int n, int role, unsigned long widest) -> int {
+        for (unsigned long l = 0; l <= 15; l++) {
+            countOf[l] = 0
+        }
+        for i in 0..n {
+            countOf[lens[i] as unsigned long] += 1
+        }
+        used = n - countOf[0]
+        // Kraft sum in units of 2^-15: a prefix code is complete exactly when it reaches 2^15.
+        unsigned int kraft = 0
+        unsigned long longest = 0
+        for (unsigned long l = 1; l <= 15; l++) {
+            kraft += countOf[l] << (15 - l)
+            if (countOf[l] != 0) {
+                longest = l
+            }
+        }
+        if (kraft > 32768) {
+            return kOver
+        }
+        bits = widest
+        if (longest < widest) {
+            bits = longest
+        }
+        if (bits < 1) {
+            bits = 1
+        }
+        mask = (1 << bits) - 1
+        // A complete code whose codes all fit the table writes every entry below: nothing to clear first.
+        if (!(kraft == 32768 && longest <= bits)) {
+            for (unsigned long i = 0; i <= mask; i++) {
+                quick[i] = 0
+            }
+        }
+        // RFC 1951 3.2.2: next_code[bits] = (next_code[bits-1] + bl_count[bits-1]) << 1
+        unsigned int[16] next
+        unsigned int[16] fill
+        unsigned int code = 0
+        unsigned int slot = 0
+        lowestCode[0] = 0
+        slotBase[0] = 0
+        fill[0] = 0
+        for (unsigned long l = 1; l <= 15; l++) {
+            if (l > 1) {
+                code = code + countOf[l - 1]
+            }
+            code = code << 1
+            next[l] = code
+            lowestCode[l] = code
+            slotBase[l] = slot
+            slot += countOf[l]
+            fill[l] = 0
+        }
+        for sym in 0..n {
+            unsigned long l = lens[sym] as unsigned long
+            if (l == 0) {
+                continue
+            }
+            sorted[(slotBase[l] + fill[l]) as unsigned long] = sym as unsigned short
+            fill[l] += 1
+            unsigned int c = next[l]
+            next[l] = c + 1
+            if (l <= bits) {
+                unsigned int extra = 0
+                unsigned int base = 0
+                if (role == kLitLen && sym >= 257 && sym < 257 + 29) {
+                    extra = LenExtraOf(sym - 257)
+                    base = LenBaseOf(sym - 257)
+                } else if (role == kDist && sym < 30) {
+                    extra = DistExtraOf(sym)
+                    base = DistBaseOf(sym)
+                }
+                unsigned int entry = (sym << 23) | (base << 8) | (extra << 4) | (l as unsigned int)
+                unsigned long i = Reverse(c, l as unsigned int) as unsigned long
+                unsigned long step = 1 << l
+                while (i <= mask) {
+                    quick[i] = entry
+                    i += step
+                }
+            }
+        }
+        if (kraft == 32768) {
+            return kComplete
+        }
+        return kIncomplete
+    }
+
+    // The symbol, kBadCode (no such code) or kStarved (the input ends inside the code).
+    public unsafe function Next(this, ref BitReader br) -> int {
+        if (br.cnt < 15) {
+            br.Refill()
+        }
+        unsigned int e = quick[br.buf & mask]
+        if (e != 0) {
+            unsigned long l = (e & 15) as unsigned long
+            if (l > br.cnt) {
+                return kStarved
+            }
+            br.buf = br.buf >> l
+            br.cnt -= l
+            return (e >> 23) as int
+        }
+        // the slow path: the next 15 bits, as a most-significant-first number, against each length's range
+        unsigned int v = Reverse((br.buf & 32767) as unsigned int, 15)
+        for (unsigned long l = bits + 1; l <= 15; l++) {
+            unsigned int prefix = v >> (15 - l)
+            if (prefix >= lowestCode[l] && prefix - lowestCode[l] < countOf[l]) {
+                if (l > br.cnt) {
+                    return kStarved
+                }
+                br.buf = br.buf >> l
+                br.cnt -= l
+                return sorted[(slotBase[l] + prefix - lowestCode[l]) as unsigned long] as int
+            }
+        }
+        // no code matches; if the stream ended early the zero padding may be the reason
+        if (br.cnt < 15 && br.pos >= br.len) {
+            return kStarved
+        }
+        return kBadCode
+    }
+}
+
+// The fixed codes of RFC 1951 section 3.2.6. Built by each stream that has a fixed block (in RawInto, once per stream):
+// the compile-time evaluator does not run pointer code, and a module variable filled on first use would be shared
+// between threads unguarded.
+unsafe function BuildFixed(ref Decoder lit, ref Decoder dist) {
+    unsigned char[288] l
+    for (unsigned long i = 0; i < 288; i++) {
+        if (i < 144) {
+            l[i] = 8
+        } else if (i < 256) {
+            l[i] = 9
+        } else if (i < 280) {
+            l[i] = 7
+        } else {
+            l[i] = 8
+        }
+    }
+    lit.Build(&l as ptr<unsigned char>, 288, kLitLen, 10)
+    unsigned char[32] d
+    for (unsigned long i = 0; i < 32; i++) {
+        d[i] = 5
+    }
+    dist.Build(&d as ptr<unsigned char>, 32, kDist, 10)
+}
+
+// ---- the output: the caller's own buffer, grown through its function, only up to the cap
+// grow(ctx, want) makes the caller's buffer `want` bytes long, keeping the bytes already in it, and gives its address.
+// For the C interface the memory is the caller's (a std::vector in the engine): OkayScript's own heap is not used there,
+// because the engine calls this from several of its own threads at once and okay.mem's lock covers only threads that
+// OkayScript started. With `heap` set (the safe functions for programs) the buffer is OkayScript's, grown by mem.Realloc.
+struct Output {
+    public ptr<unsigned char> data
+    public unsigned long room      // bytes the caller's buffer holds
+    public unsigned long size      // bytes produced
+    public unsigned long limit
+    public bool capped
+    public ptr<unsigned char> ctx
+    public extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
+    public bool heap
+
+    // Room for `extra` more bytes (the caller has already checked size + extra <= limit).
+    public unsafe function Room(ref this, unsigned long extra) {
+        unsigned long need = size + extra
+        if (need <= room) {
+            return
+        }
+        unsigned long want = need
+        if (room * 2 > need) {
+            want = room * 2
+        }
+        if (want < 4096) {
+            want = 4096
+        }
+        if (want > limit) {
+            want = limit
+        }
+        if (want < need) {
+            want = need
+        }
+        if (heap) {
+            data = mem.Realloc(data, room, want)
+        } else {
+            data = grow(ctx, want)
+        }
+        room = want
+    }
+}
+
+// Options, as okay::inflate::Options.
+struct Options {
+    public unsigned long maxOutput
+    public unsigned long hint
+    public bool stopAtMax
+    public bool strictCodes
+    public bool checkTrailer
+}
+
+// A match of `length` bytes that starts `back` bytes behind `d` (back >= 1; overlapping repeats the last `back` bytes).
+unsafe function CopyMatch(ptr<unsigned char> d, unsigned long back, unsigned long length) {
+    ptr<unsigned char> s = d - back
+    if (back >= length) {
+        mem.CopyBytes(d, s, length)
+        return
+    }
+    unsigned long i = 0
+    if (back >= 8) {
+        while (i + 8 <= length) {
+            ((d + i) as ptr<unsigned long>)[0] = ((s + i) as ptr<unsigned long>)[0]
+            i += 8
+        }
+    }
+    while (i < length) {
+        d[i] = s[i]
+        i++
+    }
+}
+
+// CopyMatch for the fast path, where the output has at least `length + 8` and at least 16 bytes of room: it may write
+// up to 13 bytes past the end of the match (overwritten by what follows, or cut off at the end). Each 8-byte step reads
+// only bytes that are already final.
+unsafe function CopyMatchFast(ptr<unsigned char> d, unsigned long back, unsigned long length) {
+    ptr<unsigned char> s = d - back
+    if (back >= 8) {
+        (d as ptr<unsigned long>)[0] = (s as ptr<unsigned long>)[0]
+        ((d + 8) as ptr<unsigned long>)[0] = ((s + 8) as ptr<unsigned long>)[0]
+        unsigned long i = 16
+        while (i < length) {
+            ((d + i) as ptr<unsigned long>)[0] = ((s + i) as ptr<unsigned long>)[0]
+            i += 8
+        }
+        return
+    }
+    if (back == 1) {
+        unsigned long w = (s[0] as unsigned long) * 0x0101010101010101
+        unsigned long i = 0
+        while (i < length) {
+            ((d + i) as ptr<unsigned long>)[0] = w
+            i += 8
+        }
+        return
+    }
+    // back 2 to 7: steps of one period until `stride` bytes are final, then steps of `stride` (whole periods in 8 bytes)
+    (d as ptr<unsigned long>)[0] = (s as ptr<unsigned long>)[0]
+    if (length <= back) {
+        return
+    }
+    unsigned long stride = back * (8 / back)
+    unsigned long i = back
+    while (i < length && i < stride) {
+        ((d + i) as ptr<unsigned long>)[0] = ((d + i - back) as ptr<unsigned long>)[0]
+        i += back
+    }
+    while (i < length) {
+        ((d + i) as ptr<unsigned long>)[0] = ((d + i - stride) as ptr<unsigned long>)[0]
+        i += stride
+    }
+}
+
+// Error codes, each with the C++ decoder's message (Message below).
+const int kOk = 0
+const int kEndsEarly = 1
+const int kInvalidCode = 2
+const int kBadLengthSym = 3
+const int kBadDistSym = 4
+const int kBackTooFar = 5
+const int kTooBig = 6
+const int kStoredCheck = 7
+const int kTableSizes = 8
+const int kClIncomplete = 9
+const int kNothingToRepeat = 10
+const int kLensOverrun = 11
+const int kNoEndCode = 12
+const int kLitOver = 13
+const int kLitIncomplete = 14
+const int kDistOver = 15
+const int kDistIncomplete = 16
+const int kReservedBlock = 17
+const int kNotZlib = 18
+const int kZlibTrailer = 19
+const int kZlibChecksum = 20
+const int kNotGzip = 21
+const int kGzipFlags = 22
+const int kGzipHeader = 23
+const int kGzipTrailing = 24
+const int kGzipChecksum = 25
+
+public function Message(int code) -> string_view {
+    switch (code) {
+        case 1: return "deflate data ends early"
+        case 2: return "invalid deflate code"
+        case 3: return "invalid deflate length symbol"
+        case 4: return "invalid deflate distance symbol"
+        case 5: return "back-reference starts before the output"
+        case 6: return "decoded body larger than the limit"
+        case 7: return "stored block length check failed"
+        case 8: return "deflate table sizes out of range"
+        case 9: return "deflate code-length code is not a complete prefix code"
+        case 10: return "deflate repeat with nothing to repeat"
+        case 11: return "deflate code lengths overrun the table"
+        case 12: return "deflate block has no end-of-block code"
+        case 13: return "deflate literal code is over-subscribed"
+        case 14: return "deflate literal code is incomplete"
+        case 15: return "deflate distance code is over-subscribed"
+        case 16: return "deflate distance code is incomplete"
+        case 17: return "reserved deflate block type"
+        case 18: return "not a zlib stream"
+        case 19: return "bad zlib trailer"
+        case 20: return "zlib checksum mismatch"
+        case 21: return "not a gzip stream"
+        case 22: return "reserved gzip flags"
+        case 23: return "truncated gzip header"
+        case 24: return "trailing bytes after gzip data"
+        case 25: return "gzip checksum mismatch"
+        default: return ""
+    }
+}
+
+function SymbolError(int sym) -> int {
+    if (sym == kStarved) {
+        return kEndsEarly
+    }
+    return kInvalidCode
+}
+
+// ---- one Huffman-coded block, until its end-of-block symbol
+unsafe function RunBlock(ref BitReader br, Decoder lit, Decoder dist, ref Output out, Options op) -> int {
+    while (true) {
+        // The fast path, while at least 8 input bytes are left and the output has room for the longest match (258
+        // bytes, plus 8 for CopyMatchFast) without growing. The bit buffer is topped up to at least 56 bits before each
+        // symbol, more than one length/distance pair can need (15 + 5 + 15 + 13 = 48), so no read below runs out of
+        // bits, and size stays at or below room - 266, below the cap: the general path's cap tests cannot fire here.
+        // Bits of `buf` above `cnt` are not kept zero here (a refill ORs in all 8 loaded bytes; the ones above the new
+        // `cnt` are the stream's next bits, ORed in again at the same place later); Save clears them.
+        if (br.len - br.pos >= 8 && out.room - out.size >= 258 + 8) {
+            ptr<unsigned char> src = br.src
+            unsigned long inSafe = br.len - 8
+            unsigned long pos = br.pos
+            unsigned long buf = br.buf
+            unsigned long cnt = br.cnt
+            ptr<unsigned char> o = out.data
+            unsigned long outSafe = out.room - (258 + 8)
+            unsigned long litMask = lit.mask
+            unsigned long distMask = dist.mask
+            unsigned long size = out.size
+            int failed = -1    // -1: go on; 0: the block ended; else an error code
+            while (failed < 0 && pos <= inSafe && size <= outSafe) {
+                buf = buf | (((src + pos) as ptr<unsigned long>)[0] << cnt)
+                pos += (63 - cnt) >> 3
+                cnt = cnt | 56
+                unsigned int e = lit.quick[buf & litMask]
+                if (e != 0 && e < (256 << 23)) {   // a literal from the table
+                    unsigned long l = (e & 15) as unsigned long
+                    buf = buf >> l
+                    cnt -= l
+                    o[size] = (e >> 23) as unsigned char
+                    size++
+                    // up to two more literals straight from the table (their bits are in the buffer: three codes take
+                    // at most 45 of the 56)
+                    unsigned int e2 = lit.quick[buf & litMask]
+                    if (e2 != 0 && e2 < (256 << 23)) {
+                        l = (e2 & 15) as unsigned long
+                        buf = buf >> l
+                        cnt -= l
+                        o[size] = (e2 >> 23) as unsigned char
+                        size++
+                        e2 = lit.quick[buf & litMask]
+                        if (e2 != 0 && e2 < (256 << 23)) {
+                            l = (e2 & 15) as unsigned long
+                            buf = buf >> l
+                            cnt -= l
+                            o[size] = (e2 >> 23) as unsigned char
+                            size++
+                        }
+                    }
+                    continue
+                }
+                unsigned long length = 0
+                if (e >= (257 << 23) && e < (286 << 23)) {   // a length symbol from the table: base and extra bits in the entry
+                    unsigned long l = (e & 15) as unsigned long
+                    unsigned long le = ((e >> 4) & 15) as unsigned long
+                    buf = buf >> l
+                    length = ((e >> 8) & 0x7FFF) as unsigned long + (buf & ((1 << le) - 1))
+                    buf = buf >> le
+                    cnt -= l + le
+                } else {   // the end of the block, symbol 286 or 287, or a code longer than the table
+                    int sym = 0
+                    if (e != 0) {
+                        unsigned long l = (e & 15) as unsigned long
+                        buf = buf >> l
+                        cnt -= l
+                        sym = (e >> 23) as int
+                    } else {
+                        br.pos = pos
+                        br.buf = buf & ((1 << cnt) - 1)
+                        br.cnt = cnt
+                        sym = lit.Next(ref br)
+                        pos = br.pos
+                        buf = br.buf
+                        cnt = br.cnt
+                        if (sym < 0) {
+                            failed = SymbolError(sym)
+                            break
+                        }
+                        if (sym < 256) {
+                            o[size] = sym as unsigned char
+                            size++
+                            continue
+                        }
+                    }
+                    if (sym == 256) {
+                        failed = 0
+                        break
+                    }
+                    unsigned long li = (sym - 257) as unsigned long
+                    if (li >= 29) {
+                        failed = kBadLengthSym
+                        break
+                    }
+                    unsigned long le = lenExtra[li] as unsigned long
+                    length = lenBase[li] as unsigned long + (buf & ((1 << le) - 1))
+                    buf = buf >> le
+                    cnt -= le
+                }
+                unsigned long back = 0
+                unsigned int d = dist.quick[buf & distMask]
+                if (d != 0 && d < (30 << 23)) {   // a distance symbol 0..29 from the table
+                    unsigned long l = (d & 15) as unsigned long
+                    unsigned long de = ((d >> 4) & 15) as unsigned long
+                    buf = buf >> l
+                    back = ((d >> 8) & 0x7FFF) as unsigned long + (buf & ((1 << de) - 1))
+                    buf = buf >> de
+                    cnt -= l + de
+                } else {
+                    if (d != 0) {   // symbol 30 or 31
+                        failed = kBadDistSym
+                        break
+                    }
+                    br.pos = pos
+                    br.buf = buf & ((1 << cnt) - 1)
+                    br.cnt = cnt
+                    int ds = dist.Next(ref br)   // a code longer than the table
+                    pos = br.pos
+                    buf = br.buf
+                    cnt = br.cnt
+                    if (ds < 0) {
+                        failed = SymbolError(ds)
+                        break
+                    }
+                    if (ds >= 30) {
+                        failed = kBadDistSym
+                        break
+                    }
+                    unsigned long de = distExtra[ds as unsigned long] as unsigned long
+                    back = distBase[ds as unsigned long] as unsigned long + (buf & ((1 << de) - 1))
+                    buf = buf >> de
+                    cnt -= de
+                }
+                if (back > size) {
+                    failed = kBackTooFar
+                    break
+                }
+                CopyMatchFast(o + size, back, length)
+                size += length
+            }
+            br.pos = pos
+            br.buf = buf & ((1 << cnt) - 1)
+            br.cnt = cnt
+            out.size = size
+            if (failed >= 0) {
+                return failed
+            }
+            continue   // near the end of the input or of the output buffer: the general path below
+        }
+        int sym = lit.Next(ref br)
+        if (sym < 0) {
+            return SymbolError(sym)
+        }
+        if (sym < 256) {
+            if (out.size >= out.limit) {
+                if (op.stopAtMax) {
+                    out.capped = true
+                    return kOk
+                }
+                return kTooBig
+            }
+            out.Room(1)
+            out.data[out.size] = sym as unsigned char
+            out.size++
+            // stopAtMax: everything wanted is here; what follows is not examined
+            if (op.stopAtMax && out.size == out.limit) {
+                out.capped = true
+                return kOk
+            }
+            continue
+        }
+        if (sym == 256) {
+            return kOk
+        }
+        unsigned long li = (sym - 257) as unsigned long
+        if (li >= 29) {
+            return kBadLengthSym
+        }
+        unsigned long length = lenBase[li] as unsigned long + br.Take(lenExtra[li] as unsigned long)
+        int ds = dist.Next(ref br)
+        if (ds < 0) {
+            return SymbolError(ds)
+        }
+        if (ds >= 30) {
+            return kBadDistSym
+        }
+        unsigned long back = distBase[ds as unsigned long] as unsigned long + br.Take(distExtra[ds as unsigned long] as unsigned long)
+        if (br.starved) {
+            return kEndsEarly
+        }
+        if (back > out.size) {
+            return kBackTooFar
+        }
+        if (length > out.limit - out.size) {
+            if (!op.stopAtMax) {
+                return kTooBig
+            }
+            length = out.limit - out.size   // keep the part that fits, then stop
+        }
+        out.Room(length)
+        CopyMatch(out.data + out.size, back, length)
+        out.size += length
+        if (op.stopAtMax && out.size == out.limit) {
+            out.capped = true
+            return kOk
+        }
+    }
+    return kOk
+}
+
+// ---- the three block kinds
+unsafe function StoredBlock(ref BitReader br, ref Output out) -> int {
+    br.AlignToByte()
+    if (br.len - br.pos < 4) {
+        return kEndsEarly
+    }
+    ptr<unsigned char> h = br.src + br.pos
+    unsigned long n = (h[0] as unsigned long) | ((h[1] as unsigned long) << 8)
+    unsigned long inv = (h[2] as unsigned long) | ((h[3] as unsigned long) << 8)
+    br.pos += 4
+    if ((n ^ 0xFFFF) != inv) {
+        return kStoredCheck
+    }
+    if (n > br.len - br.pos) {
+        return kEndsEarly
+    }
+    // all or nothing, even with stopAtMax: its length is declared up front
+    if (n > out.limit - out.size) {
+        return kTooBig
+    }
+    out.Room(n)
+    mem.CopyBytes(out.data + out.size, br.src + br.pos, n)
+    out.size += n
+    br.pos += n
+    return kOk
+}
+
+unsafe function DynamicBlock(ref BitReader br, ref Output out, Options op) -> int {
+    unsigned int hlit = br.Take(5) as unsigned int + 257
+    unsigned int hdist = br.Take(5) as unsigned int + 1
+    unsigned int hclen = br.Take(4) as unsigned int + 4
+    if (br.starved) {
+        return kEndsEarly
+    }
+    if (hlit > 286 || hdist > 30) {
+        return kTableSizes
+    }
+    unsigned char[19] clLens
+    for (unsigned long i = 0; i < 19; i++) {
+        clLens[i] = 0
+    }
+    for (unsigned long i = 0; i < hclen as unsigned long; i++) {
+        clLens[clOrder[i] as unsigned long] = br.Take(3) as unsigned char
+    }
+    if (br.starved) {
+        return kEndsEarly
+    }
+    Decoder cl = Decoder()
+    int cs = cl.Build(&clLens as ptr<unsigned char>, 19, kPlain, 7)
+    if (cs == kOver || (op.strictCodes && cs != kComplete)) {
+        return kClIncomplete
+    }
+    unsigned long total = (hlit + hdist) as unsigned long
+    unsigned char[316] lens
+    for (unsigned long i = 0; i < 316; i++) {
+        lens[i] = 0
+    }
+    unsigned long at = 0
+    while (at < total) {
+        int sym = cl.Next(ref br)
+        if (sym < 0) {
+            return SymbolError(sym)
+        }
+        if (sym < 16) {
+            lens[at] = sym as unsigned char
+            at++
+            continue
+        }
+        unsigned char value = 0
+        unsigned long run = 0
+        if (sym == 16) {
+            if (at == 0) {
+                return kNothingToRepeat
+            }
+            value = lens[at - 1]
+            run = 3 + br.Take(2)
+        } else if (sym == 17) {
+            run = 3 + br.Take(3)
+        } else {
+            run = 11 + br.Take(7)
+        }
+        if (br.starved) {
+            return kEndsEarly
+        }
+        if (run > total - at) {
+            return kLensOverrun
+        }
+        while (run > 0) {
+            lens[at] = value
+            at++
+            run--
+        }
+    }
+    if (lens[256] == 0) {
+        return kNoEndCode
+    }
+    Decoder lit = Decoder()
+    Decoder dist = Decoder()
+    ptr<unsigned char> lp = &lens as ptr<unsigned char>
+    int ls = lit.Build(lp, hlit, kLitLen, 10)
+    if (ls == kOver) {
+        return kLitOver
+    }
+    if (op.strictCodes && ls == kIncomplete && lit.used != 1) {
+        return kLitIncomplete
+    }
+    int dss = dist.Build(lp + hlit as unsigned long, hdist, kDist, 10)
+    if (dss == kOver) {
+        return kDistOver
+    }
+    if (op.strictCodes && dss == kIncomplete && dist.used > 1) {
+        return kDistIncomplete
+    }
+    return RunBlock(ref br, lit, dist, ref out, op)
+}
+
+// ---- raw DEFLATE: the error code (kOk on success); `out` holds the bytes, `consumed` the input bytes used
+unsafe function RawInto(ptr<unsigned char> input, unsigned long n, ref Output out, Options op, ref unsigned long consumed) -> int {
+    var br = BitReader { src = input, len = n, pos = 0, buf = 0, cnt = 0, starved = false }
+    if (op.hint != 0) {
+        // the first allocation is only a guess: never more than DEFLATE could produce (at most 1032:1)
+        unsigned long first = op.maxOutput
+        if (op.hint < op.maxOutput) {
+            first = op.hint
+        }
+        unsigned long possible = 0xFFFFFFFFFFFFFFFF
+        if (n <= (0xFFFFFFFFFFFFFFFF - 4096) / 1032) {
+            possible = n * 1032 + 4096
+        }
+        if (possible < first) {
+            first = possible
+        }
+        out.Room(first)
+    }
+    int r = kOk
+    bool last = false
+    Decoder fixedLit = Decoder()
+    Decoder fixedDist = Decoder()
+    bool fixedBuilt = false
+    while (true) {
+        if (op.stopAtMax && out.size == out.limit) {
+            break   // all the wanted bytes are here
+        }
+        last = br.Take(1) != 0
+        unsigned long kind = br.Take(2)
+        if (br.starved) {
+            return kEndsEarly
+        }
+        if (kind == 0) {
+            r = StoredBlock(ref br, ref out)
+        } else if (kind == 1) {
+            if (!fixedBuilt) {
+                BuildFixed(ref fixedLit, ref fixedDist)
+                fixedBuilt = true
+            }
+            r = RunBlock(ref br, fixedLit, fixedDist, ref out, op)
+        } else if (kind == 2) {
+            r = DynamicBlock(ref br, ref out, op)
+        } else {
+            r = kReservedBlock
+        }
+        if (r != kOk) {
+            return r
+        }
+        if (out.capped || last) {
+            break
+        }
+    }
+    consumed = br.BytesUsed()
+    return kOk
+}
+
+unsafe function Le32(ptr<unsigned char> p) -> unsigned int {
+    unsafe {
+        return (p[0] as unsigned int) | ((p[1] as unsigned int) << 8) | ((p[2] as unsigned int) << 16) | ((p[3] as unsigned int) << 24)
+    }
+}
+
+// zlib (RFC 1950). With checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
+unsafe function ZlibInto(ptr<unsigned char> input, unsigned long n, ref Output out, Options op) -> int {
+    unsigned int cmf = 0
+    unsigned int flg = 0
+    if (n > 0) {
+        cmf = input[0] as unsigned int
+    }
+    if (n > 1) {
+        flg = input[1] as unsigned int
+    }
+    bool badHeader = n < 2
+    if (op.checkTrailer) {
+        badHeader = n < 6 || (cmf >> 4) > 7
+    }
+    if (badHeader || (cmf & 15) != 8 || ((cmf << 8) | flg) % 31 != 0 || (flg & 0x20) != 0) {
+        return kNotZlib
+    }
+    unsigned long used = 0
+    int r = RawInto(input + 2, n - 2, ref out, op, ref used)
+    if (r != kOk || !op.checkTrailer) {
+        return r
+    }
+    unsigned long off = 2 + used
+    if (n - off != 4) {
+        return kZlibTrailer
+    }
+    unsigned int want = ((input[off] as unsigned int) << 24) | ((input[off + 1] as unsigned int) << 16) | ((input[off + 2] as unsigned int) << 8) | (input[off + 3] as unsigned int)
+    if (want != checksum.Adler32(out.data[0..out.size], 1)) {
+        return kZlibChecksum
+    }
+    return kOk
+}
+
+// Where the parts of a gzip member's header are (RFC 1952 section 2.3), as offsets into the input.
+struct GzipFields {
+    public unsigned int flg
+    public unsigned int mtime
+    public unsigned int os
+    public unsigned long nameAt
+    public unsigned long nameEnd
+    public unsigned long commentAt
+    public unsigned long commentEnd
+    public unsigned long dataAt     // the first byte of the DEFLATE data
+}
+
+// The header of the gzip member at p: kOk and its fields, or kNotGzip, kGzipFlags, kGzipHeader. At least 8 bytes must
+// follow the header (the trailer).
+unsafe function GzipHeaderInto(ptr<unsigned char> p, unsigned long n, ref GzipFields f) -> int {
+    // RFC 1952 section 2.3: ID1 ID2 CM FLG MTIME(4) XFL OS, then optional fields, then data, CRC32, ISIZE
+    if (n < 18 || p[0] != 0x1F || p[1] != 0x8B || p[2] != 8) {
+        return kNotGzip
+    }
+    unsigned int flg = p[3] as unsigned int
+    if ((flg & 0xE0) != 0) {
+        return kGzipFlags
+    }
+    f.flg = flg
+    f.mtime = Le32(p + 4)
+    f.os = p[9] as unsigned int
+    unsigned long off = 10
+    if ((flg & 4) != 0) {   // FEXTRA
+        if (n - off < 2) {
+            return kGzipHeader
+        }
+        off += 2 + ((p[off] as unsigned long) | ((p[off + 1] as unsigned long) << 8))
+    }
+    unsigned int bit = 8
+    while (bit <= 16) {   // FNAME, FCOMMENT: zero-terminated
+        unsigned long at = off
+        if ((flg & bit) != 0) {
+            while (off < n && p[off] != 0) {
+                off++
+            }
+            if (off >= n) {
+                return kGzipHeader
+            }
+        }
+        if (bit == 8) {
+            f.nameAt = at
+            f.nameEnd = off
+        } else {
+            f.commentAt = at
+            f.commentEnd = off
+        }
+        if ((flg & bit) != 0) {
+            off++
+        }
+        bit = bit * 2
+    }
+    if ((flg & 2) != 0) {   // FHCRC (not checked)
+        off += 2
+    }
+    if (off > n || n - off < 8) {
+        return kGzipHeader
+    }
+    f.dataAt = off
+    return kOk
+}
+
+// One gzip member (RFC 1952). CRC-32 and size are always checked. Bytes after it are refused (kGzipTrailing) unless
+// `more`; `used` is then the member's length. The checks cover only this member's output (from out.size at the start),
+// so members can be decoded one after another into one Output.
+unsafe function GzipInto(ptr<unsigned char> p, unsigned long n, ref Output out, Options op, bool more, ref unsigned long used) -> int {
+    var f = GzipFields()
+    int h = GzipHeaderInto(p, n, ref f)
+    if (h != kOk) {
+        return h
+    }
+    unsigned long off = f.dataAt
+    unsigned long start = out.size
+    unsigned long raw = 0
+    int r = RawInto(p + off, n - off, ref out, op, ref raw)
+    if (r != kOk) {
+        return r
+    }
+    off += raw
+    if (n - off < 8 || (!more && n - off != 8)) {
+        return kGzipTrailing
+    }
+    if (Le32(p + off) != checksum.Crc32(out.data[start..out.size], 0) || Le32(p + off + 4) != ((out.size - start) & 0xFFFFFFFF) as unsigned int) {
+        return kGzipChecksum
+    }
+    used = off + 8
+    return kOk
+}
+
+// ==== the encoder (RFC 1951), from engine.core.deflate
+
+const unsigned long kWindow = 32768
+const unsigned long kHashBits = 15
+const int kMaxChain = 48
+const unsigned long kMinMatch = 3
+const unsigned long kMaxMatch = 258
+const unsigned long kBlockTokens = 65536
+
+// The length code of each match length 3..258 and the distance code of each distance, found by table: the C++ searches
+// the base tables from the top (LenCode, DistCode); these tables hold the same answers, computed while compiling
+// (design note 57). A distance up to 256 is looked up directly, a larger one by (distance - 1) >> 7, which is exact
+// because from code 16 on every code covers whole runs of 128.
+function MakeLenCodes() -> unsigned char[259] {
+    unsigned char[259] t
+    for (unsigned long len = 0; len < 259; len++) {
+        unsigned long c = 28
+        while (c > 0 && LenBaseOf(c as unsigned int) as unsigned long > len) {
+            c--
+        }
+        t[len] = c as unsigned char
+    }
+    return t
+}
+unsigned char[259] lenCodes = MakeLenCodes()
+
+function MakeDistCodes() -> unsigned char[512] {
+    unsigned char[512] t
+    for (unsigned long i = 0; i < 512; i++) {
+        unsigned long d = i   // 0..256: the distance itself
+        if (i > 256) {
+            d = ((i - 256) << 7) + 1   // 257..511: the first distance of the run (i - 256) of 128
+        }
+        unsigned long c = 29
+        while (c > 0 && DistBaseOf(c as unsigned int) as unsigned long > d) {
+            c--
+        }
+        t[i] = c as unsigned char
+    }
+    return t
+}
+unsigned char[512] distCodes = MakeDistCodes()
+
+function LenCode(unsigned long len) -> unsigned long {
+    return lenCodes[len] as unsigned long
+}
+function DistCode(unsigned long dist) -> unsigned long {
+    if (dist <= 256) {
+        return distCodes[dist] as unsigned long
+    }
+    return distCodes[256 + ((dist - 1) >> 7)] as unsigned long
+}
+
+// ---- the output: bits packed least significant first into the caller's buffer
+struct Writer {
+    public ptr<unsigned char> data
+    public unsigned long room
+    public unsigned long size
+    public unsigned long acc        // bits not yet written, fewer than 8 between calls
+    public unsigned long nbits
+    public ptr<unsigned char> ctx
+    public extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
+    public bool heap   // the buffer is OkayScript's (grown by mem.Realloc), not the caller's
+
+    public unsafe function Room(ref this, unsigned long extra) {
+        unsigned long need = size + extra
+        if (need <= room) {
+            return
+        }
+        unsigned long want = room * 2
+        if (want < need) {
+            want = need
+        }
+        if (want < 4096) {
+            want = 4096
+        }
+        if (heap) {
+            data = mem.Realloc(data, room, want)
+        } else {
+            data = grow(ctx, want)
+        }
+        room = want
+    }
+    public unsafe function Byte(ref this, unsigned long b) {
+        if (size == room) {
+            Room(1)
+        }
+        data[size] = (b & 255) as unsigned char
+        size++
+    }
+    public unsafe function Put(ref this, unsigned long value, unsigned long bits) {
+        acc = acc | (value << nbits)
+        nbits += bits
+        while (nbits >= 8) {
+            Byte(acc)
+            acc = acc >> 8
+            nbits -= 8
+        }
+    }
+    // Huffman codes go most significant bit first: reversed, then put.
+    public unsafe function PutCode(ref this, unsigned long code, unsigned long len) {
+        Put(Reverse(code as unsigned int, len as unsigned int) as unsigned long, len)
+    }
+    public unsafe function Flush(ref this) {
+        if (nbits > 0) {
+            Byte(acc)
+            acc = 0
+            nbits = 0
+        }
+    }
+    public unsafe function Bytes(ref this, ptr<unsigned char> from, unsigned long n) {
+        Room(n)
+        for i in 0..n {
+            data[size + i] = from[i]
+        }
+        size += n
+    }
+}
+
+// ---- Huffman code construction (length limited), the C++ BuildLengths step for step
+// lens[0..n) gets code lengths <= maxBits for the frequencies (n <= 286); unused symbols get 0. Huffman's construction
+// with two queues: the leaves sorted by weight, then by symbol, and the merged nodes in the order they are made; each
+// step merges the two lightest fronts, taking the leaf on a tie. Too deep: the frequencies are halved and it starts
+// again.
+unsafe function BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned long maxBits, ptr<unsigned char> lens) {
+    unsigned int[286] freq
+    for i in 0..n {
+        freq[i] = freqIn[i]
+    }
+    unsigned long[286] leaves
+    unsigned long[572] w
+    unsigned long[572] left
+    unsigned long[572] right
+    unsigned long[572] depth
+    while (true) {
+        unsigned long count = 0
+        for i in 0..n {
+            lens[i] = 0
+            if (freq[i] != 0) {
+                leaves[count] = i
+                count++
+            }
+        }
+        if (count == 0) {
+            return
+        }
+        if (count == 1) {
+            lens[leaves[0]] = 1
+            return
+        }
+        for (unsigned long i = 1; i < count; i++) {   // insertion sort by weight; equal weights keep symbol order
+            unsigned long sym = leaves[i]
+            unsigned long j = i
+            while (j > 0 && freq[leaves[j - 1]] > freq[sym]) {
+                leaves[j] = leaves[j - 1]
+                j--
+            }
+            leaves[j] = sym
+        }
+        for i in 0..count {
+            w[i] = freq[leaves[i]] as unsigned long
+        }
+        unsigned long nextLeaf = 0
+        unsigned long nextNode = count
+        unsigned long made = count
+        while (made < 2 * count - 1) {
+            unsigned long a = 0
+            if (nextLeaf < count && (nextNode == made || w[nextLeaf] <= w[nextNode])) {
+                a = nextLeaf
+                nextLeaf++
+            } else {
+                a = nextNode
+                nextNode++
+            }
+            unsigned long b = 0
+            if (nextLeaf < count && (nextNode == made || w[nextLeaf] <= w[nextNode])) {
+                b = nextLeaf
+                nextLeaf++
+            } else {
+                b = nextNode
+                nextNode++
+            }
+            w[made] = w[a] + w[b]
+            left[made] = a
+            right[made] = b
+            made++
+        }
+        depth[made - 1] = 0   // the root; a node's children were made before it
+        unsigned long k = made - 1
+        while (k >= count) {
+            depth[left[k]] = depth[k] + 1
+            depth[right[k]] = depth[k] + 1
+            k--
+        }
+        unsigned long maxD = 0
+        for i in 0..count {
+            unsigned long d = depth[i]
+            if (d > 255) {
+                d = 255
+            }
+            lens[leaves[i]] = d as unsigned char
+            if (depth[i] > maxD) {
+                maxD = depth[i]
+            }
+        }
+        if (maxD <= maxBits) {
+            return
+        }
+        for i in 0..n {
+            if (freq[i] != 0) {
+                freq[i] = (freq[i] + 1) / 2
+            }
+        }
+    }
+}
+
+// Canonical codes from lengths (RFC 1951 section 3.2.2).
+unsafe function BuildCodes(ptr<unsigned char> lens, unsigned long n, ptr<unsigned int> codes) {
+    unsigned int[16] count
+    unsigned int[16] next
+    for (unsigned long b = 0; b < 16; b++) {
+        count[b] = 0
+        next[b] = 0
+    }
+    for i in 0..n {
+        count[lens[i] as unsigned long] += 1
+    }
+    count[0] = 0
+    unsigned int code = 0
+    for (unsigned long b = 1; b < 16; b++) {
+        code = (code + count[b - 1]) << 1
+        next[b] = code
+    }
+    for i in 0..n {
+        unsigned long l = lens[i] as unsigned long
+        if (l != 0) {
+            codes[i] = next[l]
+            next[l] += 1
+        } else {
+            codes[i] = 0
+        }
+    }
+}
+
+// ---- one dynamic-Huffman block of tokens (a token: the literal or length in the low 16 bits, the distance above; 0 for
+// a literal)
+unsafe function WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long ntok, bool last) {
+    unsigned int[286] lf
+    unsigned int[30] df
+    for (unsigned long i = 0; i < 286; i++) {
+        lf[i] = 0
+    }
+    for (unsigned long i = 0; i < 30; i++) {
+        df[i] = 0
+    }
+    for t in 0..ntok {
+        unsigned long tok = toks[t] as unsigned long
+        unsigned long dist = tok >> 16
+        if (dist == 0) {
+            lf[tok & 0xFFFF] += 1
+        } else {
+            lf[257 + LenCode(tok & 0xFFFF)] += 1
+            df[DistCode(dist)] += 1
+        }
+    }
+    lf[256] = 1
+    // decoders are happiest with at least two codes in each tree
+    unsigned long used = 0
+    for (unsigned long i = 0; i < 30; i++) {
+        if (df[i] != 0) {
+            used++
+        }
+    }
+    if (used < 2) {
+        if (df[0] == 0) {
+            df[0] = 1
+        } else {
+            df[1] = 1
+        }
+    }
+    unsigned char[286] ll
+    unsigned char[30] dl
+    BuildLengths(&lf as ptr<unsigned int>, 286, 15, &ll as ptr<unsigned char>)
+    BuildLengths(&df as ptr<unsigned int>, 30, 15, &dl as ptr<unsigned char>)
+    unsigned int[286] lc
+    unsigned int[30] dc
+    BuildCodes(&ll as ptr<unsigned char>, 286, &lc as ptr<unsigned int>)
+    BuildCodes(&dl as ptr<unsigned char>, 30, &dc as ptr<unsigned int>)
+    unsigned long hlit = 286
+    while (hlit > 257 && ll[hlit - 1] == 0) {
+        hlit--
+    }
+    unsigned long hdist = 30
+    while (hdist > 1 && dl[hdist - 1] == 0) {
+        hdist--
+    }
+
+    // Run-length code the code lengths with symbols 16, 17 and 18.
+    unsigned char[316] seq
+    unsigned long nseq = 0
+    for i in 0..hlit {
+        seq[nseq] = ll[i]
+        nseq++
+    }
+    for i in 0..hdist {
+        seq[nseq] = dl[i]
+        nseq++
+    }
+    unsigned char[316] rleSym
+    unsigned char[316] rleExtra
+    unsigned long nrle = 0
+    unsigned long i = 0
+    while (i < nseq) {
+        unsigned long run = 1
+        while (i + run < nseq && seq[i + run] == seq[i]) {
+            run++
+        }
+        unsigned char v = seq[i]
+        unsigned long rest = run
+        if (v == 0) {
+            while (rest >= 3) {
+                if (rest >= 11) {
+                    unsigned long k = rest
+                    if (k > 138) {
+                        k = 138
+                    }
+                    rleSym[nrle] = 18
+                    rleExtra[nrle] = (k - 11) as unsigned char
+                    nrle++
+                    rest -= k
+                } else {
+                    rleSym[nrle] = 17
+                    rleExtra[nrle] = (rest - 3) as unsigned char
+                    nrle++
+                    rest = 0
+                }
+            }
+        } else {
+            rleSym[nrle] = v
+            rleExtra[nrle] = 0
+            nrle++
+            rest--
+            while (rest >= 3) {
+                unsigned long k = rest
+                if (k > 6) {
+                    k = 6
+                }
+                rleSym[nrle] = 16
+                rleExtra[nrle] = (k - 3) as unsigned char
+                nrle++
+                rest -= k
+            }
+        }
+        while (rest > 0) {
+            rleSym[nrle] = v
+            rleExtra[nrle] = 0
+            nrle++
+            rest--
+        }
+        i += run
+    }
+    unsigned int[19] cf
+    for (unsigned long j = 0; j < 19; j++) {
+        cf[j] = 0
+    }
+    for j in 0..nrle {
+        cf[rleSym[j] as unsigned long] += 1
+    }
+    unsigned long cused = 0
+    for (unsigned long j = 0; j < 19; j++) {
+        if (cf[j] != 0) {
+            cused++
+        }
+    }
+    for (unsigned long j = 0; cused < 2 && j < 19; j++) {
+        if (cf[j] == 0) {
+            cf[j] = 1
+            cused++
+        }
+    }
+    unsigned char[19] cl
+    BuildLengths(&cf as ptr<unsigned int>, 19, 7, &cl as ptr<unsigned char>)
+    unsigned int[19] cc
+    BuildCodes(&cl as ptr<unsigned char>, 19, &cc as ptr<unsigned int>)
+    unsigned long hclen = 19
+    while (hclen > 4 && cl[clOrder[hclen - 1] as unsigned long] == 0) {
+        hclen--
+    }
+
+    unsigned long lastBit = 0
+    if (last) {
+        lastBit = 1
+    }
+    bw.Put(lastBit, 1)
+    bw.Put(2, 2)   // dynamic Huffman
+    bw.Put(hlit - 257, 5)
+    bw.Put(hdist - 1, 5)
+    bw.Put(hclen - 4, 4)
+    for j in 0..hclen {
+        bw.Put(cl[clOrder[j] as unsigned long] as unsigned long, 3)
+    }
+    for j in 0..nrle {
+        unsigned long sym = rleSym[j] as unsigned long
+        bw.PutCode(cc[sym] as unsigned long, cl[sym] as unsigned long)
+        if (sym == 16) {
+            bw.Put(rleExtra[j] as unsigned long, 2)
+        } else if (sym == 17) {
+            bw.Put(rleExtra[j] as unsigned long, 3)
+        } else if (sym == 18) {
+            bw.Put(rleExtra[j] as unsigned long, 7)
+        }
+    }
+    // The tokens. The C++ reverses each code as it puts it; here each code is reversed once (the same bits), and the
+    // bit buffer is kept in locals: after each code and its extra bits (at most 28 bits, on fewer than 8 left over)
+    // its 8 bytes are stored at once and the whole bytes counted, into room made first (6 bytes a token at most).
+    unsigned long[286] rlc
+    unsigned long[30] rdc
+    for (unsigned long j = 0; j < 286; j++) {
+        rlc[j] = Reverse(lc[j], ll[j] as unsigned int) as unsigned long
+    }
+    for (unsigned long j = 0; j < 30; j++) {
+        rdc[j] = Reverse(dc[j], dl[j] as unsigned int) as unsigned long
+    }
+    bw.Room(ntok * 6 + 16)
+    ptr<unsigned char> o = bw.data
+    unsigned long size = bw.size
+    unsigned long acc = bw.acc
+    unsigned long nb = bw.nbits
+    for t in 0..ntok {
+        unsigned long tok = toks[t] as unsigned long
+        unsigned long dist = tok >> 16
+        unsigned long lenOrLit = tok & 0xFFFF
+        if (dist == 0) {
+            acc = acc | (rlc[lenOrLit] << nb)
+            nb += ll[lenOrLit] as unsigned long
+        } else {
+            unsigned long c = LenCode(lenOrLit)
+            acc = acc | (rlc[257 + c] << nb)
+            nb += ll[257 + c] as unsigned long
+            acc = acc | ((lenOrLit - lenBase[c] as unsigned long) << nb)
+            nb += lenExtra[c] as unsigned long
+            ((o + size) as ptr<unsigned long>)[0] = acc
+            size += nb >> 3
+            acc = acc >> (nb & 56)
+            nb = nb & 7
+            unsigned long d = DistCode(dist)
+            acc = acc | (rdc[d] << nb)
+            nb += dl[d] as unsigned long
+            acc = acc | ((dist - distBase[d] as unsigned long) << nb)
+            nb += distExtra[d] as unsigned long
+        }
+        ((o + size) as ptr<unsigned long>)[0] = acc
+        size += nb >> 3
+        acc = acc >> (nb & 56)
+        nb = nb & 7
+    }
+    bw.size = size
+    bw.acc = acc
+    bw.nbits = nb
+    bw.Put(rlc[256], ll[256] as unsigned long)   // the end of the block
+}
+
+// A stored block's header after the 3 block bits: LEN and NLEN, little-endian (RFC 1951 section 3.2.4).
+unsafe function StoredHeader(ref Writer bw, unsigned long n) {
+    bw.Byte(n & 255)
+    bw.Byte(n >> 8)
+    bw.Byte((n ^ 0xFFFF) & 255)
+    bw.Byte(((n ^ 0xFFFF) >> 8) & 255)
+}
+
+// The hash of the 3 bytes at p (a multiplicative hash, the top kHashBits bits of a 32-bit product).
+unsafe function HashAt(ptr<unsigned char> d, unsigned long p) -> unsigned long {
+    unsigned long x = ((d[p] as unsigned long) << 10) ^ ((d[p + 1] as unsigned long) << 5) ^ (d[p + 2] as unsigned long)
+    return ((x * 2654435761) & 0xFFFFFFFF) >> (32 - kHashBits)
+}
+
+// How many bytes from `at` equal those from `pos`, at most maxLen (pos + maxLen <= the input's size): the C++ compares
+// a byte at a time; this compares 8 at a time while 8 are left, and on a difference counts its equal low bytes (the
+// input is read little-endian, so the first byte is the lowest). The same result.
+unsafe function MatchLength(ptr<unsigned char> data, unsigned long at, unsigned long pos, unsigned long maxLen) -> unsigned long {
+    unsigned long l = 0
+    while (l + 8 <= maxLen) {
+        unsigned long x = ((data + at + l) as ptr<unsigned long>)[0] ^ ((data + pos + l) as ptr<unsigned long>)[0]
+        if (x != 0) {
+            while ((x & 255) == 0) {
+                x = x >> 8
+                l++
+            }
+            return l
+        }
+        l += 8
+    }
+    while (l < maxLen && data[at + l] == data[pos + l]) {
+        l++
+    }
+    return l
+}
+
+// ---- the encoder's driver: LZ77 over the whole input, a block flushed every kBlockTokens tokens
+// Raw DEFLATE of `size` bytes at `data` into `bw`. `scratch` is DeflateScratchSize(size) bytes, 4-byte aligned.
+unsafe function EncodeInto(ref Writer bw, ptr<unsigned char> data, unsigned long size, ptr<unsigned char> scratch) {
+    if (size == 0) {   // one empty stored block
+        bw.Byte(1)
+        StoredHeader(ref bw, 0)
+        return
+    }
+    // the chain tables: head[hash] and prev[position] hold a position + 1 (0: none)
+    ptr<unsigned int> head = scratch as ptr<unsigned int>
+    ptr<unsigned int> prev = head + (1 << kHashBits)
+    ptr<unsigned int> toks = prev + size
+    for (unsigned long i = 0; i < (1 << kHashBits); i++) {
+        head[i] = 0
+    }
+    for i in 0..size {
+        prev[i] = 0
+    }
+    unsigned long ntok = 0
+    unsigned long blockStart = 0
+    unsigned long pos = 0
+    bool done = false
+    while (!done) {
+        if (pos < size) {
+            unsigned long bestLen = 0
+            unsigned long bestDist = 0
+            if (pos + kMinMatch <= size) {
+                unsigned long maxLen = size - pos
+                if (maxLen > kMaxMatch) {
+                    maxLen = kMaxMatch
+                }
+                unsigned long cand = head[HashAt(data, pos)] as unsigned long
+                int chain = kMaxChain
+                while (cand != 0 && chain > 0) {
+                    chain--
+                    unsigned long at = cand - 1
+                    unsigned long dist = pos - at
+                    if (dist > kWindow) {
+                        break
+                    }
+                    unsigned long l = MatchLength(data, at, pos, maxLen)
+                    if (l > bestLen) {
+                        bestLen = l
+                        bestDist = dist
+                        if (l == maxLen) {
+                            break
+                        }
+                    }
+                    cand = prev[at] as unsigned long
+                }
+            }
+            if (bestLen >= kMinMatch) {
+                toks[ntok] = (bestLen | (bestDist << 16)) as unsigned int
+                ntok++
+                for i in 0..bestLen {
+                    unsigned long p = pos + i
+                    if (p + kMinMatch <= size) {
+                        unsigned long h = HashAt(data, p)
+                        prev[p] = head[h]
+                        head[h] = (p + 1) as unsigned int
+                    }
+                }
+                pos += bestLen
+            } else {
+                toks[ntok] = data[pos] as unsigned int
+                ntok++
+                if (pos + kMinMatch <= size) {
+                    unsigned long h = HashAt(data, pos)
+                    prev[pos] = head[h]
+                    head[h] = (pos + 1) as unsigned int
+                }
+                pos++
+            }
+            if (!(ntok >= kBlockTokens && pos < size)) {
+                continue
+            }
+        }
+        bool last = pos >= size
+        // flush the block: a dynamic one, or stored blocks when the dynamic one is larger
+        unsigned long before = bw.size
+        unsigned long savedAcc = bw.acc
+        unsigned long savedBits = bw.nbits
+        WriteBlock(ref bw, toks, ntok, last)
+        unsigned long rawLen = pos - blockStart
+        if (bw.size - before > rawLen + 5 * (rawLen / 65535 + 1)) {
+            bw.size = before
+            bw.acc = savedAcc
+            bw.nbits = savedBits
+            StoredBlocks(ref bw, data, blockStart, pos, last)
+        }
+        ntok = 0
+        blockStart = pos
+        done = last
+    }
+    bw.Flush()
+}
+
+// The bytes data[from..to) as stored blocks of at most 65,535 bytes; the last one is marked final when `last`. At least
+// one block, so an empty range writes one empty block.
+unsafe function StoredBlocks(ref Writer bw, ptr<unsigned char> data, unsigned long from, unsigned long to, bool last) {
+    unsigned long p = from
+    bool more = true
+    while (more) {
+        unsigned long n = to - p
+        if (n > 65535) {
+            n = 65535
+        }
+        bool lastPiece = p + n >= to
+        unsigned long bit = 0
+        if (last && lastPiece) {
+            bit = 1
+        }
+        bw.Put(bit, 1)
+        bw.Put(0, 2)
+        bw.Flush()
+        StoredHeader(ref bw, n)
+        bw.Bytes(data + p, n)
+        p += n
+        more = p < to
+    }
+}
+
+// ---- for C interfaces: engine.core.inflate and engine.core.deflate export these as okay_inflate and okay_deflate
+// (the engine's C++ calls them from its own threads, so they never use OkayScript's heap: the output goes into the
+// caller's buffer through grow(ctx, want), and the encoder's tables are in the caller's scratch block). Programs use the
+// safe functions further down.
+
+// kind: 0 raw DEFLATE, 1 zlib, 2 gzip. flags: 1 stopAtMax, 2 strictCodes, 4 checkTrailer. The decoded bytes go into the
+// caller's buffer through grow(ctx, want) (see Output); on success *outLen of them are the result and *consumed is the
+// input used (raw DEFLATE); the result is 0, or an error code whose text Message gives.
+public unsafe function InflateInto(int kind, ptr<unsigned char> input, unsigned long n, unsigned long maxOutput, unsigned long hint, unsigned int flags, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow, ptr<unsigned long> outLen, ptr<unsigned long> consumed) -> int {
+    var op = Options { maxOutput = maxOutput, hint = hint, stopAtMax = (flags & 1) != 0, strictCodes = (flags & 2) != 0, checkTrailer = (flags & 4) != 0 }
+    var out = Output { data = 0 as ptr<unsigned char>, room = 0, size = 0, limit = maxOutput, capped = false, ctx = ctx, grow = grow, heap = false }
+    unsigned long used = 0
+    int r = kOk
+    if (kind == 0) {
+        r = RawInto(input, n, ref out, op, ref used)
+    } else if (kind == 1) {
+        r = ZlibInto(input, n, ref out, op)
+    } else {
+        r = GzipInto(input, n, ref out, op, false, ref used)
+        used = 0
+    }
+    if (r != kOk) {
+        outLen[0] = 0
+        return r
+    }
+    outLen[0] = out.size
+    consumed[0] = used
+    return kOk
+}
+
+// Bytes of scratch memory DeflateInto needs for `size` input bytes: the hash heads, a chain link per input byte and a
+// block of tokens, 4 bytes each.
+public function DeflateScratchSize(unsigned long size) -> unsigned long {
+    return 4 * ((1 << kHashBits) + size + kBlockTokens)
+}
+
+// Raw DEFLATE (RFC 1951) of `size` bytes at `data`, into the caller's buffer through grow(ctx, want); the result is the
+// number of bytes written. `scratch` is DeflateScratchSize(size) bytes, 4-byte aligned.
+public unsafe function DeflateInto(ptr<unsigned char> data, unsigned long size, ptr<unsigned char> scratch, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow) -> unsigned long {
+    var bw = Writer { data = 0 as ptr<unsigned char>, room = 0, size = 0, acc = 0, nbits = 0, ctx = ctx, grow = grow, heap = false }
+    EncodeInto(ref bw, data, size, scratch)
+    return bw.size
+}
+
+// ---- for programs: bytes in a string_view, bytes out in a string (OkayScript's heap)
+
+// The null function for the `grow` field of a heap Writer or Output (never called: `heap` is set).
+unsafe function NoGrow() -> extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> {
+    return 0 as unsigned long as extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char>
+}
+
+// Raw DEFLATE of `data` appended to `out`.
+function AppendRaw(ref string out, string_view data, int how) {
+    unsafe {
+        var bw = Writer { data = 0 as ptr<unsigned char>, room = 0, size = 0, acc = 0, nbits = 0, ctx = 0 as ptr<unsigned char>, grow = NoGrow(), heap = true }
+        ptr<unsigned char> p = if (data.length == 0) 0 as ptr<unsigned char> else data.Data()
+        if (how == STORED) {
+            StoredBlocks(ref bw, p, 0, data.length, true)
+        } else {
+            unsigned long scratchSize = DeflateScratchSize(data.length)
+            ptr<unsigned char> scratch = mem.Alloc(scratchSize)
+            EncodeInto(ref bw, p, data.length, scratch)
+            mem.Free(scratch, scratchSize)
+        }
+        out.Reserve(out.Length() + bw.size)
+        out.AppendBytes(bw.data, bw.size)
+        mem.Free(bw.data, bw.room)
+    }
+}
+
+// `v` as 4 bytes, least significant first (gzip) or most significant first (zlib).
+function PutLe32(ref string out, unsigned int v) {
+    out.PushByte((v & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte((v >> 24) as unsigned char)
+}
+function PutBe32(ref string out, unsigned int v) {
+    out.PushByte((v >> 24) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+// Raw DEFLATE (RFC 1951) of `data`: no header, no checksum (what ZIP stores, for example). `how`: NORMAL or STORED.
+public function CompressRaw(string_view data, int how = NORMAL) -> string {
+    string out = string("")
+    AppendRaw(ref out, data, how)
+    return out
+}
+
+// A zlib stream (RFC 1950) of `data`: the 2-byte header (CM 8, a 32 KiB window, no dictionary; FLEVEL 2 for NORMAL and
+// 0 for STORED, as section 2.2 asks: it only describes the setting), the raw DEFLATE, and the Adler-32 of `data`, most
+// significant byte first.
+public function CompressZlib(string_view data, int how = NORMAL) -> string {
+    string out = string("")
+    out.PushByte(0x78)
+    out.PushByte(if (how == STORED) 0x01 else 0x9C)   // (0x78 * 256 + FLG) % 31 == 0: 0x7801 and 0x789C
+    AppendRaw(ref out, data, how)
+    PutBe32(ref out, checksum.Adler32Str(data))
+    return out
+}
+
+// The header fields of a gzip member (RFC 1952 section 2.3.1).
+public struct GzipHeader {
+    public string name          // FNAME: the original file name (bytes; RFC 1952 says ISO 8859-1), "" for none
+    public string comment       // FCOMMENT, "" for none
+    public long modified = 0    // MTIME: Unix seconds; 0 means not given
+    public int os = 255         // OS: 0 FAT, 3 Unix, 11 NTFS, 255 unknown, ...
+    public bool text = false    // FTEXT: the data is probably text (only a hint)
+}
+
+// A gzip file of one member (RFC 1952): the 10-byte header (ID1 ID2 = 1F 8B, CM 8, FLG, MTIME, XFL 0, OS), the name and
+// the comment from `header` when they are not empty (each cut at its first zero byte, which would end it early), the raw
+// DEFLATE, then the CRC-32 and the size modulo 2^32 of `data`, least significant byte first. A `modified` outside 0 to
+// 2^32 - 1 is written as 0 (not given).
+public function CompressGzip(string_view data, int how = NORMAL, GzipHeader header = GzipHeader()) -> string {
+    string out = string("")
+    string_view name = CutAtZero(header.name)
+    string_view comment = CutAtZero(header.comment)
+    unsigned int flg = 0
+    if (header.text) { flg = flg | 1 }
+    if (name.length != 0) { flg = flg | 8 }
+    if (comment.length != 0) { flg = flg | 16 }
+    out.PushByte(0x1F)
+    out.PushByte(0x8B)
+    out.PushByte(8)
+    out.PushByte(flg as unsigned char)
+    unsigned int mtime = 0
+    if (header.modified > 0 && header.modified <= 0xFFFFFFFF) {
+        mtime = header.modified as unsigned int
+    }
+    PutLe32(ref out, mtime)
+    out.PushByte(0)
+    out.PushByte((header.os & 255) as unsigned char)
+    if (name.length != 0) {
+        out.Append(name)
+        out.PushByte(0)
+    }
+    if (comment.length != 0) {
+        out.Append(comment)
+        out.PushByte(0)
+    }
+    AppendRaw(ref out, data, how)
+    PutLe32(ref out, checksum.Crc32Str(data))
+    PutLe32(ref out, (data.length & 0xFFFFFFFF) as unsigned int)
+    return out
+}
+
+function CutAtZero(string_view s) -> string_view {
+    for i in 0..s.length {
+        if (s[i] == 0) {
+            return s.ByteRange(0, i)
+        }
+    }
+    return s
+}
+
+// The options of every safe decompression: complete codes, trailers checked, more than `limit` bytes an error.
+function StrictOptions(unsigned long limit, unsigned long n) -> Options {
+    // a first guess at the output size, 8 times the input and at least 64 KiB (RawInto keeps it under the limit and
+    // under what the input could decode to); the buffer doubles from there when the guess is short
+    unsigned long hint = 65536
+    if (n > 8192 && n < 0x0FFFFFFFFFFFFFFF) {
+        hint = n * 8
+    }
+    return Options { maxOutput = limit, hint = hint, stopAtMax = false, strictCodes = true, checkTrailer = true }
+}
+
+// An Output in OkayScript's heap, the decoder's buffer grown by mem.Realloc.
+unsafe function HeapOutput(unsigned long limit) -> Output {
+    return Output { data = 0 as ptr<unsigned char>, room = 0, size = 0, limit = limit, capped = false, ctx = 0 as ptr<unsigned char>, grow = NoGrow(), heap = true }
+}
+
+// The decoded bytes as a string, and the buffer given back.
+unsafe function TakeOutput(ref Output o) -> string {
+    string s = string("")
+    s.Reserve(o.size)
+    s.AppendBytes(o.data, o.size)
+    if (o.room != 0) {
+        mem.Free(o.data, o.room)
+    }
+    return s
+}
+
+unsafe function Release(ref Output o) {
+    if (o.room != 0) {
+        mem.Free(o.data, o.room)
+    }
+}
+
+function ErrorOf(int r, unsigned long limit) -> DecompressError {
+    if (r == kTooBig) {
+        return DecompressError.OverLimit(limit)
+    }
+    return DecompressError.Damaged(Message(r))
+}
+
+// The bytes of a raw DEFLATE stream (RFC 1951). The stream must fill `data` exactly: bytes after its last block are
+// refused ("bytes after the end of the deflate data").
+public function DecompressRaw(string_view data, unsigned long limit) -> string throws DecompressError {
+    unsafe {
+        ptr<unsigned char> p = if (data.length == 0) 0 as ptr<unsigned char> else data.Data()
+        var o = HeapOutput(limit)
+        unsigned long used = 0
+        int r = RawInto(p, data.length, ref o, StrictOptions(limit, data.length), ref used)
+        if (r != kOk) {
+            Release(ref o)
+            throw ErrorOf(r, limit)
+        }
+        if (used != data.length) {
+            Release(ref o)
+            throw DecompressError.Damaged("bytes after the end of the deflate data")
+        }
+        return TakeOutput(ref o)
+    }
+}
+
+// The bytes of a zlib stream (RFC 1950): the header checked (CM 8, a window of at most 32 KiB, FCHECK, no preset
+// dictionary), the Adler-32 checked, and nothing may follow it.
+public function DecompressZlib(string_view data, unsigned long limit) -> string throws DecompressError {
+    unsafe {
+        ptr<unsigned char> p = if (data.length == 0) 0 as ptr<unsigned char> else data.Data()
+        var o = HeapOutput(limit)
+        int r = ZlibInto(p, data.length, ref o, StrictOptions(limit, data.length))
+        if (r != kOk) {
+            Release(ref o)
+            throw ErrorOf(r, limit)
+        }
+        return TakeOutput(ref o)
+    }
+}
+
+// The bytes of a gzip file (RFC 1952): every member one after another (section 2.2: a gzip file is a series of
+// members), each with its CRC-32 and size checked. `oneMember`: exactly one member, bytes after it refused (as the
+// engine's HTTP client reads a gzip body). `limit` counts all members together.
+public function DecompressGzip(string_view data, unsigned long limit, bool oneMember = false) -> string throws DecompressError {
+    unsafe {
+        ptr<unsigned char> p = if (data.length == 0) 0 as ptr<unsigned char> else data.Data()
+        var o = HeapOutput(limit)
+        var op = StrictOptions(limit, data.length)
+        unsigned long off = 0
+        while (true) {
+            unsigned long used = 0
+            int r = GzipInto(p + off, data.length - off, ref o, op, !oneMember, ref used)
+            if (r != kOk) {
+                Release(ref o)
+                throw ErrorOf(r, limit)
+            }
+            off += used
+            if (oneMember || off >= data.length) {
+                break
+            }
+        }
+        return TakeOutput(ref o)
+    }
+}
+
+// The header of the first gzip member of `data`, without decoding the data.
+public function ReadGzipHeader(string_view data) -> GzipHeader throws DecompressError {
+    GzipHeader h = GzipHeader()
+    var f = GzipFields()
+    unsafe {
+        ptr<unsigned char> p = if (data.length == 0) 0 as ptr<unsigned char> else data.Data()
+        int r = GzipHeaderInto(p, data.length, ref f)
+        if (r != kOk) {
+            throw DecompressError.Damaged(Message(r))
+        }
+    }
+    h.text = (f.flg & 1) != 0
+    h.modified = f.mtime as long
+    h.os = f.os as int
+    h.name.Append(data.ByteRange(f.nameAt, f.nameEnd))
+    h.comment.Append(data.ByteRange(f.commentAt, f.commentEnd))
+    return h
+}

@@ -1,0 +1,154 @@
+# OkayScript for the web: audit, back-end libraries and roadmap
+
+Internal record (CLAUDE.md rule 5). Answers the owner's request of 2026-12-12 ("Use OkayScript for all backend systems and
+game logic. If OkayScript does not currently support browser execution, use TypeScript, HTML and CSS for the frontend.
+Audit OkayScript's existing web capabilities before proceeding. ... establish a roadmap for native OkayScript web
+development, including WebAssembly compilation, JavaScript interoperability, browser APIs and DOM bindings.") and section
+1 of the owner's general-purpose request (web development) plus the server parts of its section 5. The central
+capability tracker is `docs/design/okayscript_capabilities.md`; the statuses in section 5 below are written to be copied
+into it. The WebAssembly back end itself is another session's (branch `claude/okayscript-wasm`); this page is the design
+it follows and updates.
+
+Statuses (the owner's five): **Not implemented**, **Partially implemented**, **Implemented but untested**, **Tested and
+functional**, **Production-ready**. Nothing here is Production-ready: nothing has run on a real Windows PC or served real
+traffic.
+
+## 1. Audit: what OkayScript can do for the web today (checked against the code on 2026-12-12)
+
+| Area | Today | Proof (file) |
+|---|---|---|
+| Compile targets | Native executables for linux-x64 (ELF), linux-arm64 (ELF, run in our simulator and on GitHub's ARM64 runners) and windows-x64 (PE32+, checked through the kernel32 stand-ins); object files (ELF, COFF) and shared libraries for C interop. No WebAssembly, no JavaScript output. | `okayscript/native/src/Target.cpp` (three targets), `okayscript/LANGUAGE_COMPLETENESS.md` row P-9 "WebAssembly: Missing" |
+| Script VM | `okayscript script` runs a program in the C++ tree-walking VM; `.okbc` bytecode files exist. | `okayscript/src/` (Parser, Compile, BytecodeFile), `okayscript/cli/main.cpp` |
+| Running in a browser | **Partly.** The engine's web player is built with Emscripten (`player/CMakeLists.txt`, `if(EMSCRIPTEN)`) and links the engine, which contains the OkayScript VM (`engine/src/Scripting/OkayScriptVM.cpp` instantiates `okayscript/detail/Eval.ipp`). So a *game script* written in OkayScript runs in the browser today, inside the player's WebGL canvas: CI packs `tests/web/webtest_game` (whose object has `script "okayscript"`) and plays it in headless Chromium (`.github/workflows/ci.yml`, "Play the web test game in headless Chromium"; `tests/scripts/test_web_player.js` checks "game script started"). What does not run there: compiled OkayScript (no wasm target), the standard library's `okay.net`/`okay.http`/`okay.fs` (not in the VM), and any access to the page (no DOM, no fetch, no JavaScript calls). | as listed |
+| Other browser code in the repository | `web/okayjs/` (our own JavaScript library with the engine's script API, so a JavaScript game script runs in a page), `web/app/` (the app's browser test build: the engine's C interface and a Rust launcher compiled with Emscripten), `platform/web/okay_web.js` (the web player's page code). None is OkayScript. | `web/okayjs/okay.js`, `scripts/build-web-app.sh`, `platform/web/` |
+| TCP and UDP | IPv4/IPv6 addresses, TCP connect/listen/accept, UDP, name lookup (our own DNS client on Linux), a readiness poller, async reads/writes/accepts. | `okayscript/okay/net.okay`, `okayscript/okay/net/dns.okay`, `net/linux.okay`, `net/windows.okay` |
+| HTTP client | HTTP/1.1 `Get`, `Post`, `Send`, a kept `Connection`; Content-Length and chunked bodies; request-smuggling shapes refused; no https, no redirects, no response streaming (the client's streaming and https are another branch's). | `okayscript/okay/http.okay` (design note 124); test `okayscript/native/tests/run/http_server.okay`, `http_messages.okay` |
+| HTTP server | `http.Serve` (connections in turn), `ServeConnection` (one per thread by hand), limits on lines, heads, fields and bodies, `Expect: 100-continue`, keep-alive, a Date field. Before this work: no routing, no query or form parsing, no cookies, no static files, no rate limit, no WebSocket, no streaming of responses. | same file; `ServeConnection`, `Serve` |
+| TLS (https, wss) | None. Cryptography is never written by us (rule 18); the owner allowed third-party code for cryptography only (2026-12-12); a libsodium-based module and TLS are another branch's work. | `okayscript/okay/http.okay` top comment ("Not there: TLS") |
+| JSON | Typed reading and writing from struct fields (`json.Fields`, attributes `@json("key")`, `skip`, `required`, `strict`, `names`), a dynamic value type, depth and UTF-8 checks. | `okayscript/okay/json.okay`, `okayscript/okay/dynamic.okay` |
+| Text and encodings | UTF-8 checks, UTF-16 out, hex, percent-encoding (RFC 3986), base64 (RFC 4648, standard and URL alphabets), CSV, XML, TOML, INI, regular expressions. | `okayscript/okay/text.okay`, `base64.okay`, `csv.okay`, `xml.okay`, `toml.okay`, `ini.okay`, `regex.okay` |
+| Async and event loop | `async`/`await` tasks on a worker pool (our own scheduler), timers, async file and socket calls, select over channels. | `okayscript/okay/async.okay`, `net.okay` (ReadAsync, AcceptAsync), `sync.okay` |
+| Files | Read, write, folders, walk, temp files, paths, stat with change time. | `okayscript/okay/fs.okay` |
+| Databases | None in OkayScript (no SQLite, PostgreSQL or other client). The database work is another session's. | no file |
+| Hashing for auth | No password hash, no HMAC, no secure random source in OkayScript. The engine's C++ has SHA-256/HMAC/PBKDF2 (`engine/include/okay/Crypto/Sha256.hpp`) and libsodium; OkayScript reaches neither yet. | `okayscript/okay/random.okay` ("Not for secrets") |
+| WebSocket | None before this work. | no file |
+| Templating and HTML generation | None (no HTML escaping or template module). | no file |
+| The engine's online services | C++: OkayBackend (`engine/include/okay/Backend/Supabase.hpp`, `Transport.hpp`) talks to our Supabase project over its plain web API through the HTTP seam (WinHTTP on Windows, our own client elsewhere). OkayScript has comparative ports of the pure parts only (request builders and answer readers: `okayscript/engine/platform/http.okay`, `social.okay`, `http_cache.okay`); the network calls stay C++. | as listed |
+
+**Does OkayScript support browser execution today? Partly.** Game scripts run in the browser inside the engine's
+Emscripten web player (the C++ VM compiled to WebAssembly, tested in CI in headless Chromium), but standalone OkayScript
+cannot be compiled to WebAssembly or JavaScript, cannot reach the page (DOM, events, fetch) and its standard library's
+network and file modules are not in the VM. **So, for now, a web front end is TypeScript (or type-checked JavaScript),
+HTML and CSS, and the back end is OkayScript**, talking over HTTP and (once SHA-1 is there) WebSocket with message shapes
+defined once in OkayScript (section 3).
+
+## 2. Back-end libraries built (2026-12-12, branch `local/okayscript-web`)
+
+All in the `okay.http` family beside `okay.http` itself (one system, "HTTP", rule 19e), our own code, each written from
+the documents named in its file's top comment. Tests are `okayscript/native/tests/run/*.okay` with hand-worked `.out`
+files (run on linux-x64, the linux-arm64 simulator and the windows-x64 stand-ins by `run_tests.sh`).
+
+| Module | What it does | Written from | Test |
+|---|---|---|---|
+| `okay.http.form` | query strings and form bodies parsed and written (WHATWG's application/x-www-form-urlencoded), `GetLong`, a path cut into decoded segments with `.`/`..`/`%2F`/NUL refused, at most 1,000 pairs | WHATWG URL 1.3, 5.1, 5.2; RFC 3986 3.3 | `http_form_cookie` |
+| `okay.http.cookie` | the Cookie field read (lenient, at most 200), Set-Cookie written (Expires, Max-Age, Domain, Path, Secure, HttpOnly, SameSite) with names and values checked so no CR/LF/`;` gets in | RFC 6265 4.1, 4.2, 5.4; draft-ietf-httpbis-rfc6265bis 4.1.2.7 | `http_form_cookie` |
+| `okay.http.router` | routes by method and path with `:name` and `*rest`, 404, 405 with Allow, HEAD by GET, middleware (`Before` steps that can answer early, `After` steps that add fields), JSON answers and requests (`Json`, `ReadJson`, `JsonError`) | RFC 9110 9.1, 9.3.2, 15.5.5, 15.5.6; RFC 8259 | `http_router_limit`, `http_auth_session` |
+| `okay.http.limit` | token-bucket rate limits per key with a bounded table and Retry-After | the token-bucket idea; RFC 6585 4; RFC 9110 10.2.3 | `http_router_limit` |
+| `okay.http.files` | static files with no way out of the root (hidden files, `..`, `\`, `:` refused), index.html, media types, weak ETag, Last-Modified, 304, 405, a size limit | RFC 9110 8.3, 8.8, 13.1.2, 15.4.5; IANA media types; the WebAssembly Web API (application/wasm) | `http_files` |
+| `okay.http.auth` | Bearer and Basic credentials read, the 401 challenge written | RFC 9110 11; RFC 6750 2.1; RFC 7617 | `http_auth_session` |
+| `okay.http.session` | sessions in memory with idle and absolute timeouts and a bounded table, the session cookie | RFC 6265; the OWASP session management advice | `http_auth_session` |
+| `okay.http.websocket` | the handshake checked and answered, frames encoded and decoded (masking, lengths in their shortest form, reserved bits, control frames), fragmented messages joined, pings answered, close codes checked and echoed, UTF-8 checked, size limits, a server `Socket` over an `http.Connection` | RFC 6455 1.3, 4, 5, 7, 11.7; RFC 4648 | `http_websocket` |
+| `okay.json.typescript` | TypeScript declarations of the JSON okay.json writes for OkayScript types (the shared contract, section 3) | okay.json's own mapping; the TypeScript handbook's type syntax | `json_typescript` |
+
+Changes to existing modules: `text.PercentDecode` gained `keepBad` (WHATWG's lenient decoding), in the native library and
+the script VM alike (`okayscript/src/StdlibModules.cpp`; test `tests/both/agree/text_percent_keep_bad`); `http.Connection`
+gained `ReadBytes` and `WriteBytes` (raw bytes after a 101 answer), in a block of their own at the end of the struct.
+
+**Hooks that wait on the cryptography module (another branch; rule 18, the owner allows third-party code only for
+cryptography):** the WebSocket accept value needs SHA-1 (`websocket.AcceptValue` takes the 20-byte digest of
+`AcceptInput(key)` from the caller); session ids need the operating system's secure random source (`session.Store.Create`
+takes the id); password storage needs Argon2id and secret comparison a constant-time compare (`okay.http.auth` stores no
+passwords). wss and https wait on that branch's TLS.
+
+**Reference application:** `examples/okayscript_web/notes/` (Notes): an OkayScript server (`server.okay`: REST API over
+JSON with create, read, update, delete, validation, a write token, a rate limit, security headers and the static page) and
+a front end in HTML, CSS and type-checked JavaScript (`site/`), whose message types come from `server contract`
+(`site/contract.d.ts`). `tests/shipped_examples.sh` builds it three ways and runs its demo (the program starts itself again
+as a client) against `server.expected.txt`. The notes are kept in memory: the database-backed version waits on the
+database work, and the API will not change for it.
+
+## 3. The shared contract (TypeScript front end now, OkayScript front end later)
+
+The rule that lets the front end be replaced without touching the back end: **every message is an OkayScript struct (or
+plain enum) in the back end's code, and the wire form is exactly what `okay.json` writes for it.**
+
+1. The back end declares its messages as `struct X : json.Fields` (with `@json` attributes where needed) and uses them
+   with `router.Json` and `router.ReadJson<X>`. WebSocket messages are the same structs as JSON text frames.
+2. A small program (or the server itself, `server contract`) calls `typescript.Declare<X>(ref c)` for each top-level
+   message and writes `contract.d.ts`. The TypeScript front end imports those types; it never declares a message itself.
+   A check in the back end's tests compares the written file with the committed one, so a changed struct shows up as a
+   changed contract in the same change.
+3. The URL paths, methods and status codes are the router's table; they stay as they are when the front end changes.
+4. Later, an OkayScript front end compiled to WebAssembly imports the *same* module of message structs and uses the same
+   `okay.json` to read and write them; the TypeScript front end and `contract.d.ts` are then deleted (rule 19d: no second
+   front end kept). The back end does not change at all.
+
+Known limits of the contract: a 64-bit whole number becomes a JavaScript number (exact only up to 2^53; send larger ids
+as strings); `string_view` fields are written but never read; maps need string keys.
+
+## 4. Roadmap: native OkayScript web development
+
+Stages in order; each names what it needs and what proves it. "Owner" is the session doing it. The wasm stages are the
+`claude/okayscript-wasm` session's; this page is their design, which that session updates.
+
+| Stage | What | Needs | Proved by |
+|---|---|---|---|
+| W1 | Back-end libraries (section 2), the Notes application | okay.http | tests above, Notes demo (done 2026-12-12, this branch) |
+| W2 | Server streaming: chunked responses written as they are made, Server-Sent Events (server push), a threaded server (`ServeThreads`: one connection per worker thread, shared state behind `sync`) | W1; thread-safe stdlib tables (`claude/okayscript-const-array-threads`) | tests with a client reading events as they come; many clients at once |
+| W3 | WebSocket complete: SHA-1 from the crypto module in `AcceptValue`, a `websocket.Client` with masking keys from the secure random source; wss/https from the TLS branch | the crypto module, TLS | a browser (headless Chromium in CI) connects to an OkayScript WebSocket server |
+| W4 | HTML generation and server-side rendering: an `okay.html` module (escaping by context: text, attribute, URL; elements built as values, never by string joining), templates as OkayScript functions | W1 | escaping tests from the HTML standard's serialisation rules; Notes rendered on the server without JavaScript |
+| W5 | Forms and validation on the server: rules declared on the message structs (`@check(...)` attributes read with okay.meta), one validator used by the API and (later) the wasm front end; multipart/form-data uploads (RFC 7578) and downloads with Content-Disposition (RFC 6266) | W1, W4 | tests; an upload in the Notes app |
+| W6 | Dev server: `okayscript serve <folder>` (static files, the API program rebuilt and restarted when a `.okay` file changes, the page told to reload through Server-Sent Events) | W2, W4 | a test that edits a file and sees the reload event |
+| W7 | WebAssembly back end in OkayCodegen: the module format (WebAssembly core spec 3: types, functions, memory, tables, globals, exports, data, the binary encoding of section 5), the IR's structured control flow mapped to `block`/`loop`/`br_if` (the stackifier), one linear memory with our own heap (okay.mem as it is, `memory.grow` for more), the stack pointer as a global, panics as `unreachable` after writing the message, exceptions (OkayScript's typed errors are return values, so no wasm exception proposal is needed) | OkayCodegen IR | `okayscript build --target wasm` runs the `tests/run/` programs that need no OS under a small wasm interpreter of our own and in headless Chromium, same output |
+| W8 | The browser OS layer: `okay.os`'s layer for wasm (print to the console, time from `performance.now`, no files: `okay.fs` refuses with NotSupported, storage instead), the async scheduler on the browser's event loop (one thread; `await` gives control back to the page) | W7 | the async tests pass in the browser |
+| W9 | JavaScript interop: `extern "js"` imports and `export "js"` functions; values marshalled as numbers, strings (UTF-8 in linear memory, decoded with TextDecoder), byte arrays (views into memory), and handles to JavaScript objects (a table of references in the glue); a JavaScript promise is awaited as an OkayScript task and an async OkayScript function given to JavaScript returns a promise | W7, W8 | round-trip tests for each kind of value, a promise each way |
+| W10 | Browser APIs: fetch (as `okay.http`'s client on the web, same `Response`), WebSocket client, storage (localStorage, IndexedDB), timers, canvas 2D, WebGL 2 and later WebGPU through the engine's renderer | W9 | each API's test page in headless Chromium |
+| W11 | DOM bindings: typed element and event API generated from the WHATWG DOM and HTML standards' WebIDL, under our own names (rule 19g: plain words, no other framework's API copied); only what a program uses is linked (tree shaking falls out of whole-program compilation) | W9 | generated bindings compile; the Notes page in OkayScript works in headless Chromium |
+| W12 | Reactive UI and components: state values whose changes update the DOM parts that read them, components as OkayScript structs with a render function, client-side routing on the History API, the same `okay.html` elements as server rendering (hydration of server-rendered pages) | W4, W11 | the Notes front end rewritten in OkayScript; the TypeScript one deleted |
+| W13 | Tooling: `okayscript build --target wasm` writes `app.wasm`, the JavaScript glue and an index page; source maps (the wasm DWARF/source-map section from our line tables); `okayscript serve` hot reload of the front end; production packaging (content-hashed names, compression, as `scripts/build-web-app.sh` does for the app) | W6, W7 | a packaged app served by the dev server and by a plain static host |
+
+What is decided now so that later stages do not force a rewrite: messages are OkayScript structs (section 3); the server's
+handlers are plain functions of `http.Request` (they will run unchanged behind the wasm front end); HTML generation (W4)
+builds values, not strings, so the same code renders on the server and drives the DOM in W12.
+
+## 5. Capabilities and their status (for the tracker)
+
+| Capability | Status | Note |
+|---|---|---|
+| WebAssembly compilation | Not implemented | stage W7, `claude/okayscript-wasm` |
+| JavaScript interoperability | Not implemented | W9 |
+| Browser API bindings | Not implemented | W10 |
+| DOM manipulation | Not implemented | W11 |
+| Reactive user interfaces | Not implemented | W12 |
+| Reusable UI components | Not implemented | W12 |
+| HTML and CSS generation | Not implemented | W4 |
+| Client-side routing | Not implemented | W12 |
+| Server-side routing | Tested and functional | `okay.http.router` (linux-x64 tested here; arm64 simulator and Windows stand-ins by run_tests.sh) |
+| Server-side rendering | Not implemented | W4 |
+| Forms and validation | Partially implemented | form and query parsing tested; validation rules by hand in the Notes app; no multipart |
+| Browser storage | Not implemented | W10 |
+| HTTP client | Tested and functional | `okay.http` (http only; https and streaming are another branch's) |
+| HTTP server | Tested and functional | `okay.http` + router, files, limits; one connection at a time (`Serve`) or threads by hand; no https |
+| HTTPS server | Not implemented | waits on the TLS branch |
+| REST APIs | Tested and functional | router + JSON helpers; Notes app (in-memory store) |
+| WebSockets | Partially implemented | server framing, handshake checks and socket tested; the accept value's SHA-1 waits on the crypto module; no client, no wss |
+| Sessions and cookies | Partially implemented | cookies tested; session store tested with ids the program supplies (secure random ids wait on the crypto module) |
+| Authentication and authorization | Partially implemented | Bearer/Basic parsing, 401 challenges, middleware checks tested; no password hashing (crypto module) |
+| File uploads and downloads | Partially implemented | downloads of static files (with 304) tested; no multipart uploads, no Content-Disposition helper |
+| Middleware | Tested and functional | `Router.Before` and `Router.After` |
+| Rate limiting | Tested and functional | `okay.http.limit` |
+| Server-sent events and response streaming | Not implemented | W2 |
+| Web development server | Not implemented | W6 |
+| Hot reload | Not implemented | W6, W13 |
+| Production web application packaging | Not implemented | W13 |
+| Shared front/back-end contract (TypeScript declarations) | Tested and functional | `okay.json.typescript`; the generated TypeScript was not run through tsc (a third-party tool, not installed here) |

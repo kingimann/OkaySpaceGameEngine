@@ -1,0 +1,13 @@
+/* The Notes reference application's look: one column, readable on a phone and a desktop. */
+body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1d1f23; }
+main { max-width: 40rem; margin: 0 auto; padding: 1rem; }
+form { display: grid; gap: 0.5rem; margin-bottom: 1rem; }
+input, textarea, button { font: inherit; padding: 0.5rem; border: 1px solid #c3c7cf; border-radius: 0.4rem; }
+textarea { min-height: 4rem; resize: vertical; }
+button { background: #2b5fd9; color: #fff; border: none; cursor: pointer; }
+ul { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
+li { background: #fff; border-radius: 0.4rem; padding: 0.75rem; display: grid; grid-template-columns: auto 1fr auto; gap: 0.5rem; align-items: start; }
+li.done h2 { text-decoration: line-through; color: #6b7080; }
+li h2 { margin: 0; font-size: 1rem; }
+li p { margin: 0.25rem 0 0; white-space: pre-wrap; }
+#status { min-height: 1.2em; color: #a3261b; }

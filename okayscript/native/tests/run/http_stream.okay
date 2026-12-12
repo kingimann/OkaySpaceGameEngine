@@ -1,0 +1,152 @@
+module http_stream
+import okay.net
+import okay.http
+import okay.http.sse
+
+// A response sent in pieces (Connection.StartStream, WriteChunk, EndStream) and Server-Sent Events (okay.http.sse),
+// over loopback in one thread (the system keeps what one end writes, so one thread can be both ends): the bytes on the
+// wire printed as text (CR shown as \r), and the client's own reader (ReadResponse) joining the chunks again. Expected
+// output worked out by hand from RFC 9112 7.1 (chunked coding) and the WHATWG HTML standard 9.2 (the event stream).
+
+function Shown(string_view s) -> string {
+    string o = string("")
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == 13) {
+            o.Append("\\r")
+        } else {
+            o.PushByte(s[i])
+        }
+    }
+    return o
+}
+
+// Everything the server wrote that the client can read (until `want` bytes or the end), without the Date line.
+function Drain(ref net.TcpStream client, unsigned long want) -> string throws http.HttpError {
+    string got = string("")
+    while (got.Length() < want) {
+        unsigned long n = 0
+        try {
+            n = try client.Read(ref got, 65536)
+        } catch (net.NetError e) {
+            throw http.HttpError.Net(e)
+        }
+        if (n == 0) {
+            break
+        }
+    }
+    string o = string("")
+    foreach (line in got.AsStr().Split("\n")) {
+        if (!line.StartsWith("Date: ")) {
+            o.Append(line)
+            o.Append("\n")
+        }
+    }
+    return o
+}
+
+function Pair(ref net.TcpListener server, ref net.TcpStream client, ref http.Connection side) throws http.HttpError {
+    try {
+        client = try net.Connect(try server.LocalAddress())
+        client.SetTimeout(5000)
+        side = http.Over(try server.Accept())
+        side.SetTimeout(5000)
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+function Put(ref net.TcpStream c, string_view bytes) throws http.HttpError {
+    try {
+        try c.Write(bytes)
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+function Run(ref net.TcpListener server) throws http.HttpError {
+    net.TcpStream client = net.TcpStream()
+    http.Connection side = http.Connection()
+
+    // HTTP/1.1: chunked, and the connection kept for the next request
+    try Pair(ref server, ref client, ref side)
+    try Put(ref client, "GET /events HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\nLast-Event-ID: 40\r\n\r\n")
+    http.Request q = try side.ReadRequest() ?? http.Request()
+    print($"wants {sse.Wants(q)} last [{sse.LastEventId(q)}]")
+    http.Stream s = try sse.Start(ref side, q)
+    try sse.Send(ref side, ref s, sse.Event { name = string("income"), data = string("{\"gold\":5}"), id = string("41"), retryMs = 2000 })
+    try sse.Send(ref side, ref s, sse.Message("two\nlines\r\nhere"))
+    try sse.KeepAlive(ref side, ref s)
+    try side.WriteChunk(ref s, "")
+    bool kept = try side.EndStream(ref s)
+    print($"kept {kept} sent {s.Sent()} ended {s.Ended()}")
+    print(Shown((try Drain(ref client, 230)).AsStr()).AsStr())
+    try {
+        try side.WriteChunk(ref s, "late")
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+    try {
+        string t = try sse.Text(sse.Event { name = string(""), data = string("x"), id = string("1\n2"), retryMs = -1 })
+        print(t.AsStr())
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+
+    // the same connection's next request: a plain stream of text, read back by the client's own reader
+    http.Connection reader = http.Over(client)
+    reader.SetTimeout(5000)
+    http.Request next = http.NewRequest("GET", "/log")
+    next.headers.Add("Host", "x")
+    try reader.WriteRequest(ref next)
+    http.Request got = try side.ReadRequest() ?? http.Request()
+    http.Response head = http.NewResponse(200, "ignored", "text/plain")
+    head.headers.Add("Content-Length", "99")
+    http.Stream log = try side.StartStream(ref head, got)
+    try side.WriteChunk(ref log, "line 1\n")
+    try side.WriteChunk(ref log, "line 2 is longer than sixteen bytes\n")
+    bool keptLog = try side.EndStream(ref log)
+    http.Response back = try reader.ReadResponse("GET")
+    print($"{back.status} kept {keptLog} chunked {back.headers.HasToken("Transfer-Encoding", "chunked")} length {back.headers.Has("Content-Length")} [{Shown(back.body.AsStr()).AsStr()}]")
+
+    // HTTP/1.0: no chunked coding; the body runs to the end of the connection
+    net.TcpStream old = net.TcpStream()
+    http.Connection oldSide = http.Connection()
+    try Pair(ref server, ref old, ref oldSide)
+    try Put(ref old, "GET /events HTTP/1.0\r\n\r\n")
+    http.Request q10 = try oldSide.ReadRequest() ?? http.Request()
+    http.Stream s10 = try sse.Start(ref oldSide, q10)
+    try sse.Send(ref oldSide, ref s10, sse.Message("hi"))
+    bool kept10 = try oldSide.EndStream(ref s10)
+    print($"1.0 kept {kept10}")
+    print(Shown((try Drain(ref old, 100000)).AsStr()).AsStr())
+
+    // HEAD: the head only; a 204 cannot be streamed
+    net.TcpStream h = net.TcpStream()
+    http.Connection hSide = http.Connection()
+    try Pair(ref server, ref h, ref hSide)
+    try Put(ref h, "HEAD /events HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    http.Request qh = try hSide.ReadRequest() ?? http.Request()
+    http.Stream sh = try sse.Start(ref hSide, qh)
+    print($"head ended {sh.Ended()}")
+    bool _keptH = try hSide.EndStream(ref sh)
+    print(Shown((try Drain(ref h, 100000)).AsStr()).AsStr())
+    try {
+        http.Response none = http.NewResponse(204, "")
+        http.Stream _bad = try hSide.StartStream(ref none, qh)
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+}
+
+function main() {
+    try {
+        net.TcpListener server = try net.Listen(net.Loopback4(0))
+        try {
+            try Run(ref server)
+        } catch (http.HttpError e) {
+            print(http.ErrorText(e).AsStr())
+        }
+    } catch (net.NetError e) {
+        print(net.ErrorText(e))
+    }
+}

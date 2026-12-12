@@ -1,0 +1,15 @@
+/: 200 [text/html; charset=utf-8] <p>home</p>
+/css/main.CSS: 200 [text/css; charset=utf-8] p{}
+/game.wasm: 200 [application/wasm] wasm
+/css/: 404 [text/plain; charset=utf-8] not found
+/../outside.txt: 404 [text/plain; charset=utf-8] not found
+/css/%2e%2e/%2e%2e/outside.txt: 404 [text/plain; charset=utf-8] not found
+/..%2Foutside.txt: 404 [text/plain; charset=utf-8] not found
+/.env: 404 [text/plain; charset=utf-8] not found
+/c:%5Cwindows: 404 [text/plain; charset=utf-8] not found
+/missing: 404 [text/plain; charset=utf-8] not found
+etag weak true last-modified true
+again: 304 body 0 etag same true
+post: 405 allow GET, HEAD
+image/jpeg application/octet-stream text/javascript; charset=utf-8
+W/"ff-1000" true true false

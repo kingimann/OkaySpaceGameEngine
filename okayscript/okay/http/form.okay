@@ -1,0 +1,177 @@
+module okay.http.form
+import okay.text
+
+// okay.http.form: query strings and HTML form bodies (application/x-www-form-urlencoded), read and written, and a
+// request path cut into its decoded segments. For a server: `form.Values q = form.Parse(request.Query())`, then
+// `q.Get("name") ?? "nobody"`; a POSTed form is `form.Parse(request.body.AsStr())`.
+//
+// What it does: the WHATWG URL standard's application/x-www-form-urlencoded parser (section 5.1): the input split on
+// '&', empty pieces skipped, each piece split at its first '=' (no '=': the value is empty), '+' read as a space, and
+// percent-decoding that keeps a '%' not followed by two hex digits as it is; and its serializer (section 5.2): names
+// and values percent-encoded with a space as '+'. Names and values come out as bytes; IsValidUtf8 says whether they
+// are text. Limits keep a hostile client from taking memory: at most kMaxPairs pairs (more are dropped, and `cut`
+// says so).
+//
+// Our own code, written from the WHATWG URL standard (sections 1.3 percent-encoded bytes, 5 application/x-www-form-
+// urlencoded) and RFC 3986 section 3.3 (path segments). No other project's code was read or followed.
+
+public const unsigned long kMaxPairs = 1000   // pairs read from one query or form; the rest are dropped
+
+// Name and value pairs in the order they came; a name may come more than once (checkboxes, lists).
+public struct Values {
+    internal List<string> names
+    internal List<string> values
+    // Some pairs were dropped because there were more than kMaxPairs.
+    public bool cut
+
+    public constructor() {
+        names = List<string>()
+        values = List<string>()
+        cut = false
+    }
+    public function Count(this) -> unsigned long {
+        return names.Length()
+    }
+    public function Name(this, unsigned long i) -> string_view {
+        return names[i].AsStr()
+    }
+    public function Value(this, unsigned long i) -> string_view {
+        return values[i].AsStr()
+    }
+    // One more pair.
+    public function Add(ref this, string_view name, string_view value) {
+        names.Push(string(name))
+        values.Push(string(value))
+    }
+    // The first value of `name` (names are compared exactly, as bytes), or none.
+    public function Get(this, string_view name) -> string_view? {
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (names[i].AsStr() == name) {
+                return values[i].AsStr()
+            }
+        }
+        return None
+    }
+    // Every value of `name`, in order.
+    public function GetAll(this, string_view name) -> List<string> {
+        List<string> out = List<string>()
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (names[i].AsStr() == name) {
+                out.Push(string(values[i].AsStr()))
+            }
+        }
+        return out
+    }
+    public function Has(this, string_view name) -> bool {
+        return !(Get(name) is None)
+    }
+    // The first value of `name` as a whole number, or `fallback` when there is none or it is not one.
+    public function GetLong(this, string_view name, long fallback) -> long {
+        string_view? v = Get(name)
+        if (v is None) {
+            return fallback
+        }
+        long n = 0
+        return if (text.ParseI64(v ?? "", ref n)) n else fallback
+    }
+}
+
+// The pairs of a query string (without its '?') or a form body.
+public function Parse(string_view input) -> Values {
+    Values out = Values()
+    unsigned long start = 0
+    while (start <= input.length) {
+        unsigned long end = start
+        while (end < input.length && input[end] != 38) {
+            end++
+        }
+        if (end > start) {
+            if (out.Count() >= kMaxPairs) {
+                out.cut = true
+                break
+            }
+            string_view piece = input[start..end]
+            long eq = piece.Find("=")
+            string_view name = if (eq < 0) piece else piece[0..(eq as unsigned long)]
+            string_view value = if (eq < 0) piece[piece.length..piece.length] else piece[((eq as unsigned long) + 1)..piece.length]
+            string n = string("")
+            string v = string("")
+            text.PercentDecode(name, ref n, true, true)
+            text.PercentDecode(value, ref v, true, true)
+            out.names.Push(n)
+            out.values.Push(v)
+        }
+        start = end + 1
+    }
+    return out
+}
+
+// The pairs written as a form body or query string: "a=1&b=two+words" (WHATWG URL 5.2: every byte but ASCII letters,
+// digits and "*-._" percent-encoded, a space as '+').
+public function Encode(Values v) -> string {
+    string out = string("")
+    for (unsigned long i = 0; i < v.Count(); i++) {
+        if (i > 0) {
+            out.PushByte(38)
+        }
+        AppendEncoded(ref out, v.Name(i))
+        out.PushByte(61)
+        AppendEncoded(ref out, v.Value(i))
+    }
+    return out
+}
+
+// WHATWG URL's application/x-www-form-urlencoded percent-encode set: everything but ASCII alphanumerics and *-._.
+function AppendEncoded(ref string out, string_view s) {
+    string_view digits = "0123456789ABCDEF"
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char b = s[i]
+        bool keep = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 42 || b == 45 ||
+                    b == 46 || b == 95
+        if (keep) {
+            out.PushByte(b)
+        } else if (b == 32) {
+            out.PushByte(43)
+        } else {
+            out.PushByte(37)
+            out.PushByte(digits[(b >> 4) as unsigned long])
+            out.PushByte(digits[(b & 15) as unsigned long])
+        }
+    }
+}
+
+// A path's segments, each percent-decoded ('+' stays '+' in a path, RFC 3986 3.3): "/users/ada%20l/" gives
+// ["users", "ada l"]. Empty segments are left out. False (and `out` as it was) when a '%' is not followed by two hex
+// digits or a decoded segment is "." or ".." or holds a '/' or NUL, which a program that maps segments to names should
+// never be given.
+public function Segments(string_view path, ref List<string> out) -> bool {
+    List<string> got = List<string>()
+    unsigned long start = 0
+    while (start <= path.length) {
+        unsigned long end = start
+        while (end < path.length && path[end] != 47) {
+            end++
+        }
+        if (end > start) {
+            string seg = string("")
+            if (!text.PercentDecode(path[start..end], ref seg)) {
+                return false
+            }
+            string_view s = seg.AsStr()
+            if (s == "." || s == "..") {
+                return false
+            }
+            for (unsigned long k = 0; k < s.length; k++) {
+                if (s[k] == 47 || s[k] == 0) {
+                    return false
+                }
+            }
+            got.Push(seg)
+        }
+        start = end + 1
+    }
+    foreach (g in got) {
+        out.Push(string(g.AsStr()))
+    }
+    return true
+}

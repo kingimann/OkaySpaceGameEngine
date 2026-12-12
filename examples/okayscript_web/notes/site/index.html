@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- The Notes reference application's page (examples/okayscript_web/notes/server.okay serves it and its API). -->
+  <main>
+    <h1>Notes</h1>
+    <form id="add">
+      <input id="title" name="title" placeholder="Title" maxlength="200" required>
+      <textarea id="text" name="text" placeholder="Text" maxlength="2000"></textarea>
+      <input id="token" name="token" placeholder="Write token (if the server needs one)" autocomplete="off">
+      <button type="submit">Add note</button>
+    </form>
+    <p id="status" role="status"></p>
+    <ul id="notes"></ul>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

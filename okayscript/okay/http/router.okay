@@ -1,0 +1,366 @@
+module okay.http.router
+import okay.http
+import okay.http.form
+import okay.http.sse
+import okay.json
+import okay.net
+import okay.sync
+import okay.thread
+
+// okay.http.router: requests sent to handlers by method and path, with named parts of the path, and JSON answers. For a
+// server:
+//
+//   router.Router r = router.Router()
+//   r.Add("GET", "/users/:id", (http.Request q, router.Params p) => router.Json(200, FindUser(p.Get("id") ?? "")))
+//   r.Add("GET", "/files/*rest", ServeFile)
+//   r.Before((http.Request q) => if (Allowed(q)) None else router.JsonError(401, "sign in first"))   middleware
+//   r.After((http.Request q, http.Response a) => NoStore())   fields added to every answer
+//   try http.Serve(listener, (http.Request q) => r.Handle(q), 0, 10000)
+//
+// Patterns are paths whose segments are words to match exactly, ":name" (any one segment, given to the handler as
+// p.Get("name")) or, as the last segment, "*name" (the rest of the path, its segments joined with '/', maybe empty).
+// The request's path is split into percent-decoded segments by form.Segments; a path with a bad '%', a segment "." or
+// "..", or a "%2F" or "%00" in a segment is answered 400. The first route that matches wins, in
+// the order they were added. A path that matches only routes of other methods is answered 405 with an Allow field
+// (RFC 9110 15.5.6); HEAD is served by a GET route when there is no HEAD route (RFC 9110 9.3.2: the same answer without
+// the body, which okay.http leaves out); a path no route matches is answered 404, or by the handler given to NotFound.
+//
+// Our own code and design, written from RFC 9110 (sections 9.1 methods, 9.3.2 HEAD, 15.5.5 404, 15.5.6 405 and Allow)
+// and RFC 8259 (JSON, through okay.json). No other project's code was read or followed.
+
+// The named parts of the path a route matched.
+public struct Params {
+    internal List<string> names
+    internal List<string> values
+
+    public constructor() {
+        names = List<string>()
+        values = List<string>()
+    }
+    public function Count(this) -> unsigned long {
+        return names.Length()
+    }
+    // The part called `name` (":name" or "*name" in the pattern), or none.
+    public function Get(this, string_view name) -> string_view? {
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (names[i].AsStr() == name) {
+                return values[i].AsStr()
+            }
+        }
+        return None
+    }
+}
+
+struct Route {
+    public string method
+    public List<string> parts      // the pattern's segments, ":name" and "*name" as written
+    public (http.Request, Params) => http.Response handler
+}
+
+// A step run before the routes (Router.Before): None lets the request go on, a response answers it at once.
+struct BeforeStep {
+    public (http.Request) => http.Response? run
+}
+// A step run on every answer (Router.After), the routes' and the Before steps' alike: the fields to add.
+struct AfterStep {
+    public (http.Request, http.Response) => http.Headers run
+}
+
+public struct Router {
+    internal List<Route> routes
+    internal List<BeforeStep> befores
+    internal List<AfterStep> afters
+    internal (http.Request) => http.Response notFound
+    internal bool hasNotFound
+
+    public constructor() {
+        routes = List<Route>()
+        befores = List<BeforeStep>()
+        afters = List<AfterStep>()
+        notFound = (http.Request q) => http.NewResponse(404, "not found")
+        hasNotFound = false
+    }
+
+    // `handler` for requests with `method` (a token, compared exactly: "GET") whose path matches `pattern`. False (and
+    // nothing added) when the pattern is not a path ("/..."), has an empty name, or a "*name" before its last segment.
+    public function Add(ref this, string_view method, string_view pattern, own (http.Request, Params) => http.Response handler) -> bool {
+        if (!http.IsToken(method) || pattern.length == 0 || pattern[0] != 47) {
+            return false
+        }
+        List<string> parts = List<string>()
+        unsigned long start = 1
+        while (start <= pattern.length) {
+            unsigned long end = start
+            while (end < pattern.length && pattern[end] != 47) {
+                end++
+            }
+            if (end > start) {
+                string_view seg = pattern[start..end]
+                if ((seg[0] == 58 || seg[0] == 42) && seg.length == 1) {
+                    return false
+                }
+                parts.Push(string(seg))
+            }
+            start = end + 1
+        }
+        for (unsigned long i = 0; i + 1 < parts.Length(); i++) {
+            if (parts[i].AsStr()[0] == 42) {
+                return false
+            }
+        }
+        routes.Push(Route { method = string(method), parts = parts, handler = handler })
+        return true
+    }
+
+    // The answer for requests no route matches (404 "not found" until this is called).
+    public function NotFound(ref this, own (http.Request) => http.Response handler) {
+        notFound = handler
+        hasNotFound = true
+    }
+
+    // Middleware: `step` runs before the routes, in the order the steps were added; the first that gives a response
+    // answers the request (an authorization check, a rate limit), None lets it go on.
+    public function Before(ref this, own (http.Request) => http.Response? step) {
+        befores.Push(BeforeStep { run = step })
+    }
+    // Middleware: `step` sees every answer (to log it) and gives fields to add to it (CORS, caching, security
+    // headers; an empty Headers() for none), in the order the steps were added. A field it gives replaces the answer's
+    // fields of that name.
+    public function After(ref this, own (http.Request, http.Response) => http.Headers step) {
+        afters.Push(AfterStep { run = step })
+    }
+
+    // The answer to `q`: the Before steps, then the route, then the After steps.
+    public function Handle(this, http.Request q) -> http.Response {
+        http.Response r = Dispatch(q)
+        foreach (a in afters) {
+            http.Headers more = a.run(q, r)
+            for (unsigned long i = 0; i < more.Count(); i++) {
+                r.headers.Set(more.Name(i), more.Value(i))
+            }
+        }
+        return r
+    }
+
+    internal function Dispatch(this, http.Request q) -> http.Response {
+        foreach (b in befores) {
+            http.Response? early = b.run(q)
+            if (!(early is None)) {
+                return early ?? http.Response()
+            }
+        }
+        List<string> segs = List<string>()
+        if (!form.Segments(q.Path(), ref segs)) {
+            return http.NewResponse(400, "a bad path")
+        }
+        string_view method = q.method.AsStr()
+        string allow = string("")
+        long getRoute = -1
+        for (unsigned long i = 0; i < routes.Length(); i++) {
+            Params p = Params()
+            if (!Matches(routes[i].parts, segs, ref p)) {
+                continue
+            }
+            string_view m = routes[i].method.AsStr()
+            if (m == method) {
+                return routes[i].handler(q, p)
+            }
+            if (method == "HEAD" && m == "GET" && getRoute < 0) {
+                getRoute = i as long
+            }
+            if (!ListedIn(allow.AsStr(), m)) {
+                if (allow.Length() > 0) {
+                    allow.Append(", ")
+                }
+                allow.Append(m)
+            }
+        }
+        if (getRoute >= 0) {
+            Params p = Params()
+            Matches(routes[getRoute as unsigned long].parts, segs, ref p)
+            return routes[getRoute as unsigned long].handler(q, p)
+        }
+        if (allow.Length() > 0) {
+            http.Response r = http.NewResponse(405, "method not allowed")
+            r.headers.Add("Allow", allow.AsStr())
+            return r
+        }
+        return notFound(q)
+    }
+}
+
+function ListedIn(string_view list, string_view m) -> bool {
+    return http.ListHas(list, m)
+}
+
+// Do the path's segments match the pattern's parts? The named parts go into `p`.
+function Matches(List<string> parts, List<string> segs, ref Params p) -> bool {
+    unsigned long i = 0
+    while (i < parts.Length()) {
+        string_view part = parts[i].AsStr()
+        if (part[0] == 42) {
+            string rest = string("")
+            for (unsigned long k = i; k < segs.Length(); k++) {
+                if (k > i) {
+                    rest.Append("/")
+                }
+                rest.Append(segs[k].AsStr())
+            }
+            p.names.Push(string(part[1..part.length]))
+            p.values.Push(rest)
+            return true
+        }
+        if (i >= segs.Length()) {
+            return false
+        }
+        if (part[0] == 58) {
+            p.names.Push(string(part[1..part.length]))
+            p.values.Push(string(segs[i].AsStr()))
+        } else if (part != segs[i].AsStr()) {
+            return false
+        }
+        i++
+    }
+    return i == segs.Length()
+}
+
+// A response with `value` written as JSON (okay.json: structs as objects, List as arrays, ...) and the type
+// "application/json" (RFC 8259 11).
+public function Json<T>(int status, T value) -> http.Response {
+    return http.NewResponse(status, json.Write(value).AsStr(), "application/json")
+}
+
+// The request's body read as JSON into a T (json.Read). A program answers a ReadError with 400 and
+// json.Describe(e) as the reason.
+public function ReadJson<T>(http.Request q) -> T throws json.ReadError {
+    return try json.Read<T>(q.body.AsStr())
+}
+
+// A JSON error answer: {"error": message} with `status`.
+public function JsonError(int status, string_view message) -> http.Response {
+    string body = string("{\"error\":")
+    json.AppendQuoted(ref body, message)
+    body.Append("}")
+    return http.NewResponse(status, body.AsStr(), "application/json")
+}
+
+// ---- a threaded server (2026-12-12)
+
+// What ServeThreads serves: a `shareable class` (its state behind sync.Mutex and sync.Atomic, so worker threads may use
+// it at once) that gives each worker its routes and may answer a request itself on the connection.
+public interface Site {
+    // The routes, for one worker thread: each worker has a Router of its own, whose handlers reach the shared state
+    // through this object (`own` lambdas that keep a reference to it). (The Router comes back through `out`.)
+    function Routes(this, ref Router out)
+    // Answer `q` on `c` directly: a response sent in pieces (c.StartStream ... c.EndStream: Server-Sent Events, a long
+    // download) or a 101 answer and then another protocol (okay.http.websocket). True when it did; the connection then
+    // goes on to its next request while it is still open. False leaves the request to the routes (the default).
+    function Direct(this, http.Request q, ref http.Connection c) -> bool {
+        return false
+    }
+    // Long-lived event streams that no thread waits on: the topic when `q` opens one (None, the default: not such a
+    // stream). The worker then sends the event stream's head (okay.http.sse's Start) and gives the connection to Adopt.
+    function StreamTopic(this, http.Request q) -> string? {
+        return None
+    }
+    // The connection of a stream StreamTopic named, its head sent, handed over: the site keeps it (an sse.Hub's Add,
+    // after sending what a reconnecting browser missed: sse.LastEventId(q)) and the worker goes back to other requests.
+    // The default ends the stream.
+    function Adopt(this, http.Request q, own http.Connection c, own http.Stream s, string_view topic) {
+        try {
+            bool _kept = try c.EndStream(ref s)
+        } catch (http.HttpError e) {
+        }
+        c.Close()
+    }
+}
+
+// Connections accepted from `listener` and served by `workers` threads (at least 1) until `connections` were accepted
+// (0: for ever, until Accept fails). Each worker has its own Router from site.Routes and serves one connection at a
+// time (its requests in turn, kept alive as HTTP/1.1 allows); accepted connections wait in a queue of workers * 4 while
+// every worker is busy, so a slow client holds up only its own worker. Each read and write waits at most `ms`
+// milliseconds; a body over `maxBody` bytes is refused (413). How many requests were answered. Throws only when Accept
+// fails, after the workers finished the connections they had.
+public function ServeThreads(net.TcpListener listener, Site site, unsigned long workers, unsigned long connections,
+                             long ms = 10000, unsigned long maxBody = http.kDefaultMaxBody) -> unsigned long throws http.HttpError {
+    unsigned long n = if (workers == 0) 1 else workers
+    sync.Channel<net.TcpStream> queue = sync.Channel<net.TcpStream>(n * 4)
+    sync.Atomic<unsigned long> served = sync.Atomic<unsigned long>(0)
+    sync.Mutex<net.NetError?> failed = sync.Mutex<net.NetError?>(None)   // why Accept failed, if it did
+    thread.Scope((thread.Tasks s) => {
+        for (unsigned long i = 0; i < n; i++) {
+            s.Start(() => {
+                served.Add(Worker(queue, site, ms, maxBody), sync.Order.SeqCst)
+            })
+        }
+        unsigned long accepted = 0
+        while (connections == 0 || accepted < connections) {
+            try {
+                net.TcpStream c = try listener.Accept()
+                queue.Send(c)
+                accepted++
+            } catch (net.NetError e) {
+                var why = failed.Lock()
+                why.At() = e
+                break
+            }
+        }
+        queue.Close()
+    })
+    var why = failed.Lock()
+    match (why.Get()) {
+        Has(e) => throw http.HttpError.Net(e)
+        None => {}
+    }
+    return served.Load(sync.Order.SeqCst)
+}
+
+// One worker: connections from the queue until it is closed and empty.
+function Worker(sync.Channel<net.TcpStream> queue, Site site, long ms, unsigned long maxBody) -> unsigned long {
+    Router r = Router()
+    site.Routes(ref r)
+    unsigned long served = 0
+    while (true) {
+        net.TcpStream s = net.TcpStream()
+        if (!queue.Receive(ref s)) {
+            return served
+        }
+        http.Connection c = http.Over(s)
+        c.SetTimeout(ms)
+        c.maxBody = maxBody
+        served = served + ServeOne(c, r, site)
+    }
+    return served
+}
+
+// The requests of one connection until it ends or is handed to the site as a kept stream; how many.
+function ServeOne(own http.Connection c, Router r, Site site) -> unsigned long {
+    unsigned long served = 0
+    while (c.IsOpen()) {
+        http.Request? next = http.NextRequest(ref c)
+        if (next is None) {
+            break
+        }
+        http.Request q = next ?? http.Request()
+        served++
+        if (site.Direct(q, ref c)) {
+            continue
+        }
+        string? topic = site.StreamTopic(q)
+        if (!(topic is None)) {
+            http.Stream st = http.Stream()
+            try {
+                st = try sse.Start(ref c, q)
+            } catch (http.HttpError e) {
+                break
+            }
+            site.Adopt(q, c, st, (topic ?? string("")).AsStr())
+            return served
+        }
+        if (!http.Answer(ref c, q, r.Handle(q))) {
+            break
+        }
+    }
+    c.Close()
+    return served
+}

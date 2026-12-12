@@ -163,6 +163,10 @@ struct Image {
     std::vector<DebugType> debugTypes;
     // Where each instruction of the function selectBlocks last selected starts in the code (in block order).
     std::vector<std::size_t> instStarts;
+    // A hosted executable (ExecutableOptions::needed, obj/elf.hpp): each C function the code calls that the program does
+    // not define, with the offset of its 8-byte slot in `bytes` that the system's loader fills with its address (a GOT
+    // entry, R_X86_64_GLOB_DAT); the code calls it through a stub that jumps through the slot.
+    std::vector<std::pair<std::string, std::size_t>> imports;
 };
 
 // Bytes, little-endian.

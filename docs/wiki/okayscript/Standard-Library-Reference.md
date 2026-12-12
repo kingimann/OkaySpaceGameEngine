@@ -21,6 +21,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.dylib](#okaydylib)
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.text (prelude)](#okaytext-prelude)
+- [okay.unicode](#okayunicode)
 - [okay.hash](#okayhash)
 - [okay.checksum](#okaychecksum)
 - [okay.base64](#okaybase64)
@@ -643,6 +644,57 @@ Q 15 -1
 239
 4f6b21 a%20b%2F%C3%BC
 true a b/ü false
+```
+
+## okay.unicode
+
+File: `okayscript/okay/unicode.okay`; `import okay.unicode`. **Implemented** (2026-12-12) on all three targets
+(linux-x64; ARM64 simulator; Windows stand-ins). Unicode encodings: UTF-16 and UTF-32 as bytes in either byte order,
+byte-order marks, Latin-1 (ISO 8859-1), repairing broken UTF-8, and the slice helpers (walking code points forwards and
+backwards, cutting on a boundary, a character's width on a grid of cells). The slice helpers moved here from the engine
+port `engine.core.utf8` (that module keeps only its C interface on top of this one, and `utf8_compare` still checks every
+function against the engine's C++). Decoding never fails: a broken piece becomes U+FFFD, as `foreach` over a
+`string_view` reads it; `IsValid` (or okay.text's `IsValidUtf8`) tells beforehand. Encoded bytes are held in a `string`
+(it holds any bytes). Not here: normalization, case mapping and character categories, which need Unicode's data tables
+(waiting on the owner, CLAUDE.md rule 19a). The script VM does not have this module.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `EncodeUtf16` | `function EncodeUtf16(string_view s, bool bigEndian = false, bool mark = false) -> string` | the UTF-16 bytes of the text (RFC 2781), little-endian unless `bigEndian`, the byte-order mark first when `mark` |
+| `DecodeUtf16` | `function DecodeUtf16(string_view bytes, bool bigEndian = false) -> string` | UTF-16 bytes back to UTF-8 text; a surrogate without its partner and an odd last byte are U+FFFD each |
+| `EncodeUtf32`, `DecodeUtf32` | the same shapes | UTF-32 (one 4-byte unit a code point); a unit that is not a Unicode scalar, and 1 to 3 bytes left over, are U+FFFD |
+| `Encoding` | `public enum Encoding { Utf8, Utf16Little, Utf16Big, Utf32Little, Utf32Big }` | what a byte-order mark names |
+| `DetectMark` | `function DetectMark(string_view bytes, ref unsigned long markLength) -> Encoding` | the encoding the byte-order mark at the start names and the mark's length (0 and `Utf8` when there is none) |
+| `DecodeText` | `function DecodeText(string_view bytes) -> string` | bytes from a file or the network as UTF-8 text: the mark picks the encoding and is removed; without one, UTF-8 (repaired) |
+| `Repair` | `function Repair(string_view s) -> string` | the text with each broken UTF-8 piece replaced by one U+FFFD |
+| `FromLatin1` | `function FromLatin1(string_view bytes) -> string` | ISO 8859-1 bytes as UTF-8 (byte b is U+0000 + b) |
+| `ToLatin1` | `function ToLatin1(string_view s, ref string out) -> bool` | the Latin-1 bytes of the text; `false` (and `out` unchanged) for a character above U+00FF or broken UTF-8 |
+| `Next`, `Prev` | `function Next(unsigned char[] p, ref unsigned long i) -> unsigned int` | the code point at byte `i` (or before it) and `i` moved past it; broken bytes are U+FFFD and move at least one byte |
+| `NextChecked` | `function NextChecked(unsigned char[] p, ref unsigned long i, ref bool valid) -> unsigned int` | `Next`, and whether the bytes were well formed |
+| `Length`, `Offset` | `function Length(unsigned char[] p) -> unsigned long`; `Offset(p, k)` | how many code points; the byte where code point `k` starts |
+| `IsValid`, `IsAscii` | `function IsValid(unsigned char[] p) -> bool` | whole UTF-8; only bytes below 128 |
+| `Sanitize` | `function Sanitize(unsigned char[] p, unsigned char[] out) -> unsigned long` | `Repair` into a buffer (room for 3 bytes a byte) |
+| `Substr`, `Truncate`, `TruncateBytes` | `function TruncateBytes(unsigned char[] p, unsigned long maxBytes) -> unsigned long` | cutting by code points, or to at most `maxBytes` without cutting a character in half |
+| `CellWidth` | `function CellWidth(unsigned int cp) -> int` | 0 for combining marks and invisible format characters, 2 for wide East Asian characters and emoji, 1 otherwise (the engine's ranges from UAX #11) |
+| `ToUtf16`, `FromUtf16`, `ToUtf32`, `FromUtf32` | `function ToUtf16(unsigned char[] p, unsigned short[] out) -> unsigned long` | the same conversions as code units in buffers the caller gives |
+| `REPLACEMENT` | `public const unsigned int` | 65533 (U+FFFD) |
+
+```okayscript run
+import okay.unicode
+
+string bytes = unicode.EncodeUtf16("Aé€", true, true)
+print(HexEncode(bytes.AsStr()))
+print(unicode.DecodeText(bytes.AsStr()))
+string latin = string()
+print($"{unicode.ToLatin1("café", ref latin)} {HexEncode(latin.AsStr())}")
+print(unicode.FromLatin1(latin.AsStr()))
+```
+
+```output
+feff004100e920ac
+Aé€
+true 636166e9
+café
 ```
 
 ## okay.hash
@@ -2803,8 +2855,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
   okay.csv, okay.ini and okay.toml read and write).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
-- Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
-  tables such as Unicode's, CLAUDE.md rule 19a).
+- Unicode tables (upper and lower case, character classes, normalization): not in the library (the project adds no
+  third-party data tables such as Unicode's, CLAUDE.md rule 19a; waiting on the owner). Encodings are in okay.unicode.
 
 ## Names kept for now
 
@@ -2833,7 +2885,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `meta.okay`, `time.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,

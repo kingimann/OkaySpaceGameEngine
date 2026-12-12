@@ -1,5 +1,5 @@
 module engine.platform.chat_delivery
-import engine.core.utf8 as u8
+import okay.unicode as u8
 import engine.platform.privacy as pv
 import engine.okayinput.text_bytes as tb
 

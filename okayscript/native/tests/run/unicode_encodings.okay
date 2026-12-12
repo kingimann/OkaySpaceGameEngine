@@ -1,0 +1,89 @@
+module unicode_encodings
+import okay.unicode
+
+// okay.unicode (docs/design/okayscript_stdlib.md): UTF-16 and UTF-32 as bytes in both byte orders, byte-order marks,
+// Latin-1, and the slice helpers moved from engine.core.utf8. Expected bytes worked out by hand from RFC 2781 and the
+// Unicode Standard 3.9: "A€😀" is U+0041 U+20AC U+1F600; U+1F600 - 0x10000 = 0xF600, high surrogate 0xD800 + (0xF600 >> 10)
+// = 0xD83D, low 0xDC00 + (0xF600 & 0x3FF) = 0xDE00. UTF-8 of U+FFFD is EF BF BD, of é (U+00E9) C3 A9.
+
+function Bytes(string_view hex) -> string {
+    string out = string()
+    if (!HexDecode(hex, ref out)) {
+        panic("bad hex in the test")
+    }
+    return out
+}
+
+function Name(unicode.Encoding e) -> string_view {
+    match (e) {
+        Utf8 => return "utf8"
+        Utf16Little => return "utf16le"
+        Utf16Big => return "utf16be"
+        Utf32Little => return "utf32le"
+        Utf32Big => return "utf32be"
+    }
+}
+
+function Mark(string_view hex) {
+    string b = Bytes(hex)
+    unsigned long n = 99
+    unicode.Encoding e = unicode.DetectMark(b.AsStr(), ref n)
+    print($"mark {hex}: {Name(e)} {n}")
+}
+
+function main() {
+    string_view s = "A€😀"
+    string le = unicode.EncodeUtf16(s)
+    string be = unicode.EncodeUtf16(s, true, true)
+    string le32 = unicode.EncodeUtf32(s)
+    string be32 = unicode.EncodeUtf32(s, true, true)
+    print(HexEncode(le.AsStr()))
+    print(HexEncode(be.AsStr()))
+    print(HexEncode(le32.AsStr()))
+    print(HexEncode(be32.AsStr()))
+    // back again: without a mark the byte order is given; with one DecodeText finds it
+    print(unicode.DecodeUtf16(le.AsStr()) == s)
+    print(unicode.DecodeText(be.AsStr()) == s)
+    print(unicode.DecodeUtf32(le32.AsStr()) == s)
+    print(unicode.DecodeText(be32.AsStr()) == s)
+    // broken input: a lone high surrogate, an odd last byte, units that are not scalars, 1-3 bytes left over
+    print(HexEncode(unicode.DecodeUtf16(Bytes("3dd84100").AsStr()).AsStr()))
+    print(HexEncode(unicode.DecodeUtf16(Bytes("410042").AsStr()).AsStr()))
+    print(HexEncode(unicode.DecodeUtf16(Bytes("00de3dd8").AsStr()).AsStr()))
+    print(HexEncode(unicode.DecodeUtf32(Bytes("0000110000d800004200000043").AsStr()).AsStr()))
+    print(unicode.DecodeUtf16("").Length())
+    // byte-order marks
+    Mark("efbbbf41")
+    Mark("fffe0000")
+    Mark("0000feff")
+    Mark("fffe4100")
+    Mark("feff0041")
+    Mark("41")
+    Mark("")
+    // DecodeText: the UTF-8 mark is removed, broken UTF-8 repaired
+    print(HexEncode(unicode.DecodeText(Bytes("efbbbf41c3").AsStr()).AsStr()))
+    print(HexEncode(unicode.Repair(Bytes("61ff62").AsStr()).AsStr()))
+    // Latin-1
+    print(HexEncode(unicode.FromLatin1(Bytes("e941ff").AsStr()).AsStr()))
+    string lat = string("unchanged")
+    print($"{unicode.ToLatin1("é€", ref lat)} {lat}")
+    print($"{unicode.ToLatin1("éAÿ", ref lat)} {HexEncode(lat.AsStr())}")
+    print($"{unicode.ToLatin1(Bytes("41c3").AsStr(), ref lat)} {HexEncode(lat.AsStr())}")
+    // the slice helpers (moved from engine.core.utf8)
+    string_view t = "a€😀"
+    unsafe {
+        unsigned char[] p = t.Data()[0..t.length]
+        print($"length {unicode.Length(p)} offset {unicode.Offset(p, 2)} truncate {unicode.TruncateBytes(p, 3)} {unicode.TruncateBytes(p, 4)}")
+        unsigned long i = t.length
+        unsigned int last = unicode.Prev(p, ref i)
+        print($"prev {last:x} at {i}")
+        unsigned short[8] u16
+        unsigned long n16 = unicode.ToUtf16(p, u16[0..8])
+        print($"utf16 units {n16}: {u16[1]:x} {u16[2]:x} {u16[3]:x}")
+        unsigned char[16] back
+        unsigned long nb = unicode.FromUtf16(u16[0..n16], back[0..16])
+        print($"back {nb} bytes, same {nb == t.length && back[4] == p[4] && back[7] == p[7]}")
+        print($"valid {unicode.IsValid(p)} ascii {unicode.IsAscii(p)}")
+    }
+    print($"widths {unicode.CellWidth(65)} {unicode.CellWidth(0x4E2D)} {unicode.CellWidth(0x0301)}")
+}

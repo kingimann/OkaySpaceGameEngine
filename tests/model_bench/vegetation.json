@@ -190,6 +190,12 @@
      "args": {
       "object": "BenchPalm"
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchPalm"
+     }
     }
    ],
    "size": {

@@ -9858,7 +9858,7 @@ int main() {
             w->underwaterEffect = false; w->interactive = false;
             GameObject* b = s.CreateGameObject("Red");
             auto* m = b->AddComponent<MeshRenderer>();
-            m->mesh = Mesh::Cube(1.0f);
+            m->mesh = Mesh::Cube(0.999f);   // (bisect C3: not the same mesh content as the 1 m cubes elsewhere)
             m->color = Color{1.0f, 0.0f, 0.0f, 1.0f};
             m->emissive = Color{16.0f, 0.0f, 0.0f, 1.0f};   // bright: water reflects 2-6 % at these angles
             b->transform->localScale = Vec3{6.0f, 2.0f, 0.5f};

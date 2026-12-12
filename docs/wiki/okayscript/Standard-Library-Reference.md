@@ -6013,7 +6013,7 @@ documentation and the Truevision TGA 2.0 specification. An `Image` has a width, 
 (`GRAY`, `GRAY_ALPHA`, `RGB`, `RGBA`, in that order inside a pixel), rows from the top. Colours are straight (not
 premultiplied) unless you call `Premultiply`. Files are untrusted input: sizes are checked against the bytes there
 before anything is made, images above `MAX_PIXELS` (2^28) are refused, and damaged files are an `ImageError`, never a
-panic or a read outside the bytes. **PNG** (2026-12-12, **Implemented**, three targets, `run/image_png`): every colour type and bit depth, Adam7 interlacing, tRNS transparency, each chunk's CRC-32 checked, with zlib's DEFLATE from okay.compress; written as 8-bit, not interlaced. The PNG row filters moved here from the engine port `engine/core/png_filter.okay` (it keeps only its C interface; `png_filter_compare` still checks them against the engine's C++).
+panic or a read outside the bytes. **PNG** (2026-12-12, **Implemented**, three targets, `run/image_png`): every colour type and bit depth, Adam7 interlacing, tRNS transparency, each chunk's CRC-32 checked, with zlib's DEFLATE from okay.compress; written as 8-bit, not interlaced. **GIF and JPEG reading** (2026-12-12, **Implemented**, three targets, `run/image_gif`, `run/image_jpeg`, and the hand-made files of `run/image_gif_spec`, `run/image_jpeg_spec`): GIF from the GIF89a specification (every frame with its delay and disposal, local and global colour tables, transparency, interlacing, LZW up to 12-bit codes); JPEG from ITU-T T.81 and JFIF 1.02 (baseline, extended and progressive DCT, 8-bit, Huffman coded, grey or YCbCr with any sampling factors 1 to 4, restart intervals, 8 and 16-bit quantisation tables, the Exif orientation reported). Not there: writing GIF or JPEG; JPEG with arithmetic coding, lossless or hierarchical coding, 12-bit samples, 2 or 4 components (CMYK, YCCK) or a DNL height; GIF's background colour (disposal 2 clears to transparent) and loop count. The PNG row filters moved here from the engine port `engine/core/png_filter.okay` (it keeps only its C interface; `png_filter_compare` still checks them against the engine's C++).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -6029,7 +6029,10 @@ panic or a read outside the bytes. **PNG** (2026-12-12, **Implemented**, three t
 | `Over` | `function Over(Color src, Color dst) -> Color` | Porter and Duff's "over" on straight colours, in whole numbers, rounded | |
 | `Paste` | `function Paste(ref Image dst, Image src, int x, int y, bool blend = true)` | `src` put in at (x, y), drawn `Over` what is there or (blend false) replacing it; the parts outside are left out | |
 | `FillRect` | `function FillRect(ref Image img, int x, int y, int w, int h, Color color, bool blend = false)` | a rectangle set to a colour, or drawn `Over` | |
-| `Read` | `function Read(string_view bytes) -> Image throws ImageError` | by the first bytes: `BM` BMP, `P1` to `P7` Netpbm, the PNG signature PNG, anything else TGA | `ImageError` |
+| `Read` | `function Read(string_view bytes) -> Image throws ImageError` | by the first bytes: `BM` BMP, `P1` to `P7` Netpbm, the PNG signature PNG, `GIF8` GIF (its first picture), `FF D8 FF` JPEG, anything else TGA | `ImageError` |
+| `ReadGif`, `ReadGifFrames`, `GifFrame` | `function ReadGif(string_view d) -> Image throws ImageError`; `function ReadGifFrames(string_view d) -> List<GifFrame> throws ImageError`; `struct GifFrame { Image image; int delay; int disposal; int left; int top; int width; int height }` | GIF87a and GIF89a: `ReadGif` the first picture on a transparent canvas of the logical screen's size (RGBA; the transparent index gives alpha 0); `ReadGifFrames` every frame as the whole canvas once it is drawn, with its delay (hundredths of a second), disposal (2 clears the frame's rectangle to transparent, 3 puts back what was there) and rectangle. Interlaced frames, local tables, LZW codes up to 12 bits; extensions other than the Graphic Control Extension passed over; a missing trailer after a whole frame is accepted; all frames together at most `MAX_PIXELS` | `ImageError` (an LZW code out of range, an index past the colour table, data too short for the frame, a cut file) |
+| `ReadJpeg` | `function ReadJpeg(string_view d) -> Image throws ImageError` | SOF0, SOF1 and SOF2 (progressive: spectral selection and successive approximation), 8-bit, Huffman coded; 1 component (GRAY) or 3 (RGB from YCbCr by JFIF 1.02, or taken as RGB when an Adobe APP14 segment says transform 0); sampling factors 1 to 4 (4:4:4, 4:2:2, 4:2:0, 4:4:0...), chroma repeated over the pixels it covers; restart intervals; 8 and 16-bit quantisation tables. The inverse DCT is T.81's formula (A.3.3) in double precision, rounded once, so flat blocks come back exactly. The Exif orientation is not applied | `ImageError` (arithmetic, lossless, hierarchical, 12-bit, CMYK/YCCK and DNL files named as not read; bad markers, Huffman tables or codes, missing restart markers, a cut file, data too short for the size) |
+| `ReadJpegInfo`, `JpegInfo` | `function ReadJpegInfo(string_view d) -> JpegInfo throws ImageError`; `struct JpegInfo { int width; int height; int components; bool progressive; int orientation; bool jfif; bool adobe; int adobeTransform }` | the headers up to the first scan, without decoding it: size, components, progressive or not, the Exif Orientation tag (1 to 8, 1 when there is none: 6 means turn it a quarter clockwise with `Rotate90`, 8 with `Rotate270`, 3 with `Rotate180`), and the JFIF and Adobe segments | `ImageError` |
 | `ReadNetpbm`, `WriteNetpbm` | `function ReadNetpbm(string_view d) -> Image throws ImageError`; `function WriteNetpbm(Image img) -> string` | reads P1 to P7 (plain and raw, maxval up to 65535 scaled to 8 bits, `#` comments); writes P5 (grey), P6 (RGB) or P7 PAM (with alpha) | `ImageError` |
 | `ReadBmp`, `WriteBmp` | `function ReadBmp(string_view d) -> Image throws ImageError`; `function WriteBmp(Image img) -> string` | reads 1, 4, 8-bit paletted, 16, 24 and 32-bit, BI_RGB and BI_BITFIELDS (RGBA when there is an alpha mask), bottom-up and top-down; writes 24-bit, or 32-bit with a BITMAPV4HEADER when there is alpha | `ImageError` (also for run-length, JPEG or PNG inside, and the OS/2 header) |
 | `ReadTga`, `WriteTga` | `function ReadTga(string_view d) -> Image throws ImageError`; `function WriteTga(Image img, bool rle = false) -> string` | reads types 1, 2, 3, 9, 10, 11 (colour-mapped, true-colour, grey; 15, 16, 24, 32 bits; any origin); writes grey, 24 or 32-bit, top row first, run-length packets inside rows when asked | `ImageError` |
@@ -6064,6 +6067,34 @@ try {
 BMP 62 bytes; resized: 191 64
 13
 Netpbm: the raster is cut short
+```
+
+Reading a GIF and a JPEG's headers: the bytes here are the well-known 43-byte transparent GIF and a JPEG cut down to
+its frame header (32 x 16, one component), which `ReadJpegInfo` reads and `ReadJpeg` refuses, as it has no scan.
+
+```okayscript run
+import okay.image
+
+string gif = string()
+foreach (b in [71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 255, 255, 255, 0, 0, 0, 33, 249, 4, 1, 0, 0, 0, 0, 44, 0,
+               0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59]) { gif.PushByte(b as unsigned char) }
+string jpeg = string()
+foreach (b in [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 16, 0, 32, 1, 1, 0x11, 0, 0xFF, 0xD9]) { jpeg.PushByte(b as unsigned char) }
+try {
+    var dot = try image.Read(gif.AsStr())
+    print($"GIF {dot.width}x{dot.height}, {dot.channels} channels, alpha {dot.Get(0, 0).a}")
+    var info = try image.ReadJpegInfo(jpeg.AsStr())
+    print($"JPEG {info.width}x{info.height}, {info.components} component, orientation {info.orientation}")
+    var pic = try image.ReadJpeg(jpeg.AsStr())
+} catch (image.ImageError e) {
+    print(image.Describe(e))
+}
+```
+
+```output
+GIF 1x1, 4 channels, alpha 0
+JPEG 32x16, 1 component, orientation 1
+JPEG: the file has no scan
 ```
 
 ## okay.audio
@@ -6303,7 +6334,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
   them); and RFC 5646's grandfathered tags (from the IANA registry).
 - Compression formats other than DEFLATE, zlib and gzip (Brotli, LZMA, Zstandard, bzip2), streaming (piece by piece)
   compression, ZIP encryption, and converting ZIP names in IBM code page 437 (it would need the code page's table).
-- In okay.image: GIF, JPEG and other formats, PNG text and colour-space chunks (passed over), writing 16-bit or
+- In okay.image: writing GIF or JPEG; JPEG with arithmetic coding, lossless, hierarchical, 12-bit or CMYK/YCCK; GIF's
+  loop count and background colour; other formats (WebP, TIFF...), PNG text and colour-space chunks (passed over), writing 16-bit or
   paletted PNG, run-length BMP and the OS/2 BMP header, paletted BMP or TGA writing, turning by other angles than quarter
   turns, and colour spaces or gamma (pixels are bytes as stored).
 - In okay.audio: other sound formats (Ogg Vorbis, MP3, FLAC writing, FLAC in Ogg), WAVE_FORMAT_EXTENSIBLE writing,

@@ -148,6 +148,21 @@ jobs:
           Check "fib20.exe" 0 "6765`n"
           Check "sysv_mixed.exe" 42 ""
           if ($bad -ne 0) { exit 1 }
+      # okay.tls through SChannel (run/tls_windows): a test certificate for localhost, made here, saved with its key as a
+      # PFX file and trusted in the machine's root store (the runner's own account may), named in OKAY_TLS_PFX and
+      # OKAY_TLS_PASSWORD for the program. It lives only on this runner for this run.
+      - name: Make a test TLS certificate for localhost
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -DnsName "localhost" -CertStoreLocation "Cert:\CurrentUser\My" -KeyExportPolicy Exportable -KeyAlgorithm RSA -KeyLength 2048 -NotAfter (Get-Date).AddDays(2)
+          $pw = ConvertTo-SecureString -String "okay-test-only" -Force -AsPlainText  # lint-allow: secret (a throwaway test certificate's)
+          $pfx = Join-Path $env:RUNNER_TEMP "okay-tls.pfx"
+          $cer = Join-Path $env:RUNNER_TEMP "okay-tls.cer"
+          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pw | Out-Null
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
+          "OKAY_TLS_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OKAY_TLS_PASSWORD=okay-test-only" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8  # lint-allow: secret
       - name: Run the OkayScript windows-x64 programs
         shell: pwsh
         run: |

@@ -1,6 +1,7 @@
 module okay.validate
 import okay.json
 import okay.meta
+import okay.regex
 import okay.text
 
 // okay.validate: rules declared on a message's fields and one checker for all of them (docs/design/okayscript_web.md,
@@ -19,9 +20,15 @@ import okay.text
 // The rules: `@range(lo, hi)` a number from lo to hi (both included; any number type); `@length(lo, hi)` a string with
 // lo to hi characters (Unicode scalar values, as a person counts them, not bytes), or a List or array with lo to hi
 // items; `@nonblank` a string with something other than spaces, tabs and line breaks; `@oneof("a,b,c")` a string that is
-// one of the words (exactly, comma-separated). A rule on a field of a type it does not fit is a compile error at that
-// field. A problem names the field as its JSON key (`@json("key")`, else the field's name), as the front end knows it.
-// Not there yet: rules across fields, patterns (regular expressions), nested structs checked inside.
+// one of the words (exactly, comma-separated); `@pattern("regex")` a string the whole of which the regular expression
+// matches (okay.regex's syntax; a pattern that does not compile is a problem of its own, "pattern", so a typo is seen).
+// A rule on a field of a type it does not fit is a compile error at that field. A problem names the field as its JSON
+// key (`@json("key")`, else the field's name), as the front end knows it.
+//
+// Rules across fields are code: a type that lists `validate.Rules` writes `function CheckAll(this, ref List<Problem>
+// out)`, which Check calls after the field rules, and adds problems with `validate.Add(ref out, "field", "rule",
+// "message")` (a password and its repeat, a start before an end, one of two fields given). A field marked `@nested` (a
+// struct, or a List of structs) is checked inside, its problems named "parent.child" or "parent[2].child".
 //
 // Our own design, on okay.meta (rules read while compiling, so each check is the code a person would write by hand).
 
@@ -29,6 +36,19 @@ public attribute range
 public attribute length
 public attribute nonblank
 public attribute oneof
+public attribute pattern
+public attribute nested
+
+// Rules across fields, as code (see the top of the file).
+public interface Rules {
+    // Add a Problem for each rule across fields that `this` breaks.
+    function CheckAll(this, ref List<Problem> out)
+}
+
+// A problem added to `out` (for Rules.CheckAll).
+public function Add(ref List<Problem> out, string_view field, string_view rule, string_view message) {
+    out.Push(Problem { field = string(field), rule = string(rule), message = string(message) })
+}
 
 // One rule a value broke.
 public struct Problem : json.Fields {
@@ -40,34 +60,83 @@ public struct Problem : json.Fields {
 // Every rule of T's fields that `value` breaks (empty when all hold), in field order.
 public function Check<T>(T value) -> List<Problem> {
     List<Problem> out = List<Problem>()
+    CheckInto(value, "", ref out)
+    return out
+}
+
+// The problems of `value` added to `out`, each field named `prefix` + its key (a nested struct's fields as
+// "parent.child", a List's items as "parent[2].child").
+function CheckInto<T>(T value, string_view prefix, ref List<Problem> out) {
     when foreach (f in meta.Fields<T>()) {
         if (f.Has(@range)) {
             if (f.Get(value) < f.Argument(@range, 0) || f.Get(value) > f.Argument(@range, 1)) {
-                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("range"),
+                out.Push(Problem { field = Named(prefix, f.TextArgument(@json, f.name)), rule = string("range"),
                                    message = $"must be from {f.Argument(@range, 0)} to {f.Argument(@range, 1)}" })
             }
         }
         if (f.Has(@length)) {
             unsigned long n = LengthOf(f.Get(value))
             if (n < (f.Argument(@length, 0) as unsigned long) || n > (f.Argument(@length, 1) as unsigned long)) {
-                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("length"),
+                out.Push(Problem { field = Named(prefix, f.TextArgument(@json, f.name)), rule = string("length"),
                                    message = $"must have {f.Argument(@length, 0)} to {f.Argument(@length, 1)} {Unit(f.Get(value))}" })
             }
         }
         if (f.Has(@nonblank)) {
             if (text.Trim(f.Get(value).AsStr()).length == 0) {
-                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("nonblank"),
+                out.Push(Problem { field = Named(prefix, f.TextArgument(@json, f.name)), rule = string("nonblank"),
                                    message = string("must not be empty or only spaces") })
+            }
+        }
+        if (f.Has(@pattern)) {
+            int verdict = Matches(f.Get(value).AsStr(), f.Argument(@pattern, 0))
+            if (verdict != 1) {
+                out.Push(Problem { field = Named(prefix, f.TextArgument(@json, f.name)), rule = string("pattern"),
+                                   message = if (verdict == 0) string("does not have the form asked for")
+                                             else $"has a rule whose pattern does not compile: {f.Argument(@pattern, 0)}" })
             }
         }
         if (f.Has(@oneof)) {
             if (!OneOf(f.Get(value).AsStr(), f.Argument(@oneof, 0))) {
-                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("oneof"),
+                out.Push(Problem { field = Named(prefix, f.TextArgument(@json, f.name)), rule = string("oneof"),
                                    message = $"must be one of: {f.Argument(@oneof, 0)}" })
             }
         }
+        if (f.Has(@nested)) {
+            NestedInto(f.Get(value), Named(prefix, f.TextArgument(@json, f.name)).AsStr(), ref out)
+        }
     }
-    return out
+    when T : Rules {
+        unsigned long before = out.Length()
+        value.CheckAll(ref out)
+        if (prefix.length > 0) {
+            for (unsigned long k = before; k < out.Length(); k++) {
+                out.At(k).field = Named(prefix, out[k].field.AsStr())
+            }
+        }
+    }
+}
+
+// A field marked @nested checked inside: a struct's rules, or each item's of a List of them ("name[i]").
+function NestedInto<V>(V v, string_view name, ref List<Problem> out) {
+    when V == List {
+        for (unsigned long i = 0; i < v.Length(); i++) {
+            string item = $"{name}[{i}]"
+            CheckInto(v[i], item.AsStr(), ref out)
+        }
+    } else {
+        CheckInto(v, name, ref out)
+    }
+}
+
+// `key` under `prefix`: "prefix.key", or "key" at the top.
+function Named(string_view prefix, string_view key) -> string {
+    if (prefix.length == 0) {
+        return string(key)
+    }
+    string o = string(prefix)
+    o.Append(".")
+    o.Append(key)
+    return o
 }
 
 // Whether every rule of T's fields holds for `value`.
@@ -104,6 +173,16 @@ function Unit<V>(V v) -> string_view {
     } else {
         return "items"
     }
+}
+
+// 1 when the whole of `s` matches `pattern`, 0 when not, -1 when the pattern does not compile.
+function Matches(string_view s, string_view pattern) -> int {
+    try {
+        regex.Regex r = try regex.Compile(pattern)
+        return if (r.Match(s)) 1 else 0
+    } catch (regex.PatternError e) {
+    }
+    return -1
 }
 
 // Whether `s` is one of the comma-separated words of `words`.

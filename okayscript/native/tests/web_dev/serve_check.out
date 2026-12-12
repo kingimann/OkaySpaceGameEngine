@@ -1,0 +1,4 @@
+page: true reload script: true
+api: 200 v1 GET /api/hello?x=1 
+api post: 200 v1 POST /api/notes a note
+after a change: 200 v2 GET /api/hello 

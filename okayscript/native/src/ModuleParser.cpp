@@ -1180,7 +1180,19 @@ private:
                     f.thisMode = p.mode;
                     Next();
                 } else {
+                    // `const T[] xs` (design note 210): a read-only slice; the function only reads its items, so a
+                    // constant array may be lent to it
+                    const bool readOnly = IsWord("const") && Peek(1).type == Tok::Ident && p.mode == ParamMode::Read;
+                    const Token constAt = Peek();
+                    if (readOnly) Next();
                     p.type = Type();
+                    if (readOnly) {
+                        if (p.type->kind != TypeRef::Kind::Slice)
+                            Fail("OS2002", constAt.line, constAt.column,
+                                 "`const` before a parameter's type is for a slice (`const T[] xs`, a read-only view of "
+                                 "items); a parameter of any other type is already read-only");
+                        p.type->readOnly = true;
+                    }
                     p.line = Peek().line;
                     p.col = Peek().column;
                     p.name = ExpectPlainIdent("a parameter name");

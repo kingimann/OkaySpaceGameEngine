@@ -1,0 +1,38 @@
+after CAPA [Capability list follows]; capabilities TOP, UIDL, SASL PLAIN LOGIN, RESP-CODES
+top true uidl true stls false plain true cram false
+login without permission: a password would be sent unencrypted (Stls or OpenTls first, or set allowPlainAuth for a local server)
+login [Maildrop locked and ready]
+stat 2 messages, 320 bytes
+list 1: 120
+list 2: 200
+uidl 1: whqtswO00WBw418f9t5JxYwZ
+uidl 2: QhdPYR:00WBw1Ph7x7
+retr 1: Subject: Dots|From: ann@fake.test||.starts with a dot|..two|.|end|
+retr 2 read by okay.mime: subject Café, from Bob <bob@fake.test>, text Hello Ann|
+top 1 0: Subject: Dots|From: ann@fake.test||
+rset [maildrop has 2 messages (320 octets)]
+quit [dewey POP3 server signing off], open false
+session sent:
+CAPA|AUTH PLAIN AGFubgBzZWNyZXQ=|STAT|LIST|UIDL|RETR 1|RETR 2|TOP 1 0|DELE 1|RSET|NOOP|QUIT|
+capabilities 0, CAPA answered [unknown command]
+login: the server answered -ERR [[AUTH] invalid password] open true
+user with CRLF: a user, password or command with CR, LF or NUL, or message number 0 [[AUTH] invalid password] open true
+delete 0: a user, password or command with CR, LF or NUL, or message number 0 [[AUTH] invalid password] open true
+quit: the server answered -ERR [some deleted messages not removed] open false
+after quit: not connected [some deleted messages not removed] open false
+second session sent:
+CAPA|USER ann|PASS wrong|QUIT|
+not POP3: the server's reply is not POP3 [] open false
+greeting -ERR: the server answered -ERR [busy, come back later] open true
++OKAY: the server's reply is not POP3 [] open false
+silence: network: timed out [] open true
+STAT x: the server's reply is not POP3 [x 3] open true
+STAT one number: the server's reply is not POP3 [5] open true
+LIST one word: the server's reply is not POP3 [] open true
+LIST -5: the server's reply is not POP3 [] open true
+UIDL control byte: the server's reply is not POP3 [] open true
+RETR cut off: network: timed out [9 octets] open true
+RETR too large: the server's reply is larger than maxResponse [100 octets] open false
+RETR not a message: the message is not one okay.mime can read [] open true
+NOOP continuation: the server's reply is not POP3 [] open false
+long line: the server's reply is not POP3

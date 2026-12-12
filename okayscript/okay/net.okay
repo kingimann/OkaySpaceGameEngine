@@ -929,6 +929,82 @@ public struct TcpStream {
     }
 }
 
+// Bytes read from a TcpStream and not used yet, taken as lines and as counted runs of bytes: the reading half of the
+// line protocols (okay.smtp, okay.pop3, okay.imap). It does not own the stream, so a TLS handshake can take over the
+// stream in between (Buffered says whether the other end sent bytes ahead of it). Every limit is the caller's: a line
+// longer than `max` is refused without reading more.
+public struct LineBuffer {
+    string buf
+    unsigned long at  // the bytes not used yet are buf[at..]
+
+    public constructor() {
+        buf = string("")
+        at = 0
+    }
+    // How many bytes came and are not used yet.
+    public function Buffered(this) -> unsigned long {
+        return buf.Length() - at
+    }
+    // Forget what came and is not used yet.
+    public function Clear(ref this) {
+        buf = string("")
+        at = 0
+    }
+    // More bytes from `s` (up to 16384); Reset when the other end has closed.
+    function Fill(ref this, TcpStream s) throws NetError {
+        if (at > 0 && (at == buf.Length() || at > 16384)) {
+            string rest = string(buf.AsStr().ByteRange(at, buf.Length()))
+            buf = rest
+            at = 0
+        }
+        if (try s.Read(ref buf, 16384) == 0) {
+            throw NetError.Reset
+        }
+    }
+    // The next line from `s` into `line`, without its LF and a CR right before it (a lone LF ends a line too). False,
+    // with nothing used, when no LF came within `max` bytes: the line is too long (the caller decides what that means).
+    // Reset when the other end closes first.
+    public function ReadLine(ref this, TcpStream s, unsigned long max, ref string line) -> bool throws NetError {
+        unsigned long from = at
+        while (true) {
+            string_view b = buf.AsStr()
+            for (unsigned long i = from; i < b.length; i++) {
+                if (b[i] == 10) {
+                    unsigned long stop = if (i > at && b[i - 1] == 13) i - 1 else i
+                    if (stop - at > max) {
+                        return false
+                    }
+                    line.Clear()
+                    line.Append(b.ByteRange(at, stop))
+                    at = i + 1
+                    return true
+                }
+            }
+            if (b.length - at > max + 1) {
+                return false
+            }
+            unsigned long seen = b.length - at
+            try Fill(s)
+            from = at + seen  // Fill may have moved the unused bytes to the front
+        }
+        return false
+    }
+    // Exactly `n` bytes from `s` appended to `out`; Reset when the other end closes first.
+    public function ReadBytes(ref this, TcpStream s, unsigned long n, ref string out) throws NetError {
+        unsigned long left = n
+        while (left > 0) {
+            if (at == buf.Length()) {
+                try Fill(s)
+            }
+            unsigned long have = buf.Length() - at
+            unsigned long k = if (have < left) have else left
+            out.Append(buf.AsStr().ByteRange(at, at + k))
+            at = at + k
+            left = left - k
+        }
+    }
+}
+
 // A TCP connection to `to`, waiting as long as the system does (Linux gives up after about two minutes).
 public function Connect(Address to) -> TcpStream throws NetError {
     TcpStream c = TcpStream()

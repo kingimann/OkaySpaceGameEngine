@@ -1685,6 +1685,26 @@ public function ParseHex(string_view s) -> unsigned long throws ParseError {
     }
     return v
 }
+// The decimal digits 0-9 of s and nothing else (at least one; no sign, space or point) as a number: the numbers of
+// network protocols (okay.pop3, okay.imap). OutOfRange past 18446744073709551615.
+public function ParseDigits(string_view s) -> unsigned long throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.NotANumber
+    }
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c < 48 || c > 57) {
+            throw ParseError.NotANumber
+        }
+        unsigned long d = (c - 48) as unsigned long
+        if (v > (18446744073709551615 - d) / 10) {
+            throw ParseError.OutOfRange
+        }
+        v = v * 10 + d
+    }
+    return v
+}
 
 // ---- characters (2026-12-08, design note 118). A character is a Unicode code point as `foreach (c in s)` reads it, with
 // okay.core's one UTF-8 decoder (Utf8Decode): a broken sequence is one U+FFFD each, the bytes that were right so far

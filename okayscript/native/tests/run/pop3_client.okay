@@ -1,0 +1,237 @@
+module pop3_client
+import okay.mime
+import okay.net
+import okay.pop3
+
+// okay.pop3 against a pretend server on 127.0.0.1 run by a thread, which plays a written script of replies and keeps
+// every byte the client sent; the test prints those bytes (CRLF shown as "|"), so the commands and the AUTH token are
+// checked exactly. linux-x64 and windows-x64 (the AArch64 simulator runs threads in turns on one host thread, so a
+// server thread blocked in Accept would stop them all). Expected lines worked out by hand from RFC 1939 (commands,
+// "+OK"/"-ERR", multi-line replies and their dot-stuffing; the UIDL unique-ids are the RFC's own examples), RFC 2449
+// (CAPA), RFC 5034 and RFC 4616 (AUTH PLAIN: base64 of NUL user NUL password, worked out bit by bit).
+
+// The pretend server: the first reply is the greeting; each later one answers one command line. An empty reply sends
+// nothing. Then it reads until the client closes. Gives what it read.
+function Serve(net.TcpListener l, List<string> replies) -> string throws net.NetError {
+    net.TcpStream c = try l.Accept()
+    c.SetTimeout(5000)
+    string got = string("")
+    if (replies.Length() > 0 && replies.Get(0).Length() > 0) {
+        try c.Write(replies.Get(0).AsStr())
+    }
+    for (unsigned long i = 1; i < replies.Length(); i++) {
+        unsigned long seen = got.Length()
+        while (got.Length() == seen || !got.AsStr().EndsWith("\r\n")) {
+            if (try c.Read(ref got, 1) == 0) {
+                return got
+            }
+        }
+        if (replies.Get(i).Length() > 0) {
+            try c.Write(replies.Get(i).AsStr())
+        }
+    }
+    while (try c.Read(ref got, 256) > 0) {}
+    return got
+}
+
+function Replies(string_view all) -> List<string> {
+    List<string> out = List<string>()
+    foreach (r in Split(all, "#")) {
+        out.Push(string(r))
+    }
+    return out
+}
+
+function Bars(string_view s) -> string {
+    return s.Replace("\r\n", "|")
+}
+
+function Problem(string_view what, pop3.Pop3Error e, pop3.Client c) {
+    print($"{what}: {pop3.ErrorText(e).AsStr()} [{c.lastText.AsStr()}] open {c.IsOpen()}")
+}
+
+// Case `k` of the broken replies: a greeting and CAPA, then one command whose reply is wrong.
+function Broken(int k) throws net.NetError {
+    string_view[13] scripts = [
+        "hello there\r\n",
+        "-ERR busy, come back later\r\n",
+        "+OKAY\r\n",
+        "",
+        "+OK hi\r\n#-ERR\r\n#+OK x 3\r\n",
+        "+OK hi\r\n#-ERR\r\n#+OK 5\r\n",
+        "+OK hi\r\n#-ERR\r\n#+OK\r\n1\r\n.\r\n",
+        "+OK hi\r\n#-ERR\r\n#+OK\r\n1 -5\r\n.\r\n",
+        "+OK hi\r\n#-ERR\r\n#+OK\r\n1 a\x01b\r\n.\r\n",
+        "+OK hi\r\n#-ERR\r\n#+OK 9 octets\r\nSubject: cut\r\n",
+        "+OK hi\r\n#-ERR\r\n#+OK 100 octets\r\n0123456789012345678901234567890123456789\r\n0123456789012345678901234567890123456789\r\n.\r\n",
+        "+OK hi\r\n#-ERR\r\n#+OK\r\nno colon here\r\n\r\nbody\r\n.\r\n",
+        "+OK hi\r\n#-ERR\r\n#+ go on\r\n"]
+    string_view[13] names = ["not POP3", "greeting -ERR", "+OKAY", "silence", "STAT x", "STAT one number", "LIST one word",
+        "LIST -5", "UIDL control byte", "RETR cut off", "RETR too large", "RETR not a message", "NOOP continuation"]
+    net.TcpListener l = try net.Listen(net.Loopback4(0))
+    net.Address a = try l.LocalAddress()
+    List<string> r = Replies(scripts[k as unsigned long])
+    var h = spawn () => Serve(l, r) catch string("server failed")
+    pop3.Client c = pop3.Client()
+    c.maxResponse = 64
+    try {
+        try c.Open("127.0.0.1", a.port, 300)
+        switch (k) {
+            case 4, 5: {
+                var (n, size) = try c.Stat()
+                print($"stat {n} {size}?")
+            }
+            case 6, 7: {
+                List<pop3.Listing> all = try c.ListMessages()
+                print($"listed {all.Length()}?")
+            }
+            case 8: {
+                List<pop3.UidListing> all = try c.Uidl()
+                print($"uids {all.Length()}?")
+            }
+            case 9, 10: {
+                string m = try c.Retrieve(1)
+                print($"got {m.Length()}?")
+            }
+            case 11: {
+                mime.ParsedMessage m = try c.RetrieveMessage(1)
+                print($"parsed {m.parts.Length()}?")
+            }
+            case 12: {
+                try c.Noop()
+                print("noop?")
+            }
+            default: {
+                print("opened?")
+            }
+        }
+    } catch (pop3.Pop3Error e) {
+        Problem(names[k as unsigned long], e, c)
+    }
+    c.Close()
+    h.Join()
+}
+
+function main() {
+    try {
+        // 1. a whole session: greeting, CAPA (with SASL PLAIN), Login refused without permission and then AUTH PLAIN,
+        //    STAT, LIST, UIDL, RETR with dot-stuffed lines, RETR read by okay.mime, TOP, DELE, RSET, NOOP, QUIT
+        net.TcpListener l1 = try net.Listen(net.Loopback4(0))
+        net.Address a1 = try l1.LocalAddress()
+        string s1 = string("+OK POP3 server ready <1896.697170952@dbc.mtview.ca.us>\r\n")
+        s1.Append("#+OK Capability list follows\r\nTOP\r\nUIDL\r\nSASL PLAIN LOGIN\r\nRESP-CODES\r\n.\r\n")
+        s1.Append("#+OK Maildrop locked and ready\r\n")
+        s1.Append("#+OK 2 320\r\n")
+        s1.Append("#+OK 2 messages (320 octets)\r\n1 120\r\n2 200\r\n.\r\n")
+        s1.Append("#+OK\r\n1 whqtswO00WBw418f9t5JxYwZ\r\n2 QhdPYR:00WBw1Ph7x7\r\n.\r\n")
+        s1.Append("#+OK 120 octets\r\nSubject: Dots\r\nFrom: ann@fake.test\r\n\r\n..starts with a dot\r\n...two\r\n..\r\nend\r\n.\r\n")
+        s1.Append("#+OK\r\nSubject: =?UTF-8?Q?Caf=C3=A9?=\r\nFrom: Bob <bob@fake.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello Ann\r\n.\r\n")
+        s1.Append("#+OK top of message follows\r\nSubject: Dots\r\nFrom: ann@fake.test\r\n\r\n.\r\n")
+        s1.Append("#+OK message 1 deleted\r\n#+OK maildrop has 2 messages (320 octets)\r\n#+OK\r\n#+OK dewey POP3 server signing off\r\n")
+        List<string> r1 = Replies(s1.AsStr())
+        var h1 = spawn () => Serve(l1, r1) catch string("server failed")
+        pop3.Client c = pop3.Client()
+        try {
+            try c.Open("127.0.0.1", a1.port, 5000)
+            print($"after CAPA [{c.lastText.AsStr()}]; capabilities {c.capabilities.Join(", ").AsStr()}")
+            print($"top {c.HasCapability("top")} uidl {c.HasCapability("UIDL")} stls {c.OffersStls()} plain {c.OffersSasl("plain")} cram {c.OffersSasl("CRAM-MD5")}")
+            try {
+                try c.Login("ann", "secret")
+            } catch (pop3.Pop3Error e) {
+                print($"login without permission: {pop3.ErrorText(e).AsStr()}")
+            }
+            c.allowPlainAuth = true
+            try c.Login("ann", "secret")
+            print($"login [{c.lastText.AsStr()}]")
+            var (count, size) = try c.Stat()
+            print($"stat {count} messages, {size} bytes")
+            foreach (m in try c.ListMessages()) {
+                print($"list {m.number}: {m.size}")
+            }
+            foreach (u in try c.Uidl()) {
+                print($"uidl {u.number}: {u.uid.AsStr()}")
+            }
+            string raw = try c.Retrieve(1)
+            print($"retr 1: {Bars(raw.AsStr()).AsStr()}")
+            mime.ParsedMessage pm = try c.RetrieveMessage(2)
+            print($"retr 2 read by okay.mime: subject {pm.FieldText("Subject").AsStr()}, from {pm.FieldText("From").AsStr()}, text {Bars(pm.Text().AsStr()).AsStr()}")
+            string top = try c.Top(1, 0)
+            print($"top 1 0: {Bars(top.AsStr()).AsStr()}")
+            try c.Delete(1)
+            try c.Reset()
+            print($"rset [{c.lastText.AsStr()}]")
+            try c.Noop()
+            try c.Quit()
+            print($"quit [{c.lastText.AsStr()}], open {c.IsOpen()}")
+        } catch (pop3.Pop3Error e) {
+            Problem("session", e, c)
+        }
+        print("session sent:")
+        print(Bars(h1.Join().AsStr()).AsStr())
+
+        // 2. a server without CAPA: USER and PASS, the password refused; then a QUIT answered -ERR (the connection is
+        //    closed anyway); CR or LF in a user, message number 0, a command after the close
+        net.TcpListener l2 = try net.Listen(net.Loopback4(0))
+        net.Address a2 = try l2.LocalAddress()
+        List<string> r2 = Replies("+OK hi\r\n#-ERR unknown command\r\n#+OK send PASS\r\n#-ERR [AUTH] invalid password\r\n#-ERR some deleted messages not removed\r\n")
+        var h2 = spawn () => Serve(l2, r2) catch string("server failed")
+        pop3.Client d = pop3.Client()
+        d.allowPlainAuth = true
+        try {
+            try d.Open("127.0.0.1", a2.port, 5000)
+            print($"capabilities {d.capabilities.Length()}, CAPA answered [{d.lastText.AsStr()}]")
+            try {
+                try d.Login("ann", "wrong")
+            } catch (pop3.Pop3Error e) {
+                Problem("login", e, d)
+            }
+            try {
+                try d.Login("ann\r\nDELE 1", "x")
+            } catch (pop3.Pop3Error e) {
+                Problem("user with CRLF", e, d)
+            }
+            try {
+                try d.Delete(0)
+            } catch (pop3.Pop3Error e) {
+                Problem("delete 0", e, d)
+            }
+            try {
+                try d.Quit()
+            } catch (pop3.Pop3Error e) {
+                Problem("quit", e, d)
+            }
+            try {
+                var (n, s) = try d.Stat()
+                print($"stat {n} {s}?")
+            } catch (pop3.Pop3Error e) {
+                Problem("after quit", e, d)
+            }
+        } catch (pop3.Pop3Error e) {
+            Problem("second session", e, d)
+        }
+        print("second session sent:")
+        print(Bars(h2.Join().AsStr()).AsStr())
+
+        // 3. replies that are wrong, each an error and never a panic
+        for (int k = 0; k < 13; k++) {
+            try Broken(k)
+        }
+
+        // 4. a status line that never ends (over 4096 bytes without a line end)
+        net.TcpListener l4 = try net.Listen(net.Loopback4(0))
+        net.Address a4 = try l4.LocalAddress()
+        List<string> r4 = List<string>()
+        r4.Push("+OK ".Repeat(1500))
+        var h4 = spawn () => Serve(l4, r4) catch string("server failed")
+        pop3.Client e = pop3.Client()
+        try {
+            try e.Open("127.0.0.1", a4.port, 2000)
+        } catch (pop3.Pop3Error x) {
+            print($"long line: {pop3.ErrorText(x).AsStr()}")
+        }
+        e.Close()
+        h4.Join()
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+}

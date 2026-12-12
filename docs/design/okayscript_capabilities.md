@@ -323,7 +323,7 @@ section: In progress (other session) — **db**.
 | Image manipulation | Not implemented (for programs) | engine readers are C++ | own |
 | Audio manipulation | Not implemented (for programs) | | own |
 | PDF and document generation | Not implemented | - | own |
-| Email protocols | Not implemented | - | own SMTP/IMAP; needs TLS (**systems**) |
+| Email protocols | Partially implemented | `okay.mime`, `okay.smtp`/`okay.smtps` (sending); `okay.pop3`/`okay.pop3s` and `okay.imap`/`okay.imaps` (reading; branch `claude/okayscript-stdlib`, not merged); scripted-server and real-TLS tests on Linux (L-117) | never run against a real mail server; Windows TLS not run; no APOP, IDLE, APPEND, MOVE |
 | Geographical calculations | Not implemented | - | |
 | Concurrency | Tested and functional | section 7 | |
 | Process management | Tested and functional | section 8 | |

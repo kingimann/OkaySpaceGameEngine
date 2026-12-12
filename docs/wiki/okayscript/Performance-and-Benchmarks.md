@@ -68,6 +68,7 @@ the executed instructions (arm64) fell 46.5% and 53.7%.
 |---|---|
 | `crc_bench` | CRC-32 over a buffer, table driven |
 | `dispatch_bench` | calls through function values and a `switch` dispatch |
+| `float_bench` | int-to-float, float-to-double and double-to-float conversions and a float square root in a hot loop (added 2026-12-12) |
 | `lexer_bench` | the OkayScript lexer's byte classification over 2 MB of text |
 | `list_bench` | `List<T>`: push, index, sort with a comparator |
 | `map_bench` | `Map<K, V>`: one million inserts, lookups, removals |
@@ -209,6 +210,15 @@ for their last bit, and the copies of two-address SSE code.
 | The self-hosted lexer against the C++ lexer | 11 to 23 times slower | design note 27, 2026-12-03 |
 | A program with no threads, after threads were added | not slower (the thread support costs nothing until used) | design note 30.4 |
 | Typed errors on the path that works | no measurable cost (the error comes back in a register) | design note 35.5 |
+| Float conversions in a loop (2026-12-12, in review on `claude/okayscript-codegen-float`) | `float_bench`: 1.76x of `g++ -O2` before, 1.22x after (0.130 s to 0.090 s); a loop of `int` to `float`, `float` to `double`, a `double` product and back to `float`: 4.6 to 1.2 ns a step. The same output bits before and after | measured 2026-12-12, best of 5 (compare) and of 7, CPU seconds, machine loaded |
+
+The float change (2026-12-12): CVTSS2SD, CVTSD2SS and SQRTSS/SQRTSD, like CVTSI2SS/SD, write only the low lanes of
+their xmm register and keep the rest, so the CPU makes them wait for the register's previous value; in a loop that
+chained each step's conversion onto the last step's sum. OkayCodegen now clears the destination first with XORPS of
+the register with itself (the zeroing idiom, which waits on nothing), unless the operand is already in that register.
+Only the unused upper lanes change, so every result is the same bits. Plain float loops (`acc = acc + x`, `x = x * k`)
+and `math.Log` on a float were measured too and were already as fast as their `double` versions; earlier reports of
+float loops 2.7x slower came from values near the float range's end, not from the code.
 
 The fib program (it prints the 30th Fibonacci number):
 

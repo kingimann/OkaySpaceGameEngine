@@ -1,0 +1,182 @@
+module locale_cldr
+import okay.locale
+import okay.time
+
+// okay.locale's CLDR data (okay.locale.data, CLDR 49). Expected values by hand from the rules and values in CLDR's
+// files (UTS #35 parts 3 and 4), not from the program:
+// - en cardinal "one: i = 1 and v = 0": 1 one, 1.0 other (v = 1), 0 other. en ordinal: n % 10 = 1 and n % 100 != 11
+//   one, ... = 2 / 12 two, ... = 3 / 13 few: 1 one, 2 two, 3 few, 11 12 other, 22 two, 101 one, 111 other.
+// - fr "one: i = 0..1; many: e = 0 and i != 0 and i % 1000000 = 0 and v = 0 or e != 0..5": 0 and 1.5 one (i 0, 1),
+//   1000000 many, 1c6 and 1.5c6 many (e = 6), 2000001 other. fr ordinal "one: n = 1".
+// - ru: one v = 0 and i % 10 = 1 and i % 100 != 11; few i % 10 = 2..4 and i % 100 != 12..14; many i % 10 = 0 or
+//   5..9 or i % 100 = 11..14 (all with v = 0); a fraction is other.
+// - ar: n = 0 zero, 1 one, 2 two, n % 100 = 3..10 few, 11..99 many; 2.0 is two (n = 2), 0.5 other.
+// - pl: one i = 1 and v = 0; few as ru's; many v = 0 and i != 1 and i % 10 = 0..1, or 5..9, or i % 100 = 12..14.
+// - cy cardinal n = 0 1 2 3 6 zero one two few many; ordinal zero 0,7,8,9, one 1, two 2, few 3,4, many 5,6.
+// - it ordinal "many: n = 11,8,80,800". pt-PT has its own cardinal "one: i = 1 and v = 0"; pt and pt-BR "i = 0..1".
+// - Marks: en . , ; de , . ; de-CH . ' ; fr , U+202F ; pl and es group only from 5 digits (minimumGroupingDigits 2);
+//   en-IN and hi "#,##,##0.###" (groups of 3 then 2); ar's minus is U+200E then '-', its percent sign U+200E % U+200E.
+//   Percent patterns: en "#,##0%", de "#,##0 %" (U+00A0), tr "%#,##0", en-IN "#,##,##0%".
+// - Dates, 14 November 2023 (a Tuesday): en "MMM d, y", de "dd.MM.y", ja "y/MM/dd", fr "d MMM y" (nov.), pl
+//   "d MMM y" (lis), ru "d MMM y 'г'." with U+202F (нояб.), ar "dd/MM/y" with U+200F after each dd and MM, root
+//   "y MMM d" with month names M01 to M12.
+
+function Cat(string_view tag, string_view number, bool ordinal = false) {
+    string_view kind = if (ordinal) " ordinal" else ""
+    print($"{tag} {number}{kind}: {locale.PluralCategory(tag, number, ordinal)}")
+}
+
+function Rules(string_view rules, string_view number) {
+    try {
+        var r = try locale.ParsePluralRules(rules)
+        print($"[{rules}] {number}: {r.Category(number)}")
+    } catch (locale.PluralError e) {
+        print($"[{rules}] refused: {locale.DescribePluralError(e).AsStr()}")
+    }
+}
+
+function main() {
+    Cat("en", "1")
+    Cat("en", "1.0")
+    Cat("en", "0")
+    Cat("en", "-1")
+    Cat("en", "1", true)
+    Cat("en", "2", true)
+    Cat("en", "3", true)
+    Cat("en", "11", true)
+    Cat("en", "12", true)
+    Cat("en", "22", true)
+    Cat("en", "101", true)
+    Cat("en", "111", true)
+    Cat("en-GB", "23", true)
+    Cat("fr", "0")
+    Cat("fr", "1.5")
+    Cat("fr", "2")
+    Cat("fr", "1000000")
+    Cat("fr", "1c6")
+    Cat("fr", "1.5c6")
+    Cat("fr", "2000001")
+    Cat("fr", "1", true)
+    Cat("fr", "2", true)
+    Cat("ru", "1")
+    Cat("ru", "21")
+    Cat("ru", "11")
+    Cat("ru", "22")
+    Cat("ru", "12")
+    Cat("ru", "5")
+    Cat("ru", "0")
+    Cat("ru", "1.5")
+    Cat("ar", "0")
+    Cat("ar", "1")
+    Cat("ar", "2.0")
+    Cat("ar", "3")
+    Cat("ar", "103")
+    Cat("ar", "111")
+    Cat("ar", "100")
+    Cat("ar", "0.5")
+    Cat("pl", "1")
+    Cat("pl", "2")
+    Cat("pl", "5")
+    Cat("pl", "12")
+    Cat("pl", "22")
+    Cat("pl", "0")
+    Cat("pl", "1.5")
+    Cat("cy", "0")
+    Cat("cy", "1")
+    Cat("cy", "2")
+    Cat("cy", "3")
+    Cat("cy", "4")
+    Cat("cy", "6")
+    Cat("cy", "7", true)
+    Cat("cy", "4", true)
+    Cat("cy", "5", true)
+    Cat("cy", "10", true)
+    Cat("it", "11", true)
+    Cat("it", "1", true)
+    Cat("pt", "0")
+    Cat("pt-BR", "0")
+    Cat("pt-PT", "0")
+    Cat("pt-PT", "1")
+    Cat("und", "5")
+    Cat("bad_tag", "1")
+    Cat("en", "")
+    Cat("en", "abc")
+    Cat("en", "1.")
+    Cat("en", "1e")
+    Cat("en", "12345678901234567890123")
+    Cat("ru", "12345678901234567891")
+    print(locale.PluralRulesFor("ar").Categories().Join(" "))
+    print(locale.PluralRulesFor("en", true).Categories().Join(" "))
+
+    Rules("one: n = 1 @integer 1; few: n in 2..4 or n mod 10 is 7; other:", "3")
+    Rules("one: n = 1 @integer 1; few: n in 2..4 or n mod 10 is 7; other:", "17")
+    Rules("one: n = 1 @integer 1; few: n in 2..4 or n mod 10 is 7; other:", "5")
+    Rules("one: n within 0..2", "1.5")
+    Rules("one: n within 0..2", "2.5")
+    Rules("one: n in 0..2", "1.5")
+    Rules("one: n not in 2..4", "3")
+    Rules("one: v = 0 and n != 2,5..6", "7")
+    Rules("lots: n = 1", "1")
+    Rules("one n = 1", "1")
+    Rules("one: x = 1", "1")
+    Rules("one: n % 0 = 1", "1")
+    Rules("one: n = 3..2", "1")
+    Rules("one: n = 1; one: n = 2", "1")
+    Rules("other: n = 1", "1")
+    Rules("other: ; one: n = 1", "1")
+    Rules("one: n = 1 xor i = 2", "1")
+    Rules("one:", "1")
+    Rules("one: n =", "1")
+
+    print(locale.FormatNumberFor(1234567.891, 2, "en"))
+    print(locale.FormatNumberFor(1234567.891, 2, "de"))
+    print(locale.FormatNumberFor(1234567.891, 2, "en-IN"))
+    print(locale.FormatNumberFor(1234567.891, 2, "hi"))
+    print(locale.FormatNumberFor(1234567.891, 2, "fr"))
+    print(locale.FormatNumberFor(1234567.5, 1, "de-CH"))
+    print(locale.FormatNumberFor(1234.5, 1, "pl"))
+    print(locale.FormatNumberFor(12345.5, 1, "pl"))
+    print(locale.FormatNumberFor(1234.0, 0, "es"))
+    print(locale.FormatNumberFor(12345.0, 0, "es"))
+    print(locale.FormatNumberFor(-1234.5, 1, "de"))
+    print(locale.FormatNumberFor(-5.0, 0, "ar"))
+    print(locale.FormatNumberFor(-0.004, 2, "de"))
+    print(locale.FormatNumberFor(999.0, 0, "en-IN"))
+    print(locale.FormatNumberFor(1234.5, 1, "xx"))
+    print(locale.FormatPercentFor(0.256, 1, "en"))
+    print(locale.FormatPercentFor(0.25, 0, "de"))
+    print(locale.FormatPercentFor(0.25, 0, "tr"))
+    print(locale.FormatPercentFor(1234.5, 0, "en-IN"))
+    print(locale.FormatPercentFor(0.5, 0, "ar"))
+    print(locale.FormatPercentFor(-0.25, 0, "en"))
+    var s = locale.NumberSymbolsFor("bad_tag")
+    print($"{s.decimal.AsStr()} {s.group.AsStr()} {s.minus.AsStr()} {s.percent.AsStr()} {s.minimumGrouping} {s.primaryGroup} {s.secondaryGroup}")
+    var p = locale.NumberSymbolsFor("pl-PL")
+    print($"{p.decimal.AsStr()} {p.minimumGrouping} {p.primaryGroup}")
+
+    time.DateTime t = time.DateTime { year = 2023, month = 11, day = 14, hour = 9, minute = 5, second = 7 }
+    print(locale.FormatDate(t, "en"))
+    print(locale.FormatDate(t, "en-US"))
+    print(locale.FormatDate(t, "de"))
+    print(locale.FormatDate(t, "ja"))
+    print(locale.FormatDate(t, "fr"))
+    print(locale.FormatDate(t, "pl"))
+    print(locale.FormatDate(t, "ru"))
+    print(locale.FormatDate(t, "en-IN"))
+    print(locale.FormatDate(t, "ar"))
+    print(locale.FormatDate(t, "xx"))
+    print(locale.DatePattern("en"))
+    print(locale.MonthName("ru", 11))
+    print(locale.MonthName("ru", 11, true))
+    print($"[{locale.MonthName("en", 0)}] [{locale.MonthName("en", 13)}]")
+    print(locale.DayName("fr", 2))
+    print(locale.DayName("de", 7, true))
+    print($"[{locale.DayName("en", 8)}] [{locale.DayName("en", 0)}]")
+    print(locale.FormatDatePattern(t, "EEEE d MMMM y G", "en"))
+    print(locale.FormatDatePattern(t, "EEE, dd.MM.yy 'um' HH:mm:ss ''x''", "de"))
+    print(locale.FormatDatePattern(time.DateTime { year = 0, month = 3, day = 1 }, "y G", "en"))
+    print(locale.FormatDatePattern(time.DateTime { year = -43, month = 3, day = 15 }, "d MMMM y G", "en"))
+    print(locale.FormatDatePattern(time.DateTime { year = 5, month = 1, day = 2 }, "yyyy-MM-dd", "en"))
+    print(locale.FormatDatePattern(t, "'abc", "en"))
+    print(locale.CldrVersion())
+}

@@ -3373,15 +3373,33 @@ ezs42
 
 ## okay.locale
 
-File: `okayscript/okay/locale.okay`; `import okay.locale`. **Implemented** on all three targets. Translations without
-third-party locale data (no CLDR, CLAUDE.md rule 19a). Catalogs are GNU gettext **PO** files (the gettext manual's
-format): chosen because the file carries its own plural rule, `Plural-Forms: nplurals=2; plural=(n != 1);`, a small C
-expression of `n` that this module evaluates, so no table of languages' plural rules is bundled. Read: `#` comments
+File: `okayscript/okay/locale.okay`; `import okay.locale`. **Implemented** on all three targets. Two parts.
+
+**Translations.** Catalogs are GNU gettext **PO** files (the gettext manual's format): chosen because the file carries
+its own plural rule, `Plural-Forms: nplurals=2; plural=(n != 1);`, a small C expression of `n` that this module
+evaluates. Read: `#` comments
 (`#, fuzzy` marks a message as not to be used), `msgctxt`, `msgid`, `msgid_plural`, `msgstr`, `msgstr[N]`, joined
 string lines, C escapes; the header's `Language:` (`de_AT` read as the tag `de-AT`) and `Plural-Forms:` (gettext's
 default `nplurals=2; plural=(n != 1);` without it); a charset other than UTF-8 is refused. Empty and fuzzy translations
 count as missing. Language tags follow BCP 47 (RFC 5646's syntax, written in its recommended case), and the fallback
 chain is RFC 4647's lookup: `de-AT`, `de`, then the last language, then the program's own text.
+
+**Locale data from CLDR 49** (the Unicode Common Locale Data Repository, the latest released version; data under the
+Unicode License v3, `okayscript/okay/locale/LICENSE-Unicode.txt`), in the generated module `okay.locale.data`
+(`scripts/gen_cldr_tables.py`; rerun it for a newer CLDR). Plural rules for **every language CLDR has** (cardinal and
+ordinal, UTS #35 part 3), read and evaluated by our own code: the operands n, i, v, w, f, t, c/e, `and`, `or`, `=`,
+`!=`, `%` (and the older `is`, `in`, `within`, `mod`), values and ranges; every `@integer`/`@decimal` sample CLDR gives
+in its rules (15,421 numbers) gives its rule's category in the tests. For the **523 locales at CLDR's "modern" coverage**
+(the 100 languages that `common/properties/coverageLevels.txt` lists as modern and their regional locales, `en-IN`,
+`de-CH`, `pt-PT`, ...; 290 rows kept, the rest equal what their truncated tag finds): the decimal and group marks, the
+minus and percent signs and the grouping of the latn numbering system's standard decimal and percent patterns
+(minimumGroupingDigits too: `pl` writes 1234 but 12 345; `hi` and `en-IN` group 12,34,567), the month and weekday names
+(wide and abbreviated, format context, gregorian calendar), the abbreviated eras and the medium date pattern. A tag is
+looked up along `FallbackChain` (de-AT, de, then CLDR's root, which has month names M01 to M12 and the pattern
+`y MMM d`); CLDR's own inheritance (parentLocales, root's aliases) was applied by the generator. Not there: likely
+subtags (`zh-TW` is looked up as `zh`, write `zh-Hant-TW`), stand-alone month names (L uses the format names), local
+digits (always 0-9), and the rest listed under [Not in the library](#not-in-the-library). Every program that imports
+okay.locale carries the tables: about 72 KB (the compiler keeps every module's constant data in a program).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -3394,10 +3412,18 @@ chain is RFC 4647's lookup: `de-AT`, `de`, then the last language, then the prog
 | `Tag`, `ParseTag` | `struct Tag { string language; List<string> extlangs; string script; string region; List<string> variants; List<string> extensions; string privateUse }`, `Text() -> string`; `function ParseTag(string_view s, ref Tag out) -> bool` | a BCP 47 tag in its parts, in the recommended case (`zh-hant-tw` is `zh-Hant-TW`) | false: bad syntax, `_`, a repeated variant or extension, grandfathered tags |
 | `FallbackChain` | `function FallbackChain(string_view tag, string_view last = "") -> List<string>` | `de-AT`, `de`, then `last`'s chain | empty for a bad tag |
 | `Fill` | `function Fill(string_view pattern, Map<string, string> values, ref string out) -> bool` | `{name}` replaced at run time, `{{` and `}}` are braces | false: unknown or empty name, unclosed `{`, lone `}` |
-| `FormatNumber` | `function FormatNumber(double v, unsigned long decimals, char decimalMark = '.', char groupMark = ',') -> string` | `1.234.567,89` with the caller's marks (okay.text's GroupDigits) | |
+| `FormatNumber` | `function FormatNumber(double v, unsigned long decimals, char decimalMark = '.', char groupMark = ',') -> string` | `1.234.567,89` with the caller's marks, groups of three | |
+| `PluralCategory` | `function PluralCategory(string_view tag, string_view number, bool ordinal = false) -> string_view` | CLDR's category of the number written as `number` (`[-]digits[.digits][c\|e digits]`; "1" and "1.0" can differ): `"zero"`, `"one"`, `"two"`, `"few"`, `"many"` or `"other"`; cardinal ("3 files") or ordinal ("3rd") | `""` for text that is not such a number |
+| `PluralRules`, `PluralRulesFor`, `ParsePluralRules` | `function PluralRulesFor(string_view tag, bool ordinal = false) -> PluralRules`; `function ParsePluralRules(string_view s) -> PluralRules throws PluralError`; `Category(string_view number) -> string_view`, `Categories() -> List<string>` | a language's rules (the first tag of the chain CLDR has rules for, else root: only `other`), or rules written `one: i = 1 and v = 0; few: ...; other:` in CLDR's syntax (samples after `@` are skipped) | `PluralError`: unknown category, a category twice, `other` with a condition or not last, a bad operand, `% 0`, a range whose end is below its start |
+| `NumberSymbols`, `NumberSymbolsFor` | `struct NumberSymbols { string decimal; string group; string minus; string percent; long minimumGrouping; long primaryGroup; long secondaryGroup; string percentBefore; string percentAfter; long percentPrimary; long percentSecondary }`; `function NumberSymbolsFor(string_view tag) -> NumberSymbols` | the locale's marks (strings: `fr`'s group is U+202F, `ar`'s minus has a U+200E mark) | root's for an unknown or bad tag |
+| `FormatNumberFor`, `FormatPercentFor` | `function FormatNumberFor(double v, unsigned long decimals, string_view tag) -> string`; `function FormatPercentFor(double v, unsigned long decimals, string_view tag) -> string` | `1.234.567,89` (de), `12,34,567.89` (hi); `25 %` (de, v = 0.25), `%25` (tr); a negative number with the locale's minus sign before it | |
+| `MonthName`, `DayName` | `function MonthName(string_view tag, int month, bool abbreviated = false) -> string`; `function DayName(string_view tag, int weekday, bool abbreviated = false) -> string` | `février`; `Di.`: month 1 to 12, weekday 1 Monday to 7 Sunday (okay.time's `Weekday()`) | `""` outside those |
+| `DatePattern`, `FormatDate`, `FormatDatePattern` | `function DatePattern(string_view tag) -> string`; `function FormatDate(time.DateTime t, string_view tag) -> string`; `function FormatDatePattern(time.DateTime t, string_view pattern, string_view tag) -> string` | the medium date (`Nov 14, 2023`, `14.11.2023`); a CLDR pattern: `G` era, `y` `yy` `yyyy` year of the era, `M`/`L` 1-2 number, 3 abbreviated, 4 wide name, `d` `dd`, `E`-`EEE` / `EEEE` weekday, `H` `m` `s`, `'text'` and `''` (other letters are copied) | |
+| `CldrVersion` | `function CldrVersion() -> string_view` | `"49"` | |
 
 ```okayscript run
 import okay.locale
+import okay.time
 
 function main() {
     try {
@@ -3413,6 +3439,11 @@ function main() {
         print(shown)
         print(locale.FallbackChain("zh-hant-tw", "en").Join(" "))
         print(locale.FormatNumber(1234567.891, 2, ',', '.'))
+        print(locale.FormatNumberFor(1234567.891, 2, "hi"))
+        print(locale.PluralCategory("ru", "22"))
+        print(locale.PluralCategory("en", "23", true))
+        print(locale.FormatDate(time.DateTime { year = 2023, month = 11, day = 14 }, "de"))
+        print(locale.FormatDatePattern(time.DateTime { year = 2023, month = 11, day = 14 }, "EEEE d MMMM y", "fr"))
     } catch (locale.ReadError e) {
         print(locale.Describe(e))
     }
@@ -3431,6 +3462,11 @@ Hello
 3 Dateien
 zh-Hant-TW zh-Hant zh en
 1.234.567,89
+12,34,567.89
+few
+few
+14.11.2023
+mardi 14 novembre 2023
 column 27: a '(' without its ')'
 ```
 
@@ -3948,10 +3984,11 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)), or named placeholders
   filled at run time with [okay.locale](#okaylocale)'s `Fill` (`"{count} items"`).
-- Locale data from CLDR (month and day names, each language's usual decimal and group marks, sorting by language,
-  plural rules for a language whose catalog gives none) and RFC 5646's grandfathered tags (from the IANA registry):
-  **waiting on an owner decision** (rule 19a: no third-party data tables). okay.locale takes the marks from the caller
-  and the plural rule from the catalog.
+- The rest of CLDR in okay.locale (it has plural rules, number marks, month and day names and the medium date pattern):
+  sorting by language (collation), calendars other than the gregorian, time-zone names, currencies, units, other date
+  and time patterns (full, long, short, times, day periods), stand-alone and narrow names, local digits, compact and
+  scientific numbers, likely subtags and locale aliases, the locales below "modern" coverage (the generator can add
+  them); and RFC 5646's grandfathered tags (from the IANA registry).
 - Compression formats other than DEFLATE, zlib and gzip (Brotli, LZMA, Zstandard, bzip2), streaming (piece by piece)
   compression, ZIP encryption, and converting ZIP names in IBM code page 437 (it would need the code page's table).
 - In okay.image: GIF, JPEG and other formats, PNG text and colour-space chunks (passed over), writing 16-bit or
@@ -3996,6 +4033,8 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   and its code.
 - `okayscript/okay/compress.okay` (RFC 1950, 1951, 1952), `archive.okay`, `zip.okay` (PKWARE APPNOTE.TXT 6.3.x),
   `tar.okay` (POSIX.1-1988 ustar, POSIX.1-2001 pax); tests `compress_roundtrip`, `zip_archive`, `tar_archive`.
+- `okayscript/okay/locale/data.okay` (generated by `scripts/gen_cldr_tables.py` from CLDR 49's core.zip; UTS #35 parts 1, 3
+  and 4); tests `locale_basic`, `locale_cldr`, `locale_cldr_plurals` (every plural rule sample of CLDR 49).
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
   `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `okay.arch.linux_x64`;
   `okayscript/native/src/Target.cpp` (the system-call table).

@@ -1,0 +1,137 @@
+en 1: one
+en 1.0: other
+en 0: other
+en -1: one
+en 1 ordinal: one
+en 2 ordinal: two
+en 3 ordinal: few
+en 11 ordinal: other
+en 12 ordinal: other
+en 22 ordinal: two
+en 101 ordinal: one
+en 111 ordinal: other
+en-GB 23 ordinal: few
+fr 0: one
+fr 1.5: one
+fr 2: other
+fr 1000000: many
+fr 1c6: many
+fr 1.5c6: many
+fr 2000001: other
+fr 1 ordinal: one
+fr 2 ordinal: other
+ru 1: one
+ru 21: one
+ru 11: many
+ru 22: few
+ru 12: many
+ru 5: many
+ru 0: many
+ru 1.5: other
+ar 0: zero
+ar 1: one
+ar 2.0: two
+ar 3: few
+ar 103: few
+ar 111: many
+ar 100: other
+ar 0.5: other
+pl 1: one
+pl 2: few
+pl 5: many
+pl 12: many
+pl 22: few
+pl 0: many
+pl 1.5: other
+cy 0: zero
+cy 1: one
+cy 2: two
+cy 3: few
+cy 4: other
+cy 6: many
+cy 7 ordinal: zero
+cy 4 ordinal: few
+cy 5 ordinal: many
+cy 10 ordinal: other
+it 11 ordinal: many
+it 1 ordinal: other
+pt 0: one
+pt-BR 0: one
+pt-PT 0: other
+pt-PT 1: one
+und 5: other
+bad_tag 1: other
+en : 
+en abc: 
+en 1.: 
+en 1e: 
+en 12345678901234567890123: other
+ru 12345678901234567891: one
+zero one two few many other
+one two few other
+[one: n = 1 @integer 1; few: n in 2..4 or n mod 10 is 7; other:] 3: few
+[one: n = 1 @integer 1; few: n in 2..4 or n mod 10 is 7; other:] 17: few
+[one: n = 1 @integer 1; few: n in 2..4 or n mod 10 is 7; other:] 5: other
+[one: n within 0..2] 1.5: one
+[one: n within 0..2] 2.5: other
+[one: n in 0..2] 1.5: other
+[one: n not in 2..4] 3: other
+[one: v = 0 and n != 2,5..6] 7: one
+[lots: n = 1] refused: column 5: a category (zero, one, two, few, many or other) was expected
+[one n = 1] refused: column 5: ':' was expected after the category
+[one: x = 1] refused: column 7: an operand (n, i, v, w, f, t, c or e) was expected
+[one: n % 0 = 1] refused: column 11: a remainder by 0
+[one: n = 3..2] refused: column 14: a range whose end is below its start
+[one: n = 1; one: n = 2] refused: column 16: a category given twice
+[other: n = 1] refused: column 8: 'other' takes no condition
+[other: ; one: n = 1] refused: column 10: 'other' must be the last rule
+[one: n = 1 xor i = 2] refused: column 15: 'and', 'or', ';' or the end was expected
+[one:] refused: column 5: a condition was expected
+[one: n =] refused: column 9: a number was expected
+1,234,567.89
+1.234.567,89
+12,34,567.89
+12,34,567.89
+1 234 567,89
+1'234'567.5
+1234,5
+12 345,5
+1234
+12.345
+-1.234,5
+‎-5
+0,00
+999
+1,234.5
+25.6%
+25 %
+%25
+1,23,450%
+50‎%‎
+-25%
+. , - % 1 3 3
+, 2 3
+Nov 14, 2023
+Nov 14, 2023
+14.11.2023
+2023/11/14
+14 nov. 2023
+14 lis 2023
+14 нояб. 2023 г.
+14 Nov 2023
+14‏/11‏/2023
+2023 M11 14
+MMM d, y
+ноября
+нояб.
+[] []
+mardi
+So.
+[] []
+Tuesday 14 November 2023 AD
+Di., 14.11.23 um 09:05:07 'x'
+1 BC
+15 March 44 BC
+0005-01-02
+abc
+49

@@ -4,13 +4,14 @@ import okay.math
 import okay.time
 import okay.locale.data as cldr
 
-// Translations and other language-dependent text, with no third-party locale data (CLAUDE.md rule 19a: no CLDR).
+// Translations and other language-dependent text.
 //
 // Message catalogs are GNU gettext PO files (the text format described in the GNU gettext manual, "The Format of PO
 // Files" and "Plural forms"). PO was chosen over a `key = text` file of our own because the format itself carries the
 // plural rule of its language: the header's `Plural-Forms: nplurals=2; plural=(n != 1);` is a small C expression that
-// picks the form for a count, so each translator supplies the rule with the translation and the library bundles no
-// table of languages' plural rules. Translators' tools already read and write it. What ReadPo reads: `#` comment lines
+// picks the form for a count, so each translator supplies the rule with the translation (CLDR's rules, below, name
+// categories such as "few", not a catalog's form numbers, so a catalog keeps its own). Translators' tools already read
+// and write it. What ReadPo reads: `#` comment lines
 // (a `#,` line with the flag `fuzzy` marks the next message as not to be used; `#~` obsolete messages are comments),
 // `msgctxt`, `msgid`, `msgid_plural`, `msgstr` and `msgstr[N]`, each followed by a quoted string and any number of
 // further quoted lines that are joined to it; C escapes inside the quotes (\n \t \r \" \\ \a \b \f \v \? \', octal
@@ -27,8 +28,17 @@ import okay.locale.data as cldr
 // the program itself), named placeholders filled at run time (`{count} files`), numbers with the caller's decimal mark
 // and group separator, and BCP 47 language tags (RFC 5646: language, extended language, script, region, variants,
 // extensions, private use, with the case the RFC recommends; the fallback chain is RFC 4647's "lookup" truncation).
-// Month and day names, each language's usual separators, sorting by language (collation) and the grandfathered tags of
-// RFC 5646 need CLDR or the IANA registry's data and are not here. Our own code, from those documents.
+//
+// Locale data from CLDR (the Unicode Common Locale Data Repository; owner approval on issue #422, 2026-12-12), in the
+// generated module okay.locale.data (scripts/gen_cldr_tables.py; Unicode License v3, locale/LICENSE-Unicode.txt):
+// every language's plural rules (cardinal and ordinal, UTS #35 part 3, evaluated by our own reader of CLDR's rule
+// syntax: PluralRules, PluralCategory), each modern-coverage locale's number marks and grouping (NumberSymbolsFor,
+// FormatNumberFor, FormatPercentFor), month and day names and medium date pattern (MonthName, DayName, DatePattern,
+// FormatDate, FormatDatePattern; UTS #35 part 4, gregorian calendar). A tag is looked up along FallbackChain (RFC 4647
+// truncation); CLDR's own inheritance (parentLocales, root aliases) was applied by the generator. Every program that
+// imports okay.locale carries the tables (about 72 KB). Sorting by language (collation), other calendars, time-zone
+// names, currencies, units, likely subtags (zh-TW is looked up as zh, not zh-Hant-TW) and the grandfathered tags of
+// RFC 5646 are not here. Our own code, from those documents.
 
 // ---- errors
 

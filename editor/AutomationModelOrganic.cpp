@@ -178,11 +178,12 @@ void modelkit::AddModelOrganicCommands(ModelCommandAdder& r) {
                       .Set("message", Value::Str(rep.message)).Set("seconds", R3(rep.seconds)));
               }, {code::NotFound, code::InvalidParams, code::Failed}));
 
-    r.Add(EditorCommand("model.character.make", "Make a body from a body plan and sliders as one closed model of four-sided faces with clean loops (around the joints, the eyes and the mouth): a human (sliders height in metres, age in years, weight, muscle, legLength, armLength, headSize, shoulders), a quadruped (size, legLength, neckLength, headLength, tailLength, tailUp, bodyLength, weight), a bird or a fish; or a preset (human: average, child, heavy, elderly, athlete, tall; quadruped: dog, cat, horse, cow; bird: eagle, sparrow, heron; fish: trout, bream) with sliders laid over it. The sliders mix our own shape targets into the base (model.target.mix changes them later), the model gets the plan's skeleton with heat weights and the skin blending (linear or dual quaternion) that keeps more joints in model.rig.test (rig: false leaves it unrigged), and its faces carry part names (torso, arm_l, leg_r, head, tail ...). Answers the target weights, the size and the joints.",
+    r.Add(EditorCommand("model.character.make", "Make a body from a body plan and sliders as one closed model of four-sided faces with clean loops (around the joints, the eyes and the mouth): a human (sliders height in metres, age in years, weight, muscle, legLength, armLength, headSize, shoulders), a quadruped (size, legLength, neckLength, headLength, tailLength, tailUp, tailHang, bodyLength, weight), a bird or a fish; or a preset (human: average, child, heavy, elderly, athlete, tall; quadruped: dog, cat, horse, cow; bird: eagle, sparrow, heron; fish: trout, bream) with sliders laid over it. The sliders mix our own shape targets into the base (model.target.mix changes them later), the model gets the plan's skeleton with heat weights and the skin blending (linear or dual quaternion) that keeps more joints in model.rig.test (rig: false leaves it unrigged), and its faces carry part names (torso, arm_l, leg_r, head, tail ...). Answers the target weights, the size and the joints.",
               {ArgChoice("body", {"human", "quadruped", "bird", "fish"}, "The body plan.", "human"),
                Arg("preset", ParamType::String, "A preset of the plan (see above)."),
                Arg("sliders", ParamType::Object, "{slider: number}: each within its range (model.character.make with no sliders answers the ranges in 'sliders')."),
                ArgDefault("rig", ParamType::Boolean, "Give it the plan's skeleton and heat weights.", Value::Boolean(true)),
+               ArgChoice("detail", {"full", "low"}, "full (about 15,000 triangles for a person), or low: one round of smoothing fewer, about a quarter (a crowd, a phone, a dressed character within its budget).", "full"),
                Arg("color", ParamType::Any, "The skin, fur or scale colour: \"#rrggbb\" or [r, g, b] (default per plan)."),
                Arg("name", ParamType::String, "The new object's name."), Arg("parent", ParamType::String, "An object to put it under."),
                Arg("position", ParamType::Array, "[x, y, z] in its parent's space (default: on clear ground).")},
@@ -204,7 +205,8 @@ void modelkit::AddModelOrganicCommands(ModelCommandAdder& r) {
                   }
                   if (!ReadNumberMap(c.Get("sliders"), "sliders", sliders, why)) return Bad(why);
                   mo::Character ch;
-                  if (!mo::MakeCharacter(plan, sliders, ch, &why)) return Bad(why);
+                  const bool low = c.Str("detail", "full") == "low";
+                  if (!mo::MakeCharacter(plan, sliders, ch, &why, low)) return Bad(why);
                   Mesh mesh = ch.mesh.ToMesh();
                   mesh.name = "";
                   okay::Color skin{0.86f, 0.68f, 0.56f, 1};
@@ -222,7 +224,7 @@ void modelkit::AddModelOrganicCommands(ModelCommandAdder& r) {
                   if (!made.ok) return made;
                   auto* mr = g->GetComponent<okay::MeshRenderer>();
                   // The targets stay on the object (offsets scaled as the body was), so model.target.mix can change them.
-                  const mo::BodyBase& base = mo::BaseOf(plan);
+                  const mo::BodyBase& base = mo::BaseOf(plan, low);
                   auto* bs = g->AddComponent<okay::BlendShapes>();
                   bs->base = mr->mesh;
                   for (std::size_t v = 0; v < bs->base.vertices.size(); ++v) {
@@ -236,6 +238,9 @@ void modelkit::AddModelOrganicCommands(ModelCommandAdder& r) {
                       auto it = ch.weights.find(t.name);
                       bs->AddShape(t.name, d, {}, it == ch.weights.end() ? 0.0f : it->second);
                   }
+                  // The model as the blend shapes mix it (base plus each weighted target, in their order), so a later
+                  // model.target.mix that changes one target leaves every corner no target of its moves bit for bit.
+                  bs->Apply(true);
                   Value rigged;
                   if (c.Bool("rig", true)) {
                       if (!gd::RigObject(ed.scene(), g, ch.joints, gd::SkinWeighting::Heat, &why)) return Result::Fail(code::Failed, why);

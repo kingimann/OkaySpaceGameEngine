@@ -305,7 +305,8 @@
       "name": "BenchSoldier",
       "sliders": {
        "height": 1.8
-      }
+      },
+      "detail": "low"
      }
     },
     {

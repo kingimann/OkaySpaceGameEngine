@@ -432,6 +432,23 @@ struct Scorer {
             if (!only.empty()) { if (!m.HasParts()) m.SetWholePart(g->name); m = OnlyParts(m, only); if (m.triangles.empty()) continue; }
             const MeshCheckReport rep = CheckMesh(m, lim);
             for (const char* r : rows) if (const MeshCheckRow* row = rep.Find(r)) if (!row->passed) found[r] += row->count;
+            // OKAY_BENCH_WHERE=1: say which parts the faces passing through each other belong to (while working on a model).
+            if (std::getenv("OKAY_BENCH_WHERE")) {
+                std::vector<std::pair<int, int>> pairs;
+                SelfIntersectingTriangles(m, WeldIds(m), 50000000LL, &pairs);
+                std::map<std::string, int> where;
+                for (const auto& pr : pairs) {
+                    const Vec3 c = (m.vertices[(std::size_t)m.triangles[(std::size_t)pr.first * 3]] + m.vertices[(std::size_t)m.triangles[(std::size_t)pr.second * 3]]) * 0.5f;
+                    char at[64];
+                    std::snprintf(at, sizeof at, " near (%.2f, %.2f, %.2f)", (double)c.x, (double)c.y, (double)c.z);
+                    std::string a = m.PartNameOf(pr.first), b = m.PartNameOf(pr.second);
+                    if (b < a) std::swap(a, b);
+                    if (where.find(a + " x " + b) == where.end()) where[a + " x " + b + at] += 0;
+                    ++where[a + " x " + b];
+                }
+                for (const auto& kv : where) if (kv.second) std::printf("    crossing in %s: %s %d pairs\n", g->name.c_str(), kv.first.c_str(), kv.second);
+                for (const auto& kv : where) if (!kv.second) std::printf("    first %s\n", kv.first.c_str());
+            }
         }
         int passed = 0;
         for (const char* r : rows) {
@@ -636,12 +653,22 @@ struct Scorer {
         Box b;
         for (const Vec3& v : all.vertices) b.Add(v);
         const Vec3 s = b.Size(), mid = (b.lo + b.hi) * 0.5f;
-        const bool pivot = std::fabs(mid.x) <= 0.05f * std::max(s.x, 0.01f) && std::fabs(mid.z) <= 0.05f * std::max(s.z, 0.01f) && std::fabs(b.lo.y) <= std::max(0.01f, 0.01f * s.y);
+        // (a millionth of the size more: a model exactly at a limit must not fail on the rounding of moving its parts into
+        // the root's space, which differs with where the root stands: the lathe's middle is exactly 5% off its centre,
+        // and it was scored "off" only when earlier models had pushed its root away from the origin)
+        const float slack = 1e-6f * std::max({s.x, s.y, s.z, 1.0f});
+        const bool pivot = std::fabs(mid.x) <= 0.05f * std::max(s.x, 0.01f) + slack && std::fabs(mid.z) <= 0.05f * std::max(s.z, 0.01f) + slack && std::fabs(b.lo.y) <= std::max(0.01f, 0.01f * s.y) + slack;
         x.score = ((inBudget ? 1 : 0) + (lodCount ? 1 : 0) + (lodShape ? 1 : 0) + (collision ? 1 : 0) + (pivot ? 1 : 0)) / 5.0f;
         x.gatePassed = inBudget && lodCount;
         char buf[200];
         std::snprintf(buf, sizeof buf, "tris %d/%d lods %d%s collision x%.2f pivot %s", tris, budget, levels == 99 ? 0 : levels, lodNote.c_str(), fit, pivot ? "foot" : "off");
         x.note = buf;
+        if (!pivot && std::getenv("OKAY_BENCH_WHERE")) {
+            const Vec3 rp = root->transform->localPosition, rs = root->transform->localScale;
+            std::printf("    pivot: bottom %.3f, middle x %.3f z %.3f, size %.2f x %.2f x %.2f; root at %.2f %.2f %.2f scale %.3f %.3f %.3f, parent %s\n", (double)b.lo.y, (double)mid.x, (double)mid.z,
+                        (double)s.x, (double)s.y, (double)s.z, (double)rp.x, (double)rp.y, (double)rp.z, (double)rs.x, (double)rs.y, (double)rs.z, root->transform->Parent() ? root->transform->Parent()->gameObject->name.c_str() : "none");
+            for (GameObject* g : objects) { const Vec3 p = g->transform->localPosition; std::printf("      %s at %.3f %.3f %.3f\n", g->name.c_str(), (double)p.x, (double)p.y, (double)p.z); }
+        }
     }
 
     void Deformation(bool rigged, const std::vector<GameObject*>& objects) {
@@ -846,6 +873,7 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
             if (expected) { if (!same) movedSomething = true; continue; }
             total += kv.second.size();
             if (same) kept += kv.second.size();
+            else if (std::getenv("OKAY_BENCH_WHERE")) std::printf("    the edit moved part %s\n", kv.first.c_str());
         }
         for (const auto& kv : now) if (!before.count(kv.first)) for (const std::string& c : changes) if (Contains(kv.first, c)) movedSomething = true;   // a new part
         const float share = total ? (float)kept / (float)total : (movedSomething ? 1.0f : 0.0f);

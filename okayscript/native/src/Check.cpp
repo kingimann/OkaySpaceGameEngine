@@ -4720,11 +4720,19 @@ private:
         // wasm32: a string_view crosses to JavaScript as its address and length, which the loader turns into a
         // JavaScript string (and back)
         if (target == Target::Wasm32 && t->kind == Type::Kind::Str) return;
-        // wasm32: what crosses to JavaScript is one number each (the loader's wrapper gives it a JavaScript type)
-        if (target == Target::Wasm32 && (t->IsAggregate() || t->isClass))
+        // wasm32: a slice of numbers (`int[]`, `double[]`, `const unsigned char[]`...) crosses as its address and
+        // length too: the loader copies a JavaScript typed array (or array) into the program's heap for the call and the
+        // changed values back, and gives a JavaScript function a typed array
+        if (target == Target::Wasm32 && t->kind == Type::Kind::Slice && t->elem &&
+            (t->elem->kind == Type::Kind::Int || t->elem->kind == Type::Kind::Float || t->elem->kind == Type::Kind::Char))
+            return;
+        // wasm32: what crosses to JavaScript is one number each (the loader's wrapper gives it a JavaScript type), or a
+        // struct in C's layout (checked below), which travels by its address and is a JavaScript object to the page
+        if (target == Target::Wasm32 && ((t->IsAggregate() && t->kind != Type::Kind::Struct) || t->isClass))
             Fail("OS2264", line, col,
-                 "on wasm32 only numbers, bool, char, plain enums, pointers and string_view cross to JavaScript (" +
-                     t->name + " does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)");
+                 "on wasm32 only numbers, bool, char, plain enums, pointers, string_view, slices of numbers and structs of "
+                 "numbers cross to JavaScript (" + t->name + " does not); pass a ptr<T> and read the memory "
+                 "(docs/design/okayscript_wasm.md)");
         bool ok = CLayout(t, false);
         if (t->isClass)
             Fail("OS2041", line, col,

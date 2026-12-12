@@ -1,0 +1,1 @@
+bad/wasm_boundary_slice.okay:2:29: error OS2264: on wasm32 only numbers, bool, char, plain enums, pointers, string_view, slices of numbers and structs of numbers cross to JavaScript (bool[] does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)

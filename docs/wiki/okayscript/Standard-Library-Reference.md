@@ -3041,6 +3041,8 @@ script VM. **https** is [okay.https](#okayhttps) (the same messages over [okay.t
 `https://` URL is refused with `Unsupported`, which says so. **Streamed bodies** (2026-12-12, **Tested and functional**
 on linux-x64; Windows through the stand-ins): `Open`/`OpenGet`/`StreamBody` give a `BodyReader` that hands out a response's
 body a part at a time, and `WriteRequestHead`/`WriteRequestChunk`/`EndChunks` send a request body in chunks.
+**In a browser** (wasm32, 2026-12-12, **Experimental**): `Send`, `Get` and `Post` (and okay.https's) go through the
+page's `fetch` (`SendByHost`); what that changes is on [Compiler Commands and Options](Compiler-Commands-and-Options).
 
 Network bytes need not be UTF-8: every cut of a read buffer, a line or a field is a byte range (`ByteRange`), so a read
 that ends inside a character, or a field value with stray bytes, does not panic (since 2026-12-12, design note 211;

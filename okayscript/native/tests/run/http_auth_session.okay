@@ -1,0 +1,88 @@
+module http_auth_session
+import okay.http
+import okay.http.auth
+import okay.http.cookie
+import okay.http.router
+import okay.http.session
+
+// okay.http.auth, okay.http.session and the router's Before and After steps, no network. Session ids are fixed here
+// (a real server makes them from the secure random source of the cryptography module). Expected values worked out by
+// hand (RFC 7617's example: "QWxhZGRpbjpvcGVuIHNlc2FtZQ==" is "Aladdin:open sesame").
+
+struct Account : Copying {
+    public string name
+    public int level
+}
+
+function main() {
+    // credentials
+    http.Headers h = http.Headers()
+    h.Add("Authorization", "bearer   abc.DEF-123~_+/==")
+    print(auth.Bearer(h) ?? "none")
+    h.Set("Authorization", "Bearer a=b")
+    print(auth.Bearer(h) ?? "none")
+    h.Set("Authorization", "Bearer ")
+    print(auth.Bearer(h) ?? "none")
+    h.Set("Authorization", "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+    print(auth.Bearer(h) ?? "none")
+    string user = string("")
+    string pass = string("")
+    print($"{auth.Basic(h, ref user, ref pass)} {user.AsStr()} / {pass.AsStr()}")
+    h.Add("Authorization", "Bearer x")
+    print($"two fields: {auth.Basic(h, ref user, ref pass)}")
+    h.Set("Authorization", "Basic bm9jb2xvbg==")
+    print($"no colon: {auth.Basic(h, ref user, ref pass)}")
+    try {
+        http.Response c = try auth.Challenge("Bearer", "notes")
+        print($"{c.status} {c.headers.Get("WWW-Authenticate") ?? ""}")
+        http.Response bad = try auth.Challenge("Bearer", "a\"b")
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+
+    // sessions: idle 1000 ms, at most 5000 ms in all, 2 at once
+    session.Store<Account> s = session.Store<Account>(1000, 5000, 2)
+    print($"short id: {s.Create("abc", Account { name = string("x"), level = 1 }, 0)}")
+    print($"quote id: {s.Create("\"aaaaaaaaaaaaaaaaaaaaaaaaa", Account { name = string("x"), level = 1 }, 0)}")
+    print($"ada: {s.Create("AAAAAAAAAAAAAAAAAAAAAAAA", Account { name = string("Ada"), level = 3 }, 0)}")
+    print($"same id: {s.Create("AAAAAAAAAAAAAAAAAAAAAAAA", Account { name = string("Eve"), level = 9 }, 0)}")
+    print($"bob: {s.Create("BBBBBBBBBBBBBBBBBBBBBBBB", Account { name = string("Bob"), level = 1 }, 0)}")
+    print($"full: {s.Create("CCCCCCCCCCCCCCCCCCCCCCCC", Account { name = string("Cy"), level = 1 }, 500)}")
+    Account a = s.Get("AAAAAAAAAAAAAAAAAAAAAAAA", 900) ?? Account { name = string("none"), level = 0 }
+    print($"ada at 900: {a.name.AsStr()} {a.level}")
+    print($"put: {s.Put("AAAAAAAAAAAAAAAAAAAAAAAA", Account { name = string("Ada"), level = 4 }, 1800)}")
+    print($"bob at 1800 (idle): {s.Get("BBBBBBBBBBBBBBBBBBBBBBBB", 1800) is None} count {s.Count()}")
+    print($"cy now: {s.Create("CCCCCCCCCCCCCCCCCCCCCCCC", Account { name = string("Cy"), level = 1 }, 1800)}")
+    for (long t = 2700; t <= 5400; t = t + 900) {
+        Account k = s.Get("AAAAAAAAAAAAAAAAAAAAAAAA", t) ?? Account { name = string("ended"), level = -1 }
+        print($"ada at {t}: {k.name.AsStr()} {k.level}")
+    }
+    print($"swept {s.Sweep(9000)} count {s.Count()} remove {s.Remove("CCCCCCCCCCCCCCCCCCCCCCCC")}")
+    try {
+        print((try cookieText("sid", "AAAAAAAAAAAAAAAAAAAAAAAA")).AsStr())
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+
+    // middleware: a Before step that wants a token, an After step that adds a header
+    router.Router r = router.Router()
+    r.Add("GET", "/me", (http.Request q, router.Params p) => http.NewResponse(200, "me"))
+    r.Before((http.Request q) => if (auth.Bearer(q.headers) is None) router.JsonError(401, "sign in first") else None)
+    r.After((http.Request q, http.Response given) => {
+        http.Headers more = http.Headers()
+        more.Add("X-Seen", $"{q.Path()} {given.status}".AsStr())
+        return more
+    })
+    http.Request q = http.NewRequest("GET", "/me")
+    http.Response no = r.Handle(q)
+    print($"{no.status} {no.body.AsStr()} {no.headers.Get("X-Seen") ?? ""}")
+    q.headers.Add("Authorization", "Bearer t0k3n")
+    http.Response yes = r.Handle(q)
+    print($"{yes.status} {yes.body.AsStr()} {yes.headers.Get("X-Seen") ?? ""}")
+}
+
+function cookieText(string_view name, string_view id) -> string throws http.HttpError {
+    http.Headers h = http.Headers()
+    try cookie.Add(ref h, session.Cookie(name, id, 1800000, true))
+    return string(h.Get("Set-Cookie") ?? "")
+}

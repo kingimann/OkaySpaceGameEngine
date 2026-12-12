@@ -1,0 +1,333 @@
+module okay.html
+import okay.text
+
+// okay.html: HTML pages built as values and written out safely, for pages made on the server (server-side rendering)
+// and, later, the same code driving the browser's page (docs/design/okayscript_web.md, stages W4 and W12). For a server:
+//
+//   html.Page p = html.Page()
+//   long body = p.Add(p.Root(), "body")
+//   long h = p.Add(body, "h1")
+//   p.Text(h, note.title.AsStr())                      text is escaped: "<b>" stays the four letters, never a tag
+//   long a = p.Add(body, "a")
+//   p.Set(a, "href", $"/notes/{note.id}".AsStr())      attribute values are escaped; a javascript: URL is refused
+//   string page = p.Render()                           "<!DOCTYPE html><html>...": a 200 text/html body
+//
+// Why values and not joined strings: a page put together from strings lets text from a user become markup (cross-site
+// scripting). Here every piece of text goes through Text or Set, which escape it for where it goes, and the names of
+// elements and attributes are checked, so a page can only hold what the program built.
+//
+// What it does: the serialisation of the WHATWG HTML standard (section 13.3, "Serialising HTML fragments": in text,
+// & < > and U+00A0 as character references; in attribute values, & " and U+00A0; void elements have no end tag and no
+// content; script and style hold raw text, which may not contain their own end tag); element and attribute names checked
+// against the standard's syntax (13.1.2: ASCII letters and digits and '-', starting with a letter, for elements; no
+// space, quote, '>', '/', '=' or control character for attributes); event-handler attributes ("on...") refused, since
+// they hold script (use a script file); URL attributes (href, src, action, formaction, poster, cite, data, srcset's first
+// URL is not parsed) refused when their scheme is javascript:, vbscript: or data: (WHATWG URL: leading and trailing C0
+// controls and spaces dropped, tab and newline removed, ASCII case ignored), except data: on img/source/video/audio src.
+// Refused calls do nothing and are counted in Page.refused, so a page is never half-escaped; Render writes what was
+// accepted.
+//
+// Our own code, written from the WHATWG HTML standard (13.1.2 elements and attributes, 13.3 serialisation, the void and
+// raw text element lists in 13.1.2 and 13.2) and the WHATWG URL standard (4.4 scheme state). No other project's code was
+// read or followed.
+
+const int kElement = 0
+const int kText = 1
+const int kRaw = 2   // text of a script or style element, written as it is
+
+struct Node {
+    public int kind
+    public string name           // an element's tag name; a text node's text
+    public long parent
+    public List<long> children
+    public List<string> attrNames
+    public List<string> attrValues
+}
+
+// A page: a tree of elements and text, with the root element <html> at node 0.
+public struct Page {
+    internal List<Node> nodes
+    // How many calls were refused (a bad name, an event-handler attribute, a script URL, a child of a void element,
+    // raw text holding its element's end tag).
+    public unsigned long refused
+
+    public constructor() {
+        nodes = List<Node>()
+        nodes.Push(Node { kind = kElement, name = string("html"), parent = -1, children = List<long>(),
+                          attrNames = List<string>(), attrValues = List<string>() })
+        refused = 0
+    }
+
+    // The <html> element.
+    public function Root(this) -> long {
+        return 0
+    }
+    // How many nodes the page has.
+    public function Count(this) -> unsigned long {
+        return nodes.Length()
+    }
+
+    internal function IsElement(this, long n) -> bool {
+        return n >= 0 && (n as unsigned long) < nodes.Length() && nodes[n as unsigned long].kind == kElement
+    }
+
+    // A new element `tag` (lower case is written as given; ASCII letters, digits and '-', starting with a letter) as
+    // the last child of `parent`; its number, or -1 when refused.
+    public function Add(ref this, long parent, string_view tag) -> long {
+        if (!IsElement(parent) || !GoodTag(tag) || IsVoid(nodes[parent as unsigned long].name.AsStr()) ||
+            IsRawText(nodes[parent as unsigned long].name.AsStr())) {
+            refused++
+            return -1
+        }
+        long n = nodes.Length() as long
+        nodes.Push(Node { kind = kElement, name = string(tag), parent = parent, children = List<long>(),
+                          attrNames = List<string>(), attrValues = List<string>() })
+        nodes.At(parent as unsigned long).children.Push(n)
+        return n
+    }
+
+    // Text as the last child of `element`; in script and style it is raw text (refused when it holds "</script" or
+    // "</style", in any case). False when refused.
+    public function Text(ref this, long element, string_view s) -> bool {
+        if (!IsElement(element) || IsVoid(nodes[element as unsigned long].name.AsStr())) {
+            refused++
+            return false
+        }
+        string_view tag = nodes[element as unsigned long].name.AsStr()
+        int kind = kText
+        if (IsRawText(tag)) {
+            if (HasEndTag(s, tag)) {
+                refused++
+                return false
+            }
+            kind = kRaw
+        }
+        long n = nodes.Length() as long
+        nodes.Push(Node { kind = kind, name = string(s), parent = element, children = List<long>(),
+                          attrNames = List<string>(), attrValues = List<string>() })
+        nodes.At(element as unsigned long).children.Push(n)
+        return true
+    }
+
+    // The attribute `name` of `element` set to `value` (replacing one of the same name). False when refused: a bad
+    // name, an event handler ("on..."), or a URL attribute whose scheme runs script.
+    public function Set(ref this, long element, string_view name, string_view value) -> bool {
+        if (!IsElement(element) || !GoodAttrName(name) || (name.length >= 2 && LowerAt(name, 0) == 111 && LowerAt(name, 1) == 110)) {
+            refused++
+            return false
+        }
+        string_view tag = nodes[element as unsigned long].name.AsStr()
+        if (IsUrlAttr(name) && !SafeUrl(value, tag, name)) {
+            refused++
+            return false
+        }
+        ref Node e = nodes.At(element as unsigned long)
+        for (unsigned long i = 0; i < e.attrNames.Length(); i++) {
+            if (text.ToLower(e.attrNames[i].AsStr()) == text.ToLower(name)) {
+                e.attrValues[i] = string(value)
+                return true
+            }
+        }
+        e.attrNames.Push(string(name))
+        e.attrValues.Push(string(value))
+        return true
+    }
+
+    // An attribute with no value written (`<input disabled>`): Set(element, name, "") writes `name=""`, the same.
+    public function Flag(ref this, long element, string_view name) -> bool {
+        return Set(element, name, "")
+    }
+
+    // The page: "<!DOCTYPE html>" and the tree from <html>.
+    public function Render(this) -> string {
+        string out = string("<!DOCTYPE html>")
+        Write(ref out, 0)
+        return out
+    }
+
+    // One element and what is under it, without the doctype (a fragment of a page).
+    public function RenderNode(this, long n) -> string {
+        string out = string("")
+        if (n >= 0 && (n as unsigned long) < nodes.Length()) {
+            Write(ref out, n)
+        }
+        return out
+    }
+
+    internal function Write(this, ref string out, long n) {
+        ref Node node = nodes.Get(n as unsigned long)
+        if (node.kind == kText) {
+            AppendText(ref out, node.name.AsStr())
+            return
+        }
+        if (node.kind == kRaw) {
+            out.Append(node.name.AsStr())
+            return
+        }
+        out.Append("<")
+        out.Append(node.name.AsStr())
+        for (unsigned long i = 0; i < node.attrNames.Length(); i++) {
+            out.Append(" ")
+            out.Append(node.attrNames[i].AsStr())
+            out.Append("=\"")
+            AppendAttr(ref out, node.attrValues[i].AsStr())
+            out.Append("\"")
+        }
+        out.Append(">")
+        if (IsVoid(node.name.AsStr())) {
+            return
+        }
+        foreach (c in node.children) {
+            Write(ref out, c)
+        }
+        out.Append("</")
+        out.Append(node.name.AsStr())
+        out.Append(">")
+    }
+}
+
+// `s` escaped for text between tags (WHATWG HTML 13.3: & < > and U+00A0), added to `out`.
+public function AppendText(ref string out, string_view s) {
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 38) {
+            out.Append("&amp;")
+        } else if (c == 60) {
+            out.Append("&lt;")
+        } else if (c == 62) {
+            out.Append("&gt;")
+        } else if (c == 0xC2 && i + 1 < s.length && s[i + 1] == 0xA0) {
+            out.Append("&nbsp;")
+            i++
+        } else {
+            out.PushByte(c)
+        }
+    }
+}
+
+// `s` escaped for a double-quoted attribute value (WHATWG HTML 13.3: & " and U+00A0), added to `out`.
+public function AppendAttr(ref string out, string_view s) {
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 38) {
+            out.Append("&amp;")
+        } else if (c == 34) {
+            out.Append("&quot;")
+        } else if (c == 0xC2 && i + 1 < s.length && s[i + 1] == 0xA0) {
+            out.Append("&nbsp;")
+            i++
+        } else {
+            out.PushByte(c)
+        }
+    }
+}
+
+// `s` escaped as text (AppendText), as a new string.
+public function Escape(string_view s) -> string {
+    string out = string("")
+    AppendText(ref out, s)
+    return out
+}
+
+function LowerAt(string_view s, unsigned long i) -> unsigned char {
+    unsigned char c = s[i]
+    return if (c >= 65 && c <= 90) (c + 32) as unsigned char else c
+}
+
+// An element name: an ASCII letter, then ASCII letters, digits and '-' (custom elements' names included).
+public function GoodTag(string_view t) -> bool {
+    if (t.length == 0 || t.length > 64) {
+        return false
+    }
+    for (unsigned long i = 0; i < t.length; i++) {
+        unsigned char c = LowerAt(t, i)
+        bool letter = c >= 97 && c <= 122
+        if (!(letter || (i > 0 && ((c >= 48 && c <= 57) || c == 45)))) {
+            return false
+        }
+    }
+    return true
+}
+
+// An attribute name (WHATWG HTML 13.1.2.3): no space, control character, '"', ''', '>', '/', '=' or NUL; not empty.
+public function GoodAttrName(string_view n) -> bool {
+    if (n.length == 0 || n.length > 64) {
+        return false
+    }
+    for (unsigned long i = 0; i < n.length; i++) {
+        unsigned char c = n[i]
+        if (c <= 32 || c == 127 || c == 34 || c == 39 || c == 62 || c == 47 || c == 61 || c >= 128) {
+            return false
+        }
+    }
+    return true
+}
+
+// The void elements (WHATWG HTML 13.1.2): no end tag, no content.
+public function IsVoid(string_view tag) -> bool {
+    string t = text.ToLower(tag)
+    string_view v = t.AsStr()
+    return v == "area" || v == "base" || v == "br" || v == "col" || v == "embed" || v == "hr" || v == "img" ||
+           v == "input" || v == "link" || v == "meta" || v == "source" || v == "track" || v == "wbr"
+}
+
+// The raw text elements (script, style): their text is not escaped, so it may not hold their end tag.
+public function IsRawText(string_view tag) -> bool {
+    string t = text.ToLower(tag)
+    return t.AsStr() == "script" || t.AsStr() == "style"
+}
+
+function HasEndTag(string_view s, string_view tag) -> bool {
+    string low = text.ToLower(s)
+    string end = string("</")
+    end.Append(text.ToLower(tag).AsStr())
+    return low.AsStr().Find(end.AsStr()) >= 0
+}
+
+function IsUrlAttr(string_view name) -> bool {
+    string n = text.ToLower(name)
+    string_view v = n.AsStr()
+    return v == "href" || v == "src" || v == "action" || v == "formaction" || v == "poster" || v == "cite" ||
+           v == "data" || v == "xlink:href"
+}
+
+// May a URL attribute hold `url`? Its scheme as a browser reads it (WHATWG URL: C0 controls and spaces off both ends,
+// tab and newline taken out, ASCII case ignored) must not be javascript: or vbscript:, nor data: except as the src of
+// a picture, sound or video.
+public function SafeUrl(string_view url, string_view tag, string_view attr) -> bool {
+    string scheme = string("")
+    unsigned long a = 0
+    unsigned long b = url.length
+    while (a < b && url[a] <= 32) {
+        a++
+    }
+    while (b > a && url[b - 1] <= 32) {
+        b--
+    }
+    for (unsigned long i = a; i < b; i++) {
+        unsigned char c = url[i]
+        if (c == 9 || c == 10 || c == 13) {
+            continue
+        }
+        if (c == 58) {
+            string_view s = scheme.AsStr()
+            if (s == "javascript" || s == "vbscript") {
+                return false
+            }
+            if (s == "data") {
+                string t = text.ToLower(tag)
+                string_view tv = t.AsStr()
+                bool media = tv == "img" || tv == "source" || tv == "video" || tv == "audio"
+                return media && text.ToLower(attr).AsStr() == "src"
+            }
+            return true
+        }
+        unsigned char l = if (c >= 65 && c <= 90) (c + 32) as unsigned char else c
+        bool schemeChar = (l >= 97 && l <= 122) || (scheme.Length() > 0 && ((l >= 48 && l <= 57) || l == 43 || l == 45 || l == 46))
+        if (!schemeChar) {
+            return true   // a relative URL: no scheme
+        }
+        scheme.PushByte(l)
+    }
+    return true
+}

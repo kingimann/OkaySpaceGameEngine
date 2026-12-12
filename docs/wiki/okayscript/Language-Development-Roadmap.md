@@ -52,6 +52,23 @@ where a function type is wanted takes its type arguments from it (design note 15
 and `when` on a file's `const bool` flags, and `when` in the VM (design note 157;
 [when](Functions-and-Control-Flow#when-choices-made-while-compiling)).
 
+**Web back end (2026-12-12, branch `local/okayscript-web`, not merged; `docs/design/okayscript_web.md`).** Done on
+the branch: `okay.http`'s web modules ([Standard Library Reference](Standard-Library-Reference#okayhttps-web-modules)):
+query and form parsing, cookies, a router with middleware and JSON answers, rate limits, static files, Bearer and Basic
+credentials, sessions in memory, the WebSocket protocol (server side; the accept value's SHA-1 waits on the cryptography
+module), and `okay.json.typescript` (TypeScript declarations of OkayScript message types, so a TypeScript front end
+shares the back end's types); the Notes reference application (`examples/okayscript_web/notes/`); responses sent in pieces (`Connection.StartStream`, `WriteChunk`, `EndStream`, chunked coding) and Server-Sent Events (`okay.http.sse`); a threaded server (`router.ServeThreads`, worker threads with shared state in a `shareable class`); idle event streams kept with no thread each (`sse.Hub`: 1,000 browsers on 2 workers in a test run); HTML pages built as values and escaped (`okay.html`), used by the Notes application's server-made list page; a development server whose pages reload themselves when a file changes (`okay.http.dev`); file uploads and download names (`okay.http.multipart`). **Does OkayScript run
+in a browser today? Partly:** game scripts run inside the engine's WebAssembly web player (the VM compiled with
+Emscripten); compiled OkayScript has no WebAssembly target and no access to the page, so front ends are TypeScript, HTML
+and CSS for now. **Planned**, in this order (stages W3 to W13 of the design record): idle WebSocket connections on a few threads (okay.net's readiness poller); the WebSocket accept value and client once SHA-1 and secure random bytes come from the
+cryptography module, and https/wss from its TLS; templates and components for server-side rendering on top of `okay.html`; form validation
+rules on message structs; the dev server restarting an OkayScript back end and an `okayscript serve` command; a WebAssembly
+target in OkayCodegen (`okayscript build --target wasm`, another session); the browser's OS layer and async on its event
+loop; JavaScript interop (values, object handles, promises as tasks); browser APIs (fetch, WebSocket, storage, timers,
+canvas, WebGL); DOM bindings generated from the WHATWG WebIDL under our own names; reactive UI, components and
+client-side routing; packaging with source maps. Then the TypeScript front end is replaced by OkayScript without changing
+the back end.
+
 **Contents**
 
 - [Where things stand (2026-12-06)](#where-things-stand-2026-12-06)

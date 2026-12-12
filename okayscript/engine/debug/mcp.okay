@@ -320,6 +320,9 @@ function Resources() -> List<ResourceDef> {
     v.Push(ResourceDef { uri = string("okay://commands"), name = string("command-reference"), title = string("Command reference"),
         description = string("Every automation command with its parameters and what it returns, as Markdown."),
         mime = string("text/markdown"), command = string() })
+    v.Push(ResourceDef { uri = string("okay://model/guide"), name = string("modeling-guide"), title = string("Modeling guide"),
+        description = string("How to model here in few calls: directions and units, faces and pick rules, and the build, inspect, fix, change order (model.guide)."),
+        mime = string("application/json"), command = string("model.guide") })
     return v
 }
 
@@ -363,6 +366,18 @@ function Prompts() -> List<PromptDef> {
     t.Append("not, and any errors from the log.")
     v.Push(PromptDef { name = string("playtest"), title = string("Play-test the scene"),
         description = string("Start Play, drive the game with input for a while and report what happened."), args = a, text = t })
+    a = List<PromptArg>()
+    a.Push(Arg("what", "What to make, with its real size if known (a dining chair 0.9 m high ...).", true))
+    t = string("Make this model in the open OkaySpace scene: {what}\n\n")
+    t.Append("Work in few calls with short answers (read okay://model/guide once if unsure). 1. Build it in one call: model_recipe_make with a part ")
+    t.Append("graph (each part: name, shape, size in metres, at from the model's foot, color; +y up, +z forward), or model_template_make / ")
+    t.Append("model_character_make when a template or body plan fits. 2. model_inspect with as (the real thing's kind) and the budget: it answers the ")
+    t.Append("score and the three worst problems with where and the fix. 3. model_fix for the safe fixes (one undo step). 4. Change what is still ")
+    t.Append("wrong one feature at a time (model_recipe_edit, model_part_edit), never rebuilding the whole model, and model_inspect again. ")
+    t.Append("5. model_views with sides front and cells 24 only when the numbers do not tell you enough. Stop when model_inspect has no broken or ")
+    t.Append("off problems, and say the final score and what is left.")
+    v.Push(PromptDef { name = string("modeling"), title = string("Make a model"),
+        description = string("Make a 3D model in few calls: build it from a recipe, inspect it, fix what is safe, change single features, inspect again."), args = a, text = t })
     t = string("Tidy the open OkaySpace scene's Hierarchy: read it (scene_hierarchy), group related objects under clearly named empty parents ")
     t.Append("(object_create kind empty, object_reparent keepWorld true), give unclear names plain ones (object_rename), and change nothing else. ")
     t.Append("Each change is one undo step. End with the new top-level layout.")

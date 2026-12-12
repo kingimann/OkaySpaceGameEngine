@@ -1,0 +1,4 @@
+// A whole literal given to print is an int: past its range is OS2003 on both sides (L-1, design note 225).
+print(2147483647, -2147483648)
+print(123456789012345678 as long)
+print(2147483648)

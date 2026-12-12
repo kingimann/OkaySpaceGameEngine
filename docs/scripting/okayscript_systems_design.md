@@ -13452,3 +13452,27 @@ generic struct looks its object's type arguments up once per call.
 
 **Written from, and IP.** Written from our native compiler's `extend` and generic rules (design note section 47, round
 E6) and our own VM, in our own words. **Possible IP conflicts:** none found.
+
+## 214. One library surface, first step: the native List's methods in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-52, L-109 (work order step 9). Each native `List<T>` method was run through both sides
+(`okayscript run` and `okayscript script`) with the same program. The VM lacked `At`, `Swap`, `Reserve`, `Resize(n, v)`,
+`Fill(v)` and `Copy`, and gave a different answer for `IndexOf`: natively a `long?` (`Has(2)`, `None`), in the VM the
+index as a 32-bit float or -1 (a silent wrong answer for any program that tests it with `??` or `is Has`).
+
+**Existing code (rules 19c, 19d).** The VM's list methods (`ValueMethods.ipp`, CallListMethod) with their typed-model
+panics (design note 126) and item conversion (`ItemFor`); the optional value of design note 138 (`MakeOptional`).
+
+**What changed.** The six methods were added with the native meaning and panics (an index outside the list: `index out
+of bounds (index i, length n)`, exit 70, in the typed model), and `IndexOf` gives a `long?` in the typed model (the
+engine's rules keep the number). The VM's older names (`Add`, `Count`, `First`, `Last`, `Sum`, `Dictionary`) stay beside
+the native ones for the engine's scripts. No tracked script used `IndexOf`.
+
+**Not changed, with the reason.** A text literal used as a `Map<string, V>` key is a `string_view` natively, refused
+where a `string` is wanted (OS2002); the VM takes it. Refusing it in scripts would stop every `m["key"]` in them; that is
+an owner decision (natively a `Map<string_view, V>` or `string("key")`).
+
+**Tests.** `both/agree/list_native_methods`; `both/panic/list_at_out_of_range`.
+
+**Written from, and IP.** Written from our own `okay.collections` List and the VM's list code, in our own words.
+**Possible IP conflicts:** none found.

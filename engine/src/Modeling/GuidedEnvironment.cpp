@@ -3,6 +3,7 @@
 // general parametric modeling (stacked cones and ellipsoids, displaced vertices, strips along a path, arches as extruded
 // profiles); no code, models or assets from other projects. Standing on y = 0, centred on x = z = 0 unless it follows a path.
 #include "GuidedKit.hpp"
+#include "okay/Modeling/Boolean.hpp"
 #include <map>
 
 namespace okay::modeling::guided {
@@ -78,6 +79,46 @@ std::vector<GrownNode> GrowBranches(Vec3 base, Vec3 crownCentre, float crownR, f
     return nodes;
 }
 
+// The grown branches as one closed surface: each chain (from a fork to a tip, following the thickest child at every
+// fork) is one lofted tube through its nodes, so a branch has no joins of its own; a side branch starts on its parent's
+// centre line; then the tubes are joined where they meet by the exact union (ResolveSelfCrossings, lane A), so no faces
+// pass through each other at a fork. `tr` is the trunk radius (thick chains get more sides).
+PolyMesh GrownBranchMesh(const std::vector<GrownNode>& tree, float tr) {
+    std::vector<std::vector<int>> kids(tree.size());
+    for (std::size_t k = 1; k < tree.size(); ++k) kids[(std::size_t)tree[k].parent].push_back((int)k);
+    for (auto& c : kids) std::stable_sort(c.begin(), c.end(), [&](int a, int b) { return tree[(std::size_t)a].radius > tree[(std::size_t)b].radius; });
+    PolyMesh m;
+    std::vector<int> starts;
+    for (int c : kids[0]) starts.push_back(c);
+    for (std::size_t s = 0; s < starts.size(); ++s) {
+        std::vector<Station> st;
+        int n = starts[s];
+        const GrownNode& from = tree[(std::size_t)tree[(std::size_t)n].parent];
+        // A side branch starts inside its parent a little way out along its own direction (not on the fork's exact
+        // middle, where the parent's own ring and the other branches' starts lie: cuts there could not be placed).
+        const Vec3 seg = tree[(std::size_t)n].p - from.p;
+        const float segLen = seg.Magnitude(), shift = s == 0 ? 0.0f : std::min(0.35f * segLen, 0.6f * from.radius);
+        st.push_back({segLen > 1e-6f ? from.p + seg * (shift / segLen) : from.p, tree[(std::size_t)n].radius, tree[(std::size_t)n].radius});
+        while (true) {
+            st.push_back({tree[(std::size_t)n].p, tree[(std::size_t)n].radius, tree[(std::size_t)n].radius});
+            const std::vector<int>& c = kids[(std::size_t)n];
+            if (c.empty()) break;
+            for (std::size_t i = 1; i < c.size(); ++i) starts.push_back(c[i]);
+            n = c[0];
+        }
+        const float r0 = st.front().ra;
+        shapes::Append(m, Loft(st, Vec3{0, 1, 0}, r0 > tr * 0.25f ? 6 : 4, true, true));
+    }
+    const Mesh tri = m.ToMesh();
+    BooleanReport rep;
+    const Mesh joined = ResolveSelfCrossings(tri, BooleanOptions(), &rep);
+    if (!rep.ok || joined.triangles.empty()) return m;
+    PolyMesh out = PolyMesh::FromMesh(joined);
+    // Kept only when the joined surface is closed (a cut that could not be placed leaves a hole): else the tubes as
+    // they are, each closed, crossing at the forks.
+    return out.Check().Closed() ? out : m;
+}
+
 void GenerateTree(const Recipe& r, std::vector<GeneratedPart>& parts) {
     Out o{r, parts};
     const float H = Pf(r, "height"), tr = Pf(r, "trunkRadius"), cs = Pf(r, "crownSize"), lean = Pf(r, "lean");
@@ -124,12 +165,22 @@ void GenerateTree(const Recipe& r, std::vector<GeneratedPart>& parts) {
             }
             if (d == "palm") {
                 const int n = 8;
+                // Each frond arches up out of the crown and droops toward its tip (a curve through the crown's top, a
+                // high point and the tip: a quadratic Bezier), lofted as a blade widest past its middle.
                 for (int k = 0; k < n; ++k) {
-                    const float a = 2 * kPi * (float)k / (float)n + rnd.R(0, 0.2f);
-                    const Vec3 a0{cc.x, top, 0}, a1{cc.x + std::cos(a) * cs * 1.3f, top - cs * 0.45f, std::sin(a) * cs * 1.3f};
-                    Frame bf = AxisFrame(a0, a1, cs * 0.3f, 0.03f);
-                    bf.t = Vec3::Cross(bf.u, kUp).Normalized(); bf.n = Vec3::Cross(bf.t, bf.u);
-                    shapes::Append(m, shapes::Box(bf));
+                    const float a = 2 * kPi * ((float)k + 0.5f) / (float)n + rnd.R(-0.05f, 0.05f);   // (none straight along an axis)
+                    const Vec3 out{std::cos(a), 0, std::sin(a)}, side = Vec3::Cross(out, kUp).Normalized();
+                    const Vec3 p0{cc.x, top, 0}, p1 = p0 + out * (cs * 1.0f) + kUp * (cs * 0.75f), p2 = p0 + out * (cs * 1.9f) - kUp * (cs * 0.7f);
+                    std::vector<Station> st;
+                    const int steps = 7;
+                    for (int i = 0; i <= steps; ++i) {
+                        const float t = (float)i / (float)steps, u = 1.0f - t;
+                        const Vec3 c = p0 * (u * u) + p1 * (2 * u * t) + p2 * (t * t);
+                        const float w = cs * (0.1f - 0.06f * t + 0.4f * t * (1.0f - t) * (1.2f - t));
+                        // (deep as well as wide: a frond's leaflets hang from its midrib in a V, so it has depth when seen edge on)
+                        st.push_back({c, std::max(w, cs * 0.015f), std::max({0.03f, cs * 0.012f, w * 0.55f})});
+                    }
+                    shapes::Append(m, Loft(st, side, 6, true, true));
                 }
                 for (int k = 0; k < 3; ++k) shapes::Append(m, Ell({cc.x + (float)(k - 1) * 0.1f, top - 0.1f - 0.03f * (float)k, 0.1f * (float)(k % 2 ? 1 : -1)}, 0.09f, 0.09f, 0.09f, 4, 6));
                 return m;
@@ -160,14 +211,7 @@ void GenerateTree(const Recipe& r, std::vector<GeneratedPart>& parts) {
         const int n = bd == "many" ? 8 : bd == "few" ? 4 : 0;
         if (grown) {
             Frame f = FrameAA({cc.x - cs, top * 0.5f, -cs}, {cc.x + cs, top + cs * 1.6f, cs});
-            o.Add("branch/0", "branch", f, [&](const std::string&) {
-                PolyMesh m;
-                for (std::size_t k = 1; k < tree.size(); ++k) {
-                    const GrownNode& a = tree[(std::size_t)tree[k].parent];
-                    shapes::Append(m, Limb(a.p, tree[k].p, tree[k].radius, true, tree[k].radius > tr * 0.25f ? 6 : 4));
-                }
-                return m;
-            });
+            o.Add("branch/0", "branch", f, [&](const std::string&) { return GrownBranchMesh(tree, tr); });
         } else if (n) {
             Frame f = FrameAA({-cs, top * 0.4f, -cs}, {cs, top + 0.5f, cs});
             o.Add("branch/0", "branch", f, [&](const std::string&) {

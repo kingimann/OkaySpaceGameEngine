@@ -2,7 +2,7 @@
 
 # Code index: engine-Modeling
 
-Back to the [code index](../code_index.md). 35 headers, 390 names.
+Back to the [code index](../code_index.md). 36 headers, 410 names.
 
 ## `engine/include/okay/Modeling/Arrange.hpp`
 
@@ -13,10 +13,12 @@ Back to the [code index](../code_index.md). 35 headers, 390 names.
 
 ## `engine/include/okay/Modeling/Bake.hpp`
 
-- `BakeMap` enum, line 30
-- `BakeOptions` struct, line 32
-- `BakeResult` struct, line 40
-- `BakeTextures` function, line 52: Bake 'what' (BakeMap bits) for 'low' from 'high' (null = 'low' itself; then normal and displacement are flat).
+- `BakeMap` enum, line 44
+- `BakeOptions` struct, line 49
+- `BakeTexels` struct, line 61: What each used texel of a bake stands on, for building pictures from it (layered materials). Arrays have
+- `BakeResult` struct, line 74
+- `PartIdColour` function, line 92: The colour a part id gets in a part-ID map (black for -1).
+- `DilateTexels` function, line 95: Fill empty texels of 'img' from their filled neighbours ('used' marks the filled ones), 'rings' times.
 
 ## `engine/include/okay/Modeling/Boolean.hpp`
 
@@ -183,6 +185,18 @@ Back to the [code index](../code_index.md). 35 headers, 390 names.
 - `RigTestReport` struct, line 110: The deformation test of a rigged object.
 - `ChooseSkinMethod` function, line 138: Run TestRig with linear blending and with dual-quaternion blending (Kavan et al., "Skinning with Dual Quaternions",
 
+## `engine/include/okay/Modeling/MaterialLayers.hpp`
+
+- `MaskRamp` struct, line 30: A ramp from 'from' (0) to 'to' (1); 'on' false = the term is not used.
+- `MaskNoise` struct, line 38: Noise laid on the model: gradient (smooth blotches) or cellular (cells, cracks), 'scale' cycles across the model's
+- `LayerMask` struct, line 46
+- `MaterialLayer` struct, line 58
+- `LayeredMaterial` struct, line 68
+- `LayeredResult` struct, line 87
+- `BakeLayeredMaterial` function, line 96: Bake 'mat' into pictures of 'opt.size' for 'low' (needs a picture wrap), with 'high' (or null) as the surface.
+- `MaterialPresets` function, line 99: The named presets, in a fixed order.
+- `FindMaterialPreset` function, line 101: The preset called 'name', or null.
+
 ## `engine/include/okay/Modeling/MaterialLibrary.hpp`
 
 - `LibraryMaterial` struct, line 11
@@ -203,8 +217,10 @@ Back to the [code index](../code_index.md). 35 headers, 390 names.
 - `SnapToGeometry` function, line 58: The nearest vertex, point on an edge, or point on a face of 'm' within 'radius' of 'p'.
 - `ClosestOnSegment` function, line 61: The closest point to 'p' on the segment a-b / on the triangle abc (exposed for tests).
 - `ClosestOnTriangle` function, line 62
-- `RayHit` struct, line 65: Where a ray (origin + direction, in the mesh's own space) first hits the mesh, for dropping new objects onto a surface.
-- `RayMeshHit` function, line 66
+- `SurfaceDistance` struct, line 66: How far apart two surfaces are (Cignoni, Rocchini and Scopigno, "Metro", 1998: points spread over each surface by
+- `MeasureSurfaceDistance` function, line 74: About 'samples' points on each surface (at least one per triangle centre up to that count; held to 64..20000).
+- `RayHit` struct, line 77: Where a ray (origin + direction, in the mesh's own space) first hits the mesh, for dropping new objects onto a surface.
+- `RayMeshHit` function, line 78
 
 ## `engine/include/okay/Modeling/MeshAsset.hpp`
 
@@ -228,13 +244,14 @@ Back to the [code index](../code_index.md). 35 headers, 390 names.
 - `MeshSummary` struct, line 129
 - `SummariseMesh` function, line 142
 - `MeshCheckLimits` struct, line 146: ---- Health report -----------------------------------------------------------------------------------
-- `MeshCheckRow` struct, line 162
-- `MeshCheckReport` struct, line 172
-- `CheckMesh` function, line 216: A mesh over Mesh::kMaxTriangles (kMaxDetailTriangles with highDetail), or one with a corner that is not a number, is not walked further: the rows
-- `WeldIds` function, line 223: The high-detail geometry the checks use, shared with the rig test (GuidedRig.hpp TestRig) and heat weights:
-- `SegmentCrossesTriangle` function, line 224
-- `MeshRepairReport` struct, line 229: What RepairMesh did and what is left.
-- `RepairMesh` function, line 242: Fix what can be fixed safely, in this order: join corners at one place, remove triangles with no area, remove
+- `MeshCheckRow` struct, line 168
+- `MeshCheckReport` struct, line 179
+- `CheckMesh` function, line 241: A mesh over Mesh::kMaxTriangles (kMaxDetailTriangles with highDetail), or one with a corner that is not a number, is not walked further: the rows
+- `TexelDensityOf` function, line 245: Picture detail per area of triangle 't': the square root of its picture-wrap area over its surface area ('density')
+- `WeldIds` function, line 252: The high-detail geometry the checks use, shared with the rig test (GuidedRig.hpp TestRig) and heat weights:
+- `SegmentCrossesTriangle` function, line 253
+- `MeshRepairReport` struct, line 258: What RepairMesh did and what is left.
+- `RepairMesh` function, line 271: Fix what can be fixed safely, in this order: join corners at one place, remove triangles with no area, remove
 
 ## `engine/include/okay/Modeling/MeshExport.hpp`
 
@@ -291,6 +308,7 @@ Back to the [code index](../code_index.md). 35 headers, 390 names.
 - `SilhouetteFromText` function, line 88: The same from rows of text: any character other than ' ' and '.' is covered. All rows are padded to the longest.
 - `SilhouetteMatch` struct, line 90
 - `CompareSilhouettes` function, line 99: Compare two outlines (from ViewModel, SilhouetteFromImage or SilhouetteFromText). Each is cropped to its bounds and
+- `OutlineOverlay` function, line 103: The two outlines as CompareSilhouettes sees them (each cropped to its bounds and fitted to 'cells' x 'cells'), drawn
 
 ## `engine/include/okay/Modeling/Modifiers.hpp`
 
@@ -311,14 +329,14 @@ Back to the [code index](../code_index.md). 35 headers, 390 names.
 - `PresetsOf` function, line 44
 - `ShapeTarget` struct, line 47: One shape target: an offset per base corner (and per joint head and tail of the plan's skeleton).
 - `BodyBase` struct, line 54: A body plan's base mesh (the neutral shape), its skeleton and its targets. Built once per plan and kept.
-- `BaseOf` function, line 61
-- `TargetWeights` function, line 65: The target weights that slider values give (sliders not named take their default). Unknown slider names and values
-- `MixTargets` function, line 67: The base with the targets mixed in (unknown target names are skipped), the skeleton moved the same way.
-- `Character` struct, line 71: A body from slider values: the targets mixed, then scaled evenly so its height (human) or its size slider is met,
-- `MakeCharacter` function, line 77
-- `GarmentInfo` struct, line 82: The garments FitClothing knows, and the body parts each covers (on a human).
-- `Garments` function, line 83
-- `ClothingOptions` struct, line 85
+- `BaseOf` function, line 63: 'low': one round of smoothing fewer (about a quarter of the faces: a game character at crowd or mobile detail);
+- `TargetWeights` function, line 67: The target weights that slider values give (sliders not named take their default). Unknown slider names and values
+- `MixTargets` function, line 69: The base with the targets mixed in (unknown target names are skipped), the skeleton moved the same way.
+- `Character` struct, line 73: A body from slider values: the targets mixed, then scaled evenly so its height (human) or its size slider is met,
+- `MakeCharacter` function, line 79
+- `GarmentInfo` struct, line 84: The garments FitClothing knows, and the body parts each covers (on a human).
+- `Garments` function, line 85
+- `ClothingOptions` struct, line 87
 
 ## `engine/include/okay/Modeling/Multires.hpp`
 
@@ -473,13 +491,18 @@ Back to the [code index](../code_index.md). 35 headers, 390 names.
 
 ## `engine/include/okay/Modeling/UVUnwrap.hpp`
 
-- `UnwrapOptions` struct, line 28
-- `UnwrapReport` struct, line 34
-- `SeamIslands` function, line 42: Faces joined across edges that are neither seams nor borders.
-- `UVIslands` function, line 44: Faces joined across edges whose two sides have the same UVs.
-- `MarkSeamsByAngle` function, line 52: Mark a seam on every edge (between two of 'faces') whose faces meet at
-- `PackUVIslands` function, line 56: Pack the UV islands of 'faces' into the 0..1 square. 'rescale' first gives
-- `UVAngleDistortion` function, line 61: Angle distortion of the UVs of 'faces': the mean absolute difference, in
+- `UnwrapOptions` struct, line 41
+- `SeamOptions` struct, line 56
+- `SeamReport` struct, line 63
+- `UnwrapReport` struct, line 68
+- `UVQuality` struct, line 80: How even a picture wrap is: the share of triangles whose wrap stretches one way more than 'limit' times the
+- `MeasureUVQuality` function, line 86
+- `MarkSeamsByPlace` function, line 89: Mark seams by place (see MarkSeamsByPlace above) on edges between two of 'faces' (all when empty).
+- `SeamIslands` function, line 92: Faces joined across edges that are neither seams nor borders.
+- `UVIslands` function, line 94: Faces joined across edges whose two sides have the same UVs.
+- `MarkSeamsByAngle` function, line 102: Mark a seam on every edge (between two of 'faces') whose faces meet at
+- `PackUVIslands` function, line 107: Pack the UV islands of 'faces' into the 0..1 square. 'rescale' first gives
+- `UVAngleDistortion` function, line 112: Angle distortion of the UVs of 'faces': the mean absolute difference, in
 
 ## `engine/include/okay/Modeling/Volume.hpp`
 

@@ -2172,6 +2172,10 @@ GameObject* ImportModelScene(Scene& scene, const std::string& path, bool* ok) {
             auto* lod = host->AddComponent<LODGroup>();
             lod->Generate(mr->mesh);
             lod->cullDistance = 0.0f;   // an imported object never vanishes on its own: the levels only get coarser
+            lod->cullScreen = 0.0f;
+            // By its size on screen, not by a distance measured on the unscaled mesh: an object placed ten times bigger
+            // keeps its detail ten times as far, and a zoomed or larger view keeps more (Generate filled both).
+            lod->useScreenSize = true;
             ++made;
         }
         if (made > 0) Log::Info("model import '", path, "': LOD levels made for ", made, made == 1 ? " mesh" : " meshes");

@@ -379,7 +379,24 @@ vertex {
     clip = u_viewProjection * world;
 }
 
+// ---- LOD cross-fade: begin (the uniform; its block is the first thing in the fragment stage) ----
+uniform vec4 u_lodFade;           // x 0: the draw is whole. x in (0, 1): one of the two LOD levels of an object changing level;
+                                  // y 0: the arriving level (draws the pixels whose dither value is below x), y 1: the leaving one
+                                  // (draws the others). visibility::Item::fade, set per draw by SceneRenderer's colour pass.
+// ---- LOD cross-fade: end ----
+
 fragment {
+    // ---- LOD cross-fade: begin (visibility::LodDither's 4 x 4 ordered dither, the same for a pixel in every frame) ----
+    if (u_lodFade.x > 0.0) {
+        vec2 lodCell = floor(fragcoord.xy);
+        vec2 lodLow = lodCell - 2.0 * floor(lodCell * 0.5);                    // bit 0 of x and y
+        vec2 lodHigh = floor(lodCell * 0.5) - 2.0 * floor(lodCell * 0.25);     // bit 1
+        float lodRank = 4.0 * (2.0 * abs(lodLow.x - lodLow.y) + lodLow.y) + 2.0 * abs(lodHigh.x - lodHigh.y) + lodHigh.y;
+        float lodMine = u_lodFade.y;                                           // 1: this level draws the pixel
+        if ((lodRank + 0.5) / 16.0 < u_lodFade.x) lodMine = 1.0 - u_lodFade.y;
+        if (lodMine < 0.5) discard;
+    }
+    // ---- LOD cross-fade: end ----
     if (abs(u_refract.w) > 0.5) {   // round 15 / 16: one side of the waters (SceneRenderer, "Round 15" (a), "Round 16" (d))
         // dup-allow: .okayshader has no shared functions; particles.okayshader's same test of the line from the eye
         float behind = 0.0;

@@ -74,6 +74,10 @@ mkdir -p "$B/obj" "$B/gen"
   echo "    return R\"OKSTD($(cat "$HERE/src/kernel32_standins.okay")"
   echo ")OKSTD\";"
   echo "}"
+  echo "const char* WebLoaderSource() {"
+  echo "    return R\"OKSTD($(cat "$HERE/src/web/okay_loader.js")"
+  echo ")OKSTD\";"
+  echo "}"
   echo "} }"
 } > "$B/gen/StdFiles.cpp.new"
 if ! cmp -s "$B/gen/StdFiles.cpp.new" "$B/gen/StdFiles.cpp"; then mv "$B/gen/StdFiles.cpp.new" "$B/gen/StdFiles.cpp"; else rm "$B/gen/StdFiles.cpp.new"; fi
@@ -148,6 +152,11 @@ fi
 "$CXX" "${FLAGS[@]}" -o "$B/check_pdb" tests/check_pdb.cpp
 "$CXX" "${FLAGS[@]/-O1/-O2}" -I "$CG" -o "$B/arm64_run" tests/arm64_run.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/count_insns" tests/bench/count_insns.cpp  # the benchmark check's x86-64 count
+# our own WebAssembly validator for the wasm32 tests (tests/wasm/run_wasm.sh)
+"$CXX" "${FLAGS[@]}" -I "$CG" -o "$B/check_wasm" tests/check_wasm.cpp "$B/obj/tools_okaycodegen_wasm_validate.o"
+# the wasm32 back end on hand-written IR (tests/wasm/ir_programs.cpp: the dispatch loop, switches, every bit operation)
+"$CXX" "${FLAGS[@]}" -I "$CG" -I "$CG/tests" -o "$B/wasm_ir_programs" tests/wasm/ir_programs.cpp \
+  "$B"/obj/tools_okaycodegen_*.o "$B"/obj/tools_okayms_*.o
 # The C++ lexer's token dump, the reference of the OkayScript lexer (self-hosting step 1, design note 27).
 "$CXX" "${FLAGS[@]}" "${INCS[@]}" -o "$B/lexdump_cpp" tests/selfhost/lexdump.cpp "$B/obj/okayscript_src_Lexer.o" \
   "$B/obj/okayscript_native_src_ModuleParser.o" "$B/obj/okayscript_native_src_Diag.o"  # Diag: the parser's "did you mean"
@@ -222,6 +231,13 @@ if [[ "${1:-}" == "--test" ]]; then
   bash tests/window/run_window.sh "$BP/okayscript" || status=1  # okay.window and its controls on a private Xvfb
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)
   bash tests/tls/run_tls.sh "$BP/okayscript" || status=1  # okay.tls and okay.https against real TLS (design note 198)
+  # wasm32 (docs/design/okayscript_wasm.md): the test programs as WebAssembly in headless Chromium, through the
+  # Playwright driver this container has; skipped, and said so, where there is no node or no driver
+  if command -v node > /dev/null && node -e 'require("playwright")' 2> /dev/null; then
+    bash tests/wasm/run_wasm.sh "$BP/okayscript" "$BP/check_wasm" || status=1
+  else
+    echo "wasm32 programs: not run (no node with the Playwright driver)"
+  fi
   bash tests/both/run_both.sh "$BP/okayscript" || status=1  # run and script agree: one language on both sides (U-18)
   bash tests/shipped_examples.sh "$BP/okayscript" || status=1  # examples/okayscript_native, what releases ship
   # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in

@@ -1,0 +1,240 @@
+# OkayScript on WebAssembly: audit, design and status
+
+Internal record for the owner's request of 2026-12-12 ([okayscript_mandate.md](okayscript_mandate.md), sections 1, 13
+and 14: "WebAssembly compilation", "JavaScript interoperability", "Tree shaking for web applications"). The web roadmap
+as a whole (DOM, routing, server side) is [okayscript_web.md](okayscript_web.md); this page is its WebAssembly part and
+the one place its status is kept. Claim: `claude/okayscript-wasm` on #422.
+
+## 1. Status per capability
+
+The one capability tracker is [okayscript_capabilities.md](okayscript_capabilities.md) (CLAUDE.md rule 5c); it is being
+written on another branch, and these rows move into it when it lands (this page then keeps the detail and links there).
+Levels as the mandate asks: Not implemented, Partially implemented, Implemented but untested, Tested and functional,
+Production-ready. "Tested" means: built by `okayscript build --target wasm32`, checked by our own validator, run in the
+pre-installed headless Chromium and compared with the native program's output (`okayscript/native/tests/wasm/`).
+Nothing here has been run in Firefox or Safari, or on a phone.
+
+| Capability | Status | Notes |
+|---|---|---|
+| `okayscript build --target wasm32` (a `.wasm` and its `.js` loader) | Tested and functional | Every IR operation; `--release` and `-O` as for native |
+| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 642 of the 674 native test programs give the native output; the 32 others are listed with their reason in `tests/wasm/expect_fail.txt` |
+| Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
+| Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
+| Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a busy wait), arguments and environment from the page; no files, processes, sockets or threads |
+| Panics | Tested and functional | Message and the failed check's position; no stack of OkayScript frames yet (no trace table on wasm32; the browser's own trace names the functions from the module's name section) |
+| JavaScript calling OkayScript (`export "C"`) | Tested and functional | Numbers, bool, char, plain enums and pointers, six parameters at most (OS2264 refuses the rest at compile time) |
+| OkayScript calling JavaScript (`extern "C"`) | Tested and functional | The same types; the page gives the functions to the loader (`options.imports`) |
+| Strings across the boundary (`string_view`) | Tested and functional | Section 5: a JavaScript string in both directions for exports, and into JavaScript functions; the interop test checks UTF-8 text, empty text and a callback |
+| Arrays and structs across the boundary | Not implemented | Today a `ptr<T>` and a length |
+| async/await as JavaScript promises | Not implemented | |
+| Threads (okay.thread, okay.sync, okay.async's workers) | Tested and functional | Section 4a: Web Workers on one shared memory, wasm atomics, futex waits through `Atomics.wait`; every thread and async test program that needs no files or sockets gives the native output. The page must be cross-origin isolated |
+| SIMD vectors (`f32x4`, `i8x16` ...) | Tested and functional | wasm SIMD128; what it lacks (8-bit multiply, 64-bit minimum, maximum and unsigned compares, 64-bit conversions) is done lane by lane, as on x86-64 for what SSE2 lacks; the four SIMD test programs and `raster_bench` give the native output |
+| Random numbers from the browser (`crypto.getRandomValues`) | Not implemented | okay.random needs a seed from the program today, as on native |
+| The page: DOM elements, events, timers, frame calls (`okay.web`) | Tested and functional | Section 5a; one page test in headless Chromium (clicks, typing, a timer, frame calls, classes, the title) |
+| Browser storage (`localStorage` through `okay.web`) | Tested and functional | Text under a key; the page test reads it back |
+| fetch, WebSockets, IndexedDB | Not implemented | fetch needs async mapped to promises first |
+| A reference web application (mandate section 16) | Tested and functional | `examples/okayscript_web/todo/`: a to-do list (add, done, delete, filters, kept across reloads), all OkayScript; its test clicks and types through it in headless Chromium. Client side only: no server part yet (a full-stack one needs fetch) |
+| Tree shaking | Partially implemented | Unreached functions are dropped (the native executable's pruning, with the exports as roots); unreached data is not yet |
+| Size and speed measured | Tested and functional | Section 7: modules about 60% of the native size; about 1.2x to 5x the native time, 1.8x in the middle |
+
+## 2. Audit: what the wasm32 target is built on
+
+- **OkayCodegen's IR** (`tools/okaycodegen/ir/ir.hpp`) is a three-address form with blocks and one 64-bit value per
+  virtual register; floats are their IEEE 754 bits in those registers (a float in the low 32 bits). The front end
+  (`okayscript/native/src/Lower.cpp`) has already placed every call's arguments by class (integer, float) and lays out
+  structs with 8-byte pointers. The x86-64 and AArch64 back ends turn that into machine code; the wasm32 back end is a
+  third one beside them and changes nothing they do.
+- **The OS layer**: the standard library reaches the operating system only through `okay.arch.linux_x64`'s system calls
+  with Linux x86-64 numbers (`okayscript/native/src/Target.cpp`, the one table). windows-x64 turns each into a call of
+  the compiler's own function; wasm32 turns each into a call of the import `env.syscall(number, a, b, c, d, e, f)`,
+  which the loader answers. So okay.os, okay.mem, okay.time and the rest need no browser copy: the layer file for
+  wasm32 is the Linux one (`okay/os/linux.okay`), and what a browser cannot do answers ENOSYS (-38), which the library
+  already reports as an IoError.
+- **`--freestanding`** (design note 123) builds with no OS layer at all; it is not offered for wasm32 yet (the loader is
+  the OS layer there).
+- **Build constants**: `when os == web` and `when arch == wasm32` select wasm32 code (`os` and `arch` print `web` and
+  `wasm32`); the script VM accepts the same values.
+
+## 3. How the IR maps to WebAssembly
+
+From the WebAssembly Core Specification 2.0 (binary format, validation) in our own code; the instructions used are the
+MVP set plus sign extension, saturating truncation and multiple results, which every current browser has.
+
+| IR | wasm32 |
+|---|---|
+| A value (virtual register) | An `i64` local. Values whose live intervals do not overlap share one local (the register allocator's intervals; fewer locals make smaller frames, so deep recursion fits the browser's stack) |
+| Float operation | Its operands reinterpreted as `f32`/`f64`, the result back to its bits |
+| Load, store | The 64-bit address wrapped to the 32-bit memory offset; widths and sign as the IR says |
+| `Local` slot | A frame on a stack in linear memory: global 0 is its pointer, which grows down from 8 MiB + 1 KiB |
+| Data (globals) | Laid out after the stack, 8- or 16-byte aligned; addresses of functions in data are table indexes |
+| A function | `(i64 × integer parameters, i64 × float parameters) → (i64, i64)`: the result and the second result |
+| A function's address | Its index in the table (0 is null); every call through a function value has one type (the most integer and float arguments any such call or function has), and each table entry is a small forwarding function, so a closure called with an argument its function does not read still works |
+| Blocks and branches | Blocks in reverse postorder; `block` and `loop` from the dominator tree as in Ramsey's "Beyond Relooper" (ICFP 2022); `br_table` for a switch. A graph that is not reducible runs through a dispatch loop (a block number and a `br_table`) |
+| System call | `call env.syscall` |
+| Atomics, thread pointer | Plain loads and stores (one thread); the thread pointer is global 1 |
+| Vector (SIMD) operation | A `v128` local per vector value; the SIMD128 instruction of the lane shape, or the lanes one at a time where SIMD128 has none; float minimum and maximum through `pmin`/`pmax` with the operands swapped, which is exactly the IR's `a < b ? a : b` |
+| x86 feature tests (cpuid) | 0: no feature, so the plain code runs |
+| Integer → float, float → integer | The same results as x86-64, also outside the range (the most negative number), so every target prints the same |
+| `export "C"`, `extern "C"` | A wrapper of the JavaScript-facing type for each export, an adapter for each import (below) |
+
+Memory: `[0, 1024)` is never given out (0 stays the null address), then the stack (8 MiB), then the data. The heap
+(okay.mem) asks for pages with mmap, which the loader answers by growing the memory; freed pages are kept (wasm memory
+does not shrink).
+
+## 4. The loader (`okayscript/native/src/web/okay_loader.js`)
+
+Written beside the module as `prog.js`, an ES module: `runOkayScript(url, options)` runs main and gives its exit code;
+`loadOkayScript(url, options)` gives `{ exports, memory, run(), readString(at, length) }`. Options: `stdout`/`stderr`
+(given each line), `output(fd, bytes)` (every write as it comes), `args` and `env` (laid out as the Linux start code
+does, so `os.Args()` and `os.Env()` work), `stdin`, and `imports` (the program's `extern "C"` functions).
+
+System calls it answers: read (standard input only, from `options.stdin`), write, writev, close, getpid, exit and
+exit_group (an `OkayExit` thrown to leave the module), mmap (anonymous only), munmap, mprotect, sched_yield, futex (one
+thread), clock_gettime (`performance.now`, `timeOrigin` for Unix time), nanosleep (a busy wait: a page's main thread
+cannot block), getcwd ("/"), sched_getaffinity (one CPU). Everything else: ENOSYS.
+
+## 4a. Threads
+
+A program that starts threads (its code calls `__okay_thread_start`) is built differently: its memory is imported and
+shared (`env.memory`, up to 1 GiB; the custom section `okay.threads` gives the starting size), its data is passive and
+written once by `_start` (`memory.init`, `data.drop`), so a thread's instantiation of the same module does not write it
+again, the IR's atomics are the threads proposal's atomic instructions, and the module imports `env.thread_start` and
+exports `__okay_thread_entry(stack top, entry, argument)`.
+
+`runOkayScript` runs such a program in Web Workers, since a page's own thread may not block: one worker runs main, and
+each `thread_start` asks the page for one more worker, which instantiates the same module on the same memory and calls
+`__okay_thread_entry`. The thread pointer and the stack pointer are each instance's own globals. Futex waits and wakes
+are `Atomics.wait` and `Atomics.notify` on the memory; a thread's exit clears its tid word and wakes the joiner, as
+clone(2)'s clear-child-tid does; the heap's next address is one shared word (1008) moved with `Atomics.add`. What the
+workers print goes to the page in messages. The page must be cross-origin isolated (served with
+`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, from https or localhost),
+which shared memory needs. A threaded program cannot use `okay.web` or `loadOkayScript`'s exports (they need the page's
+own thread).
+
+## 5. JavaScript interop
+
+On wasm32 the program file's `export "C"` functions are the module's exports and its `extern "C"` functions are
+JavaScript functions the page gives in `options.imports`. Each crosses as one value per parameter: whole numbers of
+32 bits or fewer, bool, char, plain enums and pointers are JavaScript numbers; `long` and `unsigned long` are BigInts;
+`float` and `double` are numbers. A `string_view` crosses as its
+address and length (System V puts the two in two integer registers, so the IR has two integer values): the module
+lists each boundary function's kinds in its `okay.js` custom section, and the loader turns the pair into a JavaScript
+string for a JavaScript function, copies a JavaScript string into the program's heap (the exported `okay.mem.Alloc`
+and `Free`, as `__okay_alloc`/`__okay_free`) for an export's call and frees it after, and reads an export's
+`string_view` result. A JavaScript function may not give back a `string_view` (nothing would own its bytes). A
+struct, array, `string` or class object is refused at compile time (OS2264), as are more than six parameters and C's
+`...`. The back end makes the JavaScript-facing function for each and moves the values
+to and from the IR's form. Tested by `tests/wasm/interop/` (calls both ways, 32- and 64-bit numbers, floats, bool, a
+callback from an export into JavaScript).
+
+## 5a. The page (`okay.web`)
+
+`okayscript/okay/web.okay`, for `--target wasm32` only (OS2265 refuses the import elsewhere). Each function is a
+JavaScript function of the loader (`okay_web_*`, `webImports` in the loader) that the module imports like any
+`extern "C"`; text goes in as an address and a length and comes back in two steps (the loader says its length, the
+library allocates and asks for the bytes). An element is a small number the loader maps to the page's object.
+
+A handler is a `() => void` given with `own`: its two words (code, captures) are moved to a heap block that is never
+freed, and the loader calls it through the module's table (the code word is the table index; a `() => void` takes its
+captures as its one integer argument; the other arguments of the table's one call type are 0). `web.Run()` throws a
+JavaScript value the loader's `run()` catches: main ends there without its cleanup (which would free what the
+handlers use), and `run()` gives `null`. A panic or exit in a handler ends the program; the loader stops calling
+handlers and tells `options.onExit`.
+
+Inside a handler, `EventTarget`, `EventKey` and `PreventDefault` read and stop the event (the loader keeps the event
+being handled). Not yet: the mouse position and other event details, removing a handler, fetch and WebSockets
+(need async as promises), drawing (canvas, WebGL), forms beyond `Value`.
+
+## 6. Tests
+
+- `okayscript/native/tests/wasm/run_wasm.sh <okayscript> <check_wasm>`: builds every program of `tests/both/agree`,
+  `tests/both/panic` and `tests/run` for wasm32, validates each with `check_wasm`, runs them all in headless Chromium
+  (`browser_run.js`, through the Playwright driver the container has) and compares standard output, standard error
+  (without the "  at" trace lines) and the exit code with the native expectations; `NAME.out.wasm32` holds the answer
+  where the target shows (`os`, `arch`). `expect_fail.txt` lists the programs known not to work yet, with the reason;
+  a listed program that starts passing is reported, so the list only shrinks.
+- `tests/wasm/ir_programs.cpp` with `ir_run.js`: the back end on hand-written IR, 5,801 calls checked in Chromium: a
+  loop with two ways in (the dispatch loop), a switch whose index wraps, the branch-free select, and every bit
+  operation and overflow test (signed, unsigned, both rotate widths) against the IR's own constant folding (`foldBit`).
+- `tests/wasm/interop/run_interop.js`: the JavaScript interop test.
+- `tests/wasm/web/run_todo.js`: the reference application `examples/okayscript_web/todo/` with its own `index.html`:
+  items added with Enter and the button, HTML typed in staying text, one marked done, one deleted, the filters, then a
+  reload that brings everything back from the page's storage.
+- `tests/wasm/web/run_web.js`: `okay.web` on a page: three clicks, typing into a field, a timer, frame calls, a class,
+  the title and the page's storage, all checked in the DOM after the program set them up and called `web.Run()`.
+- `okayscript/native/build.sh --test` runs both when `node` and the Playwright driver are there, and says it skipped
+  them otherwise.
+
+## 7. Size and speed
+
+Measured on 2026-12-12 with `okayscript/native/tests/wasm/measure.sh`: every benchmark of `tests/compare` (threads
+left out) built with `--release` for linux-x64 and for wasm32, the native program timed here (best of 3, wall clock,
+process start included), the module run in the container's headless Chromium (the time of the run, after the module is
+compiled; V8 starts with its baseline compiler and moves hot functions to its optimizing one while the run goes;
+measured before the test runner moved to `runOkayScript`, whose time also counts compiling the module). One
+machine, one run each: the times move by 10 to 30% from run to run. Every output was byte for byte the native one.
+`raster_bench` (SIMD vectors) was measured once SIMD128 was mapped: 350,400 bytes native, 53,155 wasm; about 1.1 s
+native, 1.37 s wasm (1.2x), the same output.
+
+| Benchmark | native bytes | wasm bytes | native ms | wasm ms | wasm / native |
+|---|---|---|---|---|---|
+| crc_bench | 72832 | 46028 | 110.9 | 150.3 | 1.36 |
+| derive_bench | 118024 | 62989 | 190.9 | 278.3 | 1.46 |
+| dispatch_bench | 79768 | 48416 | 58.3 | 157.9 | 2.71 |
+| json_bench | 316248 | 160477 | 152.5 | 273.9 | 1.80 |
+| json_typed_bench | 346192 | 172944 | 100.0 | 197.9 | 1.98 |
+| lexer_bench | 84744 | 50531 | 86.3 | 161.6 | 1.87 |
+| list_bench | 83568 | 49768 | 104.5 | 122.4 | 1.17 |
+| map_bench | 85568 | 50489 | 180.4 | 391.0 | 2.17 |
+| matmul_bench | 76112 | 47100 | 74.5 | 377.0 | 5.06 |
+| noise_bench | 59176 | 38408 | 111.9 | 200.3 | 1.79 |
+| particles_bench | 76704 | 47139 | 78.1 | 195.1 | 2.50 |
+| query_bench | 92624 | 53475 | 583.7 | 1039.9 | 1.78 |
+| scene_bench | 93752 | 57921 | 73.2 | 92.5 | 1.26 |
+| string_bench | 87192 | 51619 | 25.1 | 95.1 | 3.79 |
+| text_bench | 122832 | 67585 | 101.9 | 230.9 | 2.27 |
+| vec3_bench | 59520 | 38060 | 25.3 | 36.3 | 1.43 |
+
+A module is about 55 to 65% of the native program's size (no ELF headers, unwind or debug sections; the code is
+denser). The middle of the speed ratios is about 1.8x native. Before values used only as floats got float locals, the
+float-heavy benchmarks were much slower (vec3 4.3x, particles 3.6x). What is still slow: matmul (5x; its inner loop's
+addresses are 64-bit values wrapped to 32 bits at every access, and the bounds checks stay), string and dispatch (calls
+through function values go through a forwarding function). These are the next speed items; the native compiler's speed
+target (rule 2b) is for native code and is not changed by this target.
+
+## 7a. Server-side wasm: Supabase Edge Functions (Deno) — Planned
+
+Asked for on 2026-12-12 for OpenWar, which the owner wants hosted only on Supabase. Its OkayScript game logic would run
+as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing of this is built yet.
+
+- **The same module, another host.** The wasm32 module stays as it is. A Deno host is a second loader. It answers the
+  same `env.syscall` numbers as the browser loader does, sharing `makeSyscall`, and it exports a request handler
+  instead of running `main` once.
+- **What the host must give that a page does not:**
+  - random numbers, from `crypto.getRandomValues` (also wanted in the browser);
+  - TCP, through `Deno.connect`;
+  - TLS, through Deno's own `Deno.connectTls`. Under CLAUDE.md rule 5c, TLS is the platform's, never written by us;
+  - wall and monotonic time, which the browser loader already answers.
+- **Async as promises.** Deno's sockets, `fetch` and the database client all answer with promises. OkayScript's
+  `async`/`await` needs a way to wait on a JavaScript promise. This is the same piece the browser needs for `fetch`.
+- **Order (a follow-up PR after #1753):**
+  1. random numbers;
+  2. `async` as promises;
+  3. `fetch`;
+  4. TCP and TLS through the Deno host;
+  5. an Edge Function entry (request in, response out), tested under Deno.
+
+## 8. What is next (in order)
+
+1. Random numbers from `crypto.getRandomValues` (a GETRANDOM system call in the one table, also for Linux and Windows).
+2. Arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
+3. Events with their details, fetch and WebSockets (after async as promises), drawing (canvas), and a reference
+   website and web application (mandate section 16).
+4. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose
+   target is known, tree shaking of data.
+5. A stack trace of OkayScript frames on a panic (a trace table for wasm32).
+
+Sources for every new file: the WebAssembly Core Specification 2.0 and its JavaScript Interface specification; Ramsey,
+"Beyond Relooper" (ICFP 2022); Cooper, Harvey and Kennedy, "A Simple, Fast Dominance Algorithm" (2001); Poletto and
+Sarkar, "Linear Scan Register Allocation" (1999); the Linux man pages of the system calls the loader answers; the W3C
+High Resolution Time specification. No code from Emscripten, wabt, Binaryen, LLVM or any other project.

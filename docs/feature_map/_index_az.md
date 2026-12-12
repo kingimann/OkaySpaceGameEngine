@@ -7410,6 +7410,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - web view (17.18)
 - Web, Mobile and Console Export (18.2, 18.10, 18.19, 18.20, 38.7, 56.2, 56.3, 56.4)
 - WebAssembly (18.2, 37.5, 56.3)
+- WebAssembly target and JavaScript interop (13.8.16)
 - WebGL (18.2, 18.3, 18.10, 18.12, 18.19, 18.20, 37.5, 38.7, 56.2, 56.3, 56.4)
 - WebGL 1 fallback (18.12)
 - WebGL build (Emscripten) (18.3.5)

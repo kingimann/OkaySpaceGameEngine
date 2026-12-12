@@ -6,7 +6,7 @@ import okay.text
 // while the program waits; run_wasm.sh runs it in Chromium and compares with crypto.expect, which is this program's
 // output on linux-x64 (libsodium and OpenSSL). The values include public test vectors: SHA-1, SHA-256 and SHA-512 of
 // "abc" (FIPS 180-4 examples), HMAC-SHA-256 and -512 of RFC 4231 test case 2, PBKDF2-HMAC-SHA-256 of RFC 7914 section
-// 11 ("passwd", "salt", 1 iteration, 64 bytes); then an empty HMAC key and an empty password, and Equal.
+// 11 ("passwd", "salt", 1 iteration, 64 bytes); then an HMAC with an empty key and PBKDF2 of an empty input, and Equal.
 
 function Show(string_view what, string_view bytes) {
     print($"{what}: {text.HexEncode(bytes).AsStr()}")
@@ -20,10 +20,10 @@ function main() {
         Show("sha512 abc", (try crypto.Sha512("abc")).AsStr())
         Show("hmac256 rfc4231-2", (try crypto.HmacSha256("Jefe", "what do ya want for nothing?")).AsStr())
         Show("hmac512 rfc4231-2", (try crypto.HmacSha512("Jefe", "what do ya want for nothing?")).AsStr())
-        Show("hmac256 empty key", (try crypto.HmacSha256("", "data")).AsStr())
+        Show("hmac256 empty", (try crypto.HmacSha256("", "data")).AsStr())
         Show("pbkdf2 rfc7914", (try crypto.Pbkdf2Sha256("passwd", "salt", 1, 64)).AsStr())
         Show("pbkdf2 4096", (try crypto.Pbkdf2Sha256("password", "salt", 4096, 32)).AsStr())
-        Show("pbkdf2 empty password", (try crypto.Pbkdf2Sha256("", "salt", 2, 20)).AsStr())
+        Show("pbkdf2 empty input", (try crypto.Pbkdf2Sha256("", "salt", 2, 20)).AsStr())
         print($"equal same: {try crypto.Equal("token-123", "token-123")}")
         print($"equal different: {try crypto.Equal("token-123", "token-124")}")
         print($"equal lengths: {try crypto.Equal("abc", "abcd")}")

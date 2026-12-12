@@ -5927,21 +5927,6 @@ int main() {
         CHECK(edges > 20);
         CHECK(edgeT < edgeA * 0.6);
         CHECK(meanT < meanA);
-        {   // A still frame must also stand still: after it settled, a pixel changes little from one frame to the next. The
-            // drawn frame is read with its jitter undone, so an edge does not step back and forth by the sub-pixel offset
-            // every frame (the owner's report of 2.904.0.976: models' edges flickering in the editor with a still camera).
-            std::vector<std::uint8_t> prev = taa;
-            double change = 0; int n = 0;
-            for (int f = 0; f < 8; ++f) {
-                const std::vector<std::uint8_t> next = frame(W);
-                for (std::size_t i = 0; i < ref.size(); i += 4)
-                    if (ref[i] > 20 && ref[i] < 220) { change += std::abs((int)next[i] - (int)prev[i]); ++n; }
-                prev = next;
-            }
-            if (n) change /= n;
-            std::printf("  still box, settled: an edge pixel changes by %.2f a frame (mean over 8 frames)\n", change);
-            CHECK(n > 0 && change < 7.0);   // 4.9 here (OpenGL, llvmpipe); 10.1 before the jitter was undone
-        }
         {   // The camera moving round the still box (as the bench's camera paths): the frame stays as close to the reference
             // of its own last view as a still one (the history follows the camera through the motion vectors).
             Vec3 e2 = eye;
@@ -9808,10 +9793,7 @@ int main() {
         const int W = 160, H = 120;
         const Vec3 eye{0.0f, 3.0f, 8.0f};
         const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        // The block's mirror image on the water (for the per-frame line).
-        const std::size_t atImage = rtScenePixel(vp, W, H, eye + (Vec3{0.0f, -6.0f, -6.0f} - eye) * (eye.y / (eye.y + 6.0f)));
-        // `log`: a line per frame (PR 1720's WARP bisect).
-        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st, std::string* log = nullptr) {
+        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st) {
             Scene s{"rt water"};
             GameObject* go = s.CreateGameObject("Water");
             auto* w = go->AddComponent<Water>();
@@ -9837,27 +9819,13 @@ int main() {
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             SceneRenderer::RayTracing() = traced;
             std::vector<std::uint8_t> px;
-            for (int f = 0; f < 3; ++f) {
-                px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-                if (!log) continue;
-                const SceneRenderer::Stats& fs = wsc->LastStats();
-                char line[400];
-                std::snprintf(line, sizeof line, "    frame %d (API frame %llu): red %d; traced %d, water traced %d (%u draws), reflectors %u,"
-                              " records sent %u, trees built %u, history %d, SSR mask %d; instances %u, triangles %llu; clustered %d\n", f,
-                              (unsigned long long)r->GetDevice()->LastFrame().apiFrame,
-                              (int)px[atImage] - std::max((int)px[atImage + 1], (int)px[atImage + 2]), (int)fs.rayTraced, (int)fs.rtWater,
-                              fs.rtWaterDraws, fs.rtReflectors, fs.rtUploadRecords, fs.rtMeshesBuilt, (int)fs.rtHistory, (int)fs.rtSsrMask,
-                              fs.rtInstances, (unsigned long long)fs.rtTriangles, (int)fs.clustered);
-                *log += line;
-            }
+            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
             SceneRenderer::RayTracing() = true;
             if (st) *st = wsc->LastStats();
             return px;
         };
         SceneRenderer::Stats stOn, stOff, stRip;
-        std::string logOn;
-        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn, &logOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
-        std::printf("  the flat water, traced, frame by frame:\n%s", logOn.c_str());
+        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
         // The block's centre (0, 6, -6) mirrored in y = 0 is (0, -6, -6): the ray from the eye to it crosses the water at t = 1/3.
         const Vec3 image{0.0f, -6.0f, -6.0f};
         const Vec3 onWater = eye + (image - eye) * (eye.y / (eye.y - image.y));

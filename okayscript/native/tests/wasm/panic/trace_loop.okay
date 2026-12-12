@@ -1,0 +1,17 @@
+module looptracer
+
+// A panic inside a loop that OkayCodegen moved into a function of its own (wasm/module.cpp: the loops of functions
+// that run once; run_wasm.sh `trace`): the trace still names Walk once, then main, as if nothing had moved.
+
+function Walk(int stop) -> int {
+    int[4] a
+    int total = 0
+    for (int i = 0; i < stop; i++) {
+        total += a[i]
+    }
+    return total
+}
+
+function main() {
+    print(Walk(9))
+}

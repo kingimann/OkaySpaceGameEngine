@@ -49,3 +49,10 @@ true
 <!DOCTYPE html><html><head><style>body > main, .note[data-done="yes"]{color:#223344;font-family:"Noto Sans", sans-serif;--gap:4px;background:url(/img/paper.png) repeat;margin:0 auto !important;}
 </style></head><body><div style="padding: 2px; border: 1px solid &quot;x&quot;; " data-okay-component="note-card" data-okay-key="7"><h2 data-okay-field="title_2">t</h2><a data-okay-attr="href:url"></a></div><script type="application/json" id="okay-state">{"title":"\u003c/script\u003e\u003cb\u003e\u0026\u2028","n":1}</script></body></html>
 page refused 5
+true
+false
+<ul data-okay-list="notes"><li data-okay-component="note" data-okay-key="3"><a href="/notes/3">a&amp;b</a></li></ul>
+refused 1, children of the list 1, of a text node 0
+li data-okay-component=note
+li data-okay-key=3
+[] [a&b] [] [] []

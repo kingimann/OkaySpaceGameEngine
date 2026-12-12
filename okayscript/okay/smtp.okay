@@ -3,6 +3,7 @@ import okay.base64
 import okay.http
 import okay.mime
 import okay.net
+import okay.sasl
 
 // okay.smtp: sending mail over SMTP (design note 120's section 10 list), a client on okay.net's TCP.
 //
@@ -23,7 +24,9 @@ import okay.net
 // its own, as okay.https is, so a program that sends mail without TLS does not load the TLS library; this module has
 // the plain-text half of STARTTLS. Login refuses to send a password over a connection that is not encrypted
 // (NeedsEncryption) unless the program sets `allowPlainAuth` (for a server on this machine or a test). Not there:
-// pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING; POP3 and IMAP (reading mail) are not in the library.
+// pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING. Reading mail is okay.pop3's and okay.imap's.
+//
+// Lines are read with net.LineBuffer and AUTH PLAIN's token made by okay.sasl, the copies okay.pop3 and okay.imap use too.
 //
 // Our own code, written from RFC 5321 (sections 2.3.8, 3.1 to 3.3, 4.1.1, 4.2, 4.5.2, 4.5.3), RFC 4954 (sections 4 and
 // 6), RFC 4616 section 2, RFC 6152, RFC 3207, RFC 8314 section 3.3 and the LOGIN mechanism's
@@ -66,7 +69,7 @@ const unsigned long MAX_LINES = 100
 // joined with "\n").
 public struct Client {
     internal net.TcpStream stream  // okay.smtps does the TLS handshake on it
-    string pending  // bytes read but not used yet
+    net.LineBuffer lines  // bytes read but not used yet
     long timeoutMs = 60000
     public int lastCode = 0
     public string lastText
@@ -78,7 +81,7 @@ public struct Client {
 
     public constructor() {
         stream = net.TcpStream()
-        pending = string("")
+        lines = net.LineBuffer()
         lastText = string("")
         extensions = List<string>()
         refused = List<string>()
@@ -102,7 +105,7 @@ public struct Client {
         stream = s
         timeoutMs = ms
         stream.SetTimeout(ms)
-        pending = string("")
+        lines = net.LineBuffer()
         hello = string(helloName)
         try Expect(220)
         try Hello()
@@ -172,14 +175,14 @@ public struct Client {
         if (lastCode != 220) {
             throw SmtpError.Rejected(lastCode)
         }
-        if (pending.Length() != 0) {
+        if (lines.Buffered() != 0) {
             Close()
             throw SmtpError.BadReply
         }
     }
     // After okay.smtps's handshake: EHLO again, since what the server said before it is forgotten (RFC 3207 section 4.2).
     internal function EndStartTls(ref this) throws SmtpError {
-        pending = string("")
+        lines.Clear()
         try Hello()
     }
     // Does the AUTH extension list `mechanism`?
@@ -208,12 +211,7 @@ public struct Client {
             throw SmtpError.NeedsEncryption
         }
         if (OffersAuth("PLAIN")) {
-            string token = string("")
-            token.PushByte(0)
-            token.Append(user)
-            token.PushByte(0)
-            token.Append(password)
-            try Command($"AUTH PLAIN {base64.EncodeText(token.AsStr()).AsStr()}")
+            try Command($"AUTH PLAIN {sasl.PlainResponse(user, password).AsStr()}")
             if (lastCode != 235) {
                 throw SmtpError.Rejected(lastCode)
             }
@@ -397,34 +395,22 @@ public struct Client {
         throw SmtpError.BadReply
     }
 
-    // One line from the server, without its CRLF (a lone LF is taken as the end too).
+    // One line from the server, without its CRLF (a lone LF is taken as the end too); one over MAX_LINE is BadReply.
     function ReadLine(ref this) -> string throws SmtpError {
         if (!stream.IsOpen()) {
             throw SmtpError.NotOpen
         }
-        while (true) {
-            long at = pending.AsStr().Find("\n")
-            if (at >= 0) {
-                unsigned long end = at as unsigned long
-                unsigned long stop = if (end > 0 && pending.AsStr()[end - 1] == 13) end - 1 else end
-                string line = string(pending.AsStr()[0..stop])
-                pending = string(pending.AsStr()[end + 1..pending.Length()])
-                return line
-            }
-            if (pending.Length() > MAX_LINE) {
-                throw SmtpError.BadReply
-            }
-            unsigned long got = 0
-            try {
-                got = try stream.Read(ref pending, 1024)
-            } catch (net.NetError e) {
-                throw SmtpError.Net(e)
-            }
-            if (got == 0) {
-                throw SmtpError.Net(net.NetError.Reset)
-            }
+        string line = string("")
+        bool whole = false
+        try {
+            whole = try lines.ReadLine(stream, MAX_LINE, ref line)
+        } catch (net.NetError e) {
+            throw SmtpError.Net(e)
         }
-        throw SmtpError.BadReply
+        if (!whole) {
+            throw SmtpError.BadReply
+        }
+        return line
     }
 }
 

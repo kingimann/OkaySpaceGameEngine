@@ -1,0 +1,9 @@
+// wasm32: a slice crosses to JavaScript only when its items are numbers (OS2264, docs/design/okayscript_wasm.md section 5).
+export "C" function AnyTrue(bool[] flags) -> bool {
+    foreach (f in flags) {
+        if (f) {
+            return true
+        }
+    }
+    return false
+}

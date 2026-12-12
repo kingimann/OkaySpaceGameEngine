@@ -1,0 +1,392 @@
+module image_gif
+import okay.image
+
+// GIF files in okay.image (GIF89a, CompuServe 1990): files built here block by block from the specification's layout
+// (header, Logical Screen Descriptor, colour tables, Graphic Control Extension, Image Descriptor, LZW data in sub-blocks,
+// trailer), with an LZW encoder of our own written from section 22 and Appendix F (codes from the low bits up, clear
+// code 2^min, end code 2^min + 1, the width grows by one bit once the encoder has made the entry 2^width, at most 12
+// bits). Every picture's pixels are known before it is written; the reader must give them back exactly. The 1x1
+// transparent GIF at the start is the widely published 43-byte file, decoded by hand: min code size 2, data 44 01 =
+// codes 4 (clear), 0, 5 (end) in 3 bits each, the GCE marks index 0 transparent.
+
+// An empty colour list.
+unsigned long[1] kNone = [0]
+
+function Put16(ref string b, unsigned long v) {
+    b.PushByte((v & 255) as unsigned char)
+    b.PushByte(((v >> 8) & 255) as unsigned char)
+}
+function Bytes(ref string b, unsigned long[] v) {
+    foreach (x in v) { b.PushByte(x as unsigned char) }
+}
+function Part(string_view s, unsigned long a, unsigned long b) -> string {
+    string out = string("")
+    for (unsigned long i = a; i < b; i++) { out.PushByte(s[i]) }
+    return out
+}
+
+// A small generator of our own (a linear congruential one modulo 2^31) for varied pictures.
+struct Lcg {
+    public long x
+    public function Next(ref this, long n) -> long {
+        x = (x * 1103515245 + 12345) % 2147483648
+        return (x >> 8) % n
+    }
+}
+
+// The LZW codes of `idx` packed from the low bits up, as GIF's sub-blocks (at most 255 bytes each, then a 0 size).
+// clearWhenFull: a clear code once the table has 4096 entries (as most encoders do); otherwise the table stays full.
+function LzwBlocks(List<unsigned char> idx, unsigned long minSize, bool clearWhenFull) -> string {
+    unsigned long clear = (1 as unsigned long) << minSize
+    Map<(unsigned long, unsigned long), unsigned long> dict = Map<(unsigned long, unsigned long), unsigned long>()
+    unsigned long width = minSize + 1
+    unsigned long next = clear + 2
+    string raw = string()
+    unsigned long buf = 0
+    unsigned long bits = 0
+    // the codes, with the width each is written in
+    List<unsigned long> codes = List<unsigned long>()
+    List<unsigned long> widths = List<unsigned long>()
+    codes.Push(clear)
+    widths.Push(width)
+    if (idx.Length() > 0) {
+        unsigned long cur = idx.Get(0) as unsigned long
+        for (unsigned long i = 1; i < idx.Length(); i++) {
+            unsigned long k = idx.Get(i) as unsigned long
+            if (dict.Has((cur, k))) {
+                cur = dict.Get((cur, k))
+                continue
+            }
+            codes.Push(cur)
+            widths.Push(width)
+            if (next < 4096) {
+                dict.Set((cur, k), next)
+                next++
+                if (next > ((1 as unsigned long) << width) && width < 12) { width++ }
+            } else if (clearWhenFull) {
+                codes.Push(clear)
+                widths.Push(width)
+                dict = Map<(unsigned long, unsigned long), unsigned long>()
+                width = minSize + 1
+                next = clear + 2
+            }
+            cur = k
+        }
+        codes.Push(cur)
+        widths.Push(width)
+    }
+    codes.Push(clear + 1)
+    widths.Push(width)
+    for (unsigned long i = 0; i < codes.Length(); i++) {
+        buf = buf | (codes.Get(i) << bits)
+        bits += widths.Get(i)
+        while (bits >= 8) {
+            raw.PushByte((buf & 255) as unsigned char)
+            buf = buf >> 8
+            bits -= 8
+        }
+    }
+    if (bits > 0) { raw.PushByte((buf & 255) as unsigned char) }
+    return SubBlocks(raw.AsStr())
+}
+
+function SubBlocks(string_view raw) -> string {
+    string out = string()
+    unsigned long p = 0
+    while (p < raw.length) {
+        unsigned long n = if (raw.length - p > 255) 255 else raw.length - p
+        out.PushByte(n as unsigned char)
+        for (unsigned long i = p; i < p + n; i++) { out.PushByte(raw[i]) }
+        p += n
+    }
+    out.PushByte(0)
+    return out
+}
+
+// The header and Logical Screen Descriptor, with a global table of `colors` (r, g, b each) when there are any; the
+// table size field is the smallest that holds them (the rest of the table is zeros).
+function Header(ref string g, unsigned long w, unsigned long h, unsigned long[] colors) {
+    g.Append("GIF89a")
+    Put16(ref g, w)
+    Put16(ref g, h)
+    if (colors.length == 0) {
+        Bytes(ref g, [0, 0, 0])
+        return
+    }
+    unsigned long field = TableField(colors.length / 3)
+    Bytes(ref g, [0x80 | field, 0, 0])
+    Table(ref g, colors, field)
+}
+function TableField(unsigned long count) -> unsigned long {
+    unsigned long field = 0
+    while (((2 as unsigned long) << field) < count) { field++ }
+    return field
+}
+function Table(ref string g, unsigned long[] colors, unsigned long field) {
+    Bytes(ref g, colors)
+    for (unsigned long i = colors.length; i < 3 * ((2 as unsigned long) << field); i++) { g.PushByte(0) }
+}
+
+// A Graphic Control Extension.
+function Gce(ref string g, unsigned long disposal, unsigned long delay, bool transparent, unsigned long key) {
+    Bytes(ref g, [0x21, 0xF9, 4, (disposal << 2) | (if (transparent) 1 else 0)])
+    Put16(ref g, delay)
+    Bytes(ref g, [key, 0])
+}
+
+// An Image Descriptor (with a local table when `local` has colours), the minimum code size and the LZW data.
+function Frame(ref string g, unsigned long x, unsigned long y, unsigned long w, unsigned long h, unsigned long[] local,
+               bool interlaced, unsigned long minSize, List<unsigned char> idx) {
+    g.PushByte(0x2C)
+    Put16(ref g, x)
+    Put16(ref g, y)
+    Put16(ref g, w)
+    Put16(ref g, h)
+    unsigned long flags = if (interlaced) 0x40 else 0
+    if (local.length > 0) {
+        unsigned long field = TableField(local.length / 3)
+        g.PushByte((flags | 0x80 | field) as unsigned char)
+        Table(ref g, local, field)
+    } else {
+        g.PushByte(flags as unsigned char)
+    }
+    g.PushByte(minSize as unsigned char)
+    g.Append(LzwBlocks(idx, minSize, true).AsStr())
+}
+
+function Idx(unsigned long[] v) -> List<unsigned char> {
+    List<unsigned char> out = List<unsigned char>()
+    foreach (x in v) { out.Push(x as unsigned char) }
+    return out
+}
+
+function Px(image.Image img) -> string {
+    string out = string($"{img.width}x{img.height}x{img.channels}:")
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) {
+            image.Color c = img.Get(x, y)
+            out.Append($" {c.r},{c.g},{c.b},{c.a}")
+        }
+        if (y + 1 < img.height) { out.Append(" /") }
+    }
+    return out
+}
+
+function Show(string_view label, string_view gif) {
+    try {
+        var img = try image.Read(gif)
+        print($"{label}: {Px(img)}")
+    } catch (image.ImageError e) {
+        print($"{label}: {image.Describe(e)}")
+    }
+}
+
+// A w x h picture of random indexes below `colors`, written with `minSize`, read back and compared pixel by pixel.
+function RoundTrip(string_view label, unsigned long w, unsigned long h, unsigned long colors, unsigned long minSize,
+                   bool clearWhenFull, bool interlaced) {
+    var rng = Lcg { x = (w * 31 + colors) as long }
+    List<unsigned long> pal = List<unsigned long>()
+    for (unsigned long i = 0; i < colors; i++) {
+        pal.Push(i)
+        pal.Push((i * 7) & 255)
+        pal.Push(255 - i)
+    }
+    List<unsigned char> idx = List<unsigned char>()
+    for (unsigned long i = 0; i < w * h; i++) {
+        // runs of one colour now and then, so the strings get long as well as varied
+        long r = rng.Next(10)
+        unsigned long v = if (r < 3 && i > 0) idx.Get(i - 1) as unsigned long else rng.Next(colors as long) as unsigned long
+        idx.Push(v as unsigned char)
+    }
+    // the stored order: interlaced files keep rows 0, 8, 16 .., 4, 12 .., 2, 6 .., 1, 3 ..
+    List<unsigned char> stored = List<unsigned char>()
+    List<unsigned long> order = List<unsigned long>()
+    if (interlaced) {
+        unsigned long[4] start = [0, 4, 2, 1]
+        unsigned long[4] step = [8, 8, 4, 2]
+        for (unsigned long k = 0; k < 4; k++) {
+            for (unsigned long y = start[k]; y < h; y += step[k]) { order.Push(y) }
+        }
+    } else {
+        for (unsigned long y = 0; y < h; y++) { order.Push(y) }
+    }
+    foreach (y in order.Items()) {
+        for (unsigned long x = 0; x < w; x++) { stored.Push(idx.Get(y * w + x)) }
+    }
+    string g = string()
+    Header(ref g, w, h, pal.Items())
+    g.PushByte(0x2C)
+    Put16(ref g, 0)
+    Put16(ref g, 0)
+    Put16(ref g, w)
+    Put16(ref g, h)
+    g.PushByte(if (interlaced) 0x40 else 0)
+    g.PushByte(minSize as unsigned char)
+    string lzw = LzwBlocks(stored, minSize, clearWhenFull)
+    g.Append(lzw.AsStr())
+    g.PushByte(0x3B)
+    try {
+        var img = try image.ReadGif(g.AsStr())
+        unsigned long wrong = 0
+        for (unsigned long y = 0; y < h; y++) {
+            for (unsigned long x = 0; x < w; x++) {
+                unsigned long v = idx.Get(y * w + x) as unsigned long
+                image.Color c = img.Get(x as int, y as int)
+                if (c.r != (v as unsigned char) || c.g != (((v * 7) & 255) as unsigned char) || c.b != ((255 - v) as unsigned char) || c.a != 255) {
+                    wrong++
+                }
+            }
+        }
+        print($"{label}: {img.width}x{img.height}, {lzw.Length()} bytes of LZW, {wrong} pixels wrong")
+    } catch (image.ImageError e) {
+        print($"{label}: {image.Describe(e)}")
+    }
+}
+
+function main() {
+    // the published 1x1 transparent GIF
+    string tiny = string()
+    Bytes(ref tiny, [71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 255, 255, 255, 0, 0, 0, 33, 249, 4, 1, 0, 0, 0, 0, 44, 0,
+                     0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59])
+    Show("tiny", tiny.AsStr())
+
+    // a global table of 4 colours, 3x2 pixels: indexes 0 1 2 / 3 2 1
+    string g = string()
+    Header(ref g, 3, 2, [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
+    Frame(ref g, 0, 0, 3, 2, kNone[0..0], false, 2, Idx([0, 1, 2, 3, 2, 1]))
+    g.PushByte(0x3B)
+    Show("global", g.AsStr())
+
+    // a local table replaces the global one for its frame; GIF87a is read the same way
+    string l = string()
+    Header(ref l, 2, 1, [1, 1, 1, 2, 2, 2])
+    Frame(ref l, 0, 0, 2, 1, [10, 20, 30, 40, 50, 60], false, 2, Idx([1, 0]))
+    l.PushByte(0x3B)
+    Show("local", l.AsStr())
+    string old = string("GIF87a")
+    old.Append(Part(l.AsStr(), 6, l.Length()).AsStr())
+    Show("gif87a", old.AsStr())
+
+    // transparency: index 2 is the GCE's transparent index; a frame smaller than the canvas leaves the rest transparent
+    string t = string()
+    Header(ref t, 3, 2, [255, 0, 0, 0, 255, 0, 0, 0, 255])
+    Gce(ref t, 0, 0, true, 2)
+    Frame(ref t, 1, 0, 2, 2, kNone[0..0], false, 2, Idx([0, 2, 2, 1]))
+    t.PushByte(0x3B)
+    Show("transparent", t.AsStr())
+
+    // interlaced: 1 x 10, row y has index y; stored rows 0 8 4 2 6 1 3 5 7 9
+    string il = string()
+    List<unsigned long> grey = List<unsigned long>()
+    for (unsigned long i = 0; i < 10; i++) {
+        grey.Push(i * 20)
+        grey.Push(i * 20)
+        grey.Push(i * 20)
+    }
+    Header(ref il, 1, 10, grey.Items())
+    Frame(ref il, 0, 0, 1, 10, kNone[0..0], true, 4, Idx([0, 8, 4, 2, 6, 1, 3, 5, 7, 9]))
+    il.PushByte(0x3B)
+    Show("interlaced", il.AsStr())
+
+    // three frames on a 3x1 canvas: (1) all red, kept (disposal 1, 10/100 s); (2) green at x = 1, then put back
+    // (disposal 3, 20/100 s); (3) blue at x = 2 with disposal 2 (cleared after it, which no frame shows); then a fourth
+    // drawn after the clear: index 0 at x = 0 only
+    string a = string()
+    Header(ref a, 3, 1, [255, 0, 0, 0, 255, 0, 0, 0, 255])
+    Bytes(ref a, [0x21, 0xFE, 5, 104, 101, 108, 108, 111, 0])   // a comment extension, passed over
+    Bytes(ref a, [0x21, 0xFF, 11])                              // NETSCAPE2.0 loop count, passed over
+    a.Append("NETSCAPE2.0")
+    Bytes(ref a, [3, 1, 0, 0, 0])
+    Gce(ref a, 1, 10, false, 0)
+    Frame(ref a, 0, 0, 3, 1, kNone[0..0], false, 2, Idx([0, 0, 0]))
+    Gce(ref a, 3, 20, false, 0)
+    Frame(ref a, 1, 0, 1, 1, kNone[0..0], false, 2, Idx([1]))
+    Gce(ref a, 2, 30, false, 0)
+    Frame(ref a, 1, 0, 2, 1, kNone[0..0], false, 2, Idx([2, 2]))
+    Frame(ref a, 0, 0, 1, 1, kNone[0..0], false, 2, Idx([1]))
+    a.PushByte(0x3B)
+    try {
+        List<image.GifFrame> frames = try image.ReadGifFrames(a.AsStr())
+        print($"frames: {frames.Length()}")
+        foreach (f in frames.Items()) {
+            print($"  delay {f.delay} disposal {f.disposal} at {f.left},{f.top} {f.width}x{f.height}: {Px(f.image)}")
+        }
+        Show("first frame", a.AsStr())
+    } catch (image.ImageError e) {
+        print($"frames: {image.Describe(e)}")
+    }
+
+    // code widths past 9 bits: random pictures fill the table to 4096 entries (12-bit codes), with a clear code then or
+    // with the table left full; 2-colour pictures (minimum code size 2) and 256-colour ones (8)
+    RoundTrip("random 256 colours", 120, 90, 256, 8, true, false)
+    RoundTrip("random 256 colours, table kept full", 120, 90, 256, 8, false, false)
+    RoundTrip("random 4 colours", 160, 100, 4, 2, true, false)
+    RoundTrip("random 2 colours, interlaced", 97, 61, 2, 2, false, true)
+    RoundTrip("random 16 colours, interlaced", 33, 47, 16, 4, true, true)
+
+    // damaged files
+    Show("not gif", "GIF80a")
+    Show("header cut", Part(g.AsStr(), 0, 10).AsStr())
+    Show("table cut", Part(g.AsStr(), 0, 20).AsStr())
+    Show("data cut", Part(g.AsStr(), 0, g.Length() - 4).AsStr())
+    string noTrailer = Part(g.AsStr(), 0, g.Length() - 1)
+    Show("no trailer", noTrailer.AsStr())
+    string huge = string()
+    Header(ref huge, 65535, 65535, [0, 0, 0])
+    huge.PushByte(0x3B)
+    Show("huge", huge.AsStr())
+    // a code above the next free entry: min size 2, codes 4 (clear), 0, 7 in 3 bits = 100 000 111 -> 0x04 0x01 ...
+    string bad = string()
+    Header(ref bad, 2, 1, [0, 0, 0, 255, 255, 255])
+    Bytes(ref bad, [0x2C, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, 0xC4, 0x01, 0, 0x3B])
+    Show("lzw out of range", bad.AsStr())
+    // the first code after a clear must be a colour: 4 (clear) then 6 = 100 110 -> 0xB4
+    string bad2 = string()
+    Header(ref bad2, 2, 1, [0, 0, 0, 255, 255, 255])
+    Bytes(ref bad2, [0x2C, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 1, 0x34, 0, 0x3B])
+    Show("lzw first code", bad2.AsStr())
+    // an index past a 2-entry table (index 3)
+    string past = string()
+    Header(ref past, 2, 1, [0, 0, 0, 255, 255, 255])
+    Frame(ref past, 0, 0, 2, 1, kNone[0..0], false, 2, Idx([0, 3]))
+    past.PushByte(0x3B)
+    Show("index past table", past.AsStr())
+    // no colour table at all
+    string none = string()
+    Header(ref none, 1, 1, kNone[0..0])
+    Frame(ref none, 0, 0, 1, 1, kNone[0..0], false, 2, Idx([0]))
+    none.PushByte(0x3B)
+    Show("no table", none.AsStr())
+    // too few pixels in the data (the frame is 2x1, the data has 1)
+    string few = string()
+    Header(ref few, 2, 1, [0, 0, 0, 255, 255, 255])
+    Frame(ref few, 0, 0, 2, 1, kNone[0..0], false, 2, Idx([1]))
+    few.PushByte(0x3B)
+    Show("too few pixels", few.AsStr())
+    // minimum code size 12
+    string mcs = string()
+    Header(ref mcs, 1, 1, [0, 0, 0])
+    Bytes(ref mcs, [0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 12, 0, 0x3B])
+    Show("code size", mcs.AsStr())
+    string unknown = Part(g.AsStr(), 0, 25)
+    unknown.PushByte(0x99)
+    Show("unknown block", unknown.AsStr())
+
+    // every cut of the animated file and of the random one, and many one-byte changes: an error or a picture, never a
+    // panic
+    unsigned long refused = 0
+    for (unsigned long n = 0; n < a.Length(); n++) {
+        try { var img = try image.ReadGifFrames(Part(a.AsStr(), 0, n).AsStr()) } catch (image.ImageError e) { refused++ }
+    }
+    print($"cuts of the animated file: {refused} of {a.Length()} refused")
+    var rng = Lcg { x = 7 }
+    for (unsigned long round = 0; round < 400; round++) {
+        string m = Part(a.AsStr(), 0, a.Length())
+        unsigned long at = rng.Next(m.Length() as long) as unsigned long
+        string changed = Part(m.AsStr(), 0, at)
+        changed.PushByte(rng.Next(256) as unsigned char)
+        changed.Append(Part(m.AsStr(), at + 1, m.Length()).AsStr())
+        try { var img = try image.ReadGifFrames(changed.AsStr()) } catch (image.ImageError e) { }
+    }
+    print("400 changed files: no panic")
+}

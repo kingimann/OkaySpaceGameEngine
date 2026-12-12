@@ -1,0 +1,32 @@
+tiny: 1x1x4: 0,0,0,0
+global: 3x2x4: 255,0,0,255 0,255,0,255 0,0,255,255 / 255,255,255,255 0,0,255,255 0,255,0,255
+local: 2x1x4: 40,50,60,255 10,20,30,255
+gif87a: 2x1x4: 40,50,60,255 10,20,30,255
+transparent: 3x2x4: 0,0,0,0 255,0,0,255 0,0,0,0 / 0,0,0,0 0,0,0,0 0,255,0,255
+interlaced: 1x10x4: 0,0,0,255 / 20,20,20,255 / 40,40,40,255 / 60,60,60,255 / 80,80,80,255 / 100,100,100,255 / 120,120,120,255 / 140,140,140,255 / 160,160,160,255 / 180,180,180,255
+frames: 4
+  delay 10 disposal 1 at 0,0 3x1: 3x1x4: 255,0,0,255 255,0,0,255 255,0,0,255
+  delay 20 disposal 3 at 1,0 1x1: 3x1x4: 255,0,0,255 0,255,0,255 255,0,0,255
+  delay 30 disposal 2 at 1,0 2x1: 3x1x4: 255,0,0,255 0,0,255,255 0,0,255,255
+  delay 0 disposal 0 at 0,0 1x1: 3x1x4: 0,255,0,255 0,0,0,0 0,0,0,0
+first frame: 3x1x4: 255,0,0,255 255,0,0,255 255,0,0,255
+random 256 colours: 120x90, 11832 bytes of LZW, 0 pixels wrong
+random 256 colours, table kept full: 120x90, 11788 bytes of LZW, 0 pixels wrong
+random 4 colours: 160x100, 4261 bytes of LZW, 0 pixels wrong
+random 2 colours, interlaced: 97x61, 871 bytes of LZW, 0 pixels wrong
+random 16 colours, interlaced: 33x47, 908 bytes of LZW, 0 pixels wrong
+not gif: not a GIF file
+header cut: not a GIF file
+table cut: GIF: the colour table is cut short
+data cut: GIF: the file ends inside a data block
+no trailer: 3x2x4: 255,0,0,255 0,255,0,255 0,0,255,255 / 255,255,255,255 0,0,255,255 0,255,0,255
+huge: the image is larger than MAX_PIXELS
+lzw out of range: GIF: an LZW code out of range
+lzw first code: GIF: an LZW code out of range
+index past table: GIF: a colour index is past the colour table
+no table: GIF: a frame has no colour table
+too few pixels: GIF: the image data ends before the frame is full
+code size: GIF: the LZW minimum code size must be 1 to 11
+unknown block: GIF: an unknown block
+cuts of the animated file: 132 of 138 refused
+400 changed files: no panic

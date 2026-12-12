@@ -18,3 +18,7 @@
   again (same): must be the same as password
   toDay (order): must not be before fromDay
 broken pattern: pattern: has a rule whose pattern does not compile: (unclosed
+  ship.city (nonblank): must not be empty or only spaces
+  lines[1].item (length): must have 1 to 10 characters
+  lines[1].count (range): must be from 1 to 99
+  lines[2].count (nothing): nothing comes one at a time

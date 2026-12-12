@@ -1994,8 +1994,9 @@ const unsigned long kSchannelOps = 1          // tlsOps of a stream whose TLS is
 public const unsigned long kSchannelCred = 24  // where okay.tls puts the CredHandle (16 bytes)
 public const unsigned long kSchannelFns = 176  // where okay.tls puts secur32's functions: EncryptMessage, DecryptMessage,
                                                // ApplyControlToken, InitializeSecurityContextW, FreeContextBuffer,
-                                               // DeleteSecurityContext, FreeCredentialsHandle, QueryContextAttributesW
-public const unsigned long kSchannelSize = 240 // the block's size
+                                               // DeleteSecurityContext, FreeCredentialsHandle, QueryContextAttributesW,
+                                               // AcceptSecurityContext
+public const unsigned long kSchannelSize = 264 // the block's size
 
 // The block's other fields (8 bytes each but the handles):
 const unsigned long kSsSocket = 0      // the socket
@@ -2017,6 +2018,8 @@ const unsigned long kSsOutSent = 144
 const unsigned long kSsOutFor = 152
 const unsigned long kSsLast = 160      // what the last call asks for, in libssl's numbers: 0 error, 2 read, 3 write, 6 closed
 const unsigned long kSsClosed = 168    // 1 close_notify came, 2 broken
+const unsigned long kSsServer = 248    // 1 on a server's connection (AcceptSecurityContext's side)
+const unsigned long kSsAgain = 256     // 1 while TLS 1.3's post-handshake messages (or a renegotiation) are being taken
 const unsigned long kFnEncrypt = 0
 const unsigned long kFnDecrypt = 1
 const unsigned long kFnControl = 2
@@ -2025,12 +2028,14 @@ const unsigned long kFnFreeBuf = 4
 const unsigned long kFnDelete = 5
 const unsigned long kFnFreeCred = 6
 const unsigned long kFnQuery = 7
+const unsigned long kFnAccept = 8
 
 const unsigned int kSecOk = 0
 const unsigned int kContinueNeeded = 0x00090312
 const unsigned int kIncompleteMessage = 0x80090318
 const unsigned int kIncompleteCreds = 0x00090320
 const unsigned int kContextExpired = 0x00090317
+const unsigned int kRenegotiate = 0x00090321
 const unsigned int kBufData = 1
 const unsigned int kBufToken = 2
 const unsigned int kBufEmpty = 0
@@ -2039,6 +2044,8 @@ const unsigned int kBufTrailer = 6
 const unsigned int kBufHeader = 7
 // ISC_REQ_SEQUENCE_DETECT | REPLAY_DETECT | CONFIDENTIALITY | ALLOCATE_MEMORY | EXTENDED_ERROR | STREAM
 const unsigned int kIscFlags = 0x8 | 0x4 | 0x10 | 0x100 | 0x4000 | 0x8000
+// ASC_REQ_SEQUENCE_DETECT | REPLAY_DETECT | CONFIDENTIALITY | ALLOCATE_MEMORY | EXTENDED_ERROR | STREAM
+const unsigned int kAscFlags = 0x8 | 0x4 | 0x10 | 0x100 | 0x8000 | 0x10000
 
 unsafe function W(ptr<unsigned char> b, unsigned long at) -> unsigned long {
     return ((b + at) as ptr<unsigned long>)[0]
@@ -2092,8 +2099,19 @@ unsafe function SetDesc(ptr<unsigned char> desc, unsigned int count, ptr<unsigne
     (desc as ptr<unsigned int>)[1] = count
     ((desc + 8) as ptr<unsigned long>)[0] = bufs as unsigned long
 }
+// One handshake step: InitializeSecurityContextW for a client, AcceptSecurityContext for a server (`first`: no
+// context yet; it is made at kSsCtx).
 unsafe function SchInit(ptr<unsigned char> b, bool first, ptr<unsigned short> target, ptr<unsigned char> input,
                         ptr<unsigned char> output) -> unsigned int {
+    if (W(b, kSsServer) == 1) {
+        var accept = SchFnAt(b, kFnAccept) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned char>, unsigned int, unsigned int, ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned int>, ptr<unsigned char>) => unsigned int
+        unsigned int got = 0
+        unsigned char[8] when
+        if (first) {
+            return accept(b + kSchannelCred, 0 as ptr<unsigned char>, input, kAscFlags, 0, b + kSsCtx, output, &got, &when[0])
+        }
+        return accept(b + kSchannelCred, b + kSsCtx, input, kAscFlags, 0, 0 as ptr<unsigned char>, output, &got, &when[0])
+    }
     var init = SchFnAt(b, kFnInit) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned short>, unsigned int, unsigned int, unsigned int, ptr<unsigned char>, unsigned int, ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned int>, ptr<unsigned char>) => unsigned int
     unsigned int attrs = 0
     unsigned char[8] expiry
@@ -2126,19 +2144,25 @@ unsafe function SchSendToken(ref TcpStream s, ptr<unsigned char> b, ptr<unsigned
 // The client handshake on the blocking stream `s` with the block `b` (okay.tls filled kSchannelFns and kSchannelCred)
 // for the server name `target` (UTF-16, NUL-ended); then the stream's bytes go through SChannel. False when it failed:
 // `failure` is SChannel's code (0 when the connection broke); the block is freed and the stream closed then.
-public unsafe function SchannelHandshake(ref TcpStream s, ptr<unsigned char> b, ptr<unsigned short> target,
+public unsafe function SchannelHandshake(ref TcpStream s, ptr<unsigned char> b, ptr<unsigned short> target, bool server,
                                          ref unsigned int failure) -> bool throws NetError {
     SetW(b, kSsSocket, s.handle as unsigned long)
+    SetW(b, kSsServer, if (server) 1 else 0)
     unsigned char[16] outDesc
     unsigned char[16] outBufs
     unsigned char[16] inDesc
     unsigned char[32] inBufs
     SetBuf(&outBufs[0], 0, 0, kBufToken, 0)
     SetDesc(&outDesc[0], 1, &outBufs[0])
-    unsigned int st = SchInit(b, true, target, 0 as ptr<unsigned char>, &outDesc[0])
-    bool haveCtx = st == kContinueNeeded || st == kSecOk
-    bool ok = st == kContinueNeeded && SchSendToken(ref s, b, &outBufs[0])
-    failure = if (st == kContinueNeeded) 0 else st
+    bool haveCtx = false
+    bool ok = true
+    failure = 0
+    if (!server) {   // the client speaks first; a server's first step needs the client's hello
+        unsigned int st0 = SchInit(b, true, target, 0 as ptr<unsigned char>, &outDesc[0])
+        haveCtx = st0 == kContinueNeeded || st0 == kSecOk
+        ok = st0 == kContinueNeeded && SchSendToken(ref s, b, &outBufs[0])
+        failure = if (st0 == kContinueNeeded) 0 else st0
+    }
     bool done = false
     bool needRead = true
     while (ok && !done) {
@@ -2163,7 +2187,10 @@ public unsafe function SchannelHandshake(ref TcpStream s, ptr<unsigned char> b, 
         SetBuf(&inBufs[0], 1, 0, kBufEmpty, 0)
         SetDesc(&inDesc[0], 2, &inBufs[0])
         SetBuf(&outBufs[0], 0, 0, kBufToken, 0)
-        st = SchInit(b, false, target, &inDesc[0], &outDesc[0])
+        unsigned int st = SchInit(b, !haveCtx, target, &inDesc[0], &outDesc[0])
+        if (server && !haveCtx && (st == kSecOk || st == kContinueNeeded)) {
+            haveCtx = true
+        }
         if (st == kIncompleteMessage) {
             needRead = true
             continue
@@ -2224,6 +2251,12 @@ public unsafe function SchannelHandshake(ref TcpStream s, ptr<unsigned char> b, 
 // needed.
 unsafe function SchDecrypt(ptr<unsigned char> b) -> bool {
     while (W(b, kSsInLen) > 0) {
+        if (W(b, kSsAgain) == 1) {
+            if (!SchAgain(b)) {
+                return false
+            }
+            continue
+        }
         unsigned char[64] bufs
         unsigned char[16] desc
         SetBuf(&bufs[0], 0, W(b, kSsInLen) as unsigned int, kBufData, W(b, kSsIn))
@@ -2241,7 +2274,25 @@ unsafe function SchDecrypt(ptr<unsigned char> b) -> bool {
             SetW(b, kSsInLen, 0)
             return true
         }
-        if (st != kSecOk) {  // a broken record, or a renegotiation (not supported)
+        if (st == kRenegotiate) {
+            // TLS 1.3's post-handshake messages (a session ticket, a key update), or a renegotiation: what DecryptMessage
+            // did not use goes to the handshake step (SchAgain), then decrypting goes on
+            unsigned long left = 0
+            for (unsigned long i = 1; i < 4; i++) {
+                if (BufKind(&bufs[0], i) == kBufExtra) {
+                    left = BufSize(&bufs[0], i) as unsigned long
+                }
+            }
+            ptr<unsigned char> inb0 = W(b, kSsIn) as ptr<unsigned char>
+            CopyBytes(inb0, inb0 + (W(b, kSsInLen) - left), left)
+            SetW(b, kSsInLen, left)
+            SetW(b, kSsAgain, 1)
+            if (!SchAgain(b)) {
+                return false
+            }
+            continue
+        }
+        if (st != kSecOk) {  // a broken record
             SetW(b, kSsClosed, 2)
             return true
         }
@@ -2273,6 +2324,47 @@ unsafe function SchDecrypt(ptr<unsigned char> b) -> bool {
         }
     }
     return false
+}
+
+// A handshake step on the bytes received (after DecryptMessage's SEC_I_RENEGOTIATE); its token sent (best effort:
+// these messages are small). True when it is done and decrypting goes on; false when more bytes are needed.
+unsafe function SchAgain(ptr<unsigned char> b) -> bool {
+    unsigned char[16] inDesc
+    unsigned char[32] inBufs
+    unsigned char[16] outDesc
+    unsigned char[16] outBufs
+    SetBuf(&inBufs[0], 0, W(b, kSsInLen) as unsigned int, kBufToken, W(b, kSsIn))
+    SetBuf(&inBufs[0], 1, 0, kBufEmpty, 0)
+    SetDesc(&inDesc[0], 2, &inBufs[0])
+    SetBuf(&outBufs[0], 0, 0, kBufToken, 0)
+    SetDesc(&outDesc[0], 1, &outBufs[0])
+    unsigned int st = SchInit(b, false, 0 as ptr<unsigned short>, &inDesc[0], &outDesc[0])
+    if (st == kIncompleteMessage) {
+        return false
+    }
+    unsigned long data = BufData(&outBufs[0], 0)
+    unsigned int size = BufSize(&outBufs[0], 0)
+    if (data != 0 && size > 0) {
+        long _sent = layer.Send(W(b, kSsSocket) as long, data as ptr<unsigned char>, size as unsigned long)
+        var freeBuf = SchFnAt(b, kFnFreeBuf) as extern "C" (unsigned long) => int
+        freeBuf(data)
+    }
+    if (st != kSecOk && st != kContinueNeeded) {
+        SetW(b, kSsClosed, 2)
+        SetW(b, kSsAgain, 0)
+        return true
+    }
+    unsigned long left = 0
+    if (BufKind(&inBufs[0], 1) == kBufExtra) {
+        left = BufSize(&inBufs[0], 1) as unsigned long
+    }
+    ptr<unsigned char> inb = W(b, kSsIn) as ptr<unsigned char>
+    CopyBytes(inb, inb + (W(b, kSsInLen) - left), left)
+    SetW(b, kSsInLen, left)
+    if (st == kSecOk) {
+        SetW(b, kSsAgain, 0)
+    }
+    return st == kSecOk || left > 0
 }
 
 // As libssl's SSL_read: up to `n` bytes into `buf`; 0 or less with SchError saying why.

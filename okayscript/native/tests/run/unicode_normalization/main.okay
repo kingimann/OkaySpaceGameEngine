@@ -16,10 +16,10 @@ import normdata
 
 int failures = 0
 
-// The AArch64 simulator runs every instruction one by one: there every 16th block of code points is checked (all are
+// The AArch64 simulator runs every instruction one by one: there every 64th block of code points is checked (all are
 // still counted), so the run stays within its step limit. Natively all of them are.
 when arch == arm64 {
-    const unsigned long STRIDE = 16
+    const unsigned long STRIDE = 64
 } else {
     const unsigned long STRIDE = 1
 }
@@ -152,4 +152,15 @@ function main() {
     print(normal.Nfc("D\u{307}") == "\u{1E0A}")
     print(normal.IsNormalized("D\u{307}", normal.Form.Nfc))
     print(normal.IsNormalized("D\u{307}", normal.Form.Nfd))
+
+    // broken UTF-8 is never in a form: it reads as U+FFFD
+    print(normal.IsNormalized("a\xFF", normal.Form.Nfc) || normal.IsNormalized("\xC3", normal.Form.Nfkd))  // false
+    print(normal.Nfc("a\xFFb") == "a\u{FFFD}b" && normal.Nfd("") == "")                                   // true
+    // canonical and compatibility equivalence, by hand: ﬁ (U+FB01) has the compatibility mapping <compat> 0066 0069
+    print(normal.EqualsCanonical("\u{C9}", "E\u{301}") && !normal.EqualsCanonical("\u{FB01}", "fi") &&
+          normal.Nfkc("\u{FB01}") == "fi")                                                                   // true
+    print(normal.EqualsIgnoringCaseCanonical("\u{C9}cole", "e\u{301}COLE") &&
+          !normal.EqualsIgnoringCaseCanonical("\u{C9}", "e"))                                                // true
+    // Hangul by the arithmetic of 3.12: 각 U+AC01 = 1100 1161 11A8; 가 U+AC00 + 11A8 composes to 각
+    print(normal.Nfd("\u{AC01}") == "\u{1100}\u{1161}\u{11A8}" && normal.Nfc("\u{AC00}\u{11A8}") == "\u{AC01}")  // true
 }

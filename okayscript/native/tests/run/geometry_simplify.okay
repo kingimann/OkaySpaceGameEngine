@@ -110,9 +110,11 @@ var gone = g.SimplifyPolygon(g.PolygonOf(Pts(thin)), g.Simplifier.DouglasPeucker
 print($"collapsed exterior: {gone is None}")
 
 // a long zig-zag (i, i % 2): every point is kept at 0.3 (a skipped point is at least about 0.316 from any chord), and
-// the explicit stack takes the 10000 levels the paper's recursion would need
+// the explicit stack takes the 2000 levels the paper's recursion would need. Douglas-Peucker is O(n^2) on this worst
+// case (each split peels off one point), so it is kept at 2000 points: at 10000 the program needed 13.5 billion steps in
+// the linux-arm64 simulator, over its limit of 4 billion (natively 0.27 s)
 List<g.Point> longZig = List<g.Point>()
-for i in 0..10000 {
+for i in 0..2000 {
     longZig.Push(g.Point(i as double, (i % 2) as double))
 }
 print($"long zig-zag DP 0.3: {g.SimplifyDouglasPeucker(longZig.Items(), 0.3).Length()} DP 1.1: {g.SimplifyDouglasPeucker(longZig.Items(), 1.1).Length()} VW 0.6: {g.SimplifyVisvalingam(longZig.Items(), 0.6).Length()}")

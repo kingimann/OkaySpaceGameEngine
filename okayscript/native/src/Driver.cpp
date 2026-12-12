@@ -41,6 +41,7 @@
 #include "Test.hpp"
 #include "WindowsOs.hpp"
 #include "okayscript/Migrate.hpp"
+#include "okayscript/CoreBuiltins.hpp"  // detail::JsonEscape (--report json)
 #include "okayscript/Parser.hpp"
 
 #include "arm64/linux_elf.hpp"
@@ -118,7 +119,7 @@ int Usage(const std::string& why) {
                  "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
                  "                        [--freestanding [--entry <function>]]\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--freestanding [--entry <function>]]\n"
-                 "                        build, check and run also take --warnings-as-errors, --no-warnings and\n"
+                 "                        build, check and run also take --warnings-as-errors, --no-warnings, --report json and\n"
                  "                        -D NAME=VALUE (sets the program's top-level `const NAME`)\n"
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] [-D NAME=VALUE] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
@@ -153,7 +154,8 @@ int Help(bool asked) {
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
       << ProjectHelp() <<
          "build, check, run, profile and debug print every mistake they find and the warnings (codes OS3xxx):\n"
-         "  --warnings-as-errors makes a warning stop the build (exit code 2), --no-warnings prints none.\n"
+         "  --warnings-as-errors makes a warning stop the build (exit code 2), --no-warnings prints none,\n"
+         "  --report json prints each as one line of JSON (file, line, column, severity, code, message, note).\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
          "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
          "targets: "
@@ -163,7 +165,25 @@ int Help(bool asked) {
 
 // "file:line:col: error CODE: message", then the source line and a caret under the column; a note (design note 117:
 // "did you mean `count`?") is one more line after those. `word` is "error" or "warning".
+// Step 13 (2026-12-12): `--report json` prints each mistake and warning as one line of JSON on standard error instead,
+// for editors and tools: {"file":..,"line":..,"column":..,"severity":"error"|"warning","code":..,"message":..} and,
+// when there is one, "note" (the "did you mean" line) and "replace"/"with" (the quick fix: the word on that line and
+// what replaces it).
+bool gJsonReport = false;
+std::string JsonText(const std::string& s) {  // one JSON string: the VM's escaper (CoreBuiltins.hpp), shared with lsp
+    std::string out;
+    okayscript::detail::JsonEscape(s, out);
+    return out;
+}
 void Report(const std::string& path, const std::string& source, const CompileError& e, const char* word = "error") {
+    if (gJsonReport) {
+        std::cerr << "{\"file\":" << JsonText(path) << ",\"line\":" << e.line << ",\"column\":" << e.col
+                  << ",\"severity\":\"" << word << "\",\"code\":" << JsonText(e.code) << ",\"message\":" << JsonText(e.what());
+        if (!e.note.empty()) std::cerr << ",\"note\":" << JsonText(e.note);
+        if (!e.fix.empty()) std::cerr << ",\"replace\":" << JsonText(e.fixOf) << ",\"with\":" << JsonText(e.fix);
+        std::cerr << "}\n";
+        return;
+    }
     std::cerr << path << ":" << e.line << ":" << e.col << ": " << word << " " << e.code << ": " << e.what() << "\n";
     std::istringstream lines(source);
     std::string text;
@@ -189,15 +209,20 @@ int ReportAll(const FrontendResult& r, bool warnings = true) {
         const SourceFile& sf = r.files[static_cast<std::size_t>(d.file)];
         CompileError e(d.code, d.line, d.col, d.message);
         e.note = d.note;
+        e.fix = d.fix;
+        e.fixOf = d.fixOf;
         Report(sf.path, sf.source, e, word);
     };
     for (const Diagnostic& d : r.errors) print(d, "error");
-    if (r.moreErrors > 0)
+    if (r.moreErrors > 0 && gJsonReport)
+        std::cerr << "{\"more\":" << r.moreErrors << "}\n";
+    else if (r.moreErrors > 0)
         std::cerr << "... and " << r.moreErrors << " more " << (r.moreErrors == 1 ? "error" : "errors") << " (the first "
                   << r.errors.size() << " are shown)\n";
     if (warnings && !gNoWarnings) {
         for (const Diagnostic& d : r.warnings) print(d, "warning");
         if (gWarningsAsErrors && r.status == 0 && !r.warnings.empty()) {
+            if (gJsonReport) return 2;
             std::cerr << "okayscript: " << r.warnings.size() << (r.warnings.size() == 1 ? " warning" : " warnings")
                       << ", and --warnings-as-errors makes a warning stop the build\n";
             return 2;
@@ -681,6 +706,10 @@ int NativeMain(int argc, char** argv) {
             gWarningsAsErrors = true;
         } else if (a == "--no-warnings") {  // none is printed
             gNoWarnings = true;
+        } else if (a == "--report") {  // step 13: `--report json`, one JSON object per mistake or warning
+            if (i + 1 >= argc || std::string(argv[i + 1]) != "json") return Usage("--report takes `json`");
+            ++i;
+            gJsonReport = true;
         } else if (a == "--visibility-list" && o.command == "check") {
             // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 75): each declaration a
             // use needs made visible, "file:line:col: public" (or internal) on standard output, instead of OS2190

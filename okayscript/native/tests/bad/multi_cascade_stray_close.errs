@@ -1,0 +1,6 @@
+bad/multi_cascade_stray_close.okay:8:20: error OS1002: expected ')', found '}'
+            print(good })
+                       ^
+bad/multi_cascade_stray_close.okay:11:17: error OS1002: expected an expression, found ')'
+        print(good +)
+                    ^

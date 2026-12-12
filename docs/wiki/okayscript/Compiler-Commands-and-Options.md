@@ -115,7 +115,7 @@ is the benchmark check's instruction counter ([Performance and Benchmarks](Perfo
 ```text
 okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [-O] [--release]
                              [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]
-                             [--warnings-as-errors] [--no-warnings]
+                             [--warnings-as-errors] [--no-warnings] [--report json]
 ```
 
 Compiles one module file and everything it imports into one executable. The program file names only itself; the
@@ -163,7 +163,7 @@ Hello, world!
 ## okayscript check
 
 ```text
-okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--visibility-list] [--warnings-as-errors] [--no-warnings]
+okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--visibility-list] [--warnings-as-errors] [--no-warnings] [--report json]
 ```
 
 Reads, parses and checks the program and its imports, and writes nothing. Exit code 0 when it is correct (also when
@@ -684,8 +684,9 @@ shipped and must not be mistaken for a Windows build.
 
 ## How mistakes are reported
 
-**Status: Implemented** (several mistakes per run and "did you mean" since 2026-12-09; tested by
-`okayscript/native/tests/bad/multi_*` and `bad/meant_*`, whose whole report is compared).
+**Status: Implemented** (several mistakes per run and "did you mean" since 2026-12-09; several syntax mistakes in one
+body, keyword suggestions and `--report json` since 2026-12-12; tested by `okayscript/native/tests/bad/multi_*` and
+`bad/meant_*`, whose whole report is compared, and `tests/commands.sh` for `--report json`).
 
 Each mistake is one line in the form `file:line:col: error CODE: message`, then the source line and a caret under the
 column, on standard error; the exit code is 2. Codes are `OS1xxx` for the lexer and parser, `OS2xxx` for the checker
@@ -748,8 +749,12 @@ The rules, so the report can be trusted:
   file order (file, line, column).
 - At most 20 are printed; then one line says how many more there are (`... and 5 more errors (the first 20 are
   shown)`).
-- While a file does not parse, only its syntax mistakes are reported (one per broken top-level declaration): checking
-  a half-read file would only give mistakes that follow from them.
+- While a file does not parse, only its syntax mistakes are reported: checking a half-read file would only give
+  mistakes that follow from them. Inside a function body the parser goes on at the next statement (the next line
+  indented like the broken one, outside the brackets it left open), so several syntax mistakes in one function are
+  all reported. A line that goes on with the broken statement (`else`, `catch`, `.Method()`, `&&`, `||`) is never
+  read as a new statement, a stray `{` or `}` in the middle of a line opens or closes nothing, and a second mistake on
+  the line of the last one, or one that only follows from a lost `}`, is not printed.
 - A mistake in a declaration (a struct's fields, a function's parameter types, two things with one name) is reported
   with the other mistakes of the same kind, and the function bodies are then not checked. Mistakes inside function
   bodies, constants and module variables are all reported together.
@@ -779,8 +784,47 @@ meant.okay:4:12: error OS2001: unknown name `coutn`
     did you mean `count`?
 ```
 
-Nothing is suggested when two names are equally close, or none is close. Not done: `--explain CODE` (a longer text
-per code) and a machine-readable (JSON) report.
+Nothing is suggested when two names are equally close, or none is close.
+
+A misspelt keyword is suggested the same way, when the statement or declaration it starts does not read
+(`retrun x + 1`, `whiel (..)`, `strcut Point { .. }`) or is one lone word (`retun`, `brek`). As run:
+
+```okayscript error=OS1002
+module keywords
+
+function Count(int n) -> int {
+    int total = 0
+    whiel (total < n) {
+        total = total + 1
+    }
+    return total
+}
+
+function main() {
+    print(Count(3))
+}
+```
+
+```text
+keywords.okay:5:23: error OS1002: expected the end of the statement, found '{'
+        whiel (total < n) {
+                          ^
+    did you mean `while`?
+```
+
+**`--report json`** (`build`, `check`, `run`): each mistake and warning is one line of JSON on standard error instead
+of the text form, for editors and tools. The fields are `file`, `line`, `column`, `severity` (`"error"` or
+`"warning"`), `code` and `message`, and, when there is one, `note` (the "did you mean" line) with `replace` and `with`
+(the word on that line and the word that replaces it). More mistakes than are shown are one line `{"more":N}`. Any
+other format after `--report` is a usage error (exit code 64). For the `coutn` example above (its parameter `count`
+is then unused, so a warning follows):
+
+```text
+{"file":"meant.okay","line":4,"column":12,"severity":"error","code":"OS2001","message":"unknown name `coutn`","note":"did you mean `count`?","replace":"coutn","with":"count"}
+{"file":"meant.okay","line":3,"column":20,"severity":"warning","code":"OS3002","message":"the parameter `count` is never used (name it `_count` if that is meant)"}
+```
+
+Not done: `--explain CODE` (a longer text per code).
 
 ## Build flags: -D
 
@@ -816,6 +860,8 @@ and `debug` all print them.
 | OS3004 | code right after `return`, `break`, `continue`, `throw` or `panic(..)` in the same block |
 | OS3005 | a local variable that is given values and never read |
 | OS3006 | a comparison of an unsigned value with a literal 0 that is always true or always false |
+| OS3007 | a local variable or parameter whose name hides a function or a type of the module, a function of the prelude, or `print` (2026-12-12) |
+| OS3008 | the result of a call is dropped, and the call can change nothing: a method of a plain struct that only works out a value (2026-12-12) |
 
 ```okayscript warning=OS3001
 function Area(int width, int height) -> int {
@@ -851,6 +897,49 @@ something else), and a parameter whose type is a generic function's own type par
 there only to say the type); an import of `okay.thread` or `okay.async` (`spawn` and `async` need them without naming them) and of
 a module that adds `extend` methods, attributes or C functions; OS3006 inside a generic function's copy. The details
 per code are on [Common Errors and Solutions](Common-Errors-and-Solutions#warnings).
+
+OS3007 and OS3008 are kept narrow so they are never wrong. OS3007 is about the module's functions and types, the
+prelude's functions and `print`/`panic` (a local that hides another local, a parameter, a field or a module variable
+is already a mistake, OS2004; an import's name is not listed, as `text` beside `import okay.text` is common). OS3008
+is only for a method of a struct (not a class) whose fields hold no pointer, string, class object, slice or function
+value, that takes `this` and its other parameters to read only, and whose body is one `return` of an expression that
+calls nothing but other such methods; a call with `try` is never reported. As run:
+
+```okayscript warning=OS3008
+struct Vec {
+    public int x
+    public int y
+
+    public function Doubled() -> Vec {
+        return Vec { x = x * 2, y = y * 2 }
+    }
+}
+
+Vec v = Vec { x = 1, y = 2 }
+v.Doubled()
+print(v.x)
+```
+
+```text
+main.okay:11:3: warning OS3008: the result of `Doubled` is not used, and the call changes nothing (`Doubled` only works out a value): use the result, or remove the call
+    v.Doubled()
+      ^
+```
+
+```okayscript warning=OS3007
+function Count() -> int {
+    return 1
+}
+
+int Count = 7
+print(Count)
+```
+
+```text
+main.okay:5:5: warning OS3007: the variable `Count` hides the function `Count` (line 1) here (rename it, or name it `_Count`)
+    int Count = 7
+        ^
+```
 
 The standard library and every test program and example in the repository compile without a warning.
 
@@ -1307,7 +1396,7 @@ lines:
 
 ## okayscript lsp (the language server)
 
-**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 123 checks passed on 2026-12-09; not yet tried in a real editor
+**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 156 checks passed on 2026-12-12; not yet tried in a real editor
 session).
 
 `okayscript lsp` (with no other argument) speaks the Language Server Protocol 3.17 on standard input and output:
@@ -1352,8 +1441,25 @@ session).
   the same place, a file that has a mistake, and any rename after which some file of the project would no longer check.
 - **Formatting** (`textDocument/formatting`; 2026-12-05): the whole document in the layout of
   [okayscript fmt](#okayscript-fmt), as one edit (none when nothing changes).
-- Not done: semantic tokens, inlay hints, code lenses; quick fixes other than "did you mean"; references in a file
-  that has a mistake.
+- **Semantic tokens** (`textDocument/semanticTokens/full`; 2026-12-12): every word with what it is, so an editor
+  colours them apart: `namespace` (a module's name), `type`, `struct`, `enum`, `interface`, `typeParameter`,
+  `parameter`, `variable`, `property` (a field, also one a method uses without `this.`), `enumMember`, `function`,
+  `method`, `keyword`, `string`, `number`; modifiers `declaration` (where it is declared), `readonly` (a constant, an
+  enum case) and `defaultLibrary` (a built-in type, `print`). Found from the lexer's tokens and the last syntax tree
+  that parsed (a declaration by its place, a use by its name in the function around it, then the module), so a file
+  with a syntax mistake still gets its keywords, numbers and strings; comments are left to the editor's grammar.
+- **Inlay hints** (`textDocument/inlayHint`; 2026-12-12): the type the checker gave each `var` and each `foreach`
+  item whose type is not written, shown after the name (`var total` shows `: int`), in the range asked about, from the
+  last version that checked.
+- **Folding ranges** (`textDocument/foldingRange`; 2026-12-12): every `{ .. }` over several lines (its closing line
+  stays visible), the import lines together, and runs of `//` comment lines.
+- **Code lenses** (`textDocument/codeLens`, `codeLens/resolve`; 2026-12-12): "N references" over each function,
+  struct, enum and method of the document (not `main`, constructors or destructors). The list comes from the parsed
+  tree; each count is worked out only when the editor shows that lens, with the same search as Find references. A
+  lens has no command to run (its title is the count).
+- Not done: quick fixes other than "did you mean"; references in a file that has a mistake; parameter-name hints at
+  call sites; semantic tokens worked out from the checked program (today they come from names, so a local that a
+  lambda declares is a `variable` in the whole function).
 
 Its answer to `initialize`, as run:
 
@@ -1362,8 +1468,11 @@ Its answer to `initialize`, as run:
 "change":2,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"completionProvider":
 {"triggerCharacters":["."]},"documentSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":
 {"prepareProvider":true},"referencesProvider":true,"documentHighlightProvider":true,"signatureHelpProvider":
-{"triggerCharacters":["(",","]},"workspaceSymbolProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]}},
-"serverInfo":{"name":"okayscript"}}}
+{"triggerCharacters":["(",","]},"workspaceSymbolProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},
+"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","struct","enum","interface","typeParameter",
+"parameter","variable","property","enumMember","function","method","keyword","string","number"],"tokenModifiers":
+["declaration","readonly","defaultLibrary"]},"full":true},"inlayHintProvider":true,"foldingRangeProvider":true,
+"codeLensProvider":{"resolveProvider":true}},"serverInfo":{"name":"okayscript"}}}
 ```
 
 (One line in reality; wrapped here.) After opening the `bad.okay` above it published the diagnostic
@@ -1383,7 +1492,9 @@ script). Source: `tools/okayscript-vscode/` (`package.json`, `extension.js`, the
   `warning` lines.
 - From the language server, besides hover, definition, completion, outline, formatting and rename: Find All
   References, the highlights of the name under the cursor, parameter hints inside a call, Go to Symbol in Workspace
-  and the quick fix of a "did you mean" (added 2026-12-09, unverified in VS Code like the rest).
+  and the quick fix of a "did you mean" (added 2026-12-09); colours by meaning (semantic tokens), the types of `var`s
+  as inlay hints, folding and "N references" code lenses (added 2026-12-12, version 0.3.0). Edits are sent to the
+  server as ranges (incremental), not the whole text, since 0.3.0. All unverified in VS Code like the rest.
 - Settings: `okayscript.path` (empty: `%LOCALAPPDATA%\OkaySpace\Tools\okayscript.exe`, else `okayscript` on PATH),
   `okayscript.target` (empty: this computer), `okayscript.languageServer` (default true: start `okayscript lsp`),
   `okayscript.fileKind` (how a file without a `module` line is checked: `auto`, the default, checks it as a native

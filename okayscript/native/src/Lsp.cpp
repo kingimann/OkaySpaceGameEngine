@@ -890,7 +890,10 @@ private:
                    "\"documentFormattingProvider\":true,\"renameProvider\":{\"prepareProvider\":true},"
                    "\"referencesProvider\":true,\"documentHighlightProvider\":true,"
                    "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
-                   "\"workspaceSymbolProvider\":true,\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}},"
+                   "\"workspaceSymbolProvider\":true,\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]},"
+                   "\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":" + std::string(kSemanticTypes) +
+                   ",\"tokenModifiers\":" + kSemanticModifiers + "},\"full\":true},\"inlayHintProvider\":true,"
+                   "\"foldingRangeProvider\":true,\"codeLensProvider\":{\"resolveProvider\":true}},"
                    "\"serverInfo\":{\"name\":\"okayscript\"}}";
         }
         if (method == "shutdown") {
@@ -917,6 +920,16 @@ private:
         if (method == "textDocument/signatureHelp")
             return doc && pos ? SignatureHelp(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "null";
         if (method == "workspace/symbol") return WorkspaceSymbols(GetStr(p, "query"));
+        if (method == "textDocument/semanticTokens/full") return doc ? SemanticTokens(*doc) : "{\"data\":[]}";
+        if (method == "textDocument/inlayHint") {
+            const Json* range = Get(p, "range");
+            const Json* a = range ? Get(*range, "start") : nullptr;
+            const Json* b = range ? Get(*range, "end") : nullptr;
+            return doc && a && b ? InlayHints(*doc, GetInt(*a, "line"), GetInt(*b, "line")) : "[]";
+        }
+        if (method == "textDocument/foldingRange") return doc ? FoldingRanges(*doc) : "[]";
+        if (method == "textDocument/codeLens") return doc ? CodeLenses(*doc) : "[]";
+        if (method == "codeLens/resolve") return ResolveCodeLens(p);
         if (method == "textDocument/codeAction") {
             const Json* range = Get(p, "range");
             const Json* a = range ? Get(*range, "start") : nullptr;
@@ -2419,6 +2432,423 @@ private:
             first = false;
         }
         return out + "]";
+    }
+
+    // ---- semantic tokens (textDocument/semanticTokens/full; step 13, 2026-12-12): every word of the document with
+    // what it is, so an editor colours a parameter, a local, a field, a function, a type and a module apart. Found from
+    // the lexer's tokens and the parsed syntax tree (the last version that parsed): a declaration by its exact place, a
+    // use by its name in the function around it, then in the module. The legend is kSemanticTypes / kSemanticModifiers.
+    // Written from the Language Server Protocol 3.17 specification (semantic tokens, the relative five-number encoding).
+    static constexpr const char* kSemanticTypes =
+        "[\"namespace\",\"type\",\"struct\",\"enum\",\"interface\",\"typeParameter\",\"parameter\",\"variable\","
+        "\"property\",\"enumMember\",\"function\",\"method\",\"keyword\",\"string\",\"number\"]";
+    static constexpr const char* kSemanticModifiers = "[\"declaration\",\"readonly\",\"defaultLibrary\"]";
+    enum SemType { kNamespace, kType, kStruct, kEnum, kInterface, kTypeParam, kParameter, kVariable, kProperty,
+                   kEnumMember, kFunction, kMethod, kKeyword, kString, kNumber };
+    enum SemMod { kDeclaration = 1, kReadonly = 2, kDefaultLibrary = 4 };
+    struct SemInfo {
+        int type = -1;
+        int mods = 0;
+    };
+    // The names one function declares (parameters and locals), and where it starts.
+    struct SemScope {
+        int line = 0;
+        std::set<std::string> params, locals, typeParams, fields;  // fields: a method's struct's (used without `this.`)
+    };
+    static void SemStmt(const Stmt& s, SemScope& sc, std::map<std::pair<int, int>, SemInfo>& at) {
+        auto local = [&](const std::string& n, int line, int col) {
+            if (n.empty() || n == "_") return;
+            sc.locals.insert(n);
+            if (line > 0) at[{line, col}] = SemInfo{kVariable, kDeclaration};
+        };
+        if (s.kind == StmtKind::VarDecl || s.kind == StmtKind::ForEach || s.kind == StmtKind::For) {
+            if (s.kind != StmtKind::For) {
+                if (s.names.empty()) local(s.name, s.nameLine, s.nameCol);
+                for (const std::string& n : s.names) local(n, 0, 0);
+            }
+            if (!s.idxName.empty()) local(s.idxName, s.idxLine, s.idxCol);
+        }
+        if (s.kind == StmtKind::TryCatch && !s.name.empty()) local(s.name, s.nameLine, s.nameCol);
+        for (const auto& b : s.body)
+            if (b) SemStmt(*b, sc, at);
+        for (const Stmt* k : {s.thenS.get(), s.elseS.get(), s.loop.get(), s.init.get(), s.step.get()})
+            if (k) SemStmt(*k, sc, at);
+        for (const MatchArm& a : s.arms) {
+            SemPattern(a.pattern, sc, at);
+            if (a.body) SemStmt(*a.body, sc, at);
+        }
+        for (const Expr* e : {s.expr.get(), s.target.get()})
+            if (e) SemExpr(*e, sc, at);
+    }
+    static void SemPattern(const Pattern& p, SemScope& sc, std::map<std::pair<int, int>, SemInfo>& at) {
+        if (p.kind == Pattern::Kind::Bind && !p.name.empty() && p.name != "_") {
+            sc.locals.insert(p.name);
+            if (p.line > 0) at[{p.line, p.col}] = SemInfo{kVariable, kDeclaration};
+        }
+        for (const Pattern& q : p.subs) SemPattern(q, sc, at);
+    }
+    static void SemExpr(const Expr& e, SemScope& sc, std::map<std::pair<int, int>, SemInfo>& at) {
+        if (e.lambda) {
+            for (const Param& p : e.lambda->params) {
+                sc.params.insert(p.name);
+                if (p.line > 0) at[{p.line, p.col}] = SemInfo{kParameter, kDeclaration};
+            }
+            if (e.lambda->body) SemStmt(*e.lambda->body, sc, at);
+        }
+        if (e.pattern) SemPattern(*e.pattern, sc, at);
+        if (e.stmt) SemStmt(*e.stmt, sc, at);
+        for (const auto& k : e.kids)
+            if (k) SemExpr(*k, sc, at);
+        if (e.orElse) SemExpr(*e.orElse, sc, at);
+    }
+    // The source length in bytes of the token that starts at byte column `col0` (0-based) of `line`: for a string, up to
+    // its closing quote (or the line's end: one that goes on to the next line is shown on its first line only).
+    static int TokenBytes(const Token& t, const std::string& line, int col0) {
+        const int n = static_cast<int>(line.size());
+        if (t.type == Tok::Ident) return static_cast<int>(t.text.size());
+        int i = col0;
+        if (t.type == Tok::String || t.type == Tok::InterpString || t.type == Tok::Char) {
+            bool raw = false;
+            while (i < n && line[static_cast<std::size_t>(i)] != '"' && line[static_cast<std::size_t>(i)] != '\'') {
+                if (line[static_cast<std::size_t>(i)] == 'r') raw = true;
+                ++i;
+            }
+            if (i >= n) return n - col0;
+            const char q = line[static_cast<std::size_t>(i)];
+            for (++i; i < n; ++i) {
+                if (!raw && line[static_cast<std::size_t>(i)] == '\\') {
+                    ++i;
+                    continue;
+                }
+                if (line[static_cast<std::size_t>(i)] == q) return i + 1 - col0;
+            }
+            return n - col0;
+        }
+        while (i < n && (IsWordChar(line[static_cast<std::size_t>(i)]) || line[static_cast<std::size_t>(i)] == '.')) ++i;
+        return std::max(1, i - col0);
+    }
+    std::string SemanticTokens(Document& d) {
+        const std::string none = "{\"data\":[]}";
+        if (!d.native) return none;
+        const ModuleFile* m = d.parsed ? d.parsed.get() : d.good && d.good->program ? d.good->program->files[0].get() : nullptr;
+        std::vector<Token> toks;
+        try {
+            toks = LexModule(d.text);
+        } catch (...) {
+            return none;
+        }
+        // what the module declares, and what each function does
+        std::map<std::pair<int, int>, SemInfo> at;
+        std::map<std::string, int> moduleNames;  // name -> SemType
+        std::set<std::string> constants, namespaces;
+        std::vector<SemScope> scopes;
+        SemScope top;
+        auto function = [&](const FuncDecl& f, bool method, const StructDecl* owner = nullptr) {
+            if (f.line > 0 && !f.generated) at[{f.line, f.col}] = SemInfo{method ? kMethod : kFunction, kDeclaration};
+            if (!f.body) return;
+            SemScope sc;
+            sc.line = f.generated && f.body && !f.body->body.empty() && f.body->body[0] ? f.body->body[0]->line : f.line;
+            for (const TypeParam& tp : f.typeParams) sc.typeParams.insert(tp.name);
+            if (owner) {
+                for (const FieldDecl& fd : owner->fields) sc.fields.insert(fd.name);
+                for (const TypeParam& tp : owner->typeParams) sc.typeParams.insert(tp.name);
+            }
+            for (const Param& p : f.params) {
+                sc.params.insert(p.name);
+                if (p.line > 0) at[{p.line, p.col}] = SemInfo{kParameter, kDeclaration};
+            }
+            SemStmt(*f.body, sc, at);
+            if (f.generated) top = sc;  // a program file's top-level code: its names are seen between the functions too
+            scopes.push_back(std::move(sc));
+        };
+        if (m) {
+            for (const ImportDecl& im : m->imports) {
+                const std::size_t dot = im.path.rfind('.');
+                namespaces.insert(!im.alias.empty() ? im.alias : dot == std::string::npos ? im.path : im.path.substr(dot + 1));
+            }
+            for (const StructDecl& s : m->structs) {
+                moduleNames[s.name] = kStruct;
+                if (s.line > 0) at[{s.line, s.col}] = SemInfo{kStruct, kDeclaration};
+                for (const FieldDecl& f : s.fields)
+                    if (f.line > 0) at[{f.line, f.col}] = SemInfo{kProperty, kDeclaration};
+                for (const FuncDecl& f : s.methods) function(f, true, &s);
+            }
+            for (const EnumDecl& e : m->enums) {
+                moduleNames[e.name] = kEnum;
+                if (e.line > 0) at[{e.line, e.col}] = SemInfo{kEnum, kDeclaration};
+                for (const VariantDecl& v : e.variants)
+                    if (v.line > 0) at[{v.line, v.col}] = SemInfo{kEnumMember, kDeclaration | kReadonly};
+            }
+            for (const InterfaceDecl& i : m->interfaces) {
+                moduleNames[i.name] = kInterface;
+                if (i.line > 0) at[{i.line, i.col}] = SemInfo{kInterface, kDeclaration};
+                for (const FuncDecl& f : i.methods) function(f, true);
+            }
+            for (const AliasDecl& a : m->aliases) {
+                moduleNames[a.name] = kType;
+                if (a.line > 0) at[{a.line, a.col}] = SemInfo{kType, kDeclaration};
+            }
+            for (const ExtendDecl& x : m->extends)
+                for (const FuncDecl& f : x.methods) function(f, true);
+            for (const GlobalDecl& g : m->globals) {
+                moduleNames[g.name] = kVariable;
+                if (g.isConst || g.constArray) constants.insert(g.name);
+                if (g.line > 0) at[{g.line, g.col}] = SemInfo{kVariable, kDeclaration | (g.isConst ? kReadonly : 0)};
+            }
+            for (const FuncDecl& f : m->funcs) {
+                if (!f.generated) moduleNames[f.name] = kFunction;
+                function(f, false);
+            }
+        }
+        std::sort(scopes.begin(), scopes.end(), [](const SemScope& a, const SemScope& b) { return a.line < b.line; });
+        static const std::set<std::string> primitives = {"int", "long", "short", "char", "bool", "float", "double",
+                                                         "string", "string_view", "void", "ptr", "signed char",
+                                                         "unsigned char", "unsigned short", "unsigned int", "unsigned long",
+                                                         "List", "Map", "Box", "Self"};
+        static const std::set<std::string> keywords = {
+            "module", "import", "foreach", "match", "switch", "case", "default", "const", "struct", "class",
+            "shareable", "enum", "interface", "public", "private", "internal", "unsafe", "extern", "export", "None",
+            "this", "ref", "own", "weak", "throw", "throws", "try", "catch", "finally", "when", "as", "with", "from",
+            "defer", "spawn", "async", "await", "extend", "attribute", "constructor", "destructor", "repeat", "until",
+            "operator", "type", "threadlocal", "get", "set", "do", "emit", "event"};
+        struct Out {
+            int line0, start, len, type, mods;
+        };
+        std::vector<Out> out;
+        std::string lineText;
+        int lineNo = -1;
+        std::size_t scope = 0;
+        for (std::size_t k = 0; k < toks.size(); ++k) {
+            const Token& t = toks[k];
+            if (t.type == Tok::End || t.line <= 0) continue;
+            if (t.line != lineNo) {
+                lineNo = t.line;
+                lineText = LineAt(d.text, lineNo);
+            }
+            while (scope + 1 < scopes.size() && scopes[scope + 1].line <= t.line) ++scope;
+            const SemScope* sc = !scopes.empty() && scopes[scope].line <= t.line ? &scopes[scope] : nullptr;
+            const int col0 = t.column - 1;
+            auto emit = [&](int byteStart, int bytes, int type, int mods) {
+                if (byteStart < 0 || bytes <= 0 || byteStart >= static_cast<int>(lineText.size())) return;
+                const int s = Utf16Col(lineText, byteStart);
+                const int e = Utf16Col(lineText, std::min(static_cast<int>(lineText.size()), byteStart + bytes));
+                if (e > s) out.push_back(Out{t.line - 1, s, e - s, type, mods});
+            };
+            switch (t.type) {
+            case Tok::Number: emit(col0, TokenBytes(t, lineText, col0), kNumber, 0); continue;
+            case Tok::String: case Tok::InterpString: case Tok::Char:
+                emit(col0, TokenBytes(t, lineText, col0), kString, 0);
+                continue;
+            case Tok::Var: case Tok::If: case Tok::Else: case Tok::While: case Tok::For: case Tok::In:
+            case Tok::Function: case Tok::Return: case Tok::True: case Tok::False: case Tok::Break: case Tok::Continue:
+            case Tok::Is:
+                emit(col0, TokenBytes(t, lineText, col0), kKeyword, 0);
+                continue;
+            case Tok::Ident: break;
+            default: continue;
+            }
+            // a name, maybe dotted (`lib.Point`, `p.x.Length`): each part on its own
+            const bool call = k + 1 < toks.size() && toks[k + 1].type == Tok::LParen && toks[k + 1].line == t.line;
+            const bool afterDot = k > 0 && toks[k - 1].type == Tok::Dot;
+            const bool importPath = k > 0 && toks[k - 1].type == Tok::Ident && toks[k - 1].text == "import" &&
+                                    toks[k - 1].line == t.line;
+            if (primitives.count(t.text) || t.text.find(' ') != std::string::npos) {
+                emit(col0, static_cast<int>(t.text.size()), kType, kDefaultLibrary);
+                continue;
+            }
+            std::size_t from = 0;
+            int part = 0;
+            bool qualified = false;  // the parts before were a module's name
+            while (from <= t.text.size()) {
+                std::size_t dot = t.text.find('.', from);
+                if (dot == std::string::npos) dot = t.text.size();
+                const std::string w = t.text.substr(from, dot - from);
+                const bool last = dot == t.text.size();
+                SemInfo info;
+                auto it = at.find({t.line, t.column + static_cast<int>(from)});
+                if (it != at.end()) {
+                    info = it->second;
+                } else if (importPath) {
+                    info.type = kNamespace;
+                } else if (part == 0 && !afterDot && (w == "print" || w == "panic") && last && call) {
+                    info = SemInfo{kFunction, kDefaultLibrary};
+                } else if (part == 0 && !afterDot) {
+                    auto mn = moduleNames.find(w);
+                    if (sc && sc->params.count(w)) info.type = kParameter;
+                    else if (sc && sc->locals.count(w)) info.type = kVariable;
+                    else if (sc && sc->typeParams.count(w)) info.type = kTypeParam;
+                    else if (sc && sc->fields.count(w)) info.type = kProperty;
+                    else if (top.locals.count(w)) info.type = kVariable;
+                    else if (!last && namespaces.count(w)) info.type = kNamespace, qualified = true;
+                    else if (mn != moduleNames.end()) info = SemInfo{mn->second, constants.count(w) ? kReadonly : 0};
+                    else if (keywords.count(w)) info.type = kKeyword;
+                    else if (last && call) info.type = kFunction;
+                    else if (w == "okay" && !last) info.type = kNamespace, qualified = true;
+                } else if (qualified) {
+                    // after a module's name: a submodule, then a function, a type or a value of that module
+                    if (!last && std::islower(static_cast<unsigned char>(w[0])) && w != "this") info.type = kNamespace;
+                    else if (last && call) info.type = kFunction;
+                    else if (std::isupper(static_cast<unsigned char>(w[0]))) info.type = last ? kType : kType;
+                    else info.type = kVariable;
+                    if (info.type != kNamespace) qualified = false;
+                } else {
+                    info.type = last && call ? kMethod : kProperty;
+                }
+                if (info.type >= 0) emit(col0 + static_cast<int>(from), static_cast<int>(w.size()), info.type, info.mods);
+                if (dot == t.text.size()) break;
+                from = dot + 1;
+                ++part;
+            }
+        }
+        std::string data;
+        int prevLine = 0, prevStart = 0;
+        for (const Out& o : out) {
+            const int dl = o.line0 - prevLine;
+            const int ds = dl == 0 ? o.start - prevStart : o.start;
+            if (dl < 0 || ds < 0) continue;  // out of order: never sent
+            data += (data.empty() ? "" : ",") + std::to_string(dl) + "," + std::to_string(ds) + "," + std::to_string(o.len) +
+                    "," + std::to_string(o.type) + "," + std::to_string(o.mods);
+            prevLine = o.line0;
+            prevStart = o.start;
+        }
+        return "{\"data\":[" + data + "]}";
+    }
+
+    // ---- inlay hints (textDocument/inlayHint): the type the checker gave each `var` (and each `foreach` item and
+    // `var (a, b)` name) whose type is not written, shown after its name, in the last version that checked.
+    static void VarSpots(const Stmt& s, std::vector<std::pair<std::pair<int, int>, std::string>>& out) {
+        if ((s.kind == StmtKind::VarDecl && !s.declType && s.names.empty()) || s.kind == StmtKind::ForEach)
+            if (s.nameLine > 0 && !s.name.empty()) out.push_back({{s.nameLine, s.nameCol}, s.name});
+        if (s.kind == StmtKind::ForEach && s.idxLine > 0 && !s.idxName.empty()) out.push_back({{s.idxLine, s.idxCol}, s.idxName});
+        for (const auto& b : s.body)
+            if (b) VarSpots(*b, out);
+        for (const Stmt* k : {s.thenS.get(), s.elseS.get(), s.loop.get(), s.init.get(), s.step.get()})
+            if (k) VarSpots(*k, out);
+        for (const MatchArm& a : s.arms)
+            if (a.body) VarSpots(*a.body, out);
+    }
+    std::string InlayHints(Document& d, int fromLine0, int toLine0) {
+        if (!d.native || !d.good || !d.good->program) return "[]";
+        const Program& P = *d.good->program;
+        std::string out = "[";
+        bool first = true;
+        std::set<std::pair<int, int>> told;
+        for (const FuncInfo& f : P.funcs) {
+            if (f.file != 0 || !f.decl || !f.decl->body || f.isGeneric || !f.checked || !f.tbind.empty()) continue;
+            std::vector<std::pair<std::pair<int, int>, std::string>> spots;
+            VarSpots(*f.decl->body, spots);
+            for (const auto& sp : spots) {
+                const int line = sp.first.first, col = sp.first.second;
+                if (line - 1 < fromLine0 || line - 1 > toLine0 || told.count(sp.first)) continue;
+                // the variable of that name declared on that line
+                const VarInfo* v = nullptr;
+                for (const VarInfo& vi : f.vars)
+                    if (!vi.isParam && vi.name == sp.second && vi.line == line && vi.type) v = &vi;
+                if (!v || v->type->name.empty()) continue;
+                told.insert(sp.first);
+                const std::string lt = LineAt(d.text, line);
+                const int ch = Utf16Col(lt, col - 1 + static_cast<int>(sp.second.size()));
+                out += std::string(first ? "" : ",") + "{\"position\":{\"line\":" + std::to_string(line - 1) +
+                       ",\"character\":" + std::to_string(ch) + "},\"label\":" + Q(": " + v->type->name) + ",\"kind\":1}";
+                first = false;
+            }
+        }
+        return out + "]";
+    }
+
+    // ---- folding ranges (textDocument/foldingRange): each `{ .. }` over several lines, the import lines together, and
+    // runs of `//` comment lines. From the lexer's tokens and the text, so it works while the file has mistakes.
+    std::string FoldingRanges(Document& d) {
+        if (!d.native) return "[]";
+        std::vector<std::string> list;
+        auto add = [&](int a, int b, const char* kind) {
+            if (b <= a) return;
+            list.push_back("{\"startLine\":" + std::to_string(a) + ",\"endLine\":" + std::to_string(b) +
+                           (kind ? std::string(",\"kind\":\"") + kind + "\"" : std::string()) + "}");
+        };
+        try {
+            std::vector<Token> toks = LexModule(d.text);
+            std::vector<int> open;
+            int importFirst = -1, importLast = -1;
+            for (std::size_t k = 0; k < toks.size(); ++k) {
+                const Token& t = toks[k];
+                if (t.type == Tok::LBrace) open.push_back(t.line);
+                if (t.type == Tok::RBrace && !open.empty()) {
+                    add(open.back() - 1, t.line - 2, nullptr);  // the closing line stays visible
+                    open.pop_back();
+                }
+                if (t.type == Tok::Ident && t.text == "import" && (k == 0 || toks[k - 1].line < t.line)) {
+                    if (importFirst < 0) importFirst = t.line;
+                    importLast = t.line;
+                }
+            }
+            if (importFirst > 0) add(importFirst - 1, importLast - 1, "imports");
+        } catch (...) {
+        }
+        int run = -1, line = 0;
+        std::size_t at = 0;
+        while (at <= d.text.size()) {
+            std::size_t nl = d.text.find('\n', at);
+            if (nl == std::string::npos) nl = d.text.size();
+            const std::size_t first = d.text.find_first_not_of(" \t", at);
+            const bool comment = first != std::string::npos && first + 1 < nl && d.text.compare(first, 2, "//") == 0;
+            if (comment && run < 0) run = line;
+            if (!comment && run >= 0) {
+                add(run, line - 1, "comment");
+                run = -1;
+            }
+            ++line;
+            at = nl + 1;
+        }
+        std::string out = "[";
+        for (std::size_t i = 0; i < list.size(); ++i) out += (i ? "," : "") + list[i];
+        return out + "]";
+    }
+
+    // ---- code lenses (textDocument/codeLens, codeLens/resolve): "N references" over each function, method and type of
+    // the document. The list is cheap (the parsed tree); the count is worked out only when the editor shows one
+    // (resolve), with the same search as references (PlacesAt, every native file of the folder tree).
+    std::string CodeLenses(Document& d) {
+        if (!d.native || !d.parsed) return "[]";
+        std::vector<std::string> list;
+        auto lens = [&](int line, int col, const std::string& name) {
+            if (line <= 0) return;
+            const std::string lt = LineAt(d.text, line);
+            const int s = Utf16Col(lt, col - 1), e = Utf16Col(lt, col - 1 + static_cast<int>(name.size()));
+            list.push_back("{\"range\":" + RangeJson(line - 1, s, e) + ",\"data\":{\"uri\":" + Q(d.uri) +
+                           ",\"line\":" + std::to_string(line - 1) + ",\"character\":" + std::to_string(s) + "}}");
+        };
+        const ModuleFile& m = *d.parsed;
+        for (const FuncDecl& f : m.funcs)
+            if (!f.generated && f.name != "main") lens(f.line, f.col, f.name);
+        for (const StructDecl& s : m.structs) {
+            lens(s.line, s.col, s.name);
+            for (const FuncDecl& f : s.methods)
+                if (f.propertyOf.empty() && f.name != "Init" && f.name != "Cleanup") lens(f.line, f.col, f.name);
+        }
+        for (const EnumDecl& e : m.enums) lens(e.line, e.col, e.name);
+        std::string out = "[";
+        for (std::size_t i = 0; i < list.size(); ++i) out += (i ? "," : "") + list[i];
+        return out + "]";
+    }
+    std::string ResolveCodeLens(const Json& lens) {
+        const Json* range = Get(lens, "range");
+        const Json* data = Get(lens, "data");
+        std::string title = "references: not known (the file has a mistake)";
+        if (data) {
+            Document* d = Find(GetStr(*data, "uri"));
+            if (d && d->good && d->good->program) {
+                const int n = static_cast<int>(PlacesAt(*d, GetInt(*data, "line"), GetInt(*data, "character"), true).size());
+                // the declaration itself is one of the places
+                const int uses = n > 0 ? n - 1 : 0;
+                title = std::to_string(uses) + (uses == 1 ? " reference" : " references");
+            }
+        }
+        std::string r = range ? "{\"range\":" + RangeJson(GetInt(*Get(*range, "start"), "line"),
+                                                          GetInt(*Get(*range, "start"), "character"),
+                                                          GetInt(*Get(*range, "end"), "character"))
+                              : std::string("{\"range\":") + RangeJson(0, 0, 0);
+        return r + ",\"command\":{\"title\":" + Q(title) + ",\"command\":\"\"}}";
     }
 
     std::string Symbols(Document& d) {

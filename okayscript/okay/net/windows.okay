@@ -382,6 +382,12 @@ public function WaitConnected(long s, long ms) -> long {
 // any family (AF_UNSPEC 0) and streams (SOCK_STREAM 1), so each address comes once. ADDRINFOW on x64: ai_flags 0,
 // ai_family 4, ai_socktype 8, ai_protocol 12, ai_addrlen 16 (size_t), ai_canonname 24, ai_addr 32, ai_next 40.
 public function Lookup(string_view name, ref List<string> out) -> long {
+    // GetAddrInfoW needs Winsock started (WSANOTINITIALISED otherwise), and a lookup can come before any socket: a
+    // thread's first network call, for example.
+    long begun = Start()
+    if (begun != 0) {
+        return begun
+    }
     List<unsigned short> w = List<unsigned short>()
     if (!oslayer.Wide(name, ref w)) {
         return -22

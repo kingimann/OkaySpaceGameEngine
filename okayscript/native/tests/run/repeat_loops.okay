@@ -105,7 +105,7 @@ function repeat(int n) {
 }
 
 function Names() {
-    int repeat = 2
+    int repeat = 2  // allow(OS3007): the test shows `repeat` is still a usable name
     repeat += 1
     repeat++
     print(repeat)

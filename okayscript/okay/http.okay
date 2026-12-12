@@ -25,7 +25,7 @@ import okay.time
 // line, kMaxHead bytes a head, kMaxFields fields, and Connection.maxBody bytes a body (kDefaultMaxBody to start).
 //
 // https is okay.https (the same messages over okay.tls, 2026-12-12). Streamed bodies (2026-12-12): BodyReader (Open,
-// OpenGet, Stream) hands out a response's body a part at a time, and WriteRequestHead, WriteChunk and EndChunks send a
+// OpenGet, StreamBody) hands out a response's body a part at a time, and WriteRequestHead, WriteRequestChunk and EndChunks send a
 // request body in chunks.
 // Not there: HTTP/2 and HTTP/3, transfer codings other than chunked (gzip and deflate bodies are refused with
 // Unsupported), following redirects (a 3xx is returned as it is), cookies, proxies, a client that reuses connections by
@@ -954,7 +954,7 @@ public struct Connection {
 
     // The status line and fields of the response to a request for `method`, as ReadResponse reads them, without the
     // body; `hasBody` says whether a body follows (not for HEAD, 1xx, 204 and 304). Read the body with ReadResponse's
-    // rules through a BodyReader (Stream), or it is left on the connection.
+    // rules through a BodyReader (StreamBody), or it is left on the connection.
     public function ReadResponseHead(ref this, string_view method, ref bool hasBody) -> Response throws HttpError {
         string line = string("")
         hasBody = false
@@ -1045,7 +1045,7 @@ public struct Connection {
         try WriteRaw(out.AsStr())
     }
 
-    // `r`'s head sent with "Transfer-Encoding: chunked" (RFC 9112 7.1), its body to follow by WriteChunk and EndChunks:
+    // `r`'s head sent with "Transfer-Encoding: chunked" (RFC 9112 7.1), its body to follow by WriteRequestChunk and EndChunks:
     // a streaming upload of a body whose length is not known first. HTTP/1.1 only (r.version 10 is BadMessage). r.body
     // is not sent.
     public function WriteRequestHead(ref this, ref Request r) throws HttpError {
@@ -1059,7 +1059,7 @@ public struct Connection {
 
     // One chunk of a body started by WriteRequestHead: its size in hex, CRLF, the bytes, CRLF. Empty data sends nothing
     // (an empty chunk would end the body).
-    public function WriteChunk(ref this, string_view data) throws HttpError {
+    public function WriteRequestChunk(ref this, string_view data) throws HttpError {
         if (data.length == 0) {
             return
         }
@@ -1300,7 +1300,7 @@ public struct BodyReader {
 }
 
 // The response to a request for `method` on `c` (which the reader now owns), its body to be read with Read.
-public function Stream(own Connection c, string_view method) -> BodyReader throws HttpError {
+public function StreamBody(own Connection c, string_view method) -> BodyReader throws HttpError {
     BodyReader b = BodyReader()
     bool hasBody = false
     b.head = try c.ReadResponseHead(method, ref hasBody)
@@ -1323,7 +1323,7 @@ public function Stream(own Connection c, string_view method) -> BodyReader throw
 // large to hold, or to use while they arrive. `ms` bounds each wait.
 public function Open(string_view url, own Request r, long ms = 10000) -> BodyReader throws HttpError {
     Connection c = try SendHead(url, ref r, ms)
-    return try Stream(c, r.method.AsStr())
+    return try StreamBody(c, r.method.AsStr())
 }
 
 // GET `url` with the body to read a part at a time.

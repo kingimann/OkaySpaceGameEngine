@@ -2570,7 +2570,7 @@ windows-x64 (Windows checked through the stand-ins, not yet on a real Windows PC
 script VM. **https** is [okay.https](#okayhttps) (the same messages over [okay.tls](#okaytls), 2026-12-12); here an
 `https://` URL is refused with `Unsupported`, which says so. **Streamed bodies** (2026-12-12, **Tested and functional**
 on linux-x64; Windows through the stand-ins): `Open`/`OpenGet`/`Stream` give a `BodyReader` that hands out a response's
-body a part at a time, and `WriteRequestHead`/`WriteChunk`/`EndChunks` send a request body in chunks.
+body a part at a time, and `WriteRequestHead`/`WriteRequestChunk`/`EndChunks` send a request body in chunks.
 
 **What it reads.** Bodies framed by `Content-Length`, by the chunked transfer coding (extensions skipped, trailer
 fields read and dropped) or, for a response only, by the end of the connection. No body for a response to `HEAD` or
@@ -2617,10 +2617,10 @@ once, accept on your own and give each connection to `ServeConnection` on a thre
 | `kMaxLine`, `kMaxHead`, `kMaxFields`, `kDefaultMaxBody` | `public const` | 8192, 65536, 100, 16777216 |
 | `Open` | `function Open(string_view url, own Request r, long ms = 10000) -> BodyReader throws HttpError` | `r` sent as `Send` sends it; the response with its body still to read |
 | `OpenGet` | `function OpenGet(string_view url, long ms = 10000) -> BodyReader throws HttpError` | GET with the body to read a part at a time |
-| `Stream` | `function Stream(own Connection c, string_view method) -> BodyReader throws HttpError` | the response to a request already written on `c` (which the reader then owns) |
+| `StreamBody` | `function StreamBody(own Connection c, string_view method) -> BodyReader throws HttpError` | the response to a request already written on `c` (which the reader then owns) |
 | `BodyReader` | `.head` (the `Response` without its body), `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadAll(ref string out) -> unsigned long`, `.Done() -> bool`, `.Close()` | `Read` appends up to `max` bytes, **0 only at the body's end**; Content-Length, chunked (sizes, extensions, trailer and CRLFs checked) and to-the-end bodies; never more than one read held. The same limits: a Content-Length over `maxBody` is refused at once, a chunked or to-the-end body once the bytes handed out pass it (`BodyTooLarge`); each wait ends after the timeout (`Net(TimedOut)`). `Close` stops early (closes the connection) |
 | `.ReadResponseHead` | `Connection.ReadResponseHead(string_view method, ref bool hasBody) -> Response` | the status line and fields only (`ReadResponse`'s rules); `hasBody` says whether a body follows |
-| `.WriteRequestHead`, `.WriteChunk`, `.EndChunks` | `Connection.WriteRequestHead(ref Request r)`, `.WriteChunk(string_view data)`, `.EndChunks()` | a streamed upload: the head with `Transfer-Encoding: chunked` (HTTP/1.1 only), each chunk (empty data sends nothing), the last chunk |
+| `.WriteRequestHead`, `.WriteRequestChunk`, `.EndChunks` | `Connection.WriteRequestHead(ref Request r)`, `.WriteRequestChunk(string_view data)`, `.EndChunks()` | a streamed upload: the head with `Transfer-Encoding: chunked` (HTTP/1.1 only), each chunk (empty data sends nothing), the last chunk |
 | `PrepareRequest` | `function PrepareRequest(ref Request r, Url u)` | what `Send` does to `r` for `u` (target, `Host`, `Connection: close`), for a connection made elsewhere (okay.https) |
 
 A request and its answer over loopback in one thread (the system keeps what one end writes in its buffers, so one

@@ -1,4 +1,4 @@
-module http_stream
+module http_body_stream
 import okay.net
 import okay.http
 import okay.thread
@@ -6,7 +6,7 @@ import okay.thread
 // okay.http's streamed bodies (2026-12-12), over loopback with a raw server thread that writes exact bytes: a 3 MB
 // Content-Length body, a chunked body of many chunks and a body up to the connection's end, each read in parts of at
 // most 1000 bytes (never more than one part held: only a running sum is kept); an early stop; a body over maxBody
-// refused; a server that stops sending (TimedOut); a chunked upload (WriteRequestHead, WriteChunk, EndChunks) read by
+// refused; a server that stops sending (TimedOut); a chunked upload (WriteRequestHead, WriteRequestChunk, EndChunks) read by
 // the server through ReadRequest. linux-x64 and windows-x64 (the AArch64 simulator runs threads in turns).
 
 // The raw server: each connection in turn gets the next reply (after the request's head was read); a reply whose
@@ -125,7 +125,7 @@ function main() {
         c5.SetTimeout(5000)
         c5.maxBody = 10000
         try c5.WriteRequest(ref q5)
-        http.BodyReader r5 = try http.Stream(c5, "GET")
+        http.BodyReader r5 = try http.StreamBody(c5, "GET")
         try {
             print(try Drain(ref r5))
         } catch (http.HttpError e) {
@@ -153,9 +153,9 @@ function main() {
         q7.headers.Add("Host", "127.0.0.1")
         try c7.WriteRequestHead(ref q7)
         for (int i = 0; i < 5; i++) {
-            try c7.WriteChunk($"part {i};")
+            try c7.WriteRequestChunk($"part {i};")
         }
-        try c7.WriteChunk("")
+        try c7.WriteRequestChunk("")
         try c7.EndChunks()
         http.Response a7 = try c7.ReadResponse("PUT")
         print($"upload: {a7.status} {a7.body.AsStr()}")

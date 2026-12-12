@@ -24,7 +24,8 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | Panics | Tested and functional | Message and the failed check's position; no stack of OkayScript frames yet (no trace table on wasm32; the browser's own trace names the functions from the module's name section) |
 | JavaScript calling OkayScript (`export "C"`) | Tested and functional | Numbers, bool, char, plain enums and pointers, six parameters at most (OS2264 refuses the rest at compile time) |
 | OkayScript calling JavaScript (`extern "C"`) | Tested and functional | The same types; the page gives the functions to the loader (`options.imports`) |
-| Strings, arrays and structs across the boundary | Not implemented | Today a `ptr<T>` and a length, read with `readString` in JavaScript |
+| Strings across the boundary (`string_view`) | Tested and functional | Section 5: a JavaScript string in both directions for exports, and into JavaScript functions; the interop test checks UTF-8 text, empty text and a callback |
+| Arrays and structs across the boundary | Not implemented | Today a `ptr<T>` and a length |
 | async/await as JavaScript promises | Not implemented | |
 | Threads (okay.thread, okay.sync, okay.async's workers) | Tested and functional | Section 4a: Web Workers on one shared memory, wasm atomics, futex waits through `Atomics.wait`; every thread and async test program that needs no files or sockets gives the native output. The page must be cross-origin isolated |
 | SIMD vectors (`f32x4`, `i8x16` ...) | Tested and functional | wasm SIMD128; what it lacks (8-bit multiply, 64-bit minimum, maximum and unsigned compares, 64-bit conversions) is done lane by lane, as on x86-64 for what SSE2 lacks; the four SIMD test programs and `raster_bench` give the native output |
@@ -115,8 +116,14 @@ own thread).
 On wasm32 the program file's `export "C"` functions are the module's exports and its `extern "C"` functions are
 JavaScript functions the page gives in `options.imports`. Each crosses as one value per parameter: whole numbers of
 32 bits or fewer, bool, char, plain enums and pointers are JavaScript numbers; `long` and `unsigned long` are BigInts;
-`float` and `double` are numbers. A struct, array, string or class object is refused at compile time (OS2264), as are
-more than six parameters and C's `...`. The back end makes the JavaScript-facing function for each and moves the values
+`float` and `double` are numbers. A `string_view` crosses as its
+address and length (System V puts the two in two integer registers, so the IR has two integer values): the module
+lists each boundary function's kinds in its `okay.js` custom section, and the loader turns the pair into a JavaScript
+string for a JavaScript function, copies a JavaScript string into the program's heap (the exported `okay.mem.Alloc`
+and `Free`, as `__okay_alloc`/`__okay_free`) for an export's call and frees it after, and reads an export's
+`string_view` result. A JavaScript function may not give back a `string_view` (nothing would own its bytes). A
+struct, array, `string` or class object is refused at compile time (OS2264), as are more than six parameters and C's
+`...`. The back end makes the JavaScript-facing function for each and moves the values
 to and from the IR's form. Tested by `tests/wasm/interop/` (calls both ways, 32- and 64-bit numbers, floats, bool, a
 callback from an export into JavaScript).
 
@@ -198,7 +205,7 @@ target (rule 2b) is for native code and is not changed by this target.
 ## 8. What is next (in order)
 
 1. Random numbers from `crypto.getRandomValues` (a GETRANDOM system call in the one table, also for Linux and Windows).
-2. Strings, arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
+2. Arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
 3. Events with their details, fetch and WebSockets (after async as promises), drawing (canvas), and a reference
    website and web application (mandate section 16).
 4. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose

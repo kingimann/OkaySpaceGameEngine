@@ -28,6 +28,20 @@ export class OkayExit extends Error {
   }
 }
 
+// The module's JavaScript boundary from its okay.js section (OkayCodegen wasm/module.cpp): for each export and import
+// the kinds of its parameters and result ('s' a string_view, crossing as an address and a length).
+function readBoundary(module) {
+  const out = { exports: {}, imports: {} };
+  for (const section of WebAssembly.Module.customSections(module, "okay.js")) {
+    for (const line of new TextDecoder().decode(section).split("\n")) {
+      const [side, name, params, result] = line.split(" ");
+      if (!name) continue;
+      (side === "export" ? out.exports : out.imports)[name] = { params: params === "-" ? "" : params, result };
+    }
+  }
+  return out;
+}
+
 // What okay.web's Run throws to leave main and keep the program running for its handlers.
 export class OkayRunning extends Error {
   constructor() {
@@ -356,8 +370,29 @@ export async function loadOkayScript(source, options = {}) {
       currentEvent: () => event,
     }),
   };
-  // JavaScript functions the program declares with `extern "C"` (by their names)
-  for (const [name, fn] of Object.entries(options.imports || {})) env[name] = fn;
+  // JavaScript functions the program declares with `extern "C"` (by their names); a string_view parameter comes in as
+  // an address and a length (the okay.js section says which), given to the function as a JavaScript string
+  const boundary = readBoundary(module);
+  const decode = (at, length) => (Number(length) === 0 ? "" : new TextDecoder("utf-8").decode(bytesAt(at, length)));
+  for (const [name, fn] of Object.entries(options.imports || {})) {
+    const kinds = boundary.imports[name];
+    if (!kinds || !kinds.params.includes("s")) {
+      env[name] = fn;
+      continue;
+    }
+    env[name] = (...raw) => {
+      const args = [];
+      for (let i = 0, r = 0; i < kinds.params.length; i++) {
+        if (kinds.params[i] === "s") {
+          args.push(decode(raw[r], raw[r + 1]));
+          r += 2;
+        } else {
+          args.push(raw[r++]);
+        }
+      }
+      return fn(...args);
+    };
+  }
   for (const imp of WebAssembly.Module.imports(module)) {
     if (imp.module === "env" && !(imp.name in env)) {
       env[imp.name] = () => {
@@ -383,7 +418,39 @@ export async function loadOkayScript(source, options = {}) {
 
   const exports = {};
   for (const [name, value] of Object.entries(instance.exports)) {
-    if (typeof value === "function" && name !== "_start") exports[name] = guard(value);
+    if (typeof value !== "function" || name === "_start") continue;
+    const kinds = boundary.exports[name];
+    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) {
+      exports[name] = guard(value);
+      continue;
+    }
+    // a string argument is copied into the program's heap for the call (UTF-8) and freed after it; a string_view result
+    // (an address and a length) is read into a JavaScript string
+    exports[name] = guard((...args) => {
+      const raw = [];
+      const blocks = [];
+      try {
+        for (let i = 0; i < kinds.params.length; i++) {
+          if (kinds.params[i] !== "s") {
+            raw.push(args[i]);
+            continue;
+          }
+          const bytes = new TextEncoder().encode(String(args[i] ?? ""));
+          if (bytes.length === 0) {
+            raw.push(0, 0);
+            continue;
+          }
+          const at = Number(instance.exports.__okay_alloc(BigInt(bytes.length))[0]);
+          blocks.push([at, bytes.length]);
+          bytesAt(at, bytes.length).set(bytes);
+          raw.push(at, bytes.length);
+        }
+        const got = value(...raw);
+        return kinds.result === "s" ? decode(got[0] >>> 0, got[1] >>> 0) : got;
+      } finally {
+        for (const [at, n] of blocks) instance.exports.__okay_free(BigInt(at), BigInt(n));
+      }
+    });
   }
   return {
     instance,

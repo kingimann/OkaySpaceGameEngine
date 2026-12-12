@@ -248,9 +248,9 @@ the failed check's position (an object has no trace table) and ends the process 
   `loadOkayScript`). The standard library's system calls are answered by the loader: output, exit and panics, memory,
   clocks, arguments and environment work; files, processes, sockets and threads do not (an IoError, ENOSYS). The
   program's `export "C"` functions can be called from JavaScript and its `extern "C"` functions are JavaScript functions
-  the page gives, one number, bool, char or pointer per parameter (OS2264 refuses the rest). SIMD vectors use wasm
+  the page gives: numbers, bool, char, pointers and text (`string_view`) cross (OS2264 refuses the rest). SIMD vectors use wasm
   SIMD128. Threads run in Web Workers on shared memory (the page must be cross-origin isolated). Not yet: a stack
-  trace of OkayScript frames on a panic, strings and structs across the JavaScript
+  trace of OkayScript frames on a panic, arrays and structs across the JavaScript
   boundary, the DOM.
   `when os == web` and `when arch == wasm32` select code for it.
 - **Engine game scripts compiled natively** (`GameScripts.dll`): **Planned**, stage 15. Games use the script VM today.

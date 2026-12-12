@@ -118,6 +118,10 @@ struct CArgs {
 };
 
 void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bool hasFloat[2]) {
+    if (t->kind == Type::Kind::Str && off == 0) {  // a string_view (wasm32's JavaScript boundary): address, length
+        hasInt[0] = hasInt[1] = true;
+        return;
+    }
     if (t->kind == Type::Kind::Struct) {
         for (const FieldInfo& f : p.structs[static_cast<std::size_t>(t->structId)].fields)
             ClassifyLeaves(p, f.type, off + f.offset, hasInt, hasFloat);

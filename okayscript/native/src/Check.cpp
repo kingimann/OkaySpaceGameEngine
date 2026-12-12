@@ -4655,10 +4655,13 @@ private:
         }
     }
     void NeedCType(const Type* t, int line, int col) {
+        // wasm32: a string_view crosses to JavaScript as its address and length, which the loader turns into a
+        // JavaScript string (and back)
+        if (target == Target::Wasm32 && t->kind == Type::Kind::Str) return;
         // wasm32: what crosses to JavaScript is one number each (the loader's wrapper gives it a JavaScript type)
-        if (target == Target::Wasm32 && (t->IsAggregate() || t->kind == Type::Kind::Str || t->isClass))
+        if (target == Target::Wasm32 && (t->IsAggregate() || t->isClass))
             Fail("OS2264", line, col,
-                 "on wasm32 only numbers, bool, char, plain enums and pointers cross to JavaScript, one value each (" +
+                 "on wasm32 only numbers, bool, char, plain enums, pointers and string_view cross to JavaScript (" +
                      t->name + " does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)");
         bool ok = CLayout(t, false);
         if (t->isClass)
@@ -4750,6 +4753,11 @@ private:
         f.refResult = f.decl->refResult;
         if (f.refResult && f.cAbi)
             Fail("OS2040", f.decl->line, f.decl->col, "a `ref` result cannot cross the C boundary: return a pointer");
+        // wasm32: a JavaScript function may not give back a string_view: nothing would own its bytes
+        if (f.cAbi && f.isExtern && target == Target::Wasm32 && f.result->kind == Type::Kind::Str)
+            Fail("OS2264", f.decl->result->line, f.decl->result->col,
+                 "a JavaScript function (`extern \"C\"` on wasm32) cannot give back a string_view: nothing would own its "
+                 "bytes; take a buffer and a length and fill it, or give the length first");
         if (f.cAbi && f.result != voidT) NeedCType(f.result, f.decl->result->line, f.decl->result->col);
         if (ContainsSlice(f.result) && f.cAbi)  // round E6 (X22): a slice result is a view, checked by the view rule
             Fail("OS2041", f.decl->result->line, f.decl->result->col,

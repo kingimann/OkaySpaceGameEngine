@@ -56,8 +56,18 @@ unsigned char boundaryType(char k) {
 Sig boundarySig(const WasmOptions::Boundary& b) {
     Sig s;
     for (char k : b.params) s.params.push_back(boundaryType(k));
-    if (b.result != 'v') s.results.push_back(boundaryType(b.result));
+    if (b.result == 's') s.results = {kI32, kI32};  // a string_view: its address and length
+    else if (b.result != 'v') s.results.push_back(boundaryType(b.result));
     return s;
+}
+// A string_view parameter ('s') is two integer-class values in the IR (System V: its address, then its length) and two
+// i32 at the boundary, so for the module it is the same as two 'u' parameters; the kinds as written go to the loader
+// in the okay.js section (it turns the pair into a JavaScript string and back).
+WasmOptions::Boundary splitStrings(WasmOptions::Boundary b) {
+    std::string ps;
+    for (char k : b.params) ps += k == 's' ? std::string("uu") : std::string(1, k);
+    b.params = ps;
+    return b;
 }
 // The IR's 64-bit form of a boundary value on the stack, from its wasm type, and back.
 void boundaryToIr(std::vector<unsigned char>& c, char k) {
@@ -1751,7 +1761,10 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
                 if (in.op == Op::Call) called.insert(in.func);
     std::vector<const WasmOptions::Boundary*> jsImports;
     std::vector<std::uint32_t> rawImport;
-    for (const WasmOptions::Boundary& b : options.imports) {
+    std::vector<WasmOptions::Boundary> splitImports, splitExports;
+    for (const WasmOptions::Boundary& b : options.imports) splitImports.push_back(splitStrings(b));
+    for (const WasmOptions::Boundary& b : options.exports) splitExports.push_back(splitStrings(b));
+    for (const WasmOptions::Boundary& b : splitImports) {
         if (defined.count(b.symbol) || !called.count(b.symbol)) continue;
         jsImports.push_back(&b);
         rawImport.push_back(nextFunc++);
@@ -1891,13 +1904,19 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     }
     // the exports for JavaScript: the JavaScript-facing types to the IR's form, the result back
     std::vector<std::pair<std::string, std::uint32_t>> jsExports;
-    for (const WasmOptions::Boundary& b : options.exports) {
+    for (const WasmOptions::Boundary& b : splitExports) {
         if (!defined.count(b.symbol)) {
             error = "export " + b.name + ": no function " + b.symbol;
             return {};
         }
         Bytes c;
-        uleb(c, 0);
+        if (b.result == 's') {  // one i64 local: the second result while the first is cut to 32 bits
+            uleb(c, 1);
+            uleb(c, 1);
+            c.push_back(kI64);
+        } else {
+            uleb(c, 0);
+        }
         int ints = 0;
         for (char k : b.params) ints += k == 'f' || k == 'd' ? 0 : 1;
         const std::pair<int, int> want = ms.paramCounts[b.symbol];
@@ -1923,9 +1942,19 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         (void)ints;
         c.push_back(kCall);
         uleb(c, ms.funcIndex[b.symbol]);
-        c.push_back(kDrop);  // the second result
-        if (b.result == 'v') c.push_back(kDrop);
-        else irToBoundary(c, b.result);
+        if (b.result == 's') {  // the address and the length, both as i32
+            const std::uint64_t spare = b.params.size();
+            c.push_back(kLocalSet);
+            uleb(c, spare);
+            c.push_back(kI32WrapI64);
+            c.push_back(kLocalGet);
+            uleb(c, spare);
+            c.push_back(kI32WrapI64);
+        } else {
+            c.push_back(kDrop);  // the second result
+            if (b.result == 'v') c.push_back(kDrop);
+            else irToBoundary(c, b.result);
+        }
         c.push_back(kEnd);
         uleb(code, c.size());
         code.insert(code.end(), c.begin(), c.end());
@@ -2155,6 +2184,14 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         if (!options.entry.empty()) ex.push_back({"_start", startIndex});
         if (ms.threads) ex.push_back({"__okay_thread_entry", threadEntryIndex});
         for (const auto& e : jsExports) ex.push_back(e);
+        // the heap, for the loader to put a JavaScript string into memory for an export that takes a string_view
+        bool strings = false;
+        for (const WasmOptions::Boundary& bd : options.exports)
+            strings = strings || bd.params.find('s') != std::string::npos;
+        if (strings && defined.count("okay.mem.Alloc") && defined.count("okay.mem.Free")) {
+            ex.push_back({"__okay_alloc", ms.funcIndex["okay.mem.Alloc"]});
+            ex.push_back({"__okay_free", ms.funcIndex["okay.mem.Free"]});
+        }
         uleb(b, ex.size() + 1);
         for (const auto& e : ex) {
             name(b, e.first);
@@ -2204,6 +2241,19 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
             b.insert(b.end(), s.second.begin(), s.second.end());
         }
         section(out, kSecData, b);
+    }
+    // "okay.js": the JavaScript boundary as the loader needs it, one line each: "export" or "import", the name, the
+    // parameter kinds and the result kind (WasmOptions::Boundary; 's' a string_view the loader turns into a string)
+    if (!options.exports.empty() || !options.imports.empty()) {
+        std::string text;
+        for (const WasmOptions::Boundary& bd : options.exports)
+            text += "export " + bd.name + " " + (bd.params.empty() ? "-" : bd.params) + " " + std::string(1, bd.result) + "\n";
+        for (const WasmOptions::Boundary& bd : options.imports)
+            text += "import " + bd.name + " " + (bd.params.empty() ? "-" : bd.params) + " " + std::string(1, bd.result) + "\n";
+        Bytes b;
+        name(b, "okay.js");
+        b.insert(b.end(), text.begin(), text.end());
+        section(out, kSecCustom, b);
     }
     // "okay.threads": a module with threads imports its memory, so the loader makes it, this many pages to start (u32)
     if (ms.threads) {

@@ -32,6 +32,7 @@ async function main() {
         js_half: (x) => x / 2,
         js_big: (a, b) => a * b,  // BigInt in, BigInt out
         js_note: (n) => { notes.push(n); out += "note " + n + "\n"; },
+        js_say: (text, times) => { out += "say " + text + " x" + times + "\n"; return text.length * times; },
       },
     });
     const code = prog.run();
@@ -57,6 +58,11 @@ async function main() {
     check("Nothing", e.Nothing(), undefined);
     check("notes", notes.join(","), "42,7");
     check("FibOf(20)", e.FibOf(20), 6765);
+    check("CountBytes", e.CountBytes("héllo"), 6n);
+    check("CountBytes empty", e.CountBytes(""), 0n);
+    check("Greeting", e.Greeting(), "Hello from OkayScript, é");
+    check("SayTwice", e.SayTwice("echo"), 8);
+    check("said", out.includes("say echo x2\n"), true);
     return { code, out, checks: checks.filter((c) => c) };
   });
   await browser.close();

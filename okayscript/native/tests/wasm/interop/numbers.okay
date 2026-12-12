@@ -8,6 +8,7 @@ extern "C" function js_scale(double x) -> double
 extern "C" function js_half(float x) -> float
 extern "C" function js_big(long a, unsigned long b) -> long
 extern "C" function js_note(long n)
+extern "C" function js_say(string_view text, int times) -> int
 
 export "C" function Add(int a, int b) -> int {
     return a + b
@@ -50,6 +51,21 @@ export "C" function FibOf(int n) -> int {
     return Fib(n)
 }
 
+// text both ways: a JavaScript string in (copied into the heap by the loader for the call), a string_view back
+export "C" function CountBytes(string_view text) -> long {
+    return text.Length() as long
+}
+
+export "C" function Greeting() -> string_view {
+    return "Hello from OkayScript, é"
+}
+
+export "C" function SayTwice(string_view text) -> int {
+    unsafe {
+        return js_say(text, 2)
+    }
+}
+
 function main() {
     unsafe {
         print(js_add(2, 3))
@@ -57,5 +73,6 @@ function main() {
         print(js_half(5.0))
         print(js_big(-9000000000, 2))
         js_note(42)
+        print(js_say("from main", 3))
     }
 }

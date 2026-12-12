@@ -278,9 +278,11 @@ the page gives its own `stdout` and `stderr` functions:
 ```
 
 The program's `export "C"` functions are the module's exports, which JavaScript calls; its `extern "C"` functions are
-JavaScript functions the page gives in `imports`. Each parameter and the result is one value: whole numbers of 32 bits
-or fewer, `bool`, `char`, plain enums and pointers are JavaScript numbers, `long` and `unsigned long` are BigInts,
-`float` and `double` are numbers. Anything else is refused with OS2264. Calling an `extern "C"` function needs an
+JavaScript functions the page gives in `imports`. Whole numbers of 32 bits or fewer, `bool`, `char`, plain enums and
+pointers are JavaScript numbers, `long` and `unsigned long` are BigInts, `float` and `double` are numbers, and a
+`string_view` is a JavaScript string (the loader copies one from JavaScript into the program's heap for the call; an
+export's `string_view` result must point at text that stays, such as a literal). Anything else is refused with OS2264,
+and so is a JavaScript function that gives back a `string_view`. Calling an `extern "C"` function needs an
 `unsafe` block, as on every target:
 
 ```okayscript check target=wasm32
@@ -307,7 +309,7 @@ game.run();                          // main: prints 10 (and calls show_score)
 game.exports.AddPoints(10, 5);       // 15
 ```
 
-Not yet on wasm32: files, sockets and processes (the browser has none: an IoError), strings and structs
+Not yet on wasm32: files, sockets and processes (the browser has none: an IoError), structs and arrays
 across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's
 position are printed). Design and status: `docs/design/okayscript_wasm.md`.
 

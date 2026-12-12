@@ -240,6 +240,7 @@ char WasmKind(const Type* t) {
     switch (t->kind) {
     case Type::Kind::Void: return 'v';
     case Type::Kind::Float: return t->size == 4 ? 'f' : 'd';
+    case Type::Kind::Str: return 's';  // a string_view: its address and length, a JavaScript string to the page
     case Type::Kind::Int: case Type::Kind::Enum:
         if (t->size == 8) return 'I';
         return t->isSigned ? 'i' : 'u';
@@ -410,7 +411,11 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     } else if (!o.emitObj) {
         std::set<std::string> roots;  // wasm32: the program's `export "C"` functions are the module's exports
         if (o.target == Target::Wasm32)
-            for (const WasmBoundary& b : WasmExports(*p)) roots.insert(b.symbol);
+            for (const WasmBoundary& b : WasmExports(*p)) {
+                roots.insert(b.symbol);
+                // a string_view from JavaScript is copied into the heap by the loader (the module exports these)
+                if (b.params.find('s') != std::string::npos) roots.insert({"okay.mem.Alloc", "okay.mem.Free"});
+            }
         PruneExecutable(m, roots);
     }
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); -O and

@@ -1,0 +1,15 @@
+// No cascade (step 13): an unclosed '(' takes the next lines into the failed statement; lines that go on with it
+// (`.Method()`, `&&`, `||`) are never taken for new statements.
+module multi_cascade_open_paren
+
+function Check(int a, int b) -> bool {
+    bool ok = (a > 1
+        && b > 2
+        || a == b
+    return ok
+}
+
+function main() {
+    var s = 1 2
+    print(Check(1, 2))
+}

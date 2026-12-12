@@ -1,0 +1,16 @@
+// No cascade (step 13): the `{` of an `if` is lost; its body, indented deeper, and its `}` belong to the failed
+// statement, so neither the body nor the `}` is reported again, and the function's own `}` still closes it.
+module multi_cascade_lost_open
+
+function Pick(int a) -> int {
+    if (a > 1)
+        int b = a * )
+        print(b)
+    }
+    return a
+}
+
+function main() {
+    print(Pick(2)
+    print("x")
+}

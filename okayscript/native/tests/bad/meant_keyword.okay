@@ -1,0 +1,20 @@
+// "Did you mean" for a misspelt keyword (step 13): at the start of a statement (`retrun`, `whiel`) and of a
+// declaration (`strcut`). Not suggested: a word that is no keyword's near miss (`zap 1`). (A lone `retun` is the
+// checker's: bad/meant_keyword_alone.)
+module meant_keyword
+
+strcut Point {
+    int x
+}
+
+function F(int a) -> int {
+    whiel (a > 0) {
+        a = a - 1
+    }
+    zap 1
+    retrun a + 1
+}
+
+function main() {
+    print(F(2))
+}

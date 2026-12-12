@@ -1047,6 +1047,11 @@ given twice or without quotes, `<` in an attribute value, an undeclared entity, 
 not allow, `]]>` in text, `--` in a comment, a second root, text after the root, a character no XML text or name may
 have. Names are compared exactly (no namespace processing: `r:x` is a name). Nesting is at most 512 deep.
 
+**Writing** (2026-12-12, **Implemented**, three targets, `run/xml_write`): a `Document()` built with `AddElement`,
+`AddText` and `SetAttribute` (or one `Read` gave) is written back by `Write`, escaped so that `Read` gives the same names,
+attributes and text back; what XML cannot hold (a name that is not an XML Name, a character XML does not allow, a second
+root) is refused instead of written. Not here: a DTD, other encodings than UTF-8, namespaces.
+
 The document is a tree of numbered nodes (`long`), elements and text; a number the document does not have is a panic.
 
 | Name | Signature | What it does | Fails |
@@ -1059,6 +1064,37 @@ The document is a tree of numbered nodes (`long`), elements and text; a number t
 | `Text` | `function Text(this, long node) -> string` | a text node's text, or all the text inside an element, in order | as above |
 | `HasAttribute`, `Attribute`, `AttributeNames` | `function Attribute(this, long node, string_view name, string_view def = "") -> string` | an element's attribute (or `def`), whether it has one, their names in order | as above |
 | `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+| `Document` | `public constructor()` | an empty document (no root) to build | |
+| `AddElement` | `function AddElement(ref this, long parent, string_view name) -> long` | a new element as the last child of `parent`, or the root when `parent` is -1; its number | -1 (nothing added): not an XML Name, `parent` is text, a second root |
+| `AddText` | `function AddText(ref this, long parent, string_view text) -> bool` | text as the last child of an element (joined to text already last there) | `false`: `parent` is text; not UTF-8, or a character XML does not allow |
+| `SetAttribute` | `function SetAttribute(ref this, long node, string_view name, string_view value) -> bool` | sets an attribute (a new one goes after the others) | `false`: not an element, not an XML Name, a character XML does not allow |
+| `Write` | `function Write(this, string_view indent = "") -> string` | the document as XML text with the declaration `<?xml version="1.0" encoding="UTF-8"?>`; with `indent`, an element that holds only elements puts each on its own indented line (text is never changed); `<name/>` for an empty element; `&amp;` `&lt;` `&gt;` in text, also `&quot;` `&#9;` `&#10;` in attribute values, and `&#13;` for CR, so `Read` gives them back exactly | |
+| `IsValidName` | `function IsValidName(string_view name) -> bool` | whether a text is an XML Name (productions [4], [5]) | |
+| `Escape`, `EscapeAttribute` | `function Escape(string_view s) -> string` | text escaped as character data, or for a double-quoted attribute value | |
+
+```okayscript run
+import okay.xml
+
+var page = xml.Document()
+long html = page.AddElement(-1, "ul")
+foreach (name in ["fish & chips", "<tea>"]) {
+    long item = page.AddElement(html, "li")
+    page.SetAttribute(item, "class", "menu")
+    page.AddText(item, name)
+}
+print(page.Write("  "))
+print(page.AddElement(html, "not a name"))
+```
+
+```output
+<?xml version="1.0" encoding="UTF-8"?>
+<ul>
+  <li class="menu">fish &amp; chips</li>
+  <li class="menu">&lt;tea&gt;</li>
+</ul>
+
+-1
+```
 
 ```okayscript run
 import okay.xml
@@ -2851,8 +2887,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
 - File permissions, symbolic links, file locks.
-- An XML writer, a DTD in an XML document, and other encodings than UTF-8 (okay.xml reads UTF-8 documents without a DTD;
-  okay.csv, okay.ini and okay.toml read and write).
+- A DTD in an XML document, XML namespaces, and other encodings than UTF-8 (okay.xml reads and writes UTF-8 documents
+  without a DTD; okay.csv, okay.ini and okay.toml read and write).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - Unicode tables (upper and lower case, character classes, normalization): not in the library (the project adds no

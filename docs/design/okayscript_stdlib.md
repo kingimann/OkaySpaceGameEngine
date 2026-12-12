@@ -50,7 +50,7 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 | File systems | Tested and functional | `okay.fs`: files, handles, seek, folders, walk, temp files, paths (L-19..L-25) | permissions, symbolic links, file locks, watching for changes |
 | Networking | Tested and functional | `okay.net`: TCP, UDP, poller, addresses, DNS; `okay.http` client and server (L-79..L-84) | TLS/HTTPS and Unix sockets (claude/okayscript-systems); WebSockets (claude/okayscript-web); multicast |
 | JSON | Tested and functional | `okay.json` typed, `okay.dynamic` (L-87..L-89) | VM's dynamic JSON is lenient |
-| XML | Partially implemented | `okay.xml` reads XML 1.0 without a DTD (L-92) | writer, DTD, other encodings |
+| XML | Tested and functional (without a DTD) | `okay.xml` reads XML 1.0 without a DTD (L-92); writes and builds documents (2026-12-12, `run/xml_write`: read back the same, escapes, refusals) | DTD, namespaces, other encodings |
 | CSV, INI, TOML | Tested and functional | `okay.csv` (RFC 4180), `okay.ini`, `okay.toml` (1.0.0) read and write (L-92) | - |
 | Other common formats | Partially implemented | `okay.base64`, `okay.binary` (own format), `okay.checksum` | YAML, MessagePack/CBOR (not started) |
 | Compression | Partially implemented | DEFLATE decoder and encoder, Brotli decoder, only as engine ports (`okayscript/engine/core/inflate.okay`, `deflate.okay`, `brotli.okay`, L-96) | a library module `okay.compress` (the engine's copy moved in, one copy) with raw/zlib/gzip both ways |

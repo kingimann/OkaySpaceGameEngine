@@ -144,17 +144,40 @@ function ComposeAll(ref List<unsigned int> cps) {
     }
 }
 
-// True when every byte is below 128: ASCII text is the same in all four forms.
-function IsAscii(string_view s) -> bool {
-    for (unsigned long i = 0; i < s.length; i++) {
-        if (s[i] >= 128) { return false }
+// True when the text is surely already in the form, found by one pass over it (our own short cut, in the spirit of
+// UAX #15's quick check, section 9): every character is a starter (class 0), has no decomposition the form applies,
+// and, for the composing forms, can never be the second of a pair (so nothing joins it to the character before), and
+// for the decomposing forms is not a Hangul syllable. Broken UTF-8 is never "surely" (its form has U+FFFD in it).
+// False only means "do the full work".
+function SurelyNormalized(string_view s, Form form) -> bool {
+    bool compat = form == Form.Nfkd || form == Form.Nfkc
+    bool composing = form == Form.Nfc || form == Form.Nfkc
+    unsigned long i = 0
+    while (i < s.length) {
+        if (s[i] < 128) {  // ASCII: the same in every form, and never the second of a pair
+            i += 1
+            continue
+        }
+        unsigned int cp = 0
+        unsigned long n = 0
+        unsafe {
+            n = Utf8DecodeAt(s.Data()[0..s.length], i, ref cp)
+        }
+        if (cp == 0xFFFD && !(n == 3 && s[i] == 0xEF && s[i + 1] == 0xBF && s[i + 2] == 0xBD)) { return false }
+        i += n
+        unsigned int p = ct.PropsOf(cp)
+        if (((p >> 5) & 255) != 0) { return false }
+        if ((p & ct.DECOMP) != 0 && (compat || (p & ct.COMPAT) == 0)) { return false }
+        if (composing && (p & ct.COMPOSE_SECOND) != 0) { return false }
+        if (composing && cp >= VBASE && cp < TBASE + TCOUNT) { return false }  // a vowel or final jamo joins
+        if (!composing && cp >= SBASE && cp < SBASE + SCOUNT) { return false }
     }
     return true
 }
 
 // The text in normalization form `form`.
 public function Normalize(string_view s, Form form) -> string {
-    if (IsAscii(s)) { return string(s) }
+    if (SurelyNormalized(s, form)) { return string(s) }
     bool compat = form == Form.Nfkd || form == Form.Nfkc
     List<unsigned int> cps = List<unsigned int>()
     cps.Reserve(s.length)
@@ -187,7 +210,7 @@ public function Nfkd(string_view s) -> string { return Normalize(s, Form.Nfkd) }
 // Whether the text is already in form `form` (it equals its normalized form). A text with a broken UTF-8 piece is
 // not: its normalized form has U+FFFD there.
 public function IsNormalized(string_view s, Form form) -> bool {
-    if (IsAscii(s)) { return true }
+    if (SurelyNormalized(s, form)) { return true }
     string n = Normalize(s, form)
     return n.AsStr() == s
 }

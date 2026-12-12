@@ -249,9 +249,18 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
     and an exported function that connects and reads.
   - Unverified on Deno: Deno is not in this container. Deno has JSPI (it is V8, the same engine as Chromium), and its
     `Deno.connect` and `Deno.listen` are what the provider follows, but this has not been run there.
-- **Left for OpenWar:** TLS (`Deno.connectTls`/`Deno.startTls`; OpenWar's database gateway does its own TLS today, so
-  not needed first), name lookup through `Deno.resolveDns`, an Edge Function entry (Deno.serve calling a `waiting`
-  export per request), and OpenWar's server split so a request runs without its listener and worker threads.
+  - **The Edge Function entry** (`requestListener`, `serveOkayScript` in the loader): a server program stays as it is on
+    a machine (`net.Listen`, then `http.Serve`, one connection at a time); its listener's connections are the
+    requests. Each Fetch API `Request` is written to a connection as an HTTP/1.1 message with `Connection: close`, and
+    what the program writes back is read as the response (Content-Length, chunked, or up to the close) and given as a
+    `Response`. An Edge Function is then
+    `Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }))`.
+    Requests are answered one at a time. Test: `tests/wasm/edge/` in Chromium (a GET with a query, a POST body and a
+    response field, a 404, three requests at once).
+- **Left for OpenWar:** a one-thread way to run its server (its `main` hands connections to worker threads; here
+  starting a thread fails, so it needs `http.Serve`-style serving when it has no workers: OpenWar-side), TLS
+  (`Deno.connectTls`/`Deno.startTls`; OpenWar's database gateway does its own TLS today, so not needed first), name
+  lookup through `Deno.resolveDns` (or give the database's address), and a first run on Deno itself.
 - **Order (a follow-up PR after #1753):**
   1. random numbers;
   2. `async` as promises (the waiting half is done: `env.syscall_wait`);

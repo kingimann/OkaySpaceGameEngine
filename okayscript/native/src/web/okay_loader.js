@@ -857,6 +857,152 @@ export async function runOkayScript(source, options = {}) {
   return prog.run();
 }
 
+// ---- HTTP requests as connections: how a server program runs as a Supabase Edge Function (or under any Deno.serve).
+// The program serves as it would on a machine (net.Listen, then okay.http on each accepted connection, one at a time:
+// http.Serve); here its listener's connections are the requests JavaScript hands in. Each request is written to its
+// connection as an HTTP/1.1 message with "Connection: close", the connection ends after it, and what the program writes
+// back is read as the HTTP/1.1 response (RFC 9112: a status line, fields, then a body of Content-Length bytes or in
+// chunks) and given as a Fetch API Response. From RFC 9112 and the WHATWG Fetch Standard (Request, Response). Our own code.
+//   const http = requestListener();
+//   const prog = await loadOkayScript(wasm, { net: { connect: (a) => Deno.connect(a), listen: http.listen } });
+//   prog.run();               // main: net.Listen, then http.Serve; it waits in accept for the requests
+//   Deno.serve(http.handle);  // each request: (Request) => Promise<Response>
+export function requestListener(peer = { hostname: "127.0.0.1", port: 0 }) {
+  const queue = [];  // connections waiting for accept
+  let wake = null;
+  const encoder = new TextEncoder();
+
+  function responseFrom(bytes, final) {  // the program's answer, or null while it is not all there
+    const text = new TextDecoder("latin1").decode(bytes);
+    const end = text.indexOf("\r\n\r\n");
+    if (end < 0) return null;
+    const lines = text.slice(0, end).split("\r\n");
+    const status = Number(lines[0].split(" ")[1]);
+    const headers = new Headers();
+    let length = -1;
+    let chunked = false;
+    for (const line of lines.slice(1)) {
+      const colon = line.indexOf(":");
+      if (colon <= 0) continue;
+      const name = line.slice(0, colon).trim();
+      const value = line.slice(colon + 1).trim();
+      const lower = name.toLowerCase();
+      if (lower === "content-length") length = Number(value);
+      else if (lower === "transfer-encoding") chunked = /chunked/i.test(value);
+      else if (lower !== "connection" && lower !== "keep-alive") headers.append(name, value);
+    }
+    let body = bytes.subarray(end + 4);
+    if (chunked) {
+      const parts = [];
+      let at = 0;
+      while (true) {
+        const lineEnd = new TextDecoder("latin1").decode(body.subarray(at)).indexOf("\r\n");
+        if (lineEnd < 0) return null;
+        const size = parseInt(new TextDecoder("latin1").decode(body.subarray(at, at + lineEnd)), 16);
+        at += lineEnd + 2;
+        if (size === 0) break;
+        if (body.length < at + size + 2) return null;
+        parts.push(body.slice(at, at + size));
+        at += size + 2;
+      }
+      const joined = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of parts) { joined.set(p, o); o += p.length; }
+      body = joined;
+    } else if (length >= 0) {
+      if (body.length < length) return null;
+      body = body.slice(0, length);
+    } else if (!final) {
+      return null;  // a body without a length ends when the connection does
+    }
+    const empty = status === 204 || status === 304 || (status >= 100 && status < 200);
+    return new Response(empty ? null : body, { status, headers });
+  }
+
+  return {
+    // the provider's listen: a listener whose connections are the requests (the address asked for is kept as its own)
+    listen(addr) {
+      return {
+        addr,
+        async accept() {
+          while (queue.length === 0) await new Promise((w) => { wake = w; });
+          return queue.shift();
+        },
+        close() {},
+      };
+    },
+    // a request in, the program's response out
+    async handle(request) {
+      const url = new URL(request.url);
+      const body = new Uint8Array(await request.arrayBuffer());
+      let head = request.method + " " + url.pathname + url.search + " HTTP/1.1\r\nHost: " + url.host + "\r\n";
+      request.headers.forEach((value, name) => {
+        if (!/^(host|connection|content-length|transfer-encoding|keep-alive)$/i.test(name)) head += name + ": " + value + "\r\n";
+      });
+      head += "Content-Length: " + body.length + "\r\nConnection: close\r\n\r\n";
+      const message = new Uint8Array(encoder.encode(head).length + body.length);
+      message.set(encoder.encode(head));
+      message.set(body, message.length - body.length);
+      let unread = message;
+      let written = new Uint8Array(0);
+      let answer = null;
+      const answered = new Promise((done) => { answer = done; });
+      let settled = false;
+      const settle = (final) => {
+        if (settled) return;
+        const r = responseFrom(written, final);
+        settled = r !== null || final;
+        if (r) answer(r);
+        else if (final) answer(new Response("the program closed the connection without an answer", { status: 502 }));
+      };
+      queue.push({
+        async read(buffer) {
+          if (unread.length === 0) return null;
+          const n = Math.min(buffer.length, unread.length);
+          buffer.set(unread.subarray(0, n));
+          unread = unread.subarray(n);
+          return n;
+        },
+        async write(bytes) {
+          const joined = new Uint8Array(written.length + bytes.length);
+          joined.set(written);
+          joined.set(bytes, written.length);
+          written = joined;
+          settle(false);
+          return bytes.length;
+        },
+        closeWrite() { settle(true); },
+        close() { settle(true); },
+        localAddr: { hostname: "127.0.0.1", port: 0 },
+        remoteAddr: peer,
+      });
+      if (wake) {
+        const w = wake;
+        wake = null;
+        w();
+      }
+      return answered;
+    },
+  };
+}
+
+// Under Deno (a Supabase Edge Function): loads the server program, starts its main, and gives the request handler for
+// Deno.serve. Its sockets go to Deno.connect (the database, other services); its listener gets the requests.
+//   Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }));
+export async function serveOkayScript(source, options = {}) {
+  const http = requestListener();
+  const base = options.net || (typeof Deno !== "undefined" ? Deno : null);
+  const prog = await loadOkayScript(source, {
+    ...options,
+    net: { connect: (a) => (base ? base.connect(a) : Promise.reject(new Error("no sockets here"))), listen: http.listen },
+  });
+  Promise.resolve(prog.run()).then((code) => {
+    if (options.onExit) options.onExit(code);
+    else console.error("the server program ended: " + code);
+  });
+  return http.handle;
+}
+
 // ---- Programs with threads (OkayCodegen wasm/module.hpp: the module imports a shared env.memory and env.thread_start).
 // The page starts one worker for main and one per thread the program starts; every worker instantiates the same module
 // on the same shared memory, so the program's own locks, atomics and futex waits (Atomics.wait and Atomics.notify on

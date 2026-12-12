@@ -316,8 +316,15 @@ sleep is a busy wait.
 
 Sockets: TCP works where the host has it, through `options.net`, an object shaped like Deno's `Deno.connect` and
 `Deno.listen` (under Deno the loader uses Deno itself; a browser has no TCP). `prog.waiting.Name(...)` calls an exported
-function as a Promise that may wait on sockets; such calls and main run one at a time. Experimental, run in tests in
-Chromium only, not yet on Deno.
+function as a Promise that may wait on sockets; such calls and main run one at a time. A server program (`net.Listen`
+and `http.Serve`) runs as a Supabase Edge Function or under any `Deno.serve` through the loader's `serveOkayScript`:
+each request reaches the program as a connection on its listener, and its answer comes back as a `Response`.
+Experimental, run in tests in Chromium only, not yet on Deno.
+
+```text
+import { serveOkayScript } from "./server.js";
+Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }));
+```
 
 Not yet on wasm32: files and processes (the browser has none: an IoError), UDP, `net.Poller` and name lookup, structs and arrays
 across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's

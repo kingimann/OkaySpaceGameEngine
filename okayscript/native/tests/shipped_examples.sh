@@ -41,7 +41,8 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins" "--releas
 done
 # The Notes web application of examples/okayscript_web/notes (docs/design/okayscript_web.md): its REST API, page and
 # middleware, in its demo form (the server and the program started again as the client, over a port the system picks),
-# run from its folder so the server finds site/.
+# run from its folder so the server finds site/. Its OkayScript front end (client.okay, wasm32) is tested in headless
+# Chromium against this server by tests/wasm/run_wasm.sh (notes/).
 NW="$(cd "$(dirname "$0")/../../../examples/okayscript_web/notes" && pwd)"
 want="$(cat "$NW/server.expected.txt")"
 for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
@@ -56,9 +57,6 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
     if [[ "$got" == "$want" ]]; then pass=$((pass + 1)); else
       echo "FAIL shipped example okayscript_web/notes demo ($flags): got '$got'"; fail=$((fail + 1)); fi
   fi
-  # the shared contract: site/contract.d.ts must be what the server's message types give now
-  if "$W/notes_server" contract | cmp -s - "$NW/site/contract.d.ts"; then pass=$((pass + 1)); else
-    echo "FAIL shipped example okayscript_web/notes ($flags): site/contract.d.ts is not what 'server contract' writes"; fail=$((fail + 1)); fi
 done
 echo "shipped examples (examples/okayscript_native, okayscript_async echo, okayscript_web notes): $pass passed, $fail failed"
 # Demos that import engine ports, which the release copies next to them (scripts/build-windows-dist.sh): each is laid out

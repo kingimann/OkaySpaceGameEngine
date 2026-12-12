@@ -133,6 +133,23 @@ function webImports(m) {
   };
 }
 
+// A panic's stack (okay/core.okay calls the import okay_wasm_trace on wasm32): the WebAssembly frames of the
+// JavaScript engine's stack where it was called, by the module's own function names (its name section), outermost last,
+// as "  at <function>" lines like a native program's trace (without lines and columns: only the failed check's own
+// position has those). V8 writes a frame as "    at <name> (wasm://wasm/<id>:wasm-function[<n>]:<offset>)".
+function panicTrace() {
+  const out = [];
+  for (const line of String(new Error().stack || "").split("\n")) {
+    if (!line.includes("wasm-function")) continue;
+    const name = line.trim().replace(/^at /, "").replace(/ \(wasm:.*$/, "");
+    if (name.startsWith("okay.core.") || name.startsWith("wasm://") || name === "okay_wasm_trace" || name === "_start" ||
+        name === "__okay_thread_entry") continue;  // the panic's own machinery and the start code
+    out.push("  at " + name + "\n");
+    if (out.length === 20) break;
+  }
+  return out.join("");
+}
+
 // ---- TCP sockets, for a host that has them (Deno: Supabase Edge Functions, docs/design/okayscript_wasm.md 7a).
 // `provider` is shaped like Deno's own API (the Deno manual's Deno.connect and Deno.listen): connect({ hostname, port })
 // gives a Promise of a connection, listen({ hostname, port }) a listener; a connection has read(bytes) (a Promise of the
@@ -828,6 +845,11 @@ export async function loadOkayScript(source, options = {}) {
     okay_crypto_wait: waiter(cryptoCall, 0),
     // okay.tls's StartClient on wasm32 (okay/tls.okay): the host's TLS on the loader's socket (makeSockets.startTls)
     okay_tls_start_wait: waiter(tlsStart, 0n),
+    okay_wasm_trace: () => {
+      const text = new TextEncoder().encode(panicTrace());
+      if (options.output) options.output(2, text);
+      else stderr.bytes(text);
+    },
     okay_net_lookup_take: (at) => {
       bytesAt(at, found.length).set(found);
       found = new Uint8Array(0);
@@ -1319,6 +1341,7 @@ async function workerMain(m) {
     memory,
     syscall,
     syscall_wait: syscall,  // a worker may block (Atomics.wait), so it waits in place
+    okay_wasm_trace: () => post({ kind: "write", fd: 2, bytes: new TextEncoder().encode(panicTrace()) }),
     thread_start(flags, top, tid, entry, arg) {
       post({ kind: "spawn", top, tid, entry, arg });
       return BigInt(nextTid++);

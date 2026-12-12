@@ -17,7 +17,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | Capability | Status | Notes |
 |---|---|---|
 | `okayscript build --target wasm32` (a `.wasm` and its `.js` loader) | Tested and functional | Every IR operation; `--release` and `-O` as for native |
-| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 679 of the 713 native test programs give the native output; the 34 others are listed with their reason in `tests/wasm/expect_fail.txt` |
+| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 684 of the 718 native test programs give the native output; the 34 others are listed with their reason in `tests/wasm/expect_fail.txt` |
 | Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
 | Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
 | Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a timer with JSPI, else a busy wait), standard input given later as a Promise (JSPI), TCP sockets through a Deno-shaped provider (JSPI; section 7a), arguments and environment from the page; no files, processes, sockets or threads |
@@ -348,7 +348,10 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
    website and web application (mandate section 16).
 4. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose
    target is known, tree shaking of data.
-5. A stack trace of OkayScript frames on a panic (a trace table for wasm32).
+5. A stack trace on a panic: done (2026-12-12). core.okay calls the import `okay_wasm_trace` on wasm32 after the failed
+   check's position, and the loader prints the WebAssembly frames of the engine's stack by the module's function names
+   (its name section) as `  at <function>` lines, the panic machinery and the start code left out; lines and columns
+   per frame would need a trace table (not done). Test: `run_wasm.sh` `trace` (three calls deep).
 
 Sources for every new file: the WebAssembly Core Specification 2.0 and its JavaScript Interface specification; Ramsey,
 "Beyond Relooper" (ICFP 2022); Cooper, Harvey and Kennedy, "A Simple, Fast Dominance Algorithm" (2001); Poletto and

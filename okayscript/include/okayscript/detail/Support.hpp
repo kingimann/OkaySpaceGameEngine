@@ -5,6 +5,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/detail/TypedNumbers.hpp"   // the typed number model (standalone value only)
+#include "okayscript/Dynamic.hpp"   // `dynamic` (design note 236)
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -407,6 +408,7 @@ template <class V> V OptionalValue(V v, unsigned char kind);
 template <class V> V TypedCollection(V v, unsigned char items, bool ownCopy = false) {
     if constexpr (HasInt<V>::value) {
         if (!items || !TypedNumbersOn()) return v;
+        if (items == kDynamicValue) return dyn::From(v);   // `dynamic d = 5` (design note 236)
         if (items & kOptionalItems) return OptionalValue(std::move(v), (unsigned char)(items & 0x0F));   // design note 138
         // a list's or map's items of a `T?` (design note 192) are kept as kOptionalItems with T's kind
         const unsigned char k = (items & kOptionalListItems) ? (unsigned char)(kOptionalItems | (items & 0x0F))
@@ -880,6 +882,18 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
         if (IsQueryView(a[0])) return a[0];
         if (IsPlainMap(a[0])) return QueryView<V>(a[0]);
         const std::size_t n = a.size() > 1 ? (std::size_t)NumOf(a[1]) : 2;
+        if constexpr (HasInt<V>::value) {   // `foreach (i, v in d)` of a dynamic: each item's position and the item (note 236)
+            if (n == 2 && dyn::IsDynamic(a[0]) && TypedNumbersOn()) {
+                const V items = dyn::LoopItems(a[0]);
+                V out = V::MakeArray();
+                for (std::size_t i = 0; i < items.AsArray()->size(); ++i) {
+                    V pair = V::List({V::Int((std::int64_t)i, IntKind::U64), (*items.AsArray())[i]});
+                    pair.AsArray()->tuple = true;
+                    out.AsArray()->push_back(std::move(pair));
+                }
+                return out;
+            }
+        }
         throw RuntimeError("error OS2163: this value gives 1 value per turn, and the foreach names " + std::to_string(n) +
                            " (an index comes from `.Indexed()`)", 0);
     };

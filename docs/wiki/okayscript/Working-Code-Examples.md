@@ -1450,7 +1450,9 @@ HELLO
 
 This one is a **game script**, run on the script VM with `okayscript script waves.okay` (the wiki checker runs it
 that way). Values have no declared types, objects are made with `new`, members are private unless `public`, and
-`await` may stand inside an expression (`spawned += await Wave(..)`). `delay(ms)` needs no import. On the command line
+`await` may stand inside an expression (`spawned += await Wave(..)`); the top level waits with `t.Wait()`, and a
+function gets what it uses as a parameter (a top-level variable is the top level's own: OS2112). `delay(ms)` needs no
+import. On the command line
 `delay` counts real milliseconds; in the engine it counts game time, so the waves stop while the game is paused. In a
 real game script, `print` becomes `Okay.log`, and `Level()` would be started from `on_start()`. See
 [Scripts and Programs](Scripts-and-Programs) and [Tasks in engine scripts](Multithreading-and-Async#tasks-in-engine-scripts).
@@ -1469,7 +1471,7 @@ class Spawner {
 var spawner = new Spawner()
 spawner.Spawned += (kind, n) => print($"{kind} appears ({n} alive)")
 
-async function Wave(name, count, gapMs) {
+async function Wave(spawner, name, count, gapMs) {
     for (var i = 0; i < count; i++) {
         await delay(gapMs)
         spawner.Spawn(name)
@@ -1477,13 +1479,13 @@ async function Wave(name, count, gapMs) {
     return count
 }
 
-async function Level() {
-    var spawned = await Wave("slime", 2, 1)
-    spawned += await Wave("bat", 1, 1)
+async function Level(spawner) {
+    var spawned = await Wave(spawner, "slime", 2, 1)
+    spawned += await Wave(spawner, "bat", 1, 1)
     print($"level done: {spawned} enemies")
 }
 
-await Level()
+Level(spawner).Wait()
 ```
 
 ```output

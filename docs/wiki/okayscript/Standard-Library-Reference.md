@@ -2949,8 +2949,17 @@ File: `okayscript/okay/tls.okay` (design note 198); `import okay.tls`. TLS 1.2 a
 OkayScript never implements TLS or a cipher itself (the owner allowed third-party code for cryptography only,
 2026-12-12). **Status:** **Tested and functional** on linux-x64 (`okayscript/native/tests/tls/run_tls.sh`: OkayScript
 servers and clients, and `openssl s_server` as an independent server, with a test CA made for the run); linux-arm64:
-programs refused (it loads a library, OS2040); **Not implemented** on Windows (SChannel): every function throws
-`NotSupported` there.
+programs refused (it loads a library, OS2040). **Windows: the client is Implemented but untested** (2026-12-12, branch
+`local/okayscript-web-3`): SChannel, the system's own TLS (secur32.dll, loaded on first use): `Connect` and
+`StartClient` run InitializeSecurityContextW's handshake on the socket, then okay.net's SChannel record layer
+(EncryptMessage, DecryptMessage) carries the bytes, so https, wss and every protocol on okay.net work the same; the
+server is always checked by SChannel (SCH_CRED_AUTO_CRED_VALIDATION: the system's store and the host name, which also
+goes in SNI); TLS 1.2 (SCHANNEL_CRED; TLS 1.3 needs SCH_CREDENTIALS, a later step); `ClientConfig`'s CA file and folder
+are refused on Windows (never a silent fall back to the system store); a refusal names SChannel's code
+(`SEC_E_UNTRUSTED_ROOT`, `SEC_E_WRONG_PRINCIPAL`...) in `LastError()`. Built for windows-x64 and checked as PE files
+(`run/tls_builds`, the TLS tests built as .exe); the Windows stand-ins load no libraries, so they only show the clean
+"secur32.dll could not be loaded" refusal; **not run on a real Windows PC yet**. The Windows server (`NewServer`,
+`StartServer`, `Accept`) still throws `NotSupported`.
 
 The client follows the engine's client (TLS 1.2 or newer; SNI; the chain verified against the system's CA store, or
 `ClientConfig`'s CA file and folder, or `SSL_CERT_FILE`/`SSL_CERT_DIR`, a file that cannot be loaded being an error,

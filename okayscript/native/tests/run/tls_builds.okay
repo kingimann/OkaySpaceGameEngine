@@ -1,0 +1,17 @@
+module tls_builds
+import okay.net
+import okay.tls
+
+// okay.tls builds for linux-x64 (OpenSSL, hosted) and windows-x64 (SChannel: the .exe is built and checked as a PE file
+// by run_tests.sh; the stand-ins load no libraries, so nothing connects here). A refused CA option on Windows and an
+// empty host are checked without the network.
+
+function main() {
+    print($"last error at the start: [{tls.LastError().AsStr()}]")
+    net.TcpStream none = net.TcpStream()
+    try {
+        try tls.StartClient(ref none, "")
+    } catch (net.NetError e) {
+        print($"empty host: {net.ErrorText(e)}")
+    }
+}

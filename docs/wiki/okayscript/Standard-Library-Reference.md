@@ -1719,7 +1719,9 @@ id
 
 ## okay.random
 
-File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 118) on all three targets.
+File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 118) on all three targets. In
+`okayscript script` every function gives the same numbers for a seed (design notes 178 and 229; `ForkNamedBytes`
+and `ShuffleI32` since 2026-12-12, and `Shuffle` of a fixed array changes that array, as in programs).
 `random.Rng` is the engine's deterministic generator (`okay::Rng` in `engine/include/okay/Core/Rng.hpp`), moved here
 from `engine.core.rng` so there is one copy (the engine module keeps only its C interface on top of it). PCG32 (M. E.
 O'Neill, 2014): the same sequence on every platform for the same seed and stream; `Rng(42, 54)` gives O'Neill's published

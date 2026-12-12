@@ -671,16 +671,21 @@ void InstallRandom(Interpreter& in) {
         return (*xs)[(std::size_t)p.Below64(xs->size())];
     }, Arity::Exactly(2));
     auto shuffle = [](Pcg& p, Args& a) {
-        auto xs = a.List(1);
+        // `ShuffleList(ref xs)`: the List inside the `ref` mark (design notes 139, 229); a List is shared, so its items
+        // change in place
+        auto refList = detail::IsRefMark(a[1]) ? a[1].AsMap()->at("__ref").AsArray() : nullptr;
+        auto xs = refList ? refList : a.List(1);
         const U64 n = xs->size();
         for (U64 i = n < 2 ? 0 : n - 1; i > 0; --i) {
             const U64 j = i < 4294967295ull ? p.Below((std::uint32_t)(i + 1)) : p.Below64(i + 1);
             std::swap((*xs)[(std::size_t)i], (*xs)[(std::size_t)j]);
         }
+        if (refList) return RefReturn(a, V{}, {{0, a[1].AsMap()->at("__ref")}});   // the call's first argument (self is not one)
         return V{};
     };
     draw("Shuffle", shuffle, Arity::Exactly(2));
     draw("ShuffleList", shuffle, Arity::Exactly(2));
+    draw("ShuffleI32", shuffle, Arity::Exactly(2));   // the C interface's int shuffle (design note 229)
     draw("WeightedIndex", [](Pcg& p, Args& a) {
         auto ws = a.List(1);
         double total = 0;
@@ -739,10 +744,19 @@ void InstallRandom(Interpreter& in) {
         return V{true};
     }, Arity::Exactly(2));
     m.Method(T, "Fork", [](Args& a) { return Fork(Load(Self(a, kRng)), (U64)IntArg(a, 1)); }, Arity::Exactly(2));
-    m.Method(T, "ForkNamed", [](Args& a) {
+    // ForkNamed(text) and ForkNamedBytes(bytes): Fork of the name's FNV-1a (design note 229)
+    auto fnv = [](const std::string& name) {
         U64 h = 14695981039346656037ull;   // dup-allow: okay.hash's FNV-1a, which ForkNamed hashes with (okayscript_lang may not use the engine's StringId)
-        for (unsigned char c : a.String(1)) h = (h ^ c) * 1099511628211ull;   // dup-allow: the same FNV-1a step
-        return Fork(Load(Self(a, kRng)), h);
+        for (unsigned char c : name) h = (h ^ c) * 1099511628211ull;   // dup-allow: the same FNV-1a step
+        return h;
+    };
+    m.Method(T, "ForkNamed", [fnv](Args& a) { return Fork(Load(Self(a, kRng)), fnv(a.String(1))); }, Arity::Exactly(2));
+    m.Method(T, "ForkNamedBytes", [fnv](Args& a) {
+        auto bytes = a[1].AsArray();
+        if (!bytes) a.Fail("argument 1 must be an array of unsigned char");
+        std::string name;
+        for (const V& b : *bytes) name += (char)(unsigned char)(detail::IntOf(b) ? *detail::IntOf(b) : 0);
+        return Fork(Load(Self(a, kRng)), fnv(name));
     }, Arity::Exactly(2));
     m.Method(T, "Equals", [](Args& a) {
         const Pcg p = Load(Self(a, kRng));

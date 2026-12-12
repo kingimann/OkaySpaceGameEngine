@@ -2308,6 +2308,9 @@ private:
                 kind = TypeKind(w + " " + m_toks[run[r + 1].first].text);   // `unsigned int`, `signed char`: one type
                 ++r;
             }
+            else if ((w == "signed" || w == "unsigned") && r + 2 < run.size() && run[r + 1].second &&
+                     TypeKind(w + " " + m_toks[run[r + 1].first].text))
+                ++r;   // `unsigned char[] b`, `unsigned long[4] v`: an array, as `long[] xs` is (design note 229)
             else if (!run[r].second && TypeKind(w)) kind = TypeKind(w);
         }
         return (unsigned char)(kind | flags);
@@ -5746,6 +5749,16 @@ private:
     void LendToSlices(const Expr* call, std::vector<ExprPtr>& args, const std::vector<std::string>* names) {
         if (!m_scoped) return;
         const std::vector<unsigned char>* vp = ViewParamsOf(call);
+        // okay.random's Rng.Shuffle(items) and ShuffleI32(items) change a slice's items: a fixed array given there is
+        // lent too, as natively (design note 229)
+        static const std::vector<unsigned char> kFirstLent{1};
+        if (!vp && call && call->kind == ExprKind::Call) {
+            const std::string& n = static_cast<const CallExpr*>(call)->name;
+            const std::size_t dot = n.rfind('.');
+            if (dot != std::string::npos && (n.compare(dot + 1, std::string::npos, "Shuffle") == 0 ||
+                                             n.compare(dot + 1, std::string::npos, "ShuffleI32") == 0))
+                vp = &kFirstLent;
+        }
         if (!vp) return;
         for (std::size_t i = 0; i < args.size() && i < vp->size(); ++i) {
             if (!(*vp)[i] || (names && (names->size() <= i || !(*names)[i].empty()))) continue;

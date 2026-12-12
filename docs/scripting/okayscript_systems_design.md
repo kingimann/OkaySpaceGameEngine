@@ -13881,3 +13881,20 @@ lengths, stray characters, nonzero unused bits, hex and percent decoding of brok
 in a refusal now names okay.base64.
 
 **Written from, and IP.** RFC 4648 and our own okay/base64.okay. **Possible IP conflicts:** none found.
+
+## 229. okay.random's last functions in scripts, arrays lent to Shuffle, arrays of two-word types (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-94 (work order step 9). Every okay.random function was run on both sides with one seed.
+Found and fixed:
+- `ForkNamedBytes` and `ShuffleI32` were not in the script VM; both are there now (ForkNamed and ForkNamedBytes share
+  one FNV-1a).
+- `r.ShuffleList(ref xs)` was refused in a script (the `ref` mark reached the library function, which gave no `ref`
+  result back); it now shuffles the List.
+- `r.Shuffle(a)` of a fixed array (`long[8] a`) shuffled a copy in a script: the array is now lent, as to a slice
+  parameter of the script's own functions (design note 212).
+- A declaration of an array of a two-word number type (`unsigned char[] b = [..]`, `unsigned long[2] v`) was read as a
+  number in a script ("'b' is an int, so it can't hold a list"): DeclKindAhead now reads it as an array, as `long[]`.
+
+**Tests.** `both/agree/lib_random_all` (every Rng function after one seed), `array_two_word_types`.
+
+**Written from, and IP.** Our own okay/random.okay and okay/hash.okay. **Possible IP conflicts:** none found.

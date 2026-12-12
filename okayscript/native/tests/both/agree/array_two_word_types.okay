@@ -1,0 +1,7 @@
+// Arrays of two-word number types (`unsigned char[]`, `unsigned long[2]`, `signed char[]`) in a script (design note 229).
+unsigned char[] b = [1 as unsigned char, 2 as unsigned char]
+unsigned long[2] v = [1, 2]
+signed char[] s = [1 as signed char]
+b[0] = 7 as unsigned char
+v[1] = 18446744073709551615
+print(b.length, b[0], v[1], s[0])

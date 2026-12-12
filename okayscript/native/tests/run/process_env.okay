@@ -1,0 +1,28 @@
+module process_env
+import okay.os
+import okay.process
+
+// okay.process.Start passes the current environment (2026-12-12): a variable set with os.SetEnv reaches the started
+// program, and one removed with os.UnsetEnv does not. Linux only (process_env.targets: /bin/sh).
+
+function Child(string_view script) -> string throws os.IoError {
+    List<string> args = List<string>()
+    args.Push(string("-c"))
+    args.Push(string(script))
+    process.Process p = try process.Start("/bin/sh", args, process.kOutput)
+    string out = string("")
+    while (try p.Read(ref out, 4096) > 0) {
+    }
+    try p.Wait()
+    return out
+}
+
+function main() throws os.IoError {
+    try os.SetEnv("OKAY_PROCESS_ENV", "set by SetEnv")
+    print(try Child("echo \"[$OKAY_PROCESS_ENV]\""))       // [set by SetEnv]
+    try os.SetEnv("OKAY_PROCESS_ENV", "changed")
+    print(try Child("echo \"[$OKAY_PROCESS_ENV]\""))       // [changed]
+    try os.SetEnv("OKAY_GONE", "here")
+    try os.UnsetEnv("OKAY_GONE")
+    print(try Child("echo \"[${OKAY_GONE-unset}]\""))      // [unset]
+}

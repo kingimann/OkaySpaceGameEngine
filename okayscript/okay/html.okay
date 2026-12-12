@@ -117,12 +117,7 @@ public struct Page {
     // The attribute `name` of `element` set to `value` (replacing one of the same name). False when refused: a bad
     // name, an event handler ("on..."), or a URL attribute whose scheme runs script.
     public function Set(ref this, long element, string_view name, string_view value) -> bool {
-        if (!IsElement(element) || !GoodAttrName(name) || (name.length >= 2 && LowerAt(name, 0) == 111 && LowerAt(name, 1) == 110)) {
-            refused++
-            return false
-        }
-        string_view tag = nodes[element as unsigned long].name.AsStr()
-        if (IsUrlAttr(name) && !SafeUrl(value, tag, name)) {
+        if (!IsElement(element) || !AttrAllowed(nodes[element as unsigned long].name.AsStr(), name, value)) {
             refused++
             return false
         }
@@ -222,6 +217,28 @@ public struct Page {
         return Set(element, "data-okay-component", component) && Set(element, "data-okay-key", key)
     }
 
+    // Reactive state (W12): `element` shows the field `field` of its component's state as its text (data-okay-field), so
+    // okay.web.hydrate's Patch sets that text when the field changes in the browser. `field` is the field's name as
+    // declared (an ASCII letter or '_', then letters, digits and '_'). Bind does not write the text: the component does,
+    // as it would without Bind. False when refused.
+    public function Bind(ref this, long element, string_view field) -> bool {
+        if (!GoodField(field)) {
+            refused++
+            return false
+        }
+        return Set(element, "data-okay-field", field)
+    }
+    // The same for one attribute of `element` (data-okay-attr="ATTRIBUTE:FIELD", one attribute per element): Patch sets
+    // it when the field changes, by Set's rules (AttrAllowed: no "on..." attribute, no javascript: URL). False when
+    // refused.
+    public function BindAttribute(ref this, long element, string_view attribute, string_view field) -> bool {
+        if (!GoodField(field) || !AttrAllowed("", attribute, "") || text.Contains(attribute, ":")) {
+            refused++
+            return false
+        }
+        return Set(element, "data-okay-attr", $"{attribute}:{field}".AsStr())
+    }
+
     // The state a front end starts from, as JSON in a `<script type="application/json" id="id">` under `parent`, written
     // so that it cannot end its element or be read as anything but data: '<', '>' and '&' as \u003c, \u003e and \u0026,
     // and U+2028 and U+2029 as \u2028 and \u2029 (JSON allows these escapes in strings, and outside strings these
@@ -237,6 +254,64 @@ public struct Page {
             return -1
         }
         return e
+    }
+
+    // Keyed lists (W12): `element` marked as the container of list `name` (an identifier: data-okay-list), whose
+    // children are the list's items, each a component root marked with Mark (data-okay-component and data-okay-key, the
+    // key telling one item from another). okay.web.hydrate's Keyed finds the list by its name and, when the list
+    // changes in the browser, adds, removes and moves only the items whose keys came, went or moved; every other item
+    // stays the same element. The container should hold nothing but its items. False when refused.
+    public function KeyedList(ref this, long element, string_view name) -> bool {
+        if (!GoodTag(name)) {
+            refused++
+            return false
+        }
+        return Set(element, "data-okay-list", name)
+    }
+
+    // Reading a page back (what okay.web.hydrate's Build needs to make the same elements in the browser):
+    // the numbers of a node's children, in order (none for a text node or a number that is not a node).
+    public function Children(this, long n) -> List<long> {
+        List<long> out = List<long>()
+        if (n >= 0 && (n as unsigned long) < nodes.Length()) {
+            foreach (c in nodes[n as unsigned long].children) {
+                out.Push(c)
+            }
+        }
+        return out
+    }
+    // An element's tag name; "" for a text node or a number that is not a node.
+    public function TagOf(this, long n) -> string_view {
+        if (!IsElement(n)) {
+            return ""
+        }
+        return nodes[n as unsigned long].name.AsStr()
+    }
+    // A text node's text (raw text of script and style too, as written); "" for an element or a number that is not a node.
+    public function TextOf(this, long n) -> string_view {
+        if (n < 0 || (n as unsigned long) >= nodes.Length() || nodes[n as unsigned long].kind == kElement) {
+            return ""
+        }
+        return nodes[n as unsigned long].name.AsStr()
+    }
+    // An element's attributes: how many, and the name and value of the `i`th, in the order they were set.
+    public function Attributes(this, long n) -> unsigned long {
+        if (!IsElement(n)) {
+            return 0
+        }
+        return nodes[n as unsigned long].attrNames.Length()
+    }
+    public function AttributeName(this, long n, unsigned long i) -> string_view {
+        if (i >= Attributes(n)) {
+            return ""
+        }
+        return nodes[n as unsigned long].attrNames[i].AsStr()
+    }
+    public function AttributeValue(this, long n, unsigned long i) -> string_view {
+        if (i >= Attributes(n)) {
+            return ""
+        }
+        return nodes[n as unsigned long].attrValues[i].AsStr()
     }
 
     // The page: "<!DOCTYPE html>" and the tree from <html>.
@@ -344,6 +419,31 @@ public function GoodTag(string_view t) -> bool {
         unsigned char c = LowerAt(t, i)
         bool letter = c >= 97 && c <= 122
         if (!(letter || (i > 0 && ((c >= 48 && c <= 57) || c == 45)))) {
+            return false
+        }
+    }
+    return true
+}
+
+// Whether Set takes the attribute `name` with `value` on a `tag` element: a good name (GoodAttrName), not an event
+// handler ("on...", which holds script), and for a URL attribute a value SafeUrl takes. okay.web.hydrate's Patch keeps
+// to the same rule in the browser.
+public function AttrAllowed(string_view tag, string_view name, string_view value) -> bool {
+    if (!GoodAttrName(name) || (name.length >= 2 && LowerAt(name, 0) == 111 && LowerAt(name, 1) == 110)) {
+        return false
+    }
+    return !IsUrlAttr(name) || SafeUrl(value, tag, name)
+}
+
+// A field's name for Bind: an ASCII letter or '_', then letters, digits and '_' (at most 64).
+public function GoodField(string_view f) -> bool {
+    if (f.length == 0 || f.length > 64) {
+        return false
+    }
+    for (unsigned long i = 0; i < f.length; i++) {
+        unsigned char c = f[i]
+        bool letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
+        if (!(letter || (i > 0 && c >= 48 && c <= 57))) {
             return false
         }
     }

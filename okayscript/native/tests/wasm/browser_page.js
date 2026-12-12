@@ -89,4 +89,28 @@ async function startAndCheck(page, expect) {
   return problems;
 }
 
-module.exports = { openPage, programPage, startProgram, startAndCheck, verdict, ORIGIN, ISOLATED };
+// Run in the page (page.evaluate(listChanges, selector)): the MutationRecords kept in window.okayChanges since the last
+// call, sorted out and forgotten. The keys (data-okay-key) of the elements put into and taken out of the list `selector`
+// (a moved item is in both), each sorted; every other change as "type attribute element item": the element by its id,
+// else its class, else its tag; the item by the key of the nearest marked element around it, "-" outside one. For the
+// keyed list tests (keyed/, notes/).
+function listChanges(selector) {
+  const list = document.querySelector(selector);
+  const keysOf = (nodes) => Array.from(nodes).filter((n) => n.nodeType === 1).map((n) => n.dataset.okayKey);
+  const into = [], out = [], other = [];
+  for (const r of window.okayChanges) {
+    if (r.target === list && r.type === "childList") {
+      into.push(...keysOf(r.addedNodes));
+      out.push(...keysOf(r.removedNodes));
+    } else {
+      const at = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+      const item = at.closest("[data-okay-key]");
+      other.push(r.type + " " + (r.attributeName || "") + " " + (at.id || at.className || at.tagName.toLowerCase()) + " " +
+                 (item ? item.dataset.okayKey : "-"));
+    }
+  }
+  window.okayChanges = [];
+  return { into: into.sort().join(","), out: out.sort().join(","), other };
+}
+
+module.exports = { openPage, programPage, startProgram, startAndCheck, verdict, listChanges, ORIGIN, ISOLATED };

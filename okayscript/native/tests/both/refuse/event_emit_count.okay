@@ -1,0 +1,3 @@
+event Moved(int x, int y)
+Moved += own (x, y) => print(x + y)
+emit Moved(1)

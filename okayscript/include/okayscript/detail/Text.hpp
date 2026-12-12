@@ -297,7 +297,7 @@ inline std::uint64_t HashU64(std::uint64_t x) {
     h *= spread;
     return h ^ (h >> 32);
 }
-inline std::uint64_t HashOfText(const std::string& s) {
+inline std::uint64_t MixedTextHash(const std::string& s) {
     const std::uint64_t spread = 0x9E3779B97F4A7C15ull;
     std::uint64_t h = (std::uint64_t)s.size() * spread;
     for (unsigned char c : s) {
@@ -326,7 +326,7 @@ template <class V> bool NumberOrTextHash(const V& v, std::uint64_t& h) {
         }
     }
     if (v.IsBool()) { h = HashU64(v.AsBool() ? 1 : 0); return true; }
-    if (v.IsString()) { h = HashOfText(v.AsString()); return true; }
+    if (v.IsString()) { h = MixedTextHash(v.AsString()); return true; }
     return false;
 }
 

@@ -13,7 +13,7 @@
 
 namespace okayscript {
 namespace detail {
-template <class V> int TupleOrder(const V& a, const V& b);   // dup-allow: a forward declaration of detail/Eval.ipp's (design note 217)
+template <class V> int TupleOrder(const V& a, const V& b);   // detail/Eval.ipp (design note 217)
 
 template <class V>
 bool ValueProperty(const V& v, const std::string& prop, V& out) {
@@ -111,7 +111,7 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             return true;
         }
         if (m == "Hash" && a.empty()) {   // okay.hash's HashStr, the same number as natively (design note 216)
-            const std::uint64_t x = HashOfText(str);
+            const std::uint64_t x = MixedTextHash(str);
             out = MakeInt<V>((std::int64_t)x);
             if constexpr (HasInt<V>::value) out = V::Int((std::int64_t)x, IntKind::U64);
             return true;

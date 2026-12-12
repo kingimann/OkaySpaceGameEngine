@@ -7476,6 +7476,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Windows direct path (38.10.3)
 - Windows exe metadata (41.2.1)
 - Windows export check (18.3.4)
+- Windows for programs: `okay.window` and `okay.window.controls` (13.8.15)
 - Windows host (17.23.5)
 - Windows job (18.4.2)
 - Windows Kits (18.17)

@@ -9785,7 +9785,7 @@ int main() {
     // PR 1720's WARP bisect: BISECT_EXTRA_FRAMES plain frames of a small scene before the water step (the water's traced
     // reflection came and went with the frames drawn before it), and the frame count printed.
     if (SceneRenderer* bsc = r->Scene3D()) {
-        const int extra = 0;   // BISECT_EXTRA_FRAMES
+        const int extra = 64;   // BISECT_EXTRA_FRAMES
         Scene bs{"bisect frames"};
         GameObject* bb = bs.CreateGameObject("Box");
         bb->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.5f);

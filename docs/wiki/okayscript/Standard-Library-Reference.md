@@ -543,6 +543,12 @@ A `string` owns UTF-8 bytes on the heap and grows by doubling (at least 16 bytes
 the `string` exists and is not changed. **The compiler checks that** (round E5, the view rule, OS2155 to OS2158:
 [Memory Management](Memory-Management#views-of-strings)).
 
+In `okayscript script` (since 2026-12-12, design note 221) `Length`, `Slice` (with the same two panics), `Reserve`,
+`Append`, `Push`, `PushByte`, `AppendI64`, `AppendU64`, `AppendF64`, `AppendF32`, `AppendHex`, `AppendFixed` and `Clear`
+work on a `string` variable, field, `ref` parameter or List item and give the same text; the marked appends,
+`PadStart`, `AppendGeneral`, `AppendBytes` and `AppendUtf16` are programs only. A script's appends copy the text, so
+they are slower than natively.
+
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
 | `string(s)` | `constructor(string_view s = "")` | a `string` holding a copy of `s`; `string()` is the empty text. The struct is `@zeroable` (round E4): its zero bytes are the empty text, so a struct with `string` fields can start as zeros (`T()`) | `out of memory` |
@@ -562,7 +568,7 @@ the `string` exists and is not changed. **The compiler checks that** (round E5, 
 | `AppendBytes` | `unsafe function AppendBytes(ref this, ptr<unsigned char> p, unsigned long n)` | adds `n` bytes from `p` | |
 | `AppendUtf16` (method) | `unsafe function AppendUtf16(ref this, ptr<unsigned short> p, unsigned long n)` | adds `n` UTF-16 code units as UTF-8; a lone surrogate becomes U+FFFD | |
 | `AsStr` | `function AsStr(this) -> string_view` | the text as a `string_view` (points into the `string`) | |
-| `Slice` | `function Slice(this, unsigned long from, unsigned long to) -> string_view` | bytes `from..to` as a `string_view` | panic if outside the text |
+| `Slice` | `function Slice(this, unsigned long from, unsigned long to) -> string_view` | bytes `from..to` as a `string_view` | panic if outside the text, or if `from` or `to` is inside a character |
 | `Clear` | `function Clear(ref this)` | empties it; keeps the room | |
 | `Equals` | `function Equals(this, string other) -> bool` | same bytes | |
 | `Compare` | `function Compare(this, string other) -> int` | order by bytes (`StrCompare`); `string` is core.Ordered, so `<` `<=` `>` `>=` work on it and `List<string>.Sort()` sorts it (round E2) | |

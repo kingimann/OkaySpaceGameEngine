@@ -97,6 +97,18 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             out = V{str.substr((std::size_t)from, (std::size_t)(to - from))};
             return true;
         }
+        // okay.text's string: Length() in bytes and Slice(from, to), which stops off a character's start (design note 221)
+        if (m == "Length" && a.empty() && TypedNumbersOn()) { out = CountValue<V>(str.size()); return true; }
+        if (m == "Slice" && a.size() == 2 && TypedNumbersOn()) {
+            const long long from = (long long)NumOf(arg(0)), to = (long long)NumOf(arg(1));
+            const std::string range = "(range " + std::to_string(from) + ".." + std::to_string(to) + ", length " +
+                                      std::to_string(str.size()) + ")";
+            if (from < 0 || to < from || to > (long long)str.size()) throw PanicError("slice range out of bounds " + range, 0);
+            auto inside = [&](long long at) { return at < (long long)str.size() && ((unsigned char)str[(std::size_t)at] & 0xC0) == 0x80; };
+            if (inside(from) || inside(to)) throw PanicError("string slice not on a character boundary " + range, 0);
+            out = V{str.substr((std::size_t)from, (std::size_t)(to - from))};
+            return true;
+        }
         if (m == "Compare" && a.size() == 1 && arg(0).IsString()) {
             const int c = str.compare(arg(0).AsString());
             out = MakeInt<V>(c < 0 ? -1 : c > 0 ? 1 : 0);

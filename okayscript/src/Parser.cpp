@@ -3384,9 +3384,73 @@ private:
             c->label = std::move(label);
             return c;
         }
-        auto e = ParseExpression();
+        const Token stmtAt = Peek();
+        auto e = TextAppendStatement(ParseExpression(), stmtAt.column);
         EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
+    }
+    // okay.text's string appends as a statement on a `string` in the typed number model (design note 221):
+    // `s.AppendI64(v)` is `s += __text_piece("AppendI64", v)` (Append, Push, PushByte, AppendI64, AppendU64,
+    // AppendF64, AppendF32, AppendHex, AppendFixed, Reserve), and `s.Clear()` is `s = ""`; on a name or an item.
+    ExprPtr TextAppendStatement(ExprPtr e, int column) {
+        if (!m_scoped) return e;
+        // the receiver, the method and its arguments: `s.M(..)` on a name is a call of "s.M"; on an item, a method call
+        ExprPtr obj;
+        std::string method;
+        std::vector<ExprPtr>* args = nullptr;
+        if (auto* mc = dynamic_cast<MethodCallExpr*>(e.get()); mc && !mc->safe && dynamic_cast<IndexExpr*>(mc->obj.get())) {
+            method = mc->name;
+            args = &mc->args;
+        } else if (auto* c = dynamic_cast<CallExpr*>(e.get()); c && c->name.find('.') != std::string::npos) {
+            for (const std::string& n : c->argNames) if (!n.empty()) return e;
+            method = c->name.substr(c->name.rfind('.') + 1);
+            args = &c->args;
+        } else {
+            return e;
+        }
+        static const std::set<std::string> kAppends = {"Append", "Push", "PushByte", "AppendI64", "AppendU64", "AppendF64",
+                                                       "AppendF32", "AppendHex", "AppendFixed", "Reserve"};
+        const bool clear = method == "Clear" && args->empty();
+        if (!clear && !kAppends.count(method)) return e;
+        if (auto* mc = dynamic_cast<MethodCallExpr*>(e.get())) {
+            if (KnownType(mc->obj.get()).kind != KString) return e;
+            obj = std::move(mc->obj);
+        } else {
+            auto* c = static_cast<CallExpr*>(e.get());
+            auto recv = std::make_unique<VarExpr>(c->name.substr(0, c->name.rfind('.')));
+            if (KnownType(recv.get()).kind != KString) return e;
+            obj = std::move(recv);
+        }
+        const int line = e->line;
+        // each argument as natively: checked while reading where its type is known (`s.AppendI64(2.5)`: OS2002), and
+        // converted to the parameter's type when it runs (`s.AppendU64(-1)`: "does not fit")
+        static const std::map<std::string, std::vector<const char*>> kParams = {
+            {"Push", {"char"}}, {"PushByte", {"unsigned char"}}, {"AppendI64", {"long"}}, {"AppendU64", {"unsigned long"}},
+            {"AppendF64", {"double"}}, {"AppendF32", {"float"}}, {"AppendHex", {"unsigned long", "unsigned long", "bool"}},
+            {"AppendFixed", {"double", "unsigned long"}}, {"Reserve", {"unsigned long"}}};
+        if (auto p = kParams.find(method); p != kParams.end())
+            for (std::size_t k = 0; k < args->size() && k < p->second.size(); ++k) {
+                ExprPtr& x = (*args)[k];
+                CheckValue((unsigned char)(TypeKind(p->second[k]) & 0x0F), x.get(), x->line ? x->line : line, column);
+                auto as = std::make_unique<CallExpr>("__tp_as");
+                as->line = line;
+                as->args.push_back(std::move(x));
+                as->args.push_back(std::make_unique<StringExpr>(p->second[k]));
+                as->argNames.assign(2, std::string());
+                x = std::move(as);
+            }
+        if (clear) {
+            if (auto* var = dynamic_cast<VarExpr*>(obj.get()))
+                return std::make_unique<AssignExpr>(var->n, std::make_unique<StringExpr>(std::string()));
+            auto* ix = static_cast<IndexExpr*>(obj.get());
+            return std::make_unique<IndexAssignExpr>(std::move(ix->arr), std::move(ix->index), std::make_unique<StringExpr>(std::string()));
+        }
+        auto piece = std::make_unique<CallExpr>("__text_piece");
+        piece->line = line;
+        piece->args.push_back(std::make_unique<StringExpr>(method));
+        for (ExprPtr& x : *args) piece->args.push_back(std::move(x));
+        piece->argNames.assign(piece->args.size(), std::string());
+        return CompoundAssign(std::move(obj), Tok::Plus, std::move(piece));
     }
 
     // `repeat N { }` and `repeat { } until (c)` (owner point 6), as the native compiler reads them (ModuleParser.cpp,

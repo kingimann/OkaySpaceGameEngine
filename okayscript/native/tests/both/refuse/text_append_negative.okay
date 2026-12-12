@@ -1,0 +1,4 @@
+// AppendU64 takes an unsigned long: -1 does not fit, on both sides (design note 221).
+string s = string("")
+s.AppendU64(-1)
+print(s)

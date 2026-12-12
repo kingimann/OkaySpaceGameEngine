@@ -1,0 +1,5 @@
+// A string Slice that starts or ends inside a character stops, as natively (design note 221).
+string s = string("h\u{e9}llo")
+print(s.Slice(0, 1))
+print(s.ByteRange(0, 2))
+print(s.Slice(0, 2))

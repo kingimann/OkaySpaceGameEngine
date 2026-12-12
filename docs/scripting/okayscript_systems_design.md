@@ -13679,7 +13679,7 @@ there (the number as it is), `{-1:x}` gave `-1` and not the bits, and text with 
 where natively it goes to the right (`    ab`). Probe: 20 holes, 6 gave other text.
 
 **What changed.** In the typed number model (`okayscript script`), a hole whose marks are written in the native set
-calls `__marks(value, "marks")` (`detail::FormatMarked`, Text.hpp), which writes them as okay.text's AppendHex,
+calls `__marks(value, "marks")` (`detail::FormatHoleMarks`, Text.hpp), which writes them as okay.text's AppendHex,
 AppendLongMarked, AppendUnsignedMarked, AppendDoubleMarked and PadStart do: hex is the bits at the value's own width
 (an int literal 32 bits), filled with zeros to the width; `+` on numbers that are not negative (every unsigned, not
 -0.0 or nan); `0` zeros after the sign (none for nan and inf); a width counts UTF-8 characters and puts spaces before
@@ -13692,3 +13692,28 @@ UTF-8 text, `.N`, nan, -0.0, a float32's shortest digits); `both/refuse/interp_h
 
 **Written from, and IP.** Our own native marks (ModuleParser.cpp, okay/text.okay) and C's printf `%.*f` documentation.
 **Possible IP conflicts:** none found.
+
+## 221. One library surface, sixth step: okay.text's string appends in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-41 (work order step 9). Natively a `string` is built with its appends (`s.AppendI64(v)`,
+`AppendU64`, `AppendHex`, `AppendFixed` ...); a script refused every one ("'AppendI64' isn't a method of s"), and also
+`Length()` and `Slice(from, to)`, so a program that builds text could not run as a script.
+
+**What changed.** In the typed number model, a statement `s.M(args)` on a `string` (a name, a dotted field, a `ref`
+parameter or a List item, whose type the reader knows) with M one of Append, Push, PushByte, AppendI64, AppendU64,
+AppendF64, AppendF32, AppendHex, AppendFixed or Reserve is read as `s += __text_piece("M", args)`; `s.Clear()` as
+`s = ""`. Each argument is checked while reading where its type is known (`s.AppendI64(2.5)`: OS2002) and converted
+to the parameter's type when it runs (`s.AppendU64(-1)`: "-1 does not fit in unsigned long"), as a call of the
+script's own function is. `detail::TextPiece` (Text.hpp) gives the text each adds, as okay.text writes it: the bits of a whole number
+(so `AppendU64` of the largest unsigned long and `AppendI64` of the smallest long are right), the shortest digits of a
+double or a float (`Value::FormatReal`), hex filled with zeros to `digits`, `AppendFixed` through `FixedText` (also what
+the `.N` mark uses now, design note 220). `Length()` gives the bytes as an `unsigned long`; `Slice` stops with the
+native messages when the range is outside the text or starts or ends inside a character.
+
+**Not done.** The marked appends, `PadStart`, `AppendGeneral`, `AppendBytes`, `AppendUtf16` (programs only). A script's
+append copies the text (`s += x` does the same), so a long build is slower than natively.
+
+**Tests.** `both/agree/lib_text_appends` (every append, a `ref string` parameter, a field, a List item, Clear, Length,
+Slice); `both/panic/text_slice_boundary`, `text_slice_range`; `both/refuse/text_append_negative`, `text_append_double`.
+
+**Written from, and IP.** Our own okay/text.okay. **Possible IP conflicts:** none found.

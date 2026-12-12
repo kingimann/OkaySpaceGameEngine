@@ -7,6 +7,7 @@
 // "[[fill]align][sign][0][width][,][.precision][type]" mini-language; base64 is RFC 4648 section 4 (with '='
 // padding); percent-encoding is RFC 3986 section 2 (unreserved characters kept); UTF-8 is RFC 3629.
 #include "okayscript/detail/Support.hpp"
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -101,6 +102,52 @@ template <class V> std::string FormatOne(const V& v, const std::string& spec) {
     return std::string(pad, fill) + body;
 }
 
+/// d with exactly `decimals` digits after the point (at most 30), rounded from its exact binary value as C's
+/// printf("%.*f") rounds; nan, inf and -inf as those words; -0.0 keeps its sign. okay.text's AppendFixed.
+inline std::string FixedText(double d, int decimals) {
+    if (std::isnan(d)) return "nan";
+    if (std::isinf(d)) return d < 0 ? "-inf" : "inf";
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "%.*f", decimals < 0 ? 0 : decimals > 30 ? 30 : decimals, d);
+    return buf;
+}
+
+/// The text one of okay.text's string appends adds (`s.AppendI64(v)` in a script is `s += __text_piece("AppendI64",
+/// v)`, design note 221): Append, Push, PushByte, AppendI64, AppendU64, AppendF64, AppendF32, AppendHex (v, digits,
+/// upper), AppendFixed (v, decimals); Reserve adds nothing.
+template <class V> std::string TextPiece(const std::string& m, const V* a, std::size_t n) {
+    auto num = [&](std::size_t k) -> double {
+        if (k >= n) return 0.0;
+        if constexpr (HasInt<V>::value) return a[k].AsNumber();
+        else return (double)a[k].AsFloat();
+    };
+    auto bits = [&](std::size_t k) -> std::uint64_t {
+        if (k >= n) return 0;
+        if (const std::int64_t* i = IntOf(a[k])) return (std::uint64_t)*i;
+        return (std::uint64_t)SafeInt64(num(k));
+    };
+    if (m == "Append" || m == "Push") return n ? a[0].AsString() : std::string();
+    if (m == "PushByte") return std::string(1, (char)(unsigned char)bits(0));
+    if (m == "AppendI64") return std::to_string((long long)(std::int64_t)bits(0));
+    if (m == "AppendU64") return std::to_string((unsigned long long)bits(0));
+    if (m == "AppendF64" || m == "AppendF32") {
+        if constexpr (HasInt<V>::value) return V::FormatReal(num(0), m == "AppendF32");
+        else return n ? a[0].AsString() : std::string();
+    }
+    if (m == "AppendHex") {
+        std::uint64_t u = bits(0);
+        const std::uint64_t digits = n > 1 ? bits(1) : 0;
+        const bool upper = n > 2 && a[2].AsBool();
+        const char* hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+        std::string out;
+        do { out.insert(out.begin(), hex[u & 15]); u >>= 4; } while (u);
+        if (digits > out.size() && digits <= 4096) out.insert(0, (std::size_t)digits - out.size(), '0');
+        return out;
+    }
+    if (m == "AppendFixed") return FixedText(num(0), (int)std::min<std::uint64_t>(bits(1), 30));
+    return std::string();   // Reserve
+}
+
 /// Whether `m` is written in the native compiler's format marks, in their order: x or X, +, 0, a width, .N
 /// (`{v:x16}`, `{v:+08}`, `{v:.3}`; ModuleParser.cpp's ReadFormatMarks reads the same).
 inline bool IsNativeMarks(const std::string& m) {
@@ -122,7 +169,7 @@ inline bool IsNativeMarks(const std::string& m) {
 /// after the sign; `.N` the digits after the point of a float; a width counts UTF-8 characters and puts spaces before
 /// anything else. A mark the value's type does not take stops the program (OS2152, which the native compiler gives
 /// when it compiles). Other value types: FormatOne.
-template <class V> std::string FormatMarked(const V& v, const std::string& m) {
+template <class V> std::string FormatHoleMarks(const V& v, const std::string& m) {
     if constexpr (!HasInt<V>::value) {
         return FormatOne<V>(v, m);
     } else {
@@ -175,13 +222,7 @@ template <class V> std::string FormatMarked(const V& v, const std::string& m) {
             const double d = v.AsNumber();
             if (plus && !std::signbit(d) && d == d) body = "+";
             if (decimals >= 0) {
-                if (std::isnan(d)) body += "nan";
-                else if (std::isinf(d)) body += d < 0 ? "-inf" : "inf";
-                else {
-                    char buf[512];
-                    std::snprintf(buf, sizeof buf, "%.*f", decimals, d);
-                    body += buf;
-                }
+                body += FixedText(d, decimals);
             } else {
                 body += v.AsString();
             }

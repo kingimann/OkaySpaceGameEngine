@@ -283,7 +283,7 @@ public struct Connection<D: Driver> {
         if (closed) {
             throw DbError.Closed
         }
-        try CheckMarks(sql, args.values.Length())
+        try CheckMarks(sql, args.values.Length(), driver.Kind())
         return try driver.Execute(sql, args.values)
     }
     // A statement that changes rows; how many it changed.
@@ -327,7 +327,7 @@ public struct Connection<D: Driver> {
         if (closed) {
             throw DbError.Closed
         }
-        try CheckMarks(q.sql.AsStr(), q.args.values.Length())
+        try CheckMarks(q.sql.AsStr(), q.args.values.Length(), driver.Kind())
         return try driver.Execute(q.sql.AsStr(), q.args.values)
     }
 
@@ -336,7 +336,7 @@ public struct Connection<D: Driver> {
             throw DbError.Closed
         }
         Statement s = Statement()
-        s.params = CountMarks(sql) as long
+        s.params = ParamCount(sql, driver.Kind()) as long
         s.sql = string(sql)
         s.id = try driver.Prepare(sql)
         return s
@@ -415,6 +415,12 @@ public struct Connection<D: Driver> {
         closed = true
         try driver.Close()
     }
+}
+
+// A Connection over a driver a driver module made (`var c = db.Open(try postgres.Connect(o))`): the same as
+// Connection<D>(d), for code that cannot name D.
+public function Open<D: Driver>(own D d) -> Connection<D> {
+    return Connection<D>(d)
 }
 
 // ---- the `?` marks
@@ -499,8 +505,59 @@ public function NumberMarks(string_view sql, string_view prefix) -> string {
     return out
 }
 
-function CheckMarks(string_view sql, unsigned long given) throws DbError {
-    unsigned long want = CountMarks(sql)
+// How many parameters a statement takes: its `?` marks; for PostgreSQL, a statement written with its own `$1` marks
+// instead takes as many as its highest `$n` (okay.db.postgres sends such a statement as written).
+public function ParamCount(string_view sql, Dialect d) -> unsigned long {
+    if (d == Dialect.Postgres) {
+        unsigned long dollar = DollarMarks(sql)
+        if (dollar > 0) {
+            return dollar
+        }
+    }
+    return CountMarks(sql)
+}
+
+// The highest `$n` mark outside quotes and comments (a `$` and digits, not right after a letter, digit, `_` or `$`,
+// which would make it part of a name or a dollar quote); 0 when there is none.
+public function DollarMarks(string_view sql) -> unsigned long {
+    unsigned long highest = 0
+    unsigned long i = 0
+    while (i < sql.length) {
+        unsigned long skip = SkipQuoted(sql, i)
+        if (skip > i) {
+            i = skip
+            continue
+        }
+        if (sql[i] == 36 && i + 1 < sql.length && IsDigitByte(sql[i + 1]) && (i == 0 || !IsNameByte(sql[i - 1]))) {
+            unsigned long j = i + 1
+            unsigned long n = 0
+            while (j < sql.length && IsDigitByte(sql[j])) {
+                if (n < 100000) {
+                    n = n * 10 + (sql[j] - 48) as unsigned long
+                }
+                j++
+            }
+            if (n > highest) {
+                highest = n
+            }
+            i = j
+            continue
+        }
+        i++
+    }
+    return highest
+}
+
+function IsDigitByte(unsigned char c) -> bool {
+    return c >= 48 && c <= 57
+}
+
+function IsNameByte(unsigned char c) -> bool {
+    return IsDigitByte(c) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || c == 36 || c >= 128
+}
+
+function CheckMarks(string_view sql, unsigned long given, Dialect d) throws DbError {
+    unsigned long want = ParamCount(sql, d)
     if (want != given) {
         throw DbError.Type($"the statement has {want} parameters, {given} values were given")
     }

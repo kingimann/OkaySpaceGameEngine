@@ -1,0 +1,859 @@
+module okay.db.postgres
+import okay.db
+import okay.net
+import okay.math
+
+// okay.db.postgres: a PostgreSQL client, a driver for okay.db, over net.TcpStream:
+//     var c = db.Open(try postgres.Connect(o))      // a db.Connection<postgres.Client>
+// (Connect gives the driver and db.Open wraps it: a function signature that names db.Connection<postgres.Client> is
+// refused by the compiler today, OS2062, because constraints in signatures are checked before structs' interfaces.)
+// It speaks the frontend/backend protocol version 3.0: the startup message, authentication, the simple query protocol
+// (one Query message, used when a statement has no values) and the extended query protocol (Parse, Bind, Describe,
+// Execute, Sync, Close: used for every statement with values and for prepared statements). Values go in the Bind
+// message, never in the SQL text, so a value cannot change what a statement does.
+//
+// What it does with types: parameters are sent as text (Int and Real in decimal, Text as it is) and Blob as binary
+// bytes; their types are left to the server (type 0, "unspecified"), except a Blob, which says bytea, so the server
+// works out each `$n`'s type from where it stands. Results are asked for as text and read by the column's type:
+// int2, int4, int8 and oid give Int; float4, float8 and numeric give Real (a numeric that does not fit a double, or
+// one with too many digits to read back as itself, still gives Real rounded to the nearest double; a numeric that is
+// not a number at all, which cannot happen, would give Text); bool gives Int 1 or 0; bytea gives Blob; every other
+// type gives its text (dates, times, json, uuid, arrays...); NULL gives Null.
+//
+// `?` marks: a statement with values is written with `?` marks, as for every okay.db driver; they are numbered $1,
+// $2... (db.NumberMarks) before the statement is sent. A statement that already has PostgreSQL's own `$1` marks (a `$`
+// and a digit outside quotes and comments, not inside a name) is sent as written, so the operators `?`, `?|` and `?&`
+// of jsonb can be used by writing `$n` marks; okay.db's Connection counts the parameters of such a statement from its
+// highest `$n`. A `?` inside dollar-quoted text ($$...$$) is taken as a mark: give such text without values.
+//
+// lastId: PostgreSQL does not say which id an INSERT made. Write `INSERT ... RETURNING id`: when an INSERT gives rows,
+// lastId is the first column of its last row (when that is a whole number); otherwise it is 0.
+//
+// Authentication: trust (no password) and a clear-text password work. MD5 and SCRAM-SHA-256 passwords need hashing,
+// which waits for the engine's cryptography module (we do not write cryptography ourselves): until then they throw
+// db.DbError.Unsupported, at one place each (Md5Answer, ScramStart). TLS (SSLRequest) is not offered for the same
+// reason; use the server on the same machine or a trusted network.
+//
+// Not done: COPY (COPY FROM STDIN and COPY TO STDOUT throw db.DbError.Unsupported and leave the connection usable),
+// LISTEN/NOTIFY messages (skipped), cancel requests (the key is kept: BackendPid, BackendSecret).
+//
+// Our own code, written from PostgreSQL's documentation, chapter "Frontend/Backend Protocol": "Message Flow" (start-up,
+// simple query, extended query, termination), "Message Data Types", "Message Formats" and "Error and Notice Message
+// Fields", plus "Appendix A. PostgreSQL Error Codes" (SQLSTATE class 23, integrity constraint violation), the chapter
+// "Data Types" for the text forms of numbers, booleans and bytea (hex format), and the chapter "Connection Strings"
+// for the postgres:// address form.
+
+// What Connect needs. Start from Options() (host "localhost", port 5432, a 10-second connect timeout).
+public struct Options {
+    public string host
+    public unsigned short port
+    public string user
+    public string database      // empty: the server uses the user name
+    public string password      // asked for only when the server wants a password
+    public string application   // application_name, shown in pg_stat_activity; empty: not sent
+    public long connectTimeoutMs  // less than 0: as long as the system waits
+
+    public constructor() {
+        host = string("localhost")
+        port = 5432
+        user = string("")
+        database = string("")
+        password = string("")
+        application = string("")
+        connectTimeoutMs = 10000
+    }
+}
+
+// The driver: one connection to a server. Made by Connect, ConnectUrl or Start; db.Open wraps it in a db.Connection.
+public struct Client : db.Driver {
+    net.TcpStream stream
+    string inbox          // bytes read from the server and not yet taken
+    unsigned long taken   // how many bytes of inbox are taken
+    internal long pid
+    internal string secret
+    internal unsigned char status  // 'I' idle, 'T' in a transaction, 'E' in a failed transaction
+    long statements       // the last prepared statement's number
+    bool closed
+    bool broken           // a message came that does not fit the protocol: nothing more is sent
+    List<string> names
+    List<string> values
+
+    internal constructor(own net.TcpStream s) {
+        stream = s
+        inbox = string("")
+        taken = 0
+        pid = 0
+        secret = string("")
+        status = 'I'
+        statements = 0
+        closed = false
+        broken = false
+    }
+
+    // The server's process id and secret key (BackendKeyData), for a cancel request.
+    public function BackendPid(this) -> long {
+        return pid
+    }
+    public function BackendSecret(this) -> string {
+        return secret.Copy()
+    }
+    // 'I' when no transaction is open, 'T' in one, 'E' in one that failed (only ROLLBACK works there), as the last
+    // ReadyForQuery said.
+    public function TransactionStatus(this) -> char {
+        return status as char
+    }
+    // A parameter the server reported (server_version, server_encoding, client_encoding, TimeZone, DateStyle,
+    // integer_datetimes, standard_conforming_strings...): its value, or "" when it was not reported.
+    public function ServerParameter(this, string_view name) -> string {
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (names[i].AsStr() == name) {
+                return values[i].Copy()
+            }
+        }
+        return string("")
+    }
+
+    public function Execute(ref this, string_view sql, List<db.Value> params) -> db.Result throws db.DbError {
+        try this.Usable()
+        if (params.Length() == 0) {
+            string body = string("")
+            PutText(ref body, sql)
+            string framed = Frame('Q', body.AsStr())
+            try this.Send(framed.AsStr())
+            return try this.Results()
+        }
+        string text = Numbered(sql)
+        string out = string("")
+        AppendParse(ref out, "", text.AsStr(), params, true)
+        AppendBind(ref out, "", params)
+        AppendTail(ref out)
+        try this.Send(out.AsStr())
+        return try this.Results()
+    }
+
+    public function Prepare(ref this, string_view sql) -> long throws db.DbError {
+        try this.Usable()
+        statements++
+        long id = statements
+        string name = $"okay_s{id}"
+        string text = Numbered(sql)
+        List<db.Value> none = List<db.Value>()
+        string out = string("")
+        AppendParse(ref out, name.AsStr(), text.AsStr(), none, false)
+        out.Append(Frame('S', "").AsStr())
+        try this.Send(out.AsStr())
+        try this.Results()
+        return id
+    }
+
+    public function Run(ref this, long statement, List<db.Value> params) -> db.Result throws db.DbError {
+        try this.Usable()
+        string name = $"okay_s{statement}"
+        string out = string("")
+        AppendBind(ref out, name.AsStr(), params)
+        AppendTail(ref out)
+        try this.Send(out.AsStr())
+        return try this.Results()
+    }
+
+    public function Forget(ref this, long statement) throws db.DbError {
+        try this.Usable()
+        string body = string("")
+        body.PushByte('S')
+        PutText(ref body, $"okay_s{statement}".AsStr())
+        string out = Frame('C', body.AsStr())
+        out.Append(Frame('S', "").AsStr())
+        try this.Send(out.AsStr())
+        try this.Results()
+    }
+
+    // Terminate, then the socket closed. Closing twice does nothing.
+    public function Close(ref this) throws db.DbError {
+        if (closed) {
+            return
+        }
+        closed = true
+        if (!broken) {
+            string bye = Frame('X', "")
+            try {
+                try stream.Write(bye.AsStr())
+            } catch (net.NetError e) {
+            }
+        }
+        try {
+            try stream.Close()
+        } catch (net.NetError e) {
+            throw db.DbError.Io(string(net.ErrorText(e)))
+        }
+    }
+
+    // A Client dropped without Close says Terminate too, so the server does not log a lost connection.
+    destructor() {
+        if (!closed && !broken && stream.IsOpen()) {
+            string bye = Frame('X', "")
+            try {
+                try stream.Write(bye.AsStr())
+            } catch (net.NetError e) {
+            }
+        }
+    }
+
+    public function Kind(this) -> db.Dialect {
+        return db.Dialect.Postgres
+    }
+
+    function Usable(this) throws db.DbError {
+        if (closed) {
+            throw db.DbError.Closed
+        }
+        if (broken) {
+            throw db.DbError.Protocol(string("the connection was left out of step by an earlier protocol error; open a new one"))
+        }
+    }
+
+    internal function Send(ref this, string_view data) throws db.DbError {
+        try {
+            try stream.Write(data)
+        } catch (net.NetError e) {
+            broken = true
+            throw db.DbError.Io(string(net.ErrorText(e)))
+        }
+    }
+
+    // More bytes from the server into inbox (what was taken is dropped first).
+    function Fill(ref this) throws db.DbError {
+        if (taken > 0) {
+            string rest = string(inbox.AsStr()[taken..inbox.Length()])
+            inbox = rest
+            taken = 0
+        }
+        unsigned long n = 0
+        try {
+            n = try stream.Read(ref inbox, 65536)
+        } catch (net.NetError e) {
+            broken = true
+            throw db.DbError.Io(string(net.ErrorText(e)))
+        }
+        if (n == 0) {
+            broken = true
+            throw db.DbError.Io(string("the server closed the connection"))
+        }
+    }
+
+    // The next message: its type byte, its body into `body`.
+    internal function Next(ref this, ref string body) -> unsigned char throws db.DbError {
+        while (inbox.Length() - taken < 5) {
+            try this.Fill()
+        }
+        unsigned long length = U32(inbox.AsStr(), taken + 1)
+        if (length < 4 || length > 1073741824) {
+            broken = true
+            throw db.DbError.Protocol($"a message says it is {length} bytes long")
+        }
+        while (inbox.Length() - taken < length + 1) {
+            try this.Fill()
+        }
+        unsigned char kind = inbox.AsStr()[taken]
+        body.Clear()
+        body.Append(inbox.AsStr()[taken + 5..taken + 1 + length])
+        taken = taken + 1 + length
+        return kind
+    }
+
+    internal function Parameter(ref this, string_view m) {
+        unsigned long nameEnd = TextEnd(m, 0)
+        if (nameEnd >= m.length) {
+            return
+        }
+        unsigned long valueEnd = TextEnd(m, nameEnd + 1)
+        string name = string(m[0..nameEnd])
+        string value = string(m[nameEnd + 1..valueEnd])
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (names[i].AsStr() == name.AsStr()) {
+                values.At(i) = value
+                return
+            }
+        }
+        names.Push(name)
+        values.Push(value)
+    }
+
+    // The server's answers up to ReadyForQuery: the result of the last statement, or the first error (thrown only once
+    // ReadyForQuery has come, so the connection is ready for the next statement).
+    function Results(ref this) -> db.Result throws db.DbError {
+        db.Result last = db.Result()
+        db.Result cur = db.Result()
+        List<unsigned long> types = List<unsigned long>()
+        bool failed = false
+        db.DbError error = db.DbError.Closed
+        string msg = string("")
+        while (true) {
+            unsigned char kind = 0
+            try {
+                kind = try this.Next(ref msg)
+            } catch (db.DbError e) {
+                broken = true
+                throw e
+            }
+            string_view m = msg.AsStr()
+            if (kind == 'Z') {
+                if (m.length > 0) {
+                    status = m[0]
+                }
+                break
+            } else if (kind == 'T') {
+                cur = db.Result()
+                types.Clear()
+                try ReadColumns(m, ref cur, ref types)
+            } else if (kind == 'D') {
+                try ReadRow(m, ref cur, types)
+            } else if (kind == 'C') {
+                Finish(m[0..TextEnd(m, 0)], ref cur)
+                last = cur
+                cur = db.Result()
+                types.Clear()
+            } else if (kind == 'I') {
+                last = db.Result()  // EmptyQueryResponse: the text had no statement
+            } else if (kind == 'E') {
+                if (!failed) {
+                    failed = true
+                    error = ErrorOf(m)
+                }
+            } else if (kind == 'G') {
+                // CopyInResponse: refuse the copy with CopyFail; the server answers with an error, then ReadyForQuery
+                if (!failed) {
+                    failed = true
+                    error = db.DbError.Unsupported(string("COPY ... FROM STDIN is not supported by okay.db.postgres"))
+                }
+                string body = string("")
+                PutText(ref body, "COPY FROM STDIN is not supported by this client")
+                string framed = Frame('f', body.AsStr())
+                try this.Send(framed.AsStr())
+            } else if (kind == 'H' || kind == 'W') {
+                if (!failed) {
+                    failed = true
+                    error = db.DbError.Unsupported(string("COPY ... TO STDOUT is not supported by okay.db.postgres"))
+                }
+            } else if (kind == 'S') {
+                this.Parameter(m)
+            } else if (kind == '1' || kind == '2' || kind == '3' || kind == 'n' || kind == 't' || kind == 's' || kind == 'N' || kind == 'A' || kind == 'd' || kind == 'c') {
+                // ParseComplete, BindComplete, CloseComplete, NoData, ParameterDescription, PortalSuspended,
+                // NoticeResponse, NotificationResponse, CopyData, CopyDone: nothing to keep
+            } else {
+                broken = true
+                throw db.DbError.Protocol($"unexpected message '{kind as char}'")
+            }
+        }
+        if (failed) {
+            throw error
+        }
+        return last
+    }
+}
+
+// A connection to a PostgreSQL server over TCP, started (Start), or db.DbError.Connect: `var c =
+// db.Open(try postgres.Connect(o))` makes the db.Connection<postgres.Client> programs use.
+public function Connect(Options o) -> Client throws db.DbError {
+    net.TcpStream s = net.TcpStream()
+    try {
+        s = try net.ConnectHost(o.host.AsStr(), o.port, o.connectTimeoutMs)
+    } catch (net.NetError e) {
+        throw db.DbError.Connect($"{o.host}:{o.port}: {net.ErrorText(e)}")
+    }
+    try {
+        try s.SetNoDelay(true)
+    } catch (net.NetError e) {
+    }
+    return try Start(s, o)
+}
+
+// The same from an address: postgres://user:password@host:port/database (or postgresql://). Every part but the host
+// may be left out; user, password and database are percent-decoded. Anything after `?` is not read.
+public function ConnectUrl(string_view url) -> Client throws db.DbError {
+    Options o = try ParseUrl(url)
+    return try Connect(o)
+}
+
+// The Options an address gives, or db.DbError.Connect when it is not one.
+public function ParseUrl(string_view url) -> Options throws db.DbError {
+    Options o = Options()
+    unsigned long at = 0
+    if (StartsWith(url, "postgres://")) {
+        at = 11
+    } else if (StartsWith(url, "postgresql://")) {
+        at = 13
+    } else {
+        throw db.DbError.Connect(string("the address does not start with postgres:// or postgresql://"))
+    }
+    unsigned long end = at
+    while (end < url.length && url[end] != '?' && url[end] != '#') {
+        end++
+    }
+    string_view rest = url[at..end]
+    long slash = Find(rest, "/")
+    string_view authority = rest
+    if (slash >= 0) {
+        authority = rest[0..slash as unsigned long]
+        if (!PercentDecode(rest[(slash as unsigned long) + 1..rest.length], ref o.database)) {
+            throw db.DbError.Connect(string("the database name in the address has a bad % escape"))
+        }
+    }
+    long atSign = -1
+    for (unsigned long i = 0; i < authority.length; i++) {
+        if (authority[i] == '@') {
+            atSign = i as long
+        }
+    }
+    string_view hostPart = authority
+    if (atSign >= 0) {
+        string_view who = authority[0..atSign as unsigned long]
+        hostPart = authority[(atSign as unsigned long) + 1..authority.length]
+        long colon = Find(who, ":")
+        string_view userText = who
+        if (colon >= 0) {
+            userText = who[0..colon as unsigned long]
+            if (!PercentDecode(who[(colon as unsigned long) + 1..who.length], ref o.password)) {
+                throw db.DbError.Connect(string("the password in the address has a bad % escape"))
+            }
+        }
+        if (!PercentDecode(userText, ref o.user)) {
+            throw db.DbError.Connect(string("the user name in the address has a bad % escape"))
+        }
+    }
+    // [v6 address]:port, or name:port
+    long portAt = -1
+    if (hostPart.length > 0 && hostPart[0] == '[') {
+        long close = Find(hostPart, "]")
+        if (close < 0) {
+            throw db.DbError.Connect(string("the address has a [ with no ]"))
+        }
+        o.host = string(hostPart[1..close as unsigned long])
+        if ((close as unsigned long) + 1 < hostPart.length) {
+            if (hostPart[(close as unsigned long) + 1] != ':') {
+                throw db.DbError.Connect(string("the address has text after ]"))
+            }
+            portAt = close + 2
+        }
+    } else {
+        long colon = Find(hostPart, ":")
+        if (colon >= 0) {
+            o.host = string(hostPart[0..colon as unsigned long])
+            portAt = colon + 1
+        } else if (hostPart.length > 0) {
+            o.host = string(hostPart)
+        }
+    }
+    if (portAt >= 0) {
+        long p = 0
+        if (!ParseI64(hostPart[portAt as unsigned long..hostPart.length], ref p) || p < 1 || p > 65535) {
+            throw db.DbError.Connect(string("the port in the address is not a number from 1 to 65535"))
+        }
+        o.port = p as unsigned short
+    }
+    if (o.host.Length() == 0) {
+        o.host = string("localhost")
+    }
+    return o
+}
+
+// The start-up (startup message, authentication, the server's parameters, its key) on a stream that is already
+// connected to a server: a Client ready for queries. Connect uses it; a test can give its own stream.
+public function Start(own net.TcpStream s, Options o) -> Client throws db.DbError {
+    if (o.user.Length() == 0) {
+        throw db.DbError.Connect(string("no user name was given"))
+    }
+    Client c = Client(s)
+    string body = string("")
+    PutU32(ref body, 196608)  // protocol 3.0: 3 in the high 16 bits, 0 in the low
+    PutText(ref body, "user")
+    PutText(ref body, o.user.AsStr())
+    if (o.database.Length() > 0) {
+        PutText(ref body, "database")
+        PutText(ref body, o.database.AsStr())
+    }
+    if (o.application.Length() > 0) {
+        PutText(ref body, "application_name")
+        PutText(ref body, o.application.AsStr())
+    }
+    PutText(ref body, "client_encoding")
+    PutText(ref body, "UTF8")
+    PutText(ref body, "bytea_output")
+    PutText(ref body, "hex")
+    body.PushByte(0)
+    string startup = string("")
+    PutU32(ref startup, body.Length() + 4)
+    startup.Append(body.AsStr())
+    try c.Send(startup.AsStr())
+
+    string msg = string("")
+    while (true) {
+        unsigned char kind = try c.Next(ref msg)
+        string_view m = msg.AsStr()
+        if (kind == 'R') {
+            try Need(m, 0, 4)
+            unsigned long code = U32(m, 0)
+            if (code == 0) {
+                continue  // AuthenticationOk
+            }
+            if (code == 3) {
+                if (o.password.Length() == 0) {
+                    throw db.DbError.Connect(string("the server asks for a password and none was given"))
+                }
+                string answer = string("")
+                PutText(ref answer, o.password.AsStr())
+                string framed = Frame('p', answer.AsStr())
+                try c.Send(framed.AsStr())
+                continue
+            }
+            if (code == 5) {
+                try Need(m, 4, 4)
+                string answer = try Md5Answer(o.password.AsStr(), o.user.AsStr(), m[4..8])
+                string body2 = string("")
+                PutText(ref body2, answer.AsStr())
+                string framed = Frame('p', body2.AsStr())
+                try c.Send(framed.AsStr())
+                continue
+            }
+            if (code == 10) {
+                try ScramStart(m[4..m.length], o.password.AsStr())
+                continue
+            }
+            throw db.DbError.Unsupported($"the server asks for an authentication method okay.db.postgres does not have (number {code}: Kerberos, GSSAPI or SSPI)")
+        } else if (kind == 'E') {
+            string code = string("")
+            string text = string("")
+            ErrorFields(m, ref code, ref text)
+            throw db.DbError.Connect($"{code}: {text}")
+        } else if (kind == 'S') {
+            c.Parameter(m)
+        } else if (kind == 'K') {
+            try Need(m, 0, 8)
+            c.pid = U32(m, 0) as long
+            c.secret = string(m[4..m.length])
+        } else if (kind == 'Z') {
+            try Need(m, 0, 1)
+            c.status = m[0]
+            break
+        } else if (kind == 'N' || kind == 'v') {
+            // a notice, or NegotiateProtocolVersion (the server has an older minor version or does not know an
+            // option): nothing to do, 3.0 is what we speak
+        } else {
+            throw db.DbError.Protocol($"unexpected message '{kind as char}' while starting")
+        }
+    }
+    return c
+}
+
+// The answer to AuthenticationMD5Password: "md5" and the hex MD5 of (the hex MD5 of password and user name) and the
+// 4-byte salt. MD5 is cryptography, which waits for the engine's crypto module: until then this throws.
+function Md5Answer(string_view password, string_view user, string_view salt) -> string throws db.DbError {
+    throw db.DbError.Unsupported(string("the server wants an MD5 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now"))
+}
+
+// SASL authentication (AuthenticationSASL lists the mechanisms, SCRAM-SHA-256 among them): SCRAM needs HMAC, SHA-256
+// and PBKDF2, which wait for the engine's crypto module: until then this throws.
+function ScramStart(string_view mechanisms, string_view password) throws db.DbError {
+    throw db.DbError.Unsupported(string("the server wants a SCRAM-SHA-256 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now"))
+}
+
+// ---- reading the server's messages
+
+// The column names and type numbers of a RowDescription.
+function ReadColumns(string_view m, ref db.Result r, ref List<unsigned long> types) throws db.DbError {
+    try Need(m, 0, 2)
+    unsigned long n = U16(m, 0)
+    unsigned long at = 2
+    for (unsigned long i = 0; i < n; i++) {
+        unsigned long end = TextEnd(m, at)
+        try Need(m, end, 19)  // the zero, then table (4), column (2), type (4), size (2), modifier (4), format (2)
+        r.columns.Push(string(m[at..end]))
+        types.Push(U32(m, end + 7))
+        at = end + 19
+    }
+}
+
+// The values of a DataRow, read by the columns' types.
+function ReadRow(string_view m, ref db.Result r, List<unsigned long> types) throws db.DbError {
+    try Need(m, 0, 2)
+    unsigned long n = U16(m, 0)
+    if (n != types.Length()) {
+        throw db.DbError.Protocol($"a row has {n} values for {types.Length()} columns")
+    }
+    List<db.Value> row = List<db.Value>()
+    unsigned long at = 2
+    for (unsigned long i = 0; i < n; i++) {
+        try Need(m, at, 4)
+        unsigned long length = U32(m, at)
+        at = at + 4
+        if (length == 4294967295) {
+            row.Push(db.Value.Null)  // -1: NULL
+            continue
+        }
+        try Need(m, at, length)
+        row.Push(ValueOf(m[at..at + length], types[i]))
+        at = at + length
+    }
+    r.rows.Push(row)
+}
+
+// A column's text as a value, by its type number (pg_type's oid).
+public function ValueOf(string_view t, unsigned long type) -> db.Value {
+    if (type == 20 || type == 21 || type == 23 || type == 26) {  // int8, int2, int4, oid
+        long v = 0
+        if (ParseI64(t, ref v)) {
+            return db.Value.Int(v)
+        }
+        return db.Value.Text(string(t))
+    }
+    if (type == 700 || type == 701 || type == 1700) {  // float4, float8, numeric
+        if (t == "NaN") {
+            return db.Value.Real(math.NAN)
+        }
+        if (t == "Infinity") {
+            return db.Value.Real(math.INF)
+        }
+        if (t == "-Infinity") {
+            return db.Value.Real(-math.INF)
+        }
+        double d = 0.0
+        if (ParseF64(t, ref d)) {
+            return db.Value.Real(d)
+        }
+        return db.Value.Text(string(t))
+    }
+    if (type == 16) {  // bool: t or f
+        if (t == "t") {
+            return db.Value.Int(1)
+        }
+        return db.Value.Int(0)
+    }
+    if (type == 17) {  // bytea in the hex format: \x and two hex digits a byte
+        if (t.length >= 2 && t[0] == '\\' && t[1] == 'x') {
+            string bytes = string("")
+            if (HexDecode(t[2..t.length], ref bytes)) {
+                return db.Value.Blob(bytes)
+            }
+        }
+        return db.Value.Blob(string(t))
+    }
+    return db.Value.Text(string(t))
+}
+
+// affected (the number at the end of INSERT oid n, UPDATE n, DELETE n, SELECT n, MERGE n, FETCH n, MOVE n, COPY n),
+// and lastId (an INSERT that gave rows: the first column of the last one).
+function Finish(string_view tag, ref db.Result r) {
+    r.affected = 0
+    r.lastId = 0
+    long space = -1
+    for (unsigned long i = 0; i < tag.length; i++) {
+        if (tag[i] == ' ') {
+            space = i as long
+        }
+    }
+    if (space < 0) {
+        return
+    }
+    string_view word = tag[0..Find(tag, " ") as unsigned long]
+    if (word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "SELECT" || word == "MERGE" || word == "FETCH" || word == "MOVE" || word == "COPY") {
+        long n = 0
+        if (ParseI64(tag[(space as unsigned long) + 1..tag.length], ref n)) {
+            r.affected = n
+        }
+    }
+    if (word == "INSERT" && r.rows.Length() > 0) {
+        ref List<db.Value> lastRow = r.rows.At(r.rows.Length() - 1)
+        if (lastRow.Length() > 0) {
+            match (lastRow[0]) {
+                Int(v) => r.lastId = v
+                _ => {}
+            }
+        }
+    }
+}
+
+// An ErrorResponse as a DbError: Constraint for SQLSTATE class 23 (integrity constraint violation), else Query.
+public function ErrorOf(string_view m) -> db.DbError {
+    string code = string("")
+    string text = string("")
+    ErrorFields(m, ref code, ref text)
+    if (code.Length() == 5 && code.AsStr()[0] == '2' && code.AsStr()[1] == '3') {
+        return db.DbError.Constraint(code, text)
+    }
+    return db.DbError.Query(code, text)
+}
+
+// The SQLSTATE code (field C) and the message (field M, then the detail, field D, in brackets) of an ErrorResponse or
+// NoticeResponse.
+function ErrorFields(string_view m, ref string code, ref string text) {
+    string detail = string("")
+    unsigned long at = 0
+    while (at < m.length && m[at] != 0) {
+        unsigned char field = m[at]
+        unsigned long end = TextEnd(m, at + 1)
+        string_view value = m[at + 1..end]
+        if (field == 'C') {
+            code = string(value)
+        } else if (field == 'M') {
+            text = string(value)
+        } else if (field == 'D') {
+            detail = string(value)
+        }
+        at = end + 1
+    }
+    if (detail.Length() > 0) {
+        text.Append(" (")
+        text.Append(detail.AsStr())
+        text.Append(")")
+    }
+}
+
+// ---- writing the client's messages
+
+// Parse: the statement's name ("" the unnamed one), its text, and the parameters' types (bytea for a Blob when
+// `typed`, else 0: the server works it out).
+function AppendParse(ref string out, string_view name, string_view sql, List<db.Value> params, bool typed) {
+    string body = string("")
+    PutText(ref body, name)
+    PutText(ref body, sql)
+    PutU16(ref body, params.Length())
+    for (unsigned long i = 0; i < params.Length(); i++) {
+        unsigned long type = 0
+        if (typed) {
+            match (params[i]) {
+                Blob(b) => type = 17
+                _ => {}
+            }
+        }
+        PutU32(ref body, type)
+    }
+    out.Append(Frame('P', body.AsStr()).AsStr())
+}
+
+// Bind of the unnamed portal to statement `name`: each value as text, a Blob as binary (format 1); NULL as length -1;
+// every result column as text.
+function AppendBind(ref string out, string_view name, List<db.Value> params) {
+    string body = string("")
+    PutText(ref body, "")
+    PutText(ref body, name)
+    bool anyBlob = false
+    for (unsigned long i = 0; i < params.Length(); i++) {
+        match (params[i]) {
+            Blob(b) => anyBlob = true
+            _ => {}
+        }
+    }
+    if (anyBlob) {
+        PutU16(ref body, params.Length())
+        for (unsigned long i = 0; i < params.Length(); i++) {
+            unsigned long format = 0
+            match (params[i]) {
+                Blob(b) => format = 1
+                _ => {}
+            }
+            PutU16(ref body, format)
+        }
+    } else {
+        PutU16(ref body, 0)  // no format codes: every parameter is text
+    }
+    PutU16(ref body, params.Length())
+    string text = string("")
+    for (unsigned long i = 0; i < params.Length(); i++) {
+        text.Clear()
+        match (params[i]) {
+            Null => {
+                PutU32(ref body, 4294967295)
+                continue
+            }
+            Int(n) => text.AppendI64(n)
+            Real(d) => AppendReal(ref text, d)
+            Text(t) => text.Append(t.AsStr())
+            Blob(b) => text.Append(b.AsStr())
+        }
+        PutU32(ref body, text.Length())
+        body.Append(text.AsStr())
+    }
+    PutU16(ref body, 0)  // no result format codes: every column as text
+    out.Append(Frame('B', body.AsStr()).AsStr())
+}
+
+// A double as PostgreSQL reads it: the shortest digits that read back as it, and NaN, Infinity, -Infinity.
+function AppendReal(ref string out, double d) {
+    if (d != d) {
+        out.Append("NaN")
+    } else if (d == math.INF) {
+        out.Append("Infinity")
+    } else if (d == -math.INF) {
+        out.Append("-Infinity")
+    } else {
+        out.AppendF64(d)
+    }
+}
+
+// Describe the unnamed portal (for its RowDescription), Execute it (all rows), Sync.
+function AppendTail(ref string out) {
+    out.Append(Frame('D', "P\x00").AsStr())
+    out.Append(Frame('E', "\x00\x00\x00\x00\x00").AsStr())
+    out.Append(Frame('S', "").AsStr())
+}
+
+// A message: its type byte, its length (4 and the body's), the body.
+function Frame(unsigned char kind, string_view body) -> string {
+    string out = string("")
+    out.Reserve(body.length + 5)
+    out.PushByte(kind)
+    PutU32(ref out, body.length + 4)
+    out.Append(body)
+    return out
+}
+
+// ---- `?` marks and $n marks
+
+// The text to send: as written when it has $n marks already, else with its `?` marks numbered $1, $2...
+public function Numbered(string_view sql) -> string {
+    if (db.DollarMarks(sql) > 0) {
+        return string(sql)
+    }
+    return db.NumberMarks(sql, "$")
+}
+
+// ---- bytes in network order (big-endian), and zero-ended text
+
+function PutU16(ref string out, unsigned long v) {
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+function PutU32(ref string out, unsigned long v) {
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+function PutText(ref string out, string_view s) {
+    out.Append(s)
+    out.PushByte(0)
+}
+
+function U16(string_view b, unsigned long at) -> unsigned long {
+    return ((b[at] as unsigned long) << 8) | (b[at + 1] as unsigned long)
+}
+
+function U32(string_view b, unsigned long at) -> unsigned long {
+    return ((b[at] as unsigned long) << 24) | ((b[at + 1] as unsigned long) << 16) | ((b[at + 2] as unsigned long) << 8) | (b[at + 3] as unsigned long)
+}
+
+// Where the zero-ended text that starts at `at` ends (the zero's place, or the length when there is none).
+function TextEnd(string_view b, unsigned long at) -> unsigned long {
+    unsigned long i = at
+    while (i < b.length && b[i] != 0) {
+        i++
+    }
+    return i
+}
+
+function Need(string_view b, unsigned long at, unsigned long n) throws db.DbError {
+    if (at + n > b.length) {
+        throw db.DbError.Protocol(string("a message is shorter than its fields"))
+    }
+}

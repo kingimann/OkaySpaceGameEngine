@@ -34,6 +34,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
 - [okay.protobuf](#okayprotobuf)
+- [okay.tiles](#okaytiles)
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
 - [okay.random](#okayrandom)
@@ -2873,6 +2874,67 @@ Tests: `run/protobuf_wire` (the Encoding page's examples, boundary values, ZigZa
 sub-messages), `run/protobuf_read` (the examples read back, packed and unpacked, groups skipped, every error with its
 offset, 2000 random records written and read back).
 
+## okay.tiles
+
+File: `okayscript/okay/tiles.okay`; `import okay.tiles`. **Implemented** (built and tested on linux-x64; nothing in it
+is target-specific). Web Mercator (EPSG:3857: a sphere of radius 6378137 m) and the XYZ tile grid of web maps, written
+from the EPSG:3857 definition, the OpenStreetMap wiki page "Slippy map tilenames" and the Bing Maps "Tile System"
+article (quadkeys). Zoom z has 2^z x 2^z tiles, x from 0 at 180 degrees west, y from 0 at the north edge; zoom levels
+are 0 to 30. Wherever a tile is found, latitudes are clamped to +-`MAX_LATITUDE` (85.0511287798 degrees, where the
+map is square) and longitudes to +-180, so every point falls in a tile (a point on an edge takes the tile east or south
+of it; the last row and column take the grid's edges). Tile-taking functions check the tile is on its grid.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Tile` | `struct Tile { int z, long x, long y }` | a tile; prints as `z/x/y`; `Equals` and `Hash` (a `Map` key) | |
+| `Bounds` | `struct Bounds { double west, south, east, north }` | an area in degrees, or in metres (west the smallest x, south the smallest y) | |
+| `LonLatToMeters`, `MetersToLonLat` | `function LonLatToMeters(double lon, double lat) -> (double, double)` | degrees to EPSG:3857 metres (latitude clamped) and back | |
+| `TileAt`, `TileAtMeters` | `function TileAt(double lon, double lat, int z) -> Tile throws TileError` | the tile holding a point | `BadZoom`, `BadCoordinate` (NaN, infinite) |
+| `FractionalTile`, `FractionalTileMeters` | `function FractionalTile(double lon, double lat, int z) -> (double, double) throws TileError` | the point on the grid in tiles, 0 to 2^z each way | as `TileAt` |
+| `TileBounds`, `TileMeters` | `function TileBounds(Tile t) -> Bounds throws TileError` | a tile's edges in degrees, in metres | `BadTile`, `BadZoom` |
+| `Key`, `ParseKey` | `function ParseKey(string_view key) -> Tile throws TileError` | `"z/x/y"` and back | `BadKey` (byte offset), `BadZoom`, `BadTile` |
+| `Quadkey`, `QuadkeyToTile` | `function Quadkey(Tile t) -> string throws TileError` | the Bing quadkey (tile 3,5 at level 3 is `"213"`; zoom 0 is `""`) and back | `BadQuadkey` (offset of a character not 0-3, or more than 30) |
+| `Parent`, `Children`, `Ancestor` | `function Children(Tile t) -> Tile[4] throws TileError` | one level up; the four one level down in quadkey order; the tile at a lower zoom that holds it | `BadZoom` at the top or bottom of the tree |
+| `Covering`, `CoveringMeters` | `function Covering(Bounds box, int z) -> TileRange throws TileError` | the tiles of zoom z over a box, as a `TileRange` (`Count()`, `foreach`, row by row; `minX` ... `maxY`); a box ending exactly on a tile edge does not take the tile past it | `BadBounds` (west > east or south > north: a box across 180 degrees is two boxes), `BadCoordinate`, `BadZoom` |
+| `CoveringList` | `function CoveringList(Bounds box, int z, unsigned long cap) -> List<Tile> throws TileError` | the same as a list | `TooManyTiles(count, cap)` before anything is made |
+| `GridOf` | `function GridOf(Tile t, unsigned int extent) -> Grid throws TileError` | a tile's own grid of extent x extent units, y down (vector tiles use 4096) | `BadExtent` (not 1 to 2^20), `BadTile` |
+| `Grid.Local`, `LocalFraction`, `LocalMeters`, `ToLonLat` | `function Local(this, double lon, double lat) -> (long, long)` | a point's whole-number coordinates in the tile (rounded; points outside the tile go below 0 or past extent), unrounded, from metres; and back to degrees | |
+| `Check`, `CheckZoom`, `TilesPerSide`, `ClampLatitude` | | the checks and the grid's size on their own | |
+| `TileError`, `Describe` | `enum TileError { BadZoom(long), BadTile(int, long, long), BadCoordinate, BadBounds, BadQuadkey(unsigned long), BadKey(unsigned long), TooManyTiles(unsigned long, unsigned long), BadExtent(unsigned int) }` | the mistake in words | |
+
+Constants: `EARTH_RADIUS` (6378137.0), `HALF_WORLD` (pi times it: 20037508.342789244 m), `MAX_LATITUDE`, `MAX_ZOOM` (30).
+
+```okayscript run
+import okay.tiles
+
+try {
+    var t = try tiles.TileAt(-79.3832, 43.6532, 10)
+    print(t, try tiles.Quadkey(t), try tiles.Parent(t))
+    var b = try tiles.TileBounds(t)
+    print($"west {b.west:.4} north {b.north:.4}")
+    var g = try tiles.GridOf(t, 4096)
+    print(g.Local(-79.3832, 43.6532))
+    var (x, y) = tiles.LonLatToMeters(-79.3832, 43.6532)
+    print($"{x:.1} {y:.1}")
+    print(try tiles.QuadkeyToTile("213"))
+    print(try tiles.TileAt(0.0, 0.0, 31))
+} catch (tiles.TileError e) {
+    print(tiles.Describe(e))
+}
+```
+
+```output
+10/286/373 0302231312 9/143/186
+west -79.4531 north 43.8345
+(815, 2924)
+-8836897.4 5411930.0
+3/3/5
+zoom 31 is outside 0 to 30, or past the top or bottom of the tile tree
+```
+
+Tests: `run/tiles_grid` (hand-worked tiles, metres and bounds, the Bing quadkey example, tile-local coordinates, the
+grid's edges at zoom 0, 1 and 30, coverings, every error, and 3000 random points checked against their tiles).
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -2926,5 +2988,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   (okay.sync, okay.thread), 35 (IoError), 43 (`float` math), 62 (okay.dynamic), 67 (okay.meta), 68 (okay.json,
   okay.binary).
 - `okayscript/okay/protobuf.okay`: written from the Protocol Buffers documentation, "Encoding" (wire format).
+- `okayscript/okay/tiles.okay`: written from the EPSG:3857 definition, the OpenStreetMap wiki "Slippy map tilenames"
+  and the Bing Maps "Tile System" article (quadkeys).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
   `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).

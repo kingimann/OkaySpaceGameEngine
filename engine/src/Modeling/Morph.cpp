@@ -4,6 +4,8 @@
 // knowledge of human and animal proportions typed by hand. Our own code.
 #include "okay/Modeling/Morph.hpp"
 #include "okay/Modeling/PolyOps.hpp"
+#include "okay/Modeling/Boolean.hpp"
+#include "okay/Modeling/MeshDescribe.hpp"
 #include "okay/Math/Quat.hpp"
 #include <algorithm>
 #include <cmath>
@@ -39,6 +41,7 @@ struct Build {
     PolyMesh pm;
     std::vector<RigJoint> joints;
     Memo* memo = nullptr;
+    bool low = false;   ///< one round of smoothing fewer (Smooth)
     int Part(const std::string& name) {
         for (std::size_t i = 0; i < pm.partNames.size(); ++i) if (pm.partNames[i] == name) return (int)i;
         pm.partNames.push_back(name);
@@ -128,8 +131,10 @@ struct Ring { Vec3 c; float rx, ry; int part; };
 // Grow a region outward through rings: each ring is one extrusion (an edge loop), its corners placed on the ring by the
 // region's own outline (kept from the start, so a square of faces stays a square). The rings' first axis starts as
 // `ref` (laid into the region's plane) and is carried along the path. The region ends as the cap past the last ring,
-// pushed out by `bulge` times the smaller half size. Returns the wall faces of each ring.
-std::vector<std::vector<int>> Grow(Build& B, const std::vector<int>& region, const std::vector<Ring>& rings, Vec3 ref, float bulge = 0.3f) {
+// pushed out by `bulge` times the smaller half size. `round` (0..1) moves the outline's corners toward the ellipse through
+// the ring (a square of faces becomes a rounder loop: 1 puts every corner on the ellipse by its direction from the middle).
+// Returns the wall faces of each ring.
+std::vector<std::vector<int>> Grow(Build& B, const std::vector<int>& region, const std::vector<Ring>& rings, Vec3 ref, float bulge = 0.3f, float round = 0.0f) {
     std::vector<std::vector<int>> rows;
     if (region.empty() || rings.empty()) return rows;
     const std::vector<int> loop0 = BoundaryLoop(B.pm, region);
@@ -152,6 +157,14 @@ std::vector<std::vector<int>> Grow(Build& B, const std::vector<int>& region, con
     shapeOf(inner, iu, iv);
     float s1 = 1e-6f, s2 = 1e-6f;
     for (std::size_t i = 0; i < lu.size(); ++i) { s1 = std::max(s1, std::fabs(lu[i])); s2 = std::max(s2, std::fabs(lv[i])); }
+    if (round > 0.0f)
+        for (std::size_t i = 0; i < lu.size(); ++i) {
+            const float a = lu[i] / s1, b = lv[i] / s2, e = std::sqrt(a * a + b * b), m = std::max(std::fabs(a), std::fabs(b));
+            if (e < 1e-6f) continue;
+            const float f = (1.0f - round) + round * m / e;
+            lu[i] *= f;
+            lv[i] *= f;
+        }
     Vec3 prevDir = n0, prevC = c0;
     for (std::size_t k = 0; k < rings.size(); ++k) {
         const Ring& r = rings[k];
@@ -252,6 +265,7 @@ std::vector<int> AllFaces(const PolyMesh& pm) { std::vector<int> o((std::size_t)
 
 // Smooth the cage: `before` rounds of subdivision, then `between` (insets that need the finer faces), then `after` more.
 void Smooth(Build& B, int before, const std::function<void(Build&)>& between, int after) {
+    if (B.low) { if (after > 0) --after; else if (before > 1) --before; }
     const std::vector<std::string> names = B.pm.partNames;
     if (before > 0) { B.pm = CatmullClark(B.pm, before); B.pm.partNames = names; }
     if (between) between(B);
@@ -265,13 +279,16 @@ void Smooth(Build& B, int before, const std::function<void(Build&)>& between, in
 // is about 7.5 heads tall, legs about half the height, the crotch near 0.47 of the height).
 struct HumanDims {
     float crotch = 0.84f, hipHX = 0.175f, hipHZ = 0.115f;
-    float waistHX = 0.15f, waistHZ = 0.105f, chestHX = 0.175f, chestHZ = 0.12f, shoulderHX = 0.19f, shoulderHZ = 0.1f;
+    float waistHX = 0.15f, waistHZ = 0.105f, chestHX = 0.175f, chestHZ = 0.12f, shoulderHX = 0.178f, shoulderHZ = 0.1f;
     float torsoTop = 1.47f, belly = 0.0f, stoop = 0.0f;   // stoop: forward lean of the upper body, in units at the shoulders
     float neckLen = 0.1f, neckR = 0.062f;
     float headH = 0.225f, headHX = 0.083f, headHZ = 0.103f;
-    float legSpread = 0.115f, thighR = 0.09f, kneeR = 0.06f, calfR = 0.068f, ankleR = 0.04f, footLen = 0.24f;
+    float legSpread = 0.099f, thighR = 0.09f, kneeR = 0.06f, calfR = 0.068f, ankleR = 0.04f, footLen = 0.24f;
     float upperArm = 0.3f, foreArm = 0.26f, hand = 0.18f, armR = 0.055f, elbowR = 0.042f, foreR = 0.046f, wristR = 0.031f;
-    float armAngle = 8.0f;    // degrees out from hanging straight down
+    float armAngle = 9.5f;    // degrees out from hanging straight down (the standing rest pose)
+    float armOut = 0.036f;    // how far past the shoulder ring the arm's root sits (a heavier body's arms sit further out)
+    float foreAngle = -100.0f; // degrees out for the forearm and hand (below -90: the same as armAngle; a heavy body's upper
+                               // arms go out round the belly while the forearms hang nearly straight down)
     float girth = 1.0f, limbGirth = 1.0f, armGirth = 1.0f;
 };
 
@@ -299,21 +316,21 @@ void BuildHuman(Build& B, const HumanDims& d) {
         const int arm = B.Part("arm" + sfx), handP = B.Part("hand" + sfx), leg = B.Part("leg" + sfx), foot = B.Part("leg_foot" + sfx);
         // Arm: from the side faces of the top two rows, out and down.
         const std::vector<int> armRegion = B.memo->Pick([&] { return FacesFacing(B, upper, {sx, 0, 0}, [](const Vec3&) { return true; }); });
-        const float a = d.armAngle * kPi / 180.0f;
-        const Vec3 S{sx * (d.shoulderHX + 0.035f), top - 0.065f + lean(top), 0.0f};
-        const Vec3 dirA{sx * std::sin(a), -std::cos(a), 0};
-        const Vec3 E = S + dirA * d.upperArm, W = E + dirA * d.foreArm, Hd = W + dirA * d.hand;
+        const float a = d.armAngle * kPi / 180.0f, fa = (d.foreAngle < -90.0f ? d.armAngle : d.foreAngle) * kPi / 180.0f;
+        const Vec3 S{sx * (d.shoulderHX + d.armOut), top - 0.065f, lean(top)};   // (a stoop carries the shoulders forward)
+        const Vec3 dirA{sx * std::sin(a), -std::cos(a), 0}, dirF{sx * std::sin(fa), -std::cos(fa), 0};
+        const Vec3 E = S + dirA * d.upperArm, W = E + dirF * d.foreArm, Hd = W + dirF * d.hand;
         const float ag = d.armGirth;
         std::vector<Ring> ar = {
             {S + dirA * 0.02f + Vec3{sx * 0.01f, 0.02f, 0}, d.armR * 1.25f * ag, d.armR * 1.15f * ag, arm},
             {S + dirA * (d.upperArm * 0.5f), d.armR * 0.95f * ag, d.armR * 1.0f * ag, arm},
             {E - dirA * 0.035f, d.elbowR * ag, d.elbowR * 1.05f * ag, arm},
-            {E + dirA * 0.035f, d.elbowR * 1.02f * ag, d.elbowR * 1.05f * ag, arm},
-            {E + dirA * (d.foreArm * 0.35f), d.foreR * ag, d.foreR * 0.95f * ag, arm},
-            {E + dirA * (d.foreArm * 0.68f), (d.foreR * 0.5f + d.wristR * 0.5f) * ag, (d.foreR * 0.5f + d.wristR * 0.45f) * ag, arm},
-            {W - dirA * 0.02f, d.wristR * 1.05f, d.wristR * 0.9f, arm},
-            {W + dirA * (d.hand * 0.22f), d.wristR * 1.3f, d.wristR * 0.88f, handP},
-            {W + dirA * (d.hand * 0.55f), d.wristR * 1.45f, d.wristR * 0.85f, handP},
+            {E + dirF * 0.035f, d.elbowR * 1.02f * ag, d.elbowR * 1.05f * ag, arm},
+            {E + dirF * (d.foreArm * 0.35f), d.foreR * ag, d.foreR * 0.95f * ag, arm},
+            {E + dirF * (d.foreArm * 0.68f), (d.foreR * 0.5f + d.wristR * 0.5f) * ag, (d.foreR * 0.5f + d.wristR * 0.45f) * ag, arm},
+            {W - dirF * 0.02f, d.wristR * 1.05f, d.wristR * 0.9f, arm},
+            {W + dirF * (d.hand * 0.22f), d.wristR * 1.3f, d.wristR * 0.88f, handP},
+            {W + dirF * (d.hand * 0.55f), d.wristR * 1.45f, d.wristR * 0.85f, handP},
             {Hd, d.wristR * 1.15f, d.wristR * 0.7f, handP}};
         Grow(B, armRegion, ar, {0, 0, 1}, 0.4f);
         // Leg: from the bottom grid's half on this side, down, then the foot forward.
@@ -335,31 +352,33 @@ void BuildHuman(Build& B, const HumanDims& d) {
     // Neck and head from the middle of the top grid.
     const std::vector<int> neckRegion = B.memo->Pick([&] { return FacesFacing(B, s.front, {0, 1, 0}, [&](const Vec3& c) { return std::fabs(c.x) < d.shoulderHX * 0.5f; }); });
     const float nb = top + lean(top), hb = nb + d.neckLen, hh = d.headH;
+    // A stooped body carries its neck and head further forward again above the shoulders (the lean goes on past them).
     const float zN = lean(top);
+    auto zHead = [&](float y) { return zN + d.stoop * 1.4f * (y - top) / (top - 1.0f); };
     std::vector<Ring> hr = {
-        {{0, nb + d.neckLen * 0.35f, zN + 0.0f}, d.neckR, d.neckR, neck},
-        {{0, nb + d.neckLen * 0.8f, zN + 0.005f}, d.neckR * 0.96f, d.neckR, neck},
-        {{0, hb + hh * 0.06f, zN + 0.022f}, d.headHX * 0.72f, d.headHZ * 0.72f, head},
-        {{0, hb + hh * 0.26f, zN + 0.016f}, d.headHX * 0.9f, d.headHZ * 0.95f, head},
-        {{0, hb + hh * 0.56f, zN + 0.0f}, d.headHX, d.headHZ, head},
-        {{0, hb + hh * 0.74f, zN - 0.006f}, d.headHX * 0.98f, d.headHZ * 0.98f, crown},
-        {{0, hb + hh * 0.9f, zN - 0.012f}, d.headHX * 0.8f, d.headHZ * 0.82f, crown}};
+        {{0, nb + d.neckLen * 0.35f, zHead(nb + d.neckLen * 0.35f)}, d.neckR, d.neckR, neck},
+        {{0, nb + d.neckLen * 0.8f, zHead(nb + d.neckLen * 0.8f) + 0.005f}, d.neckR * 0.96f, d.neckR, neck},
+        {{0, hb + hh * 0.06f, zHead(hb + hh * 0.06f) + 0.022f}, d.headHX * 0.72f, d.headHZ * 0.72f, head},
+        {{0, hb + hh * 0.26f, zHead(hb + hh * 0.26f) + 0.016f}, d.headHX * 0.9f, d.headHZ * 0.95f, head},
+        {{0, hb + hh * 0.56f, zHead(hb + hh * 0.56f)}, d.headHX, d.headHZ, head},
+        {{0, hb + hh * 0.74f, zHead(hb + hh * 0.74f) - 0.006f}, d.headHX * 0.98f, d.headHZ * 0.98f, crown},
+        {{0, hb + hh * 0.9f, zHead(hb + hh * 0.9f) - 0.012f}, d.headHX * 0.8f, d.headHZ * 0.82f, crown}};
     Grow(B, neckRegion, hr, {1, 0, 0}, 0.5f);
     // The skeleton (the engine's 15-bone humanoid names, so the humanoid retarget maps it).
     const float hipY = d.crotch + 0.06f;
     B.Joint("pelvis", "", {0, hipY + 0.04f, 0}, {0, hipY + 0.25f, lean(hipY + 0.25f)});
     B.Joint("spine_01", "pelvis", {0, hipY + 0.25f, lean(hipY + 0.25f)}, {0, top, lean(top)});
-    B.Joint("head", "spine_01", {0, nb + d.neckLen * 0.3f, zN}, {0, hb + hh, zN});
-    const float a = d.armAngle * kPi / 180.0f;
+    B.Joint("head", "spine_01", {0, nb + d.neckLen * 0.3f, zHead(nb + d.neckLen * 0.3f)}, {0, hb + hh, zHead(hb + hh)});
+    const float a = d.armAngle * kPi / 180.0f, fa = (d.foreAngle < -90.0f ? d.armAngle : d.foreAngle) * kPi / 180.0f;
     for (int side = 0; side < 2; ++side) {
         const float sx = side == 0 ? 1.0f : -1.0f;
         const char* sf = side == 0 ? "_l" : "_r";
-        const Vec3 S{sx * (d.shoulderHX + 0.035f), top - 0.065f + lean(top), 0.0f};
-        const Vec3 dirA{sx * std::sin(a), -std::cos(a), 0};
-        const Vec3 E = S + dirA * d.upperArm, W = E + dirA * d.foreArm;
+        const Vec3 S{sx * (d.shoulderHX + d.armOut), top - 0.065f, lean(top)};   // (a stoop carries the shoulders forward)
+        const Vec3 dirA{sx * std::sin(a), -std::cos(a), 0}, dirF{sx * std::sin(fa), -std::cos(fa), 0};
+        const Vec3 E = S + dirA * d.upperArm, W = E + dirF * d.foreArm;
         B.Joint(std::string("upperarm") + sf, "spine_01", S, E);
         B.Joint(std::string("lowerarm") + sf, std::string("upperarm") + sf, E, W);
-        B.Joint(std::string("hand") + sf, std::string("lowerarm") + sf, W, W + dirA * d.hand);
+        B.Joint(std::string("hand") + sf, std::string("lowerarm") + sf, W, W + dirF * d.hand);
     }
     for (int side = 0; side < 2; ++side) {
         const float sx = side == 0 ? 1.0f : -1.0f;
@@ -372,7 +391,7 @@ void BuildHuman(Build& B, const HumanDims& d) {
     // Smooth, with loops around the eyes and the mouth put in between the two rounds.
     Smooth(B, 1, [&](Build& b) {
         const std::vector<int> all = AllFaces(b.pm);
-        const float eyeY = hb + hh * 0.52f, mouthY = hb + hh * 0.22f, front = zN + d.headHZ;
+        const float eyeY = hb + hh * 0.52f, mouthY = hb + hh * 0.22f, front = zHead(eyeY) + d.headHZ;
         const std::vector<int> eyes = b.memo->Pick([&] {
             const int l = NearestFace(b, all, {d.headHX * 0.38f, eyeY, front}, {0, 0, 1});
             const int r = NearestFace(b, all, {-d.headHX * 0.38f, eyeY, front}, {0, 0, 1});
@@ -397,11 +416,16 @@ void BuildHuman(Build& B, const HumanDims& d) {
 // A dog of about 0.6 m at the shoulder before the even scale; it faces +z.
 struct QuadDims {
     float legH = 0.3f, bodyLen = 0.56f, bodyHX = 0.1f, bodyHY = 0.12f, girth = 1.0f;
-    float neckLen = 0.13f, neckRise = 0.17f, headLen = 0.2f, headR = 0.07f, muzzle = 0.5f;
-    float tailLen = 0.3f, tailRise = 0.12f, tailR = 0.025f;
-    float legR = 0.045f, pawR = 0.03f;
+    float neckLen = 0.13f, neckRise = 0.17f, headLen = 0.2f, headR = 0.07f, muzzle = 0.5f, headDrop = 0.12f;   // headDrop: how far the muzzle points down (share of the head's length)
+    float tailLen = 0.3f, tailRise = 0.12f, tailR = 0.025f, tailHang = 0.0f;   // tailHang: 0 carried out, 1 hanging down (a horse's)
+    float legR = 0.038f, pawR = 0.026f;
     float earH = 0.05f;
 };
+
+// How far out the legs stand, as a share of the body's half width: a dog's, horse's or cat's legs stand under the outer
+// part of the chest and hips (seen from the front the gap between them is about as wide as each pair is apart from the
+// side), not near the middle.
+constexpr float kQuadLegOut = 0.68f;
 
 void BuildQuadruped(Build& B, const QuadDims& d) {
     const int torso = B.Part("torso"), neck = B.Part("neck"), head = B.Part("head"), tail = B.Part("tail");
@@ -411,13 +435,14 @@ void BuildQuadruped(Build& B, const QuadDims& d) {
     // front faces +z (e1 = -x, e2 = +y: (-x) x (+y) = -z ... the front grid faces -z: so `back` faces +z).
     auto at = [&](float t) { return z0 + 0.02f + (d.bodyLen - 0.02f) * t; };
     std::vector<Ring> tr = {
-        {{0, cy, at(0.12f)}, d.bodyHX * g, d.bodyHY * g, torso},
-        {{0, cy - 0.005f, at(0.28f)}, d.bodyHX * g * 1.02f, d.bodyHY * g, torso},
-        {{0, cy - 0.01f, at(0.48f)}, d.bodyHX * g * 0.97f, d.bodyHY * g * 0.95f, torso},
-        {{0, cy, at(0.66f)}, d.bodyHX * g * 1.02f, d.bodyHY * g * 1.05f, torso},
-        {{0, cy + 0.01f, at(0.84f)}, d.bodyHX * g * 1.06f, d.bodyHY * g * 1.12f, torso},
-        {{0, cy + 0.02f, at(1.0f)}, d.bodyHX * g * 0.95f, d.bodyHY * g * 1.02f, torso}};
-    const std::vector<std::vector<int>> rows = Grow(B, s.back, tr, {1, 0, 0}, 0.0f);
+        {{0, cy, at(0.12f)}, d.bodyHX * g * 0.86f, d.bodyHY * g * 0.95f, torso},
+        {{0, cy - 0.005f, at(0.28f)}, d.bodyHX * g * 0.98f, d.bodyHY * g, torso},
+        {{0, cy - 0.01f, at(0.48f)}, d.bodyHX * g * 1.04f, d.bodyHY * g * 0.98f, torso},
+        {{0, cy, at(0.66f)}, d.bodyHX * g * 1.05f, d.bodyHY * g * 1.05f, torso},
+        {{0, cy + 0.01f, at(0.84f)}, d.bodyHX * g * 0.98f, d.bodyHY * g * 1.1f, torso},
+        {{0, cy + 0.02f, at(1.0f)}, d.bodyHX * g * 0.84f, d.bodyHY * g * 0.98f, torso}};
+    // (rounded toward an ellipse: a four-legged body is oval across, not a box with rounded corners)
+    const std::vector<std::vector<int>> rows = Grow(B, s.back, tr, {1, 0, 0}, 0.0f, 0.4f);
     const float zFront = at(1.0f);
     // Legs: back legs from the bottom faces of rows 1 and 2, front legs from rows 4 and 5.
     for (int side = 0; side < 2; ++side) {
@@ -427,8 +452,8 @@ void BuildQuadruped(Build& B, const QuadDims& d) {
             const int leg = B.Part(std::string(fr ? "front_leg" : "back_leg") + sf), paw = B.Part(std::string(fr ? "front_paw" : "back_paw") + sf);
             const std::vector<int> from = fr ? Join({rows[3], rows[4]}) : Join({rows[0], rows[1]});
             const std::vector<int> region = B.memo->Pick([&] { return FacesFacing(B, from, {0, -1, 0}, [&](const Vec3& c) { return c.x * sx > 0; }); });
-            const float x = sx * d.bodyHX * g * 0.62f;
-            const float zl = fr ? at(0.78f) : at(0.2f);
+            const float x = sx * d.bodyHX * g * kQuadLegOut;
+            const float zl = fr ? at(0.85f) : at(0.12f);
             const float L = d.legH;
             std::vector<Ring> lr;
             if (fr) lr = {{{x, L - 0.05f, zl}, d.legR * 1.1f * std::sqrt(g), d.legR * 1.3f * std::sqrt(g), leg},
@@ -453,9 +478,9 @@ void BuildQuadruped(Build& B, const QuadDims& d) {
         {nb + Vec3{0, d.neckRise * 0.3f, d.neckLen * 0.35f}, d.bodyHX * 0.75f * g, d.bodyHY * 0.78f * g, neck},
         {nb + Vec3{0, d.neckRise * 0.7f, d.neckLen * 0.75f}, d.headR * 0.95f, d.headR * 1.0f, neck},
         {hb + Vec3{0, d.headR * 0.2f, 0.0f}, d.headR * 1.05f, d.headR * 1.0f, head},
-        {hb + Vec3{0, d.headR * 0.15f, d.headLen * 0.3f}, d.headR, d.headR * 0.85f, head},
-        {hb + Vec3{0, -d.headR * 0.15f, d.headLen * 0.62f}, d.headR * 0.62f * (0.6f + d.muzzle * 0.8f), d.headR * 0.55f, head},
-        {hb + Vec3{0, -d.headR * 0.25f, d.headLen * 0.92f}, d.headR * 0.42f * (0.6f + d.muzzle * 0.8f), d.headR * 0.38f, head}};
+        {hb + Vec3{0, d.headR * 0.15f - d.headDrop * d.headLen * 0.3f, d.headLen * 0.3f}, d.headR, d.headR * 0.85f, head},
+        {hb + Vec3{0, -d.headR * 0.15f - d.headDrop * d.headLen * 0.62f, d.headLen * 0.62f}, d.headR * 0.62f * (0.6f + d.muzzle * 0.8f), d.headR * 0.55f, head},
+        {hb + Vec3{0, -d.headR * 0.25f - d.headDrop * d.headLen * 0.92f, d.headLen * 0.92f}, d.headR * 0.42f * (0.6f + d.muzzle * 0.8f), d.headR * 0.38f, head}};
     Grow(B, s.back, hr, {1, 0, 0}, 0.4f);
     // The tail from the upper middle of the rump.
     const std::vector<int> tailRegion = B.memo->Pick([&] { return FacesFacing(B, s.front, {0, 0, -1}, [&](const Vec3& c) { return std::fabs(c.x) < d.bodyHX * g * 0.45f && c.y > cy; }); });
@@ -464,25 +489,31 @@ void BuildQuadruped(Build& B, const QuadDims& d) {
     // reaches two rings across a seam).
     std::vector<Ring> tl;
     const QuadDims base0;
+    // The tail's line: back and up by `rise` (curving up toward the tip), or, as `tailHang` grows, curving down from the
+    // root until it hangs (a horse's tail falls from the dock nearly straight down).
+    auto tailAt = [&](float t, float len, float rise, float hang) {
+        return tb + Vec3{0, rise * t * t * (1.0f - hang) - hang * len * 0.95f * std::pow(t, 1.4f), -len * t * (1.0f - 0.72f * hang * std::min(1.0f, t * 1.6f))};
+    };
     for (int i = 1; i <= 14; ++i) {
         const float t = (float)i / 14.0f;
-        const float len = i <= 2 ? base0.tailLen : d.tailLen, rise = i <= 2 ? base0.tailRise : d.tailRise;   // (rings 1 and 2)
-        tl.push_back({tb + Vec3{0, rise * t * t, -len * t}, d.tailR * (1.15f - 0.75f * t), d.tailR * (1.15f - 0.75f * t), tail});
+        const bool root = i <= 2;   // (rings 1 and 2)
+        tl.push_back({tailAt(t, root ? base0.tailLen : d.tailLen, root ? base0.tailRise : d.tailRise, root ? 0.0f : d.tailHang), d.tailR * (1.15f - 0.75f * t), d.tailR * (1.15f - 0.75f * t), tail});
     }
     Grow(B, tailRegion, tl, {1, 0, 0}, 0.5f);
     // The skeleton.
-    const float zb = at(0.2f), zf = at(0.78f);
+    const float zb = at(0.12f), zf = at(0.85f);
     B.Joint("hips", "", {0, cy, zb}, {0, cy, at(0.5f)});
     B.Joint("spine", "hips", {0, cy, at(0.5f)}, {0, cy + 0.01f, zf});
     B.Joint("chest", "spine", {0, cy + 0.01f, zf}, nb);
     B.Joint("neck", "chest", nb, hb);
-    B.Joint("head", "neck", hb, hb + Vec3{0, -d.headR * 0.25f, d.headLen});
-    B.Joint("tail_1", "hips", tb, tb + Vec3{0, d.tailRise * 0.16f, -d.tailLen * 0.4f});
-    B.Joint("tail_2", "tail_1", tb + Vec3{0, d.tailRise * 0.16f, -d.tailLen * 0.4f}, tb + Vec3{0, d.tailRise, -d.tailLen});
+    B.Joint("head", "neck", hb, hb + Vec3{0, -d.headR * 0.25f - d.headDrop * d.headLen, d.headLen});
+    const Vec3 tailMid = tailAt(0.4f, d.tailLen, d.tailRise, d.tailHang);
+    B.Joint("tail_1", "hips", tb, tailMid);
+    B.Joint("tail_2", "tail_1", tailMid, tailAt(1.0f, d.tailLen, d.tailRise, d.tailHang));
     for (int side = 0; side < 2; ++side) {
         const float sx = side == 0 ? 1.0f : -1.0f;
         const std::string sf = side == 0 ? "_l" : "_r";
-        const float x = sx * d.bodyHX * g * 0.62f, L = d.legH;
+        const float x = sx * d.bodyHX * g * kQuadLegOut, L = d.legH;
         B.Joint("back_thigh" + sf, "hips", {x, L + d.bodyHY * 0.3f, zb}, {x, L * 0.45f, zb - 0.01f});
         B.Joint("back_shin" + sf, "back_thigh" + sf, {x, L * 0.45f, zb - 0.01f}, {x, L * 0.08f, zb - 0.015f});
         B.Joint("back_foot" + sf, "back_shin" + sf, {x, L * 0.08f, zb - 0.015f}, {x, L * 0.05f, zb + d.pawR * 2.5f});
@@ -548,8 +579,8 @@ void BuildBird(Build& B, const BirdDims& d) {
         const float x = sx * d.bodyR * 0.4f;
         const float z = at(0.45f).z;
         std::vector<Ring> lr = {
-            {{x, d.legH + 0.02f, z}, d.bodyR * 0.32f, d.bodyR * 0.36f, leg},
-            {{x, d.legH * 0.7f, z + 0.005f}, d.bodyR * 0.14f, d.bodyR * 0.15f, leg},
+            {{x, d.legH + 0.02f, z}, d.bodyR * 0.4f, d.bodyR * 0.44f, leg},   // (feathered thighs: broad where they leave the body)
+            {{x, d.legH * 0.7f, z + 0.005f}, d.bodyR * 0.24f, d.bodyR * 0.26f, leg},
             {{x, d.legH * 0.35f, z - 0.01f}, d.bodyR * 0.1f, d.bodyR * 0.1f, leg},
             {{x, d.legH * 0.08f, z}, d.bodyR * 0.11f, d.bodyR * 0.11f, foot},
             {{x, d.legH * 0.04f, z + d.bodyR * 0.55f}, d.bodyR * 0.22f, d.bodyR * 0.06f, foot}};
@@ -633,12 +664,13 @@ std::vector<TargetDef> Defs(std::initializer_list<std::tuple<const char*, const 
 }
 
 template <class D>
-BodyBase MakeBase(BodyPlan plan, const std::function<void(Build&, const D&)>& build, const std::vector<TargetDef>& defs) {
+BodyBase MakeBase(BodyPlan plan, const std::function<void(Build&, const D&)>& build, const std::vector<TargetDef>& defs, bool low) {
     BodyBase out;
     out.plan = plan;
     Memo memo;
     Build b;
     b.memo = &memo;
+    b.low = low;
     build(b, D());
     out.base = b.pm;
     out.joints = b.joints;
@@ -649,6 +681,7 @@ BodyBase MakeBase(BodyPlan plan, const std::function<void(Build&, const D&)>& bu
         memo.next = 0;
         Build tb;
         tb.memo = &memo;
+        tb.low = low;
         build(tb, dims);
         if (tb.pm.verts.size() != out.base.verts.size() || tb.joints.size() != out.joints.size()) continue;   // cannot happen: same picks, same corners
         ShapeTarget st;
@@ -662,18 +695,18 @@ BodyBase MakeBase(BodyPlan plan, const std::function<void(Build&, const D&)>& bu
     return out;
 }
 
-BodyBase MakeHumanBase() {
+BodyBase MakeHumanBase(bool low) {
     using D = HumanDims;
     return MakeBase<D>(BodyPlan::Human, BuildHuman, Defs<D>({
         {"child", "a child of about six: a big head for the body, short legs and arms, narrow shoulders", [](D& d) {
-             d.crotch = 0.62f; d.torsoTop = 1.08f; d.hipHX = 0.12f; d.hipHZ = 0.085f; d.waistHX = 0.11f; d.waistHZ = 0.085f; d.chestHX = 0.12f; d.chestHZ = 0.09f;
-             d.shoulderHX = 0.13f; d.shoulderHZ = 0.075f; d.neckLen = 0.07f; d.neckR = 0.048f; d.headH = 0.235f; d.headHX = 0.083f; d.headHZ = 0.1f;
+             d.crotch = 0.62f; d.torsoTop = 1.08f; d.hipHX = 0.135f; d.hipHZ = 0.088f; d.waistHX = 0.125f; d.waistHZ = 0.088f; d.chestHX = 0.132f; d.chestHZ = 0.094f;
+             d.shoulderHX = 0.136f; d.shoulderHZ = 0.078f; d.neckLen = 0.07f; d.neckR = 0.048f; d.headH = 0.235f; d.headHX = 0.083f; d.headHZ = 0.1f;
              d.legSpread = 0.085f; d.thighR = 0.06f; d.kneeR = 0.045f; d.calfR = 0.048f; d.ankleR = 0.03f; d.footLen = 0.16f;
              d.upperArm = 0.2f; d.foreArm = 0.17f; d.hand = 0.12f; d.armR = 0.04f; d.elbowR = 0.032f; d.foreR = 0.034f; d.wristR = 0.024f; }},
         {"old", "older: a stoop, a narrower chest and thinner limbs, a little shorter", [](D& d) {
-             d.stoop = 0.06f; d.torsoTop = 1.44f; d.chestHX *= 0.95f; d.shoulderHX *= 0.95f; d.limbGirth = 0.9f; d.armGirth = 0.9f; d.belly = 0.012f; d.crotch = 0.82f; }},
+             d.stoop = 0.075f; d.torsoTop = 1.44f; d.chestHX *= 0.95f; d.shoulderHX *= 0.95f; d.limbGirth = 0.9f; d.armGirth = 0.9f; d.belly = 0.012f; d.crotch = 0.82f; }},
         {"heavy", "heavier: a wider, deeper body and thicker limbs, a rounder belly", [](D& d) {
-             d.girth = 1.4f; d.limbGirth = 1.2f; d.armGirth = 1.25f; d.belly = 0.05f; d.legSpread = 0.16f; d.armAngle = 15.0f; d.shoulderHX = 0.2f; d.neckR = 0.075f; d.headHX *= 1.05f; }},
+             d.girth = 1.4f; d.limbGirth = 1.2f; d.armGirth = 1.25f; d.belly = 0.04f; d.legSpread = 0.138f; d.armAngle = 17.0f; d.foreAngle = 4.0f; d.armOut = 0.065f; d.shoulderHX = 0.185f; d.neckR = 0.075f; d.headHX *= 1.05f; }},
         {"thin", "thinner: a narrower body and slimmer limbs", [](D& d) {
              d.girth = 0.82f; d.limbGirth = 0.85f; d.armGirth = 0.82f; d.neckR = 0.054f; }},
         {"muscle", "more muscle: broader shoulders and chest, thicker arms and thighs, a slimmer waist", [](D& d) {
@@ -682,26 +715,27 @@ BodyBase MakeHumanBase() {
         {"long_arms", "longer arms", [](D& d) { d.upperArm = 0.345f; d.foreArm = 0.3f; d.hand = 0.2f; }},
         {"big_head", "a bigger head (the neck and body stay)", [](D& d) { d.headH = 0.29f; d.headHX = 0.1f; d.headHZ = 0.125f; }},
         {"broad_shoulders", "broader shoulders", [](D& d) { d.shoulderHX = 0.22f; d.chestHX = 0.19f; }},
-    }));
+    }), low);
 }
 
-BodyBase MakeQuadBase() {
+BodyBase MakeQuadBase(bool low) {
     using D = QuadDims;
     return MakeBase<D>(BodyPlan::Quadruped, BuildQuadruped, Defs<D>({
-        {"long_legs", "longer legs", [](D& d) { d.legH = 0.56f; d.legR = 0.05f; }},
+        {"long_legs", "longer legs", [](D& d) { d.legH = 0.56f; d.legR = 0.045f; }},
         {"short_legs", "shorter legs", [](D& d) { d.legH = 0.17f; }},
         {"long_neck", "a longer, higher neck", [](D& d) { d.neckLen = 0.24f; d.neckRise = 0.36f; }},
-        {"long_head", "a longer head and muzzle", [](D& d) { d.headLen = 0.34f; d.muzzle = 0.75f; }},
-        {"short_muzzle", "a short, round face (a cat)", [](D& d) { d.headLen = 0.13f; d.muzzle = 0.2f; d.headR = 0.075f; }},
+        {"long_head", "a longer head and muzzle, pointing further down (a horse's)", [](D& d) { d.headLen = 0.34f; d.muzzle = 0.75f; d.headDrop = 0.45f; }},
+        {"short_muzzle", "a short, round face on a short neck (a cat)", [](D& d) { d.headLen = 0.13f; d.muzzle = 0.2f; d.headR = 0.075f; d.neckRise = 0.08f; d.headDrop = 0.0f; }},
         {"long_tail", "a longer tail (the base stays)", [](D& d) { d.tailLen = 0.55f; d.tailRise = 0.18f; }},
         {"tail_up", "the tail carried high", [](D& d) { d.tailRise = 0.3f; }},
+        {"tail_down", "the tail hanging down (a horse's)", [](D& d) { d.tailHang = 1.0f; }},
         {"long_body", "a longer body", [](D& d) { d.bodyLen = 0.8f; }},
-        {"heavy", "a heavier, deeper body", [](D& d) { d.girth = 1.35f; d.bodyHY = 0.14f; d.legR = 0.052f; }},
-        {"thin", "a slimmer body", [](D& d) { d.girth = 0.8f; d.legR = 0.038f; }},
-    }));
+        {"heavy", "a heavier, deeper body", [](D& d) { d.girth = 1.35f; d.bodyHY = 0.14f; d.legR = 0.045f; }},
+        {"thin", "a slimmer body", [](D& d) { d.girth = 0.8f; d.legR = 0.032f; }},
+    }), low);
 }
 
-BodyBase MakeBirdBase() {
+BodyBase MakeBirdBase(bool low) {
     using D = BirdDims;
     return MakeBase<D>(BodyPlan::Bird, BuildBird, Defs<D>({
         {"long_legs", "longer legs", [](D& d) { d.legH = 0.34f; }},
@@ -710,10 +744,10 @@ BodyBase MakeBirdBase() {
         {"long_beak", "a longer beak", [](D& d) { d.beak = 0.12f; }},
         {"heavy", "a rounder body", [](D& d) { d.girth = 1.3f; }},
         {"upright", "stands more upright", [](D& d) { d.tilt = 60.0f; }},
-    }));
+    }), low);
 }
 
-BodyBase MakeFishBase() {
+BodyBase MakeFishBase(bool low) {
     using D = FishDims;
     return MakeBase<D>(BodyPlan::Fish, BuildFish, Defs<D>({
         {"tall", "a taller, flatter body", [](D& d) { d.hy = 0.09f; }},
@@ -721,7 +755,7 @@ BodyBase MakeFishBase() {
         {"big_tail", "a bigger tail fin", [](D& d) { d.tailFin = 0.11f; }},
         {"big_fin", "a taller back fin", [](D& d) { d.dorsal = 0.07f; }},
         {"long", "a longer body", [](D& d) { d.len = 0.46f; }},
-    }));
+    }), low);
 }
 
 // Sliders: id, range, default, about; each drives targets linearly (Drive) or is the final even scale ("height", "size").
@@ -772,18 +806,19 @@ const PlanInfo& Info(BodyPlan plan) {
                      {"headLength", 0.0f, 1.0f, 0.5f, "0 a short round face, 0.5 a dog's, 1 a long head"},
                      {"tailLength", 0.0f, 1.0f, 0.3f, "how long the tail is"},
                      {"tailUp", 0.0f, 1.0f, 0.0f, "how high the tail is carried"},
+                     {"tailHang", 0.0f, 1.0f, 0.0f, "0 the tail carried out, 1 hanging down (a horse's)"},
                      {"bodyLength", 0.0f, 1.0f, 0.0f, "0 compact, 1 long body"},
                      {"weight", 0.0f, 1.0f, 0.5f, "0 slim, 1 heavy"}};
         p.drives = {{"legLength", 0.5f, 1.0f, "long_legs", 1.0f}, {"legLength", 0.5f, 0.0f, "short_legs", 1.0f},
                     {"neckLength", 0.0f, 1.0f, "long_neck", 1.0f},
                     {"headLength", 0.5f, 1.0f, "long_head", 1.0f}, {"headLength", 0.5f, 0.0f, "short_muzzle", 1.0f},
                     {"tailLength", 0.3f, 1.0f, "long_tail", 1.0f}, {"tailLength", 0.3f, 0.0f, "long_tail", -0.5f},
-                    {"tailUp", 0.0f, 1.0f, "tail_up", 1.0f}, {"bodyLength", 0.0f, 1.0f, "long_body", 1.0f},
+                    {"tailUp", 0.0f, 1.0f, "tail_up", 1.0f}, {"tailHang", 0.0f, 1.0f, "tail_down", 1.0f}, {"bodyLength", 0.0f, 1.0f, "long_body", 1.0f},
                     {"weight", 0.5f, 1.0f, "heavy", 1.0f}, {"weight", 0.5f, 0.0f, "thin", 1.0f}};
         p.presets = {{"dog", {{"size", 0.95f}, {"weight", 0.55f}}, "a medium dog"},
-                     {"cat", {{"size", 0.58f}, {"legLength", 0.4f}, {"headLength", 0.0f}, {"tailLength", 1.0f}, {"tailUp", 1.0f}, {"weight", 0.9f}}, "a house cat"},
-                     {"horse", {{"size", 2.45f}, {"legLength", 1.0f}, {"neckLength", 1.0f}, {"headLength", 1.0f}, {"tailLength", 0.8f}, {"bodyLength", 0.6f}, {"weight", 1.0f}}, "a horse"},
-                     {"cow", {{"size", 2.3f}, {"legLength", 0.55f}, {"neckLength", 0.3f}, {"headLength", 0.9f}, {"tailLength", 0.9f}, {"bodyLength", 0.8f}, {"weight", 1.0f}}, "a cow"}};
+                     {"cat", {{"size", 0.6f}, {"legLength", 0.55f}, {"headLength", 0.0f}, {"tailLength", 0.7f}, {"tailUp", 0.9f}, {"weight", 0.6f}}, "a house cat"},
+                     {"horse", {{"size", 2.45f}, {"legLength", 1.0f}, {"neckLength", 1.0f}, {"headLength", 1.0f}, {"tailLength", 0.6f}, {"tailHang", 1.0f}, {"bodyLength", 1.0f}, {"weight", 1.0f}}, "a horse"},
+                     {"cow", {{"size", 2.3f}, {"legLength", 0.55f}, {"neckLength", 0.3f}, {"headLength", 0.9f}, {"tailLength", 0.9f}, {"tailHang", 1.0f}, {"bodyLength", 0.8f}, {"weight", 1.0f}}, "a cow"}};
         return p;
     }();
     static const PlanInfo bird = [] {
@@ -855,13 +890,19 @@ const ShapeTarget* BodyBase::Find(const std::string& name) const {
     return nullptr;
 }
 
-const BodyBase& BaseOf(BodyPlan plan) {
-    // Built once per plan, on first use (function statics: thread-safe to start, and no <mutex>, rule 21a).
+const BodyBase& BaseOf(BodyPlan plan, bool low) {
+    // Built once per plan and detail, on first use (function statics: thread-safe to start, and no <mutex>, rule 21a).
+    if (low) switch (plan) {
+        case BodyPlan::Quadruped: { static const BodyBase b = MakeQuadBase(true); return b; }
+        case BodyPlan::Bird: { static const BodyBase b = MakeBirdBase(true); return b; }
+        case BodyPlan::Fish: { static const BodyBase b = MakeFishBase(true); return b; }
+        default: { static const BodyBase b = MakeHumanBase(true); return b; }
+    }
     switch (plan) {
-        case BodyPlan::Quadruped: { static const BodyBase b = MakeQuadBase(); return b; }
-        case BodyPlan::Bird: { static const BodyBase b = MakeBirdBase(); return b; }
-        case BodyPlan::Fish: { static const BodyBase b = MakeFishBase(); return b; }
-        default: { static const BodyBase b = MakeHumanBase(); return b; }
+        case BodyPlan::Quadruped: { static const BodyBase b = MakeQuadBase(false); return b; }
+        case BodyPlan::Bird: { static const BodyBase b = MakeBirdBase(false); return b; }
+        case BodyPlan::Fish: { static const BodyBase b = MakeFishBase(false); return b; }
+        default: { static const BodyBase b = MakeHumanBase(false); return b; }
     }
 }
 
@@ -904,10 +945,10 @@ PolyMesh MixTargets(const BodyBase& body, const std::map<std::string, float>& we
     return out;
 }
 
-bool MakeCharacter(BodyPlan plan, const std::map<std::string, float>& sliders, Character& out, std::string* why) {
+bool MakeCharacter(BodyPlan plan, const std::map<std::string, float>& sliders, Character& out, std::string* why, bool low) {
     std::map<std::string, float> w;
     if (!TargetWeights(plan, sliders, w, why)) return false;
-    const BodyBase& body = BaseOf(plan);
+    const BodyBase& body = BaseOf(plan, low);
     out.weights = w;
     out.mesh = MixTargets(body, w, &out.joints);
     const PlanInfo& info = Info(plan);
@@ -999,10 +1040,10 @@ bool FitClothing(const PolyMesh& body, const std::string& garment, const Clothin
     for (Vec3& n : nrm) n = n.SqrMagnitude() > 1e-20f ? n.Normalized() : Vec3{0, 1, 0};
     // Smoothed a few times over the corners' neighbours, so in a crease (the crotch, under the arms) the two sides push
     // out the same way instead of into each other.
+    std::vector<std::vector<int>> nb(body.verts.size());   // each corner's neighbours along the edges
+    for (const PolyFace& f : body.faces)
+        for (std::size_t k = 0; k < f.verts.size(); ++k) { nb[(std::size_t)f.verts[k]].push_back(f.verts[(k + 1) % f.verts.size()]); nb[(std::size_t)f.verts[(k + 1) % f.verts.size()]].push_back(f.verts[k]); }
     {
-        std::vector<std::vector<int>> nb(body.verts.size());
-        for (const PolyFace& f : body.faces)
-            for (std::size_t k = 0; k < f.verts.size(); ++k) { nb[(std::size_t)f.verts[k]].push_back(f.verts[(k + 1) % f.verts.size()]); nb[(std::size_t)f.verts[(k + 1) % f.verts.size()]].push_back(f.verts[k]); }
         for (int it = 0; it < 6; ++it) {
             std::vector<Vec3> next(nrm.size());
             for (std::size_t v = 0; v < nrm.size(); ++v) {
@@ -1021,25 +1062,76 @@ bool FitClothing(const PolyMesh& body, const std::string& garment, const Clothin
     auto cellKey = [&](long long x, long long y, long long z) { return (x * 73856093LL) ^ (y * 19349663LL) ^ (z * 83492791LL); };
     auto cellOf = [&](float v) { return (long long)std::floor(v / reach); };
     for (std::size_t v = 0; v < body.verts.size(); ++v) cells[cellKey(cellOf(body.verts[v].x), cellOf(body.verts[v].y), cellOf(body.verts[v].z))].push_back((int)v);
+    // Every entry of `grid` in the 27 cells around p.
+    auto forNear = [&](const std::unordered_map<long long, std::vector<int>>& grid, const Vec3& p, const std::function<void(int)>& fn) {
+        const long long cx = cellOf(p.x), cy = cellOf(p.y), cz = cellOf(p.z);
+        for (long long dx = -1; dx <= 1; ++dx) for (long long dy = -1; dy <= 1; ++dy) for (long long dz = -1; dz <= 1; ++dz) {
+            auto it = grid.find(cellKey(cx + dx, cy + dy, cz + dz));
+            if (it != grid.end()) for (int q : it->second) fn(q);
+        }
+    };
     std::vector<float> room(body.verts.size(), 1.0f);
     for (int f : faces)
         for (int v : body.faces[(std::size_t)f].verts) {
             if (room[(std::size_t)v] < 1.0f) continue;
             const Vec3 p = body.verts[(std::size_t)v], n = nrm[(std::size_t)v];
             float gap = 1e30f;
-            const long long cx = cellOf(p.x), cy = cellOf(p.y), cz = cellOf(p.z);
-            for (long long dx = -1; dx <= 1; ++dx) for (long long dy = -1; dy <= 1; ++dy) for (long long dz = -1; dz <= 1; ++dz) {
-                auto it = cells.find(cellKey(cx + dx, cy + dy, cz + dz));
-                if (it == cells.end()) continue;
-                for (int q : it->second) {
-                    const Vec3 d = body.verts[(std::size_t)q] - p;
-                    const float len = d.Magnitude();
-                    if (len < 1e-6f || len > reach) continue;
-                    if (Vec3::Dot(d, n) > 0.5f * len && Vec3::Dot(nrm[(std::size_t)q], n) < -0.3f) gap = std::min(gap, len);
-                }
-            }
+            forNear(cells, p, [&](int q) {
+                const Vec3 d = body.verts[(std::size_t)q] - p;
+                const float len = d.Magnitude();
+                if (len < 1e-6f || len > reach) return;
+                if (Vec3::Dot(d, n) > 0.5f * len && Vec3::Dot(nrm[(std::size_t)q], n) < -0.3f) gap = std::min(gap, len);
+            });
             if (gap < 1e29f) room[(std::size_t)v] = std::min(1.0f, 0.45f * gap / (opt.ease + 2.0f * opt.thickness));
         }
+    // Also along each corner's own push direction: the nearest body face a ray from the corner meets within reach (the
+    // ray-triangle test of Moller and Trumbore, 1997), so in a crease (the armpit, the crotch), where the smoothed
+    // normals no longer face each other, the two sides still stop short of each other. Then the smaller room spreads to
+    // the neighbouring corners (twice), so the shell does not step sharply where it narrows.
+    {
+        std::unordered_map<long long, std::vector<int>> faceCells;
+        for (std::size_t f = 0; f < body.faces.size(); ++f) {
+            Vec3 c{0, 0, 0};
+            for (int v : body.faces[f].verts) c = c + body.verts[(std::size_t)v];
+            c = c * (1.0f / (float)std::max<std::size_t>(1, body.faces[f].verts.size()));
+            faceCells[cellKey(cellOf(c.x), cellOf(c.y), cellOf(c.z))].push_back((int)f);
+        }
+        auto rayHit = [](const Vec3& o, const Vec3& d, const Vec3& a, const Vec3& b, const Vec3& c, float& t) {
+            const Vec3 e1 = b - a, e2 = c - a, pv = Vec3::Cross(d, e2);
+            const float det = Vec3::Dot(e1, pv);
+            if (std::fabs(det) < 1e-12f) return false;
+            const float inv = 1.0f / det;
+            const Vec3 tv = o - a;
+            const float u = Vec3::Dot(tv, pv) * inv;
+            if (u < 0 || u > 1) return false;
+            const Vec3 qv = Vec3::Cross(tv, e1);
+            const float w = Vec3::Dot(d, qv) * inv;
+            if (w < 0 || u + w > 1) return false;
+            t = Vec3::Dot(e2, qv) * inv;
+            return t > 0;
+        };
+        std::set<int> corners;
+        for (int f : faces) for (int v : body.faces[(std::size_t)f].verts) corners.insert(v);
+        for (int v : corners) {
+            const Vec3 p = body.verts[(std::size_t)v], n = nrm[(std::size_t)v];
+            float best = reach;
+            forNear(faceCells, p, [&](int f) {
+                const std::vector<int>& fv = body.faces[(std::size_t)f].verts;
+                if (std::find(fv.begin(), fv.end(), v) != fv.end()) return;
+                for (std::size_t k = 1; k + 1 < fv.size(); ++k) {
+                    float t = 0;
+                    if (rayHit(p, n, body.verts[(std::size_t)fv[0]], body.verts[(std::size_t)fv[k]], body.verts[(std::size_t)fv[k + 1]], t) && t > 1e-5f && t < best) best = t;
+                }
+            });
+            // (at least 0.15 of the offset: the cloth never lies on the skin; what still crosses is joined below)
+            if (best < reach) room[(std::size_t)v] = std::min(room[(std::size_t)v], std::clamp(0.45f * best / (opt.ease + 2.0f * opt.thickness), 0.15f, 1.0f));
+        }
+        for (int it = 0; it < 2; ++it) {
+            std::vector<float> next = room;
+            for (int v : corners) { float lo = room[(std::size_t)v]; for (int q : nb[(std::size_t)v]) lo = std::min(lo, room[(std::size_t)q]); next[(std::size_t)v] = 0.5f * (room[(std::size_t)v] + lo); }
+            room.swap(next);
+        }
+    }
     // The garment's corners, outer and inner, and its open edges.
     std::map<int, int> outer, inner;
     out = PolyMesh();
@@ -1072,6 +1164,32 @@ bool FitClothing(const PolyMesh& body, const std::string& garment, const Clothin
         r.verts = {outer[e.second], outer[e.first], inner[e.first], inner[e.second]};
         r.part = 0;
         out.faces.push_back(r);
+    }
+    // Where the shell still passes through itself (the crotch of trousers, under the arms of sleeves: two bits of skin
+    // close together, each pushed out toward the other), it is joined into one solid by the exact union of lane A
+    // (ResolveSelfCrossings): the faces inside are dropped and the crossings cut. Each new corner takes the body
+    // corner of the nearest old garment corner (for its skin weights).
+    {
+        const Mesh tri = out.ToMesh();
+        if (!SelfIntersectingTriangles(tri, WeldIds(tri), 50000000LL).empty()) {
+            BooleanReport rep;
+            const Mesh joined = ResolveSelfCrossings(tri, BooleanOptions(), &rep);
+            PolyMesh fixed = rep.ok && !joined.triangles.empty() ? PolyMesh::FromMesh(joined) : PolyMesh();
+            if (!fixed.faces.empty() && fixed.Check().Closed()) {   // (kept only when the joined shell is closed)
+                fixed.partNames = {garment};
+                for (PolyFace& f : fixed.faces) f.part = 0;
+                std::unordered_map<long long, std::vector<int>> grid;
+                for (std::size_t v = 0; v < out.verts.size(); ++v) grid[cellKey(cellOf(out.verts[v].x), cellOf(out.verts[v].y), cellOf(out.verts[v].z))].push_back((int)v);
+                std::vector<int> from2(fixed.verts.size(), from.empty() ? 0 : from[0]);
+                for (std::size_t v = 0; v < fixed.verts.size(); ++v) {
+                    const Vec3 p = fixed.verts[v];
+                    float best = 1e30f;
+                    forNear(grid, p, [&](int q) { const float d = (out.verts[(std::size_t)q] - p).SqrMagnitude(); if (d < best) { best = d; from2[v] = from[(std::size_t)q]; } });
+                }
+                out = std::move(fixed);
+                from = std::move(from2);
+            }
+        }
     }
     if (fromCorner) *fromCorner = from;
     return true;

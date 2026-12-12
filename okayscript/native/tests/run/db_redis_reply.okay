@@ -1,0 +1,283 @@
+module db_redis_reply
+import okay.db
+import okay.db.redis as redis
+
+// okay.db.redis's reply reader and command writer, with no server: replies written by hand from the "Redis
+// serialization protocol specification" (RESP2 and RESP3, redis.io; several are the page's own examples), each read
+// whole, then split in two at every byte, then fed one byte at a time (each must give the same reply, and nothing
+// before its last byte); all of them back to back in chunks of 7 bytes; replies that break the protocol; and the exact
+// bytes of commands (a value with CR LF and a whole command inside stays one bulk string).
+
+// Every good reply of the test, one per line of `cases`.
+function Cases() -> List<string> {
+    List<string> c = List<string>()
+    // RESP2
+    c.Push(string("+OK\r\n"))
+    c.Push(string("-ERR unknown command 'foo'\r\n"))
+    c.Push(string("-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"))
+    c.Push(string("-NOAUTH\r\n"))
+    c.Push(string(":0\r\n"))
+    c.Push(string(":-42\r\n"))
+    c.Push(string(":+7\r\n"))
+    c.Push(string(":1000\r\n"))
+    c.Push(string("$5\r\nhello\r\n"))
+    c.Push(string("$0\r\n\r\n"))
+    c.Push(string("$-1\r\n"))
+    c.Push(string("$4\r\na\r\nb\r\n"))
+    c.Push(string("$3\r\n\x00\xff\x7f\r\n"))
+    c.Push(string("*-1\r\n"))
+    c.Push(string("*0\r\n"))
+    c.Push(string("*2\r\n$5\r\nhello\r\n$5\r\nworld\r\n"))
+    c.Push(string("*3\r\n:1\r\n:2\r\n:3\r\n"))
+    c.Push(string("*5\r\n:1\r\n:2\r\n:3\r\n:4\r\n$5\r\nhello\r\n"))
+    c.Push(string("*2\r\n*3\r\n:1\r\n:2\r\n:3\r\n*2\r\n+Hello\r\n-World\r\n"))
+    c.Push(string("*3\r\n$5\r\nhello\r\n$-1\r\n$5\r\nworld\r\n"))
+    c.Push(string("*1\r\n*1\r\n*1\r\n*0\r\n"))
+    // RESP3
+    c.Push(string("_\r\n"))
+    c.Push(string(",1.23\r\n"))
+    c.Push(string(",10\r\n"))
+    c.Push(string(",-1.5e3\r\n"))
+    c.Push(string(",inf\r\n"))
+    c.Push(string(",-inf\r\n"))
+    c.Push(string("#t\r\n"))
+    c.Push(string("#f\r\n"))
+    c.Push(string("(3492890328409238509324850943850943825024385\r\n"))
+    c.Push(string("(-12\r\n"))
+    c.Push(string("!21\r\nSYNTAX invalid syntax\r\n"))
+    c.Push(string("=15\r\ntxt:Some string\r\n"))
+    c.Push(string("%2\r\n+first\r\n:1\r\n+second\r\n:2\r\n"))
+    c.Push(string("%0\r\n"))
+    c.Push(string("~5\r\n+orange\r\n+apple\r\n#t\r\n:100\r\n:999\r\n"))
+    c.Push(string(">4\r\n+pubsub\r\n+message\r\n+somechannel\r\n+this is the message\r\n"))
+    c.Push(string("|1\r\n+key-popularity\r\n%2\r\n$1\r\na\r\n,0.1923\r\n$1\r\nb\r\n,0.0012\r\n*2\r\n:2039123\r\n:9543892\r\n"))
+    c.Push(string("*2\r\n|1\r\n+ttl\r\n:3600\r\n:1\r\n:2\r\n"))
+    c.Push(string("|0\r\n+after an empty attribute\r\n"))
+    c.Push(string("$?\r\n;4\r\nHell\r\n;5\r\no wor\r\n;1\r\nd\r\n;0\r\n"))
+    c.Push(string("$?\r\n;0\r\n"))
+    c.Push(string("*?\r\n:1\r\n:2\r\n:3\r\n.\r\n"))
+    c.Push(string("%?\r\n+a\r\n:1\r\n+b\r\n:2\r\n.\r\n"))
+    c.Push(string("*2\r\n~?\r\n$1\r\nx\r\n*?\r\n.\r\n.\r\n:5\r\n"))
+    c.Push(string("%1\r\n$3\r\nkey\r\n*2\r\n_\r\n%1\r\n#f\r\n=7\r\nmkd:*a*\r\n"))
+    return c
+}
+
+// The reply that `bytes` holds whole, shown; or the error.
+function Whole(string_view bytes) -> string {
+    redis.Reader r = redis.Reader()
+    r.Feed(bytes)
+    try {
+        redis.Reply? got = try r.Next()
+        match (got) {
+            Has(v) => {
+                string shown = redis.Show(v)
+                if (r.Buffered() != 0) {
+                    shown.Append(" (bytes left over)")
+                }
+                return shown
+            }
+            None => return string("(incomplete)")
+        }
+    } catch (db.DbError e) {
+        return db.Describe(e)
+    }
+}
+
+// The reply read from `bytes` given in two parts, split at `at`: the first part must give nothing.
+function Split(string_view bytes, unsigned long at) -> string throws db.DbError {
+    redis.Reader r = redis.Reader()
+    r.Feed(ByteRange(bytes, 0, at))
+    redis.Reply? first = try r.Next()
+    if (!(first is None)) {
+        return string("(a reply before all its bytes came)")
+    }
+    r.Feed(ByteRange(bytes, at, bytes.length))
+    redis.Reply? got = try r.Next()
+    match (got) {
+        Has(v) => return redis.Show(v)
+        None => return string("(incomplete)")
+    }
+}
+
+// The reply read from `bytes` given one byte at a time, asking for it after each.
+function ByteByByte(string_view bytes) -> string throws db.DbError {
+    redis.Reader r = redis.Reader()
+    for (unsigned long i = 0; i < bytes.length; i++) {
+        r.Feed(ByteRange(bytes, i, i + 1))
+        redis.Reply? got = try r.Next()
+        match (got) {
+            Has(v) => {
+                if (i + 1 != bytes.length) {
+                    return string("(a reply before all its bytes came)")
+                }
+                return redis.Show(v)
+            }
+            None => {}
+        }
+    }
+    return string("(incomplete)")
+}
+
+function Broken(string_view label, string_view bytes) {
+    print($"{label}: {Whole(bytes)}")
+}
+
+function main() {
+    List<string> cases = Cases()
+    List<string> shown = List<string>()
+    for (unsigned long i = 0; i < cases.Length(); i++) {
+        string s = Whole(cases.Get(i).AsStr())
+        print(s)
+        shown.Push(s)
+    }
+
+    // every split point and one byte at a time give the same replies
+    unsigned long splits = 0
+    unsigned long wrong = 0
+    try {
+        for (unsigned long i = 0; i < cases.Length(); i++) {
+            string_view bytes = cases.Get(i).AsStr()
+            for (unsigned long at = 1; at < bytes.length; at++) {
+                string s = try Split(bytes, at)
+                splits++
+                if (s.AsStr() != shown.Get(i).AsStr()) {
+                    wrong++
+                    print($"case {i} split at {at}: {s}")
+                }
+            }
+            string b = try ByteByByte(bytes)
+            if (b.AsStr() != shown.Get(i).AsStr()) {
+                wrong++
+                print($"case {i} byte by byte: {b}")
+            }
+        }
+    } catch (db.DbError e) {
+        print($"split: {db.Describe(e)}")
+    }
+    print($"{cases.Length()} replies, {splits} splits and byte by byte: {wrong} wrong")
+
+    // all of them back to back, fed 7 bytes at a time: each comes out once, in order
+    string all = string("")
+    for (unsigned long i = 0; i < cases.Length(); i++) {
+        all.Append(cases.Get(i).AsStr())
+    }
+    redis.Reader r = redis.Reader()
+    unsigned long got = 0
+    unsigned long same = 0
+    try {
+        for (unsigned long at = 0; at < all.Length(); at = at + 7) {
+            unsigned long end = if (at + 7 < all.Length()) at + 7 else all.Length()
+            r.Feed(ByteRange(all.AsStr(), at, end))
+            while (true) {
+                redis.Reply? next = try r.Next()
+                match (next) {
+                    Has(v) => {
+                        string s = redis.Show(v)
+                        if (got < shown.Length() && s.AsStr() == shown.Get(got).AsStr()) {
+                            same++
+                        }
+                        got++
+                    }
+                    None => break
+                }
+            }
+        }
+    } catch (db.DbError e) {
+        print($"stream: {db.Describe(e)}")
+    }
+    print($"back to back in 7-byte pieces: {got} replies, {same} the same, {r.Buffered()} bytes left, in a reply: {r.InReply()}")
+
+    // a big bulk string in pieces
+    string big = string("$100000\r\n")
+    for (unsigned long i = 0; i < 100000; i++) {
+        big.PushByte((97 + i % 26) as unsigned char)
+    }
+    big.Append("\r\n")
+    redis.Reader rb = redis.Reader()
+    unsigned long length = 0
+    try {
+        for (unsigned long at = 0; at < big.Length(); at = at + 4096) {
+            unsigned long end = if (at + 4096 < big.Length()) at + 4096 else big.Length()
+            rb.Feed(ByteRange(big.AsStr(), at, end))
+            redis.Reply? next = try rb.Next()
+            match (next) {
+                Has(v) => {
+                    match (v) {
+                        Bulk(b) => length = b.Length()
+                        _ => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    } catch (db.DbError e) {
+        print($"big: {db.Describe(e)}")
+    }
+    print($"a 100000-byte bulk string in 4096-byte pieces: {length} bytes")
+
+    // replies that break the protocol
+    Broken("unknown type", "?x\r\n")
+    Broken("bulk without its CRLF", "$3\r\nabcd\r\n")
+    Broken("integer with a letter", ":12a\r\n")
+    Broken("empty length", "$\r\n")
+    Broken("boolean x", "#x\r\n")
+    Broken("bulk length -2", "$-2\r\n")
+    Broken("array count -2", "*-2\r\n")
+    Broken("map count -1", "%-1\r\n")
+    Broken("end outside a streamed aggregate", ".\r\n")
+    Broken("end of a counted array", "*2\r\n:1\r\n.\r\n")
+    Broken("big number with a letter", "(12x\r\n")
+    Broken("verbatim without its format", "=3\r\ntxt\r\n")
+    Broken("null with text", "_x\r\n")
+    Broken("double that is no number", ",one\r\n")
+    Broken("streamed string chunk without ;", "$?\r\n:1\r\n")
+    Broken("streamed map with a lone key", "%?\r\n+a\r\n.\r\n")
+    Broken("bulk over 512 MB", "$536870913\r\n")
+    string deep = string("")
+    for (unsigned long i = 0; i < 300; i++) {
+        deep.Append("*1\r\n")
+    }
+    deep.Append(":1\r\n")
+    Broken("300 arrays deep", deep.AsStr())
+    Broken("not yet complete", "*2\r\n:1\r\n")
+
+    // commands: arrays of bulk strings, the bytes counted, nothing escaped
+    string cmd = string("")
+    redis.AppendCommand(ref cmd, ["SET", "key", "a\r\n*1\r\n$4\r\nPING"])
+    print(redis.Show(redis.Reply.Bulk(cmd.Copy())))
+    cmd.Clear()
+    redis.AppendCommand(ref cmd, ["GET", ""])
+    print(redis.Show(redis.Reply.Bulk(cmd.Copy())))
+    cmd.Clear()
+    List<string> args = List<string>()
+    args.Push(string("HSET"))
+    args.Push(string("h"))
+    args.Push(string("f\x00"))
+    args.Push(string("é"))
+    redis.AppendCommandList(ref cmd, args)
+    print(redis.Show(redis.Reply.Bulk(cmd.Copy())))
+    // the injection attempt reads back as one command with three arguments
+    redis.Reader back = redis.Reader()
+    cmd.Clear()
+    redis.AppendCommand(ref cmd, ["SET", "key", "a\r\n*1\r\n$4\r\nPING"])
+    back.Feed(cmd.AsStr())
+    try {
+        redis.Reply? again = try back.Next()
+        match (again) {
+            Has(v) => print($"read back: {redis.Show(v)}, bytes left {back.Buffered()}")
+            None => print("read back: incomplete")
+        }
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+
+    // the helpers on replies
+    print(redis.TextOf(redis.Reply.Simple(string("OK"))) ?? string("none"))
+    print(redis.TextOf(redis.Reply.Integer(3)) ?? string("none"))
+    print(redis.IsNullReply(redis.Reply.Null))
+    try {
+        try redis.ThrowIfError(redis.Reply.Error(string("BUSYKEY"), string("Target key name already exists.")))
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+}

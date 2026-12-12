@@ -1118,8 +1118,8 @@ Template MakeBuilding() {
     Builder b;
     b.t.id = "building"; b.t.name = "Building"; b.t.category = "Architecture"; b.t.version = 1;
     b.t.description = "A simple building made of walls, windows, a door and a roof. Every window, the door and the roof are parts you can swap for another design.";
-    b.P("width", "Width (x)", Builder::K::Float, 8, 3, 40, "Size", "Outside width.");
-    b.P("depth", "Depth (z)", Builder::K::Float, 6, 3, 40, "Size", "Outside depth.");
+    b.P("width", "Width (x)", Builder::K::Float, 8, 1.5, 40, "Size", "Outside width (a garden shed or a kiosk can be under 3 m).");
+    b.P("depth", "Depth (z)", Builder::K::Float, 6, 1.5, 40, "Size", "Outside depth.");
     b.P("floors", "Floors", Builder::K::Int, 2, 1, 6, "Size", "How many floors.");
     b.P("floorHeight", "Floor height", Builder::K::Float, 2.8, 2.2, 5, "Size", "Height of one floor.");
     b.P("wallThickness", "Wall thickness", Builder::K::Float, 0.25, 0.1, 0.8, "Size", "Wall thickness.");

@@ -1,0 +1,1643 @@
+module okay.db.sqlite.parse
+import okay.db
+
+// SQL text into statements, for okay.db.sqlite. Our own lexer and recursive-descent parser, written from SQLite's SQL
+// language pages (sqlite.org/lang.html: lang_select, lang_insert, lang_update, lang_delete, lang_createtable,
+// lang_createindex, lang_droptable, lang_dropindex, lang_altertable, lang_transaction, lang_savepoint, lang_expr) and
+// nothing else. The tree lives in lists (Ast.exprs, Ast.selects, Ast.stmts) and nodes point at each other by position.
+
+// ---- tokens
+
+public enum Tok { End, Word, Quoted, Str, Blob, Int, Real, Param, Punct }
+
+public struct Token : Copying {
+    public Tok kind
+    public string text      // a word as written; a quoted name or string without its quotes; a blob's hex digits
+    public unsigned long at // byte offset in the SQL text
+    public unsigned long end
+}
+
+public function SyntaxError(string_view sql, unsigned long at, string_view what) -> db.DbError {
+    unsigned long end = at
+    while (end < sql.length && end < at + 40 && sql[end] != 10 && (end == at || (sql[end] != 32 && sql[end] != 9 && sql[end] != 13))) {
+        end++
+    }
+    if (at >= sql.length) {
+        return db.DbError.Query(string("SQLITE_ERROR"), $"{what} at the end of the statement")
+    }
+    return db.DbError.Query(string("SQLITE_ERROR"), $"near \"{ByteRange(sql, at, end)}\": {what}")
+}
+
+function IsLetter(unsigned char c) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
+}
+function IsDigitByte(unsigned char c) -> bool {
+    return c >= 48 && c <= 57
+}
+
+public function Lex(string_view sql) -> List<Token> throws db.DbError {
+    List<Token> out = List<Token>()
+    unsigned long i = 0
+    unsigned long n = sql.length
+    while (i < n) {
+        unsigned char c = sql[i]
+        if (c == 32 || c == 9 || c == 10 || c == 13 || c == 12) {
+            i++
+            continue
+        }
+        if (c == 45 && i + 1 < n && sql[i + 1] == 45) {
+            while (i < n && sql[i] != 10) {
+                i++
+            }
+            continue
+        }
+        if (c == 47 && i + 1 < n && sql[i + 1] == 42) {
+            i = i + 2
+            while (i + 1 < n && !(sql[i] == 42 && sql[i + 1] == 47)) {
+                i++
+            }
+            i = i + 2
+            if (i > n) {
+                i = n
+            }
+            continue
+        }
+        Token t = Token()
+        t.at = i
+        if ((c == 120 || c == 88) && i + 1 < n && sql[i + 1] == 39) {
+            unsigned long j = i + 2
+            while (j < n && sql[j] != 39) {
+                j++
+            }
+            if (j >= n) {
+                throw SyntaxError(sql, i, "unrecognized token (a blob literal is not closed)")
+            }
+            t.kind = Tok.Blob
+            t.text = string(ByteRange(sql, i + 2, j))
+            i = j + 1
+        } else if (IsLetter(c)) {
+            unsigned long j = i
+            while (j < n && (IsLetter(sql[j]) || IsDigitByte(sql[j]) || sql[j] == 36)) {
+                j++
+            }
+            t.kind = Tok.Word
+            t.text = string(ByteRange(sql, i, j))
+            i = j
+        } else if (IsDigitByte(c) || (c == 46 && i + 1 < n && IsDigitByte(sql[i + 1]))) {
+            unsigned long j = i
+            bool real = false
+            if (c == 48 && j + 1 < n && (sql[j + 1] == 120 || sql[j + 1] == 88)) {
+                j = j + 2
+                while (j < n && (IsDigitByte(sql[j]) || (sql[j] >= 97 && sql[j] <= 102) || (sql[j] >= 65 && sql[j] <= 70))) {
+                    j++
+                }
+            } else {
+                while (j < n && IsDigitByte(sql[j])) {
+                    j++
+                }
+                if (j < n && sql[j] == 46) {
+                    real = true
+                    j++
+                    while (j < n && IsDigitByte(sql[j])) {
+                        j++
+                    }
+                }
+                if (j < n && (sql[j] == 101 || sql[j] == 69)) {
+                    unsigned long k = j + 1
+                    if (k < n && (sql[k] == 43 || sql[k] == 45)) {
+                        k++
+                    }
+                    if (k < n && IsDigitByte(sql[k])) {
+                        real = true
+                        j = k
+                        while (j < n && IsDigitByte(sql[j])) {
+                            j++
+                        }
+                    }
+                }
+            }
+            t.kind = Tok.Int
+            if (real) {
+                t.kind = Tok.Real
+            }
+            t.text = string(ByteRange(sql, i, j))
+            i = j
+        } else if (c == 39 || c == 34 || c == 96 || c == 91) {
+            unsigned char close = c
+            if (c == 91) {
+                close = 93
+            }
+            unsigned long j = i + 1
+            string text = string("")
+            bool closed = false
+            while (j < n) {
+                if (sql[j] == close) {
+                    if (close != 93 && j + 1 < n && sql[j + 1] == close) {
+                        text.PushByte(close)
+                        j = j + 2
+                        continue
+                    }
+                    closed = true
+                    break
+                }
+                text.PushByte(sql[j])
+                j++
+            }
+            if (!closed) {
+                throw SyntaxError(sql, i, "unrecognized token (a quote is not closed)")
+            }
+            if (c == 39) {
+                t.kind = Tok.Str
+            } else {
+                t.kind = Tok.Quoted
+            }
+            t.text = text
+            i = j + 1
+        } else if (c == 63 || c == 58 || c == 64 || c == 36) {
+            unsigned long j = i + 1
+            if (c == 63) {
+                while (j < n && IsDigitByte(sql[j])) {
+                    j++
+                }
+            } else {
+                while (j < n && (IsLetter(sql[j]) || IsDigitByte(sql[j]))) {
+                    j++
+                }
+                if (j == i + 1) {
+                    throw SyntaxError(sql, i, "unrecognized token")
+                }
+            }
+            t.kind = Tok.Param
+            t.text = string(ByteRange(sql, i, j))
+            i = j
+        } else {
+            t.kind = Tok.Punct
+            unsigned long len = 1
+            if (i + 1 < n) {
+                unsigned char d = sql[i + 1]
+                if ((c == 124 && d == 124) || (c == 60 && (d == 61 || d == 62 || d == 60)) || (c == 62 && (d == 61 || d == 62)) || (c == 33 && d == 61) || (c == 61 && d == 61)) {
+                    len = 2
+                }
+            }
+            string_view p = ByteRange(sql, i, i + len)
+            if (len == 1 && !(c == 40 || c == 41 || c == 44 || c == 59 || c == 46 || c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 61 || c == 60 || c == 62 || c == 38 || c == 124 || c == 126)) {
+                throw SyntaxError(sql, i, "unrecognized token")
+            }
+            t.text = string(p)
+            i = i + len
+        }
+        t.end = i
+        out.Push(t)
+    }
+    Token e = Token()
+    e.kind = Tok.End
+    e.at = n
+    e.end = n
+    out.Push(e)
+    return out
+}
+
+// ---- the tree
+
+public enum ExprKind { Literal, Param, Column, Unary, Binary, Call, Case, InList, InSelect, Exists, Subquery, Between, Like, IsNull, Cast, Star, Collate, Rowid }
+
+public struct Expr : Copying {
+    public ExprKind kind
+    public string op          // the operator ("+", "AND", "=", "NOT", "-", "IS", "IS NOT", "||" ...); a LIKE's word
+    public long a = -1
+    public long b = -1
+    public long c = -1        // BETWEEN's upper bound; LIKE's ESCAPE; CASE's ELSE
+    public List<long> args    // a call's arguments, an IN list, CASE's WHEN/THEN pairs
+    public db.Value value     // a literal
+    public string name        // a column's, a function's or a type's name
+    public string table       // a column's table (or "")
+    public long param = -1    // a parameter's position from 0
+    public bool not
+    public bool distinct      // count(DISTINCT x)
+    public long select = -1   // a subquery's position in Ast.selects
+    public string text        // the expression as written (a result column's name)
+    // filled when a statement is planned (okay.db.sqlite)
+    public long source = -1
+    public long column = -1
+}
+
+public struct FromItem : Copying {
+    public string table
+    public string alias
+    public int join            // 0: the first or a comma/CROSS, 1: INNER, 2: LEFT
+    public long on = -1
+    public List<string> usingCols
+    public long subquery = -1
+}
+
+public struct Select : Copying {
+    public bool distinct
+    public List<long> cols     // expressions; Star for * and t.*
+    public List<string> aliases
+    public List<FromItem> from
+    public long where = -1
+    public List<long> groupBy
+    public long having = -1
+    public List<long> orderBy
+    public List<bool> desc
+    public long limit = -1
+    public long offset = -1
+    public long compound = -1  // the next SELECT of a UNION/INTERSECT/EXCEPT
+    public string compoundOp   // "UNION", "UNION ALL", "INTERSECT", "EXCEPT"
+    public List<List<long>> values  // a VALUES list used as a SELECT
+}
+
+public struct ColumnDef : Copying {
+    public string name
+    public string type
+    public bool notNull
+    public bool primaryKey
+    public bool desc
+    public bool autoIncrement
+    public bool unique
+    public long defaultExpr = -1
+    public string collate
+}
+
+public struct TableDef : Copying {
+    public List<ColumnDef> columns
+    public List<string> primaryKey   // PRIMARY KEY (a, b) as a table constraint
+    public List<List<string>> uniques
+    public List<long> checks
+    public bool withoutRowid
+}
+
+public enum StmtKind { Select, Insert, Update, Delete, CreateTable, CreateIndex, DropTable, DropIndex, Begin, Commit, Rollback, Savepoint, Release, RollbackTo, AlterAdd, AlterRename, AlterRenameColumn, Pragma, Vacuum, CreateTableAs }
+
+public struct Stmt : Copying {
+    public StmtKind kind
+    public long select = -1
+    public string table
+    public string name          // an index's, a savepoint's, a pragma's, the new name of a rename
+    public string otherName     // RENAME COLUMN's new name
+    public bool ifExists
+    public bool ifNotExists
+    public bool unique
+    public List<string> columns
+    public List<bool> desc
+    public List<List<long>> rows
+    public bool defaultValues
+    public List<long> setExprs
+    public long where = -1
+    public string orConflict
+    public TableDef def
+    public ColumnDef added
+    public string sql           // the statement's own text
+    public List<long> returning
+    public long pragmaValue = -1
+    public long upsert = -1     // ON CONFLICT DO NOTHING: 0; DO UPDATE: 1
+    public List<string> upsertCols
+    public List<long> upsertSet
+    public List<string> conflictCols
+    public long upsertWhere = -1
+    public long limit = -1
+}
+
+public struct Ast : Copying {
+    public List<Expr> exprs
+    public List<Select> selects
+    public List<Stmt> stmts
+    public long params           // how many parameters the statements use
+    public List<string> names    // a named parameter's name at its position ("" for ?)
+}
+
+// ---- the parser
+
+public struct Parser {
+    internal string sql
+    internal List<Token> toks
+    internal unsigned long at
+    public Ast ast
+
+    public function TakeAst(this) -> Ast {
+        return ast.Copy()
+    }
+    public function Peek(this) -> ref Token {
+        return toks.Get(at)
+    }
+    internal function PeekAt(this, unsigned long k) -> ref Token {
+        unsigned long i = at + k
+        if (i >= toks.Length()) {
+            i = toks.Length() - 1
+        }
+        return toks.Get(i)
+    }
+    internal function Fail(this, string_view what) -> db.DbError {
+        return SyntaxError(sql.AsStr(), toks[at].at, what)
+    }
+    // Whether the next token is the keyword `w` (any letter case).
+    public function IsWord(this, string_view w) -> bool {
+        return toks[at].kind == Tok.Word && db.SameName(toks[at].text.AsStr(), w)
+    }
+    internal function IsWordAt(this, unsigned long k, string_view w) -> bool {
+        Token t = this.PeekAt(k).Copy()
+        return t.kind == Tok.Word && db.SameName(t.text.AsStr(), w)
+    }
+    internal function Accept(ref this, string_view w) -> bool {
+        if (this.IsWord(w)) {
+            at++
+            return true
+        }
+        return false
+    }
+    internal function Expect(ref this, string_view w) throws db.DbError {
+        if (!this.Accept(w)) {
+            throw this.Fail($"syntax error (expected {w})")
+        }
+    }
+    internal function IsPunct(this, string_view p) -> bool {
+        return toks[at].kind == Tok.Punct && toks[at].text.AsStr() == p
+    }
+    internal function AcceptPunct(ref this, string_view p) -> bool {
+        if (this.IsPunct(p)) {
+            at++
+            return true
+        }
+        return false
+    }
+    internal function ExpectPunct(ref this, string_view p) throws db.DbError {
+        if (!this.AcceptPunct(p)) {
+            throw this.Fail($"syntax error (expected \"{p}\")")
+        }
+    }
+    // A name: a word that is not a reserved word, or a quoted name (or a string, which SQLite also takes there).
+    internal function Name(ref this) -> string throws db.DbError {
+        Tok k = toks[at].kind
+        if (k == Tok.Quoted || k == Tok.Str) {
+            at++
+            return toks[at - 1].text.Copy()
+        }
+        if (k == Tok.Word && !IsReserved(toks[at].text.AsStr())) {
+            at++
+            return toks[at - 1].text.Copy()
+        }
+        throw this.Fail("syntax error (expected a name)")
+    }
+    internal function IsNameHere(this) -> bool {
+        Tok k = toks[at].kind
+        return k == Tok.Quoted || (k == Tok.Word && !IsReserved(toks[at].text.AsStr()))
+    }
+
+    internal function Add(ref this, own Expr e) -> long {
+        ast.exprs.Push(e)
+        return (ast.exprs.Length() - 1) as long
+    }
+    internal function TextFrom(this, unsigned long firstTok) -> string {
+        unsigned long a = toks[firstTok].at
+        unsigned long b = toks[firstTok].end
+        if (at > firstTok) {
+            b = toks[at - 1].end
+        }
+        return string(ByteRange(sql.AsStr(), a, b))
+    }
+
+    // ---- expressions, by precedence (lang_expr.html's operator table): OR, AND, NOT, comparisons and IS/IN/LIKE/
+    // BETWEEN, < <= > >=, & | << >>, + -, * / %, ||, unary, COLLATE
+
+    public function Expression(ref this) -> long throws db.DbError {
+        return try this.OrExpr()
+    }
+    internal function OrExpr(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        long left = try this.AndExpr()
+        while (this.Accept("OR")) {
+            long right = try this.AndExpr()
+            left = this.Binary("OR", left, right, first)
+        }
+        return left
+    }
+    internal function AndExpr(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        long left = try this.NotExpr()
+        while (this.Accept("AND")) {
+            long right = try this.NotExpr()
+            left = this.Binary("AND", left, right, first)
+        }
+        return left
+    }
+    internal function NotExpr(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        if (this.IsWord("NOT") && !this.IsWordAt(1, "EXISTS")) {
+            at++
+            long inner = try this.NotExpr()
+            Expr e = Expr()
+            e.kind = ExprKind.Unary
+            e.op = string("NOT")
+            e.a = inner
+            e.text = this.TextFrom(first)
+            return this.Add(e)
+        }
+        return try this.Equality()
+    }
+    internal function Binary(ref this, string_view op, long a, long b, unsigned long first) -> long {
+        Expr e = Expr()
+        e.kind = ExprKind.Binary
+        e.op = string(op)
+        e.a = a
+        e.b = b
+        e.text = this.TextFrom(first)
+        return this.Add(e)
+    }
+    internal function Equality(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        long left = try this.Relational()
+        while (true) {
+            if (this.IsPunct("=") || this.IsPunct("==") || this.IsPunct("!=") || this.IsPunct("<>")) {
+                string op = toks[at].text.Copy()
+                at++
+                if (op.AsStr() == "==") {
+                    op = string("=")
+                }
+                if (op.AsStr() == "<>") {
+                    op = string("!=")
+                }
+                long right = try this.Relational()
+                left = this.Binary(op.AsStr(), left, right, first)
+                continue
+            }
+            if (this.IsWord("IS")) {
+                at++
+                bool not = this.Accept("NOT")
+                if (this.Accept("DISTINCT")) {
+                    try this.Expect("FROM")
+                    not = !not
+                }
+                long right = try this.Relational()
+                if (not) {
+                    left = this.Binary("IS NOT", left, right, first)
+                } else {
+                    left = this.Binary("IS", left, right, first)
+                }
+                continue
+            }
+            if (this.IsWord("ISNULL") || this.IsWord("NOTNULL") || (this.IsWord("NOT") && this.IsWordAt(1, "NULL"))) {
+                bool not = !this.IsWord("ISNULL")
+                if (this.IsWord("NOT")) {
+                    at++
+                }
+                at++
+                Expr e = Expr()
+                e.kind = ExprKind.IsNull
+                e.a = left
+                e.not = not
+                e.text = this.TextFrom(first)
+                left = this.Add(e)
+                continue
+            }
+            bool not = false
+            unsigned long save = at
+            if (this.IsWord("NOT")) {
+                not = true
+                at++
+            }
+            if (this.Accept("IN")) {
+                left = try this.InRest(left, not, first)
+                continue
+            }
+            if (this.IsWord("LIKE") || this.IsWord("GLOB")) {
+                string word = toks[at].text.Copy()
+                at++
+                long pattern = try this.Relational()
+                Expr e = Expr()
+                e.kind = ExprKind.Like
+                e.op = UpperText(word.AsStr())
+                e.a = left
+                e.b = pattern
+                e.not = not
+                if (this.Accept("ESCAPE")) {
+                    e.c = try this.Relational()
+                }
+                e.text = this.TextFrom(first)
+                left = this.Add(e)
+                continue
+            }
+            if (this.Accept("BETWEEN")) {
+                long low = try this.Relational()
+                try this.Expect("AND")
+                long high = try this.Relational()
+                Expr e = Expr()
+                e.kind = ExprKind.Between
+                e.a = left
+                e.b = low
+                e.c = high
+                e.not = not
+                e.text = this.TextFrom(first)
+                left = this.Add(e)
+                continue
+            }
+            at = save
+            break
+        }
+        return left
+    }
+    internal function InRest(ref this, long left, bool not, unsigned long first) -> long throws db.DbError {
+        try this.ExpectPunct("(")
+        Expr e = Expr()
+        e.a = left
+        e.not = not
+        if (this.IsWord("SELECT") || this.IsWord("VALUES") || this.IsWord("WITH")) {
+            e.kind = ExprKind.InSelect
+            e.select = try this.SelectStatement()
+        } else {
+            e.kind = ExprKind.InList
+            if (!this.IsPunct(")")) {
+                while (true) {
+                    e.args.Push(try this.Expression())
+                    if (!this.AcceptPunct(",")) {
+                        break
+                    }
+                }
+            }
+        }
+        try this.ExpectPunct(")")
+        e.text = this.TextFrom(first)
+        return this.Add(e)
+    }
+    internal function Relational(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        long left = try this.Bits()
+        while (this.IsPunct("<") || this.IsPunct("<=") || this.IsPunct(">") || this.IsPunct(">=")) {
+            string op = toks[at].text.Copy()
+            at++
+            long right = try this.Bits()
+            left = this.Binary(op.AsStr(), left, right, first)
+        }
+        return left
+    }
+    internal function Bits(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        long left = try this.Additive()
+        while (this.IsPunct("&") || this.IsPunct("|") || this.IsPunct("<<") || this.IsPunct(">>")) {
+            string op = toks[at].text.Copy()
+            at++
+            long right = try this.Additive()
+            left = this.Binary(op.AsStr(), left, right, first)
+        }
+        return left
+    }
+    internal function Additive(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        long left = try this.Multiplicative()
+        while (this.IsPunct("+") || this.IsPunct("-")) {
+            string op = toks[at].text.Copy()
+            at++
+            long right = try this.Multiplicative()
+            left = this.Binary(op.AsStr(), left, right, first)
+        }
+        return left
+    }
+    internal function Multiplicative(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        long left = try this.Concat()
+        while (this.IsPunct("*") || this.IsPunct("/") || this.IsPunct("%")) {
+            string op = toks[at].text.Copy()
+            at++
+            long right = try this.Concat()
+            left = this.Binary(op.AsStr(), left, right, first)
+        }
+        return left
+    }
+    internal function Concat(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        long left = try this.Unary()
+        while (this.IsPunct("||")) {
+            at++
+            long right = try this.Unary()
+            left = this.Binary("||", left, right, first)
+        }
+        return left
+    }
+    internal function Unary(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        if (this.IsPunct("-") || this.IsPunct("+") || this.IsPunct("~")) {
+            string op = toks[at].text.Copy()
+            at++
+            long inner = try this.Unary()
+            Expr e = Expr()
+            e.kind = ExprKind.Unary
+            e.op = op
+            e.a = inner
+            e.text = this.TextFrom(first)
+            return this.Add(e)
+        }
+        long p = try this.Primary()
+        while (this.Accept("COLLATE")) {
+            string coll = try this.Name()
+            Expr e = Expr()
+            e.kind = ExprKind.Collate
+            e.a = p
+            e.name = UpperText(coll.AsStr())
+            e.text = this.TextFrom(first)
+            p = this.Add(e)
+        }
+        return p
+    }
+    internal function Primary(ref this) -> long throws db.DbError {
+        unsigned long first = at
+        Token t = toks[at].Copy()
+        Expr e = Expr()
+        if (t.kind == Tok.Int) {
+            at++
+            e.kind = ExprKind.Literal
+            e.value = try IntegerLiteral(t.text.AsStr())
+            e.text = t.text.Copy()
+            return this.Add(e)
+        }
+        if (t.kind == Tok.Real) {
+            at++
+            double d = 0.0
+            if (!ParseF64(t.text.AsStr(), ref d)) {
+                throw this.Fail("not a number")
+            }
+            e.kind = ExprKind.Literal
+            e.value = db.Value.Real(d)
+            e.text = t.text.Copy()
+            return this.Add(e)
+        }
+        if (t.kind == Tok.Str) {
+            at++
+            e.kind = ExprKind.Literal
+            e.value = db.Value.Text(t.text.Copy())
+            e.text = this.TextFrom(first)
+            return this.Add(e)
+        }
+        if (t.kind == Tok.Blob) {
+            at++
+            e.kind = ExprKind.Literal
+            e.value = try BlobLiteral(t.text.AsStr(), sql.AsStr(), t.at)
+            e.text = this.TextFrom(first)
+            return this.Add(e)
+        }
+        if (t.kind == Tok.Param) {
+            at++
+            e.kind = ExprKind.Param
+            e.text = t.text.Copy()
+            string_view p = t.text.AsStr()
+            if (p == "?") {
+                e.param = ast.params
+                ast.params++
+                ast.names.Push(string(""))
+            } else if (p[0] == 63) {
+                long n = 0
+                if (!ParseI64(ByteRange(p, 1, p.length), ref n) || n < 1 || n > 32766) {
+                    throw this.Fail("a parameter number must be from 1 to 32766")
+                }
+                e.param = n - 1
+                while (ast.params < n) {
+                    ast.params++
+                    ast.names.Push(string(""))
+                }
+            } else {
+                long found = -1
+                for (unsigned long i = 0; i < ast.names.Length(); i++) {
+                    if (ast.names[i].AsStr() == p) {
+                        found = i as long
+                    }
+                }
+                if (found < 0) {
+                    found = ast.params
+                    ast.params++
+                    ast.names.Push(string(p))
+                }
+                e.param = found
+            }
+            return this.Add(e)
+        }
+        if (t.kind == Tok.Punct && t.text.AsStr() == "(") {
+            at++
+            if (this.IsWord("SELECT") || this.IsWord("VALUES") || this.IsWord("WITH")) {
+                e.kind = ExprKind.Subquery
+                e.select = try this.SelectStatement()
+                try this.ExpectPunct(")")
+                e.text = this.TextFrom(first)
+                return this.Add(e)
+            }
+            long inner = try this.Expression()
+            if (this.IsPunct(",")) {
+                throw this.Fail("row values are not supported")
+            }
+            try this.ExpectPunct(")")
+            return inner
+        }
+        if (t.kind == Tok.Punct && t.text.AsStr() == "*") {
+            at++
+            e.kind = ExprKind.Star
+            e.text = string("*")
+            return this.Add(e)
+        }
+        if (t.kind == Tok.Word) {
+            if (this.Accept("NULL")) {
+                e.kind = ExprKind.Literal
+                e.value = db.Value.Null
+                e.text = string("NULL")
+                return this.Add(e)
+            }
+            if (this.IsWord("TRUE") || this.IsWord("FALSE")) {
+                bool yes = this.IsWord("TRUE")
+                at++
+                e.kind = ExprKind.Literal
+                e.value = db.Bool(yes)
+                e.text = this.TextFrom(first)
+                return this.Add(e)
+            }
+            if (this.IsWord("CURRENT_TIMESTAMP") || this.IsWord("CURRENT_DATE") || this.IsWord("CURRENT_TIME")) {
+                e.kind = ExprKind.Call
+                e.name = UpperText(t.text.AsStr())
+                at++
+                e.text = this.TextFrom(first)
+                return this.Add(e)
+            }
+            if (this.Accept("CASE")) {
+                e.kind = ExprKind.Case
+                if (!this.IsWord("WHEN")) {
+                    e.a = try this.Expression()
+                }
+                while (this.Accept("WHEN")) {
+                    e.args.Push(try this.Expression())
+                    try this.Expect("THEN")
+                    e.args.Push(try this.Expression())
+                }
+                if (e.args.Length() == 0) {
+                    throw this.Fail("syntax error (CASE needs a WHEN)")
+                }
+                if (this.Accept("ELSE")) {
+                    e.c = try this.Expression()
+                }
+                try this.Expect("END")
+                e.text = this.TextFrom(first)
+                return this.Add(e)
+            }
+            if (this.Accept("CAST")) {
+                try this.ExpectPunct("(")
+                e.kind = ExprKind.Cast
+                e.a = try this.Expression()
+                try this.Expect("AS")
+                e.name = try this.TypeName()
+                try this.ExpectPunct(")")
+                e.text = this.TextFrom(first)
+                return this.Add(e)
+            }
+            if (this.IsWord("EXISTS") || (this.IsWord("NOT") && this.IsWordAt(1, "EXISTS"))) {
+                e.not = this.Accept("NOT")
+                at++
+                try this.ExpectPunct("(")
+                e.kind = ExprKind.Exists
+                e.select = try this.SelectStatement()
+                try this.ExpectPunct(")")
+                e.text = this.TextFrom(first)
+                return this.Add(e)
+            }
+        }
+        if (t.kind == Tok.Word || t.kind == Tok.Quoted) {
+            if (t.kind == Tok.Word && IsReserved(t.text.AsStr()) && !(this.PeekAt(1).kind == Tok.Punct && this.PeekAt(1).text.AsStr() == "(")) {
+                throw this.Fail("syntax error")
+            }
+            at++
+            if (t.kind == Tok.Word && this.IsPunct("(")) {
+                at++
+                e.kind = ExprKind.Call
+                e.name = UpperText(t.text.AsStr())
+                if (this.AcceptPunct("*")) {
+                    // count(*)
+                } else if (!this.IsPunct(")")) {
+                    e.distinct = this.Accept("DISTINCT")
+                    while (true) {
+                        e.args.Push(try this.Expression())
+                        if (!this.AcceptPunct(",")) {
+                            break
+                        }
+                    }
+                }
+                try this.ExpectPunct(")")
+                if (this.IsWord("FILTER") || this.IsWord("OVER")) {
+                    throw this.Fail("window functions and FILTER are not supported")
+                }
+                e.text = this.TextFrom(first)
+                return this.Add(e)
+            }
+            e.kind = ExprKind.Column
+            e.name = t.text.Copy()
+            if (this.IsPunct(".")) {
+                at++
+                if (this.AcceptPunct("*")) {
+                    e.kind = ExprKind.Star
+                    e.table = t.text.Copy()
+                    e.name = string("")
+                    e.text = this.TextFrom(first)
+                    return this.Add(e)
+                }
+                e.table = t.text.Copy()
+                e.name = try this.Name()
+                if (this.IsPunct(".")) {
+                    // schema.table.column: the schema is "main"
+                    at++
+                    e.table = e.name.Copy()
+                    e.name = try this.Name()
+                }
+            }
+            e.text = this.TextFrom(first)
+            if (t.kind == Tok.Quoted) {
+                e.text = e.name.Copy()
+            }
+            return this.Add(e)
+        }
+        throw this.Fail("syntax error")
+    }
+
+    // A type name: words, then an optional (n) or (n, m).
+    internal function TypeName(ref this) -> string throws db.DbError {
+        string out = string("")
+        while (toks[at].kind == Tok.Word || toks[at].kind == Tok.Quoted) {
+            if (this.IsTypeStop()) {
+                break
+            }
+            if (out.Length() > 0) {
+                out.Append(" ")
+            }
+            out.Append(toks[at].text.AsStr())
+            at++
+        }
+        if (out.Length() > 0 && this.IsPunct("(")) {
+            out.Append("(")
+            at++
+            while (!this.IsPunct(")")) {
+                if (toks[at].kind == Tok.End) {
+                    throw this.Fail("syntax error in a type")
+                }
+                out.Append(toks[at].text.AsStr())
+                at++
+            }
+            at++
+            out.Append(")")
+        }
+        return out
+    }
+    internal function IsTypeStop(this) -> bool {
+        return this.IsWord("CONSTRAINT") || this.IsWord("PRIMARY") || this.IsWord("NOT") || this.IsWord("NULL") || this.IsWord("UNIQUE") || this.IsWord("CHECK") || this.IsWord("DEFAULT") || this.IsWord("COLLATE") || this.IsWord("REFERENCES") || this.IsWord("GENERATED") || this.IsWord("AS")
+    }
+
+    // ---- SELECT
+
+    public function SelectStatement(ref this) -> long throws db.DbError {
+        if (this.IsWord("WITH")) {
+            throw this.Fail("WITH (common table expressions) is not supported yet")
+        }
+        long first = try this.SelectCore()
+        long last = first
+        while (this.IsWord("UNION") || this.IsWord("INTERSECT") || this.IsWord("EXCEPT")) {
+            string op = UpperText(toks[at].text.AsStr())
+            at++
+            if (op.AsStr() == "UNION" && this.Accept("ALL")) {
+                op = string("UNION ALL")
+            }
+            long next = try this.SelectCore()
+            ast.selects.At(last as unsigned long).compound = next
+            ast.selects.At(last as unsigned long).compoundOp = op
+            last = next
+        }
+        if (this.Accept("ORDER")) {
+            try this.Expect("BY")
+            while (true) {
+                long e = try this.Expression()
+                try this.SkipCollateHere()
+                bool desc = false
+                if (this.Accept("DESC")) {
+                    desc = true
+                } else {
+                    this.Accept("ASC")
+                }
+                if (this.Accept("NULLS")) {
+                    throw this.Fail("NULLS FIRST/LAST is not supported")
+                }
+                ast.selects.At(first as unsigned long).orderBy.Push(e)
+                ast.selects.At(first as unsigned long).desc.Push(desc)
+                if (!this.AcceptPunct(",")) {
+                    break
+                }
+            }
+        }
+        if (this.Accept("LIMIT")) {
+            long l = try this.Expression()
+            ast.selects.At(first as unsigned long).limit = l
+            if (this.Accept("OFFSET")) {
+                ast.selects.At(first as unsigned long).offset = try this.Expression()
+            } else if (this.AcceptPunct(",")) {
+                // LIMIT offset, count
+                long count = try this.Expression()
+                ast.selects.At(first as unsigned long).offset = l
+                ast.selects.At(first as unsigned long).limit = count
+            }
+        }
+        return first
+    }
+    internal function SkipCollateHere(ref this) throws db.DbError {
+    }
+
+    internal function SelectCore(ref this) -> long throws db.DbError {
+        Select s = Select()
+        if (this.Accept("VALUES")) {
+            while (true) {
+                try this.ExpectPunct("(")
+                List<long> row = List<long>()
+                while (true) {
+                    row.Push(try this.Expression())
+                    if (!this.AcceptPunct(",")) {
+                        break
+                    }
+                }
+                try this.ExpectPunct(")")
+                s.values.Push(row)
+                if (!this.AcceptPunct(",")) {
+                    break
+                }
+            }
+            ast.selects.Push(s)
+            return (ast.selects.Length() - 1) as long
+        }
+        try this.Expect("SELECT")
+        if (this.Accept("DISTINCT")) {
+            s.distinct = true
+        } else {
+            this.Accept("ALL")
+        }
+        while (true) {
+            long e = try this.Expression()
+            string alias = string("")
+            if (this.Accept("AS")) {
+                alias = try this.Name()
+            } else if (this.IsNameHere() && !this.IsWord("FROM")) {
+                alias = try this.Name()
+            }
+            s.cols.Push(e)
+            s.aliases.Push(alias)
+            if (!this.AcceptPunct(",")) {
+                break
+            }
+        }
+        if (this.Accept("FROM")) {
+            int join = 0
+            while (true) {
+                FromItem f = FromItem()
+                f.join = join
+                if (this.AcceptPunct("(")) {
+                    f.subquery = try this.SelectStatement()
+                    try this.ExpectPunct(")")
+                } else {
+                    f.table = try this.Name()
+                    if (this.AcceptPunct(".")) {
+                        f.table = try this.Name()  // main.table
+                    }
+                }
+                if (this.Accept("AS")) {
+                    f.alias = try this.Name()
+                } else if (this.IsNameHere() && !this.IsJoinWord()) {
+                    f.alias = try this.Name()
+                }
+                if (this.Accept("ON")) {
+                    f.on = try this.Expression()
+                } else if (this.Accept("USING")) {
+                    try this.ExpectPunct("(")
+                    while (true) {
+                        f.usingCols.Push(try this.Name())
+                        if (!this.AcceptPunct(",")) {
+                            break
+                        }
+                    }
+                    try this.ExpectPunct(")")
+                }
+                s.from.Push(f)
+                if (this.AcceptPunct(",")) {
+                    join = 0
+                    continue
+                }
+                if (this.Accept("CROSS")) {
+                    try this.Expect("JOIN")
+                    join = 0
+                    continue
+                }
+                if (this.Accept("INNER")) {
+                    try this.Expect("JOIN")
+                    join = 1
+                    continue
+                }
+                if (this.Accept("LEFT")) {
+                    this.Accept("OUTER")
+                    try this.Expect("JOIN")
+                    join = 2
+                    continue
+                }
+                if (this.Accept("JOIN")) {
+                    join = 1
+                    continue
+                }
+                if (this.IsWord("RIGHT") || this.IsWord("FULL") || this.IsWord("NATURAL")) {
+                    throw this.Fail("RIGHT, FULL and NATURAL joins are not supported")
+                }
+                break
+            }
+        }
+        if (this.Accept("WHERE")) {
+            s.where = try this.Expression()
+        }
+        if (this.Accept("GROUP")) {
+            try this.Expect("BY")
+            while (true) {
+                s.groupBy.Push(try this.Expression())
+                if (!this.AcceptPunct(",")) {
+                    break
+                }
+            }
+            if (this.Accept("HAVING")) {
+                s.having = try this.Expression()
+            }
+        } else if (this.Accept("HAVING")) {
+            s.having = try this.Expression()
+        }
+        if (this.IsWord("WINDOW")) {
+            throw this.Fail("window functions are not supported")
+        }
+        ast.selects.Push(s)
+        return (ast.selects.Length() - 1) as long
+    }
+    internal function IsJoinWord(this) -> bool {
+        return this.IsWord("JOIN") || this.IsWord("INNER") || this.IsWord("LEFT") || this.IsWord("CROSS") || this.IsWord("ON") || this.IsWord("USING") || this.IsWord("WHERE") || this.IsWord("GROUP") || this.IsWord("ORDER") || this.IsWord("LIMIT") || this.IsWord("RIGHT") || this.IsWord("FULL") || this.IsWord("NATURAL") || this.IsWord("UNION") || this.IsWord("EXCEPT") || this.IsWord("INTERSECT") || this.IsWord("HAVING") || this.IsWord("WINDOW")
+    }
+
+    // ---- statements
+
+    public function Statement(ref this) -> Stmt throws db.DbError {
+        unsigned long first = at
+        Stmt s = Stmt()
+        if (this.Accept("EXPLAIN")) {
+            throw this.Fail("EXPLAIN is not supported")
+        }
+        if (this.IsWord("SELECT") || this.IsWord("VALUES") || this.IsWord("WITH")) {
+            s.kind = StmtKind.Select
+            s.select = try this.SelectStatement()
+        } else if (this.IsWord("INSERT") || this.IsWord("REPLACE")) {
+            try this.Insert(ref s)
+        } else if (this.Accept("UPDATE")) {
+            s.kind = StmtKind.Update
+            if (this.Accept("OR")) {
+                s.orConflict = UpperText((try this.Name()).AsStr())
+            }
+            s.table = try this.QualifiedName()
+            try this.Expect("SET")
+            try this.Assignments(ref s.columns, ref s.setExprs)
+            if (this.Accept("FROM")) {
+                throw this.Fail("UPDATE ... FROM is not supported")
+            }
+            if (this.Accept("WHERE")) {
+                s.where = try this.Expression()
+            }
+            try this.Returning(ref s)
+        } else if (this.Accept("DELETE")) {
+            s.kind = StmtKind.Delete
+            try this.Expect("FROM")
+            s.table = try this.QualifiedName()
+            if (this.Accept("WHERE")) {
+                s.where = try this.Expression()
+            }
+            try this.Returning(ref s)
+        } else if (this.Accept("CREATE")) {
+            bool unique = this.Accept("UNIQUE")
+            if (this.Accept("TEMP") || this.Accept("TEMPORARY")) {
+                throw this.Fail("temporary tables are not supported")
+            }
+            if (this.Accept("TABLE")) {
+                if (unique) {
+                    throw this.Fail("syntax error")
+                }
+                s.kind = StmtKind.CreateTable
+                s.ifNotExists = try this.IfNotExists()
+                s.table = try this.QualifiedName()
+                if (this.Accept("AS")) {
+                    s.kind = StmtKind.CreateTableAs
+                    s.select = try this.SelectStatement()
+                } else {
+                    try this.TableDefinition(ref s.def)
+                }
+            } else if (this.Accept("INDEX")) {
+                s.kind = StmtKind.CreateIndex
+                s.unique = unique
+                s.ifNotExists = try this.IfNotExists()
+                s.name = try this.QualifiedName()
+                try this.Expect("ON")
+                s.table = try this.Name()
+                try this.ExpectPunct("(")
+                while (true) {
+                    s.columns.Push(try this.Name())
+                    if (this.Accept("COLLATE")) {
+                        try this.Name()
+                    }
+                    bool desc = false
+                    if (this.Accept("DESC")) {
+                        desc = true
+                    } else {
+                        this.Accept("ASC")
+                    }
+                    s.desc.Push(desc)
+                    if (!this.AcceptPunct(",")) {
+                        break
+                    }
+                }
+                try this.ExpectPunct(")")
+                if (this.Accept("WHERE")) {
+                    throw this.Fail("partial indexes are not supported")
+                }
+            } else if (this.IsWord("VIEW") || this.IsWord("TRIGGER") || this.IsWord("VIRTUAL")) {
+                throw this.Fail("views, triggers and virtual tables are not supported yet")
+            } else {
+                throw this.Fail("syntax error")
+            }
+        } else if (this.Accept("DROP")) {
+            if (this.Accept("TABLE")) {
+                s.kind = StmtKind.DropTable
+            } else if (this.Accept("INDEX")) {
+                s.kind = StmtKind.DropIndex
+            } else {
+                throw this.Fail("syntax error (DROP TABLE or DROP INDEX)")
+            }
+            if (this.Accept("IF")) {
+                try this.Expect("EXISTS")
+                s.ifExists = true
+            }
+            s.name = try this.QualifiedName()
+            s.table = s.name.Copy()
+        } else if (this.Accept("ALTER")) {
+            try this.Expect("TABLE")
+            s.table = try this.QualifiedName()
+            if (this.Accept("RENAME")) {
+                if (this.Accept("TO")) {
+                    s.kind = StmtKind.AlterRename
+                    s.name = try this.Name()
+                } else {
+                    this.Accept("COLUMN")
+                    s.kind = StmtKind.AlterRenameColumn
+                    s.name = try this.Name()
+                    try this.Expect("TO")
+                    s.otherName = try this.Name()
+                }
+            } else if (this.Accept("ADD")) {
+                this.Accept("COLUMN")
+                s.kind = StmtKind.AlterAdd
+                s.added = try this.ColumnDefinition(ref s.def)
+            } else {
+                throw this.Fail("ALTER TABLE supports RENAME TO, RENAME COLUMN and ADD COLUMN")
+            }
+        } else if (this.Accept("BEGIN")) {
+            s.kind = StmtKind.Begin
+            if (!this.Accept("DEFERRED")) {
+                if (!this.Accept("IMMEDIATE")) {
+                    this.Accept("EXCLUSIVE")
+                }
+            }
+            this.Accept("TRANSACTION")
+        } else if (this.Accept("COMMIT") || this.Accept("END")) {
+            s.kind = StmtKind.Commit
+            this.Accept("TRANSACTION")
+        } else if (this.Accept("ROLLBACK")) {
+            s.kind = StmtKind.Rollback
+            this.Accept("TRANSACTION")
+            if (this.Accept("TO")) {
+                this.Accept("SAVEPOINT")
+                s.kind = StmtKind.RollbackTo
+                s.name = try this.Name()
+            }
+        } else if (this.Accept("SAVEPOINT")) {
+            s.kind = StmtKind.Savepoint
+            s.name = try this.Name()
+        } else if (this.Accept("RELEASE")) {
+            this.Accept("SAVEPOINT")
+            s.kind = StmtKind.Release
+            s.name = try this.Name()
+        } else if (this.Accept("PRAGMA")) {
+            s.kind = StmtKind.Pragma
+            s.name = try this.QualifiedName()
+            if (this.AcceptPunct("=")) {
+                s.pragmaValue = try this.PragmaValue()
+            } else if (this.AcceptPunct("(")) {
+                s.pragmaValue = try this.PragmaValue()
+                try this.ExpectPunct(")")
+            }
+        } else if (this.Accept("VACUUM")) {
+            s.kind = StmtKind.Vacuum
+        } else {
+            throw this.Fail("syntax error")
+        }
+        s.sql = this.TextFrom(first)
+        return s
+    }
+    internal function PragmaValue(ref this) -> long throws db.DbError {
+        if (toks[at].kind == Tok.Word || toks[at].kind == Tok.Quoted) {
+            Expr e = Expr()
+            e.kind = ExprKind.Literal
+            e.value = db.Value.Text(toks[at].text.Copy())
+            e.text = toks[at].text.Copy()
+            at++
+            return this.Add(e)
+        }
+        return try this.Expression()
+    }
+    internal function QualifiedName(ref this) -> string throws db.DbError {
+        string n = try this.Name()
+        if (this.AcceptPunct(".")) {
+            if (!db.SameName(n.AsStr(), "main")) {
+                throw this.Fail("only the main database is open")
+            }
+            n = try this.Name()
+        }
+        return n
+    }
+    internal function IfNotExists(ref this) -> bool throws db.DbError {
+        if (this.Accept("IF")) {
+            try this.Expect("NOT")
+            try this.Expect("EXISTS")
+            return true
+        }
+        return false
+    }
+    internal function Assignments(ref this, ref List<string> cols, ref List<long> values) throws db.DbError {
+        while (true) {
+            cols.Push(try this.Name())
+            try this.ExpectPunct("=")
+            values.Push(try this.Expression())
+            if (!this.AcceptPunct(",")) {
+                break
+            }
+        }
+    }
+    internal function Returning(ref this, ref Stmt s) throws db.DbError {
+        if (this.Accept("RETURNING")) {
+            while (true) {
+                s.returning.Push(try this.Expression())
+                if (this.Accept("AS")) {
+                    try this.Name()
+                }
+                if (!this.AcceptPunct(",")) {
+                    break
+                }
+            }
+        }
+    }
+    internal function Insert(ref this, ref Stmt s) throws db.DbError {
+        s.kind = StmtKind.Insert
+        if (this.Accept("REPLACE")) {
+            s.orConflict = string("REPLACE")
+        } else {
+            try this.Expect("INSERT")
+            if (this.Accept("OR")) {
+                s.orConflict = UpperText((try this.Name()).AsStr())
+            }
+        }
+        try this.Expect("INTO")
+        s.table = try this.QualifiedName()
+        if (this.Accept("AS")) {
+            try this.Name()
+        }
+        if (this.AcceptPunct("(")) {
+            while (true) {
+                s.columns.Push(try this.Name())
+                if (!this.AcceptPunct(",")) {
+                    break
+                }
+            }
+            try this.ExpectPunct(")")
+        }
+        if (this.Accept("DEFAULT")) {
+            try this.Expect("VALUES")
+            s.defaultValues = true
+        } else if (this.Accept("VALUES")) {
+            while (true) {
+                try this.ExpectPunct("(")
+                List<long> row = List<long>()
+                while (true) {
+                    row.Push(try this.Expression())
+                    if (!this.AcceptPunct(",")) {
+                        break
+                    }
+                }
+                try this.ExpectPunct(")")
+                s.rows.Push(row)
+                if (!this.AcceptPunct(",")) {
+                    break
+                }
+            }
+        } else {
+            s.select = try this.SelectStatement()
+        }
+        if (this.Accept("ON")) {
+            try this.Expect("CONFLICT")
+            if (this.AcceptPunct("(")) {
+                while (true) {
+                    s.conflictCols.Push(try this.Name())
+                    if (!this.AcceptPunct(",")) {
+                        break
+                    }
+                }
+                try this.ExpectPunct(")")
+            }
+            try this.Expect("DO")
+            if (this.Accept("NOTHING")) {
+                s.upsert = 0
+            } else {
+                try this.Expect("UPDATE")
+                try this.Expect("SET")
+                s.upsert = 1
+                try this.Assignments(ref s.upsertCols, ref s.upsertSet)
+                if (this.Accept("WHERE")) {
+                    s.upsertWhere = try this.Expression()
+                }
+            }
+        }
+        try this.Returning(ref s)
+    }
+
+    internal function TableDefinition(ref this, ref TableDef def) throws db.DbError {
+        try this.ExpectPunct("(")
+        while (true) {
+            if (this.IsWord("CONSTRAINT") || this.IsWord("PRIMARY") || this.IsWord("UNIQUE") || this.IsWord("CHECK") || this.IsWord("FOREIGN")) {
+                try this.TableConstraint(ref def)
+            } else {
+                ColumnDef c = try this.ColumnDefinition(ref def)
+                def.columns.Push(c)
+            }
+            if (!this.AcceptPunct(",")) {
+                break
+            }
+        }
+        try this.ExpectPunct(")")
+        while (this.IsWord("WITHOUT") || this.IsWord("STRICT")) {
+            if (this.Accept("WITHOUT")) {
+                if (!this.IsWord("ROWID")) {
+                    throw this.Fail("syntax error")
+                }
+                at++
+                def.withoutRowid = true
+            } else {
+                at++
+            }
+            this.AcceptPunct(",")
+        }
+    }
+    internal function SkipConflict(ref this) throws db.DbError {
+        if (this.Accept("ON")) {
+            try this.Expect("CONFLICT")
+            try this.Name()
+        }
+    }
+    internal function ColumnDefinition(ref this, ref TableDef def) -> ColumnDef throws db.DbError {
+        ColumnDef c = ColumnDef()
+        c.name = try this.Name()
+        c.type = try this.TypeName()
+        while (true) {
+            if (this.Accept("CONSTRAINT")) {
+                try this.Name()
+            }
+            if (this.Accept("PRIMARY")) {
+                try this.Expect("KEY")
+                c.primaryKey = true
+                if (this.Accept("DESC")) {
+                    c.desc = true
+                } else {
+                    this.Accept("ASC")
+                }
+                try this.SkipConflict()
+                if (this.Accept("AUTOINCREMENT")) {
+                    c.autoIncrement = true
+                }
+            } else if (this.Accept("NOT")) {
+                try this.Expect("NULL")
+                c.notNull = true
+                try this.SkipConflict()
+            } else if (this.Accept("NULL")) {
+                try this.SkipConflict()
+            } else if (this.Accept("UNIQUE")) {
+                c.unique = true
+                try this.SkipConflict()
+            } else if (this.Accept("CHECK")) {
+                try this.ExpectPunct("(")
+                def.checks.Push(try this.Expression())
+                try this.ExpectPunct(")")
+            } else if (this.Accept("DEFAULT")) {
+                if (this.AcceptPunct("(")) {
+                    c.defaultExpr = try this.Expression()
+                    try this.ExpectPunct(")")
+                } else if (this.IsPunct("-") || this.IsPunct("+")) {
+                    c.defaultExpr = try this.Unary()
+                } else {
+                    c.defaultExpr = try this.Primary()
+                }
+            } else if (this.Accept("COLLATE")) {
+                c.collate = UpperText((try this.Name()).AsStr())
+            } else if (this.Accept("REFERENCES")) {
+                try this.ForeignKeyRest()
+            } else if (this.IsWord("GENERATED") || this.IsWord("AS")) {
+                throw this.Fail("generated columns are not supported")
+            } else {
+                break
+            }
+        }
+        return c
+    }
+    internal function ForeignKeyRest(ref this) throws db.DbError {
+        // REFERENCES table [(columns)] [ON DELETE/UPDATE action] [MATCH name] [DEFERRABLE ...]: read and not enforced
+        // (SQLite does not enforce them either unless PRAGMA foreign_keys is on)
+        try this.Name()
+        if (this.AcceptPunct("(")) {
+            while (!this.AcceptPunct(")")) {
+                if (toks[at].kind == Tok.End) {
+                    throw this.Fail("syntax error")
+                }
+                at++
+            }
+        }
+        while (true) {
+            if (this.Accept("ON")) {
+                at++  // DELETE or UPDATE
+                if (this.Accept("SET")) {
+                    at++  // NULL or DEFAULT
+                } else if (this.Accept("NO")) {
+                    try this.Expect("ACTION")
+                } else {
+                    at++  // CASCADE, RESTRICT
+                }
+            } else if (this.Accept("MATCH")) {
+                try this.Name()
+            } else if (this.IsWord("NOT") && this.IsWordAt(1, "DEFERRABLE")) {
+                at = at + 2
+                try this.DeferRest()
+            } else if (this.Accept("DEFERRABLE")) {
+                try this.DeferRest()
+            } else {
+                break
+            }
+        }
+    }
+    internal function DeferRest(ref this) throws db.DbError {
+        if (this.Accept("INITIALLY")) {
+            at++
+        }
+    }
+    internal function NameList(ref this, ref List<string> out) throws db.DbError {
+        try this.ExpectPunct("(")
+        while (true) {
+            out.Push(try this.Name())
+            if (this.Accept("COLLATE")) {
+                try this.Name()
+            }
+            if (!this.Accept("ASC")) {
+                this.Accept("DESC")
+            }
+            if (!this.AcceptPunct(",")) {
+                break
+            }
+        }
+        try this.ExpectPunct(")")
+    }
+    internal function TableConstraint(ref this, ref TableDef def) throws db.DbError {
+        if (this.Accept("CONSTRAINT")) {
+            try this.Name()
+        }
+        if (this.Accept("PRIMARY")) {
+            try this.Expect("KEY")
+            try this.NameList(ref def.primaryKey)
+            try this.SkipConflict()
+        } else if (this.Accept("UNIQUE")) {
+            List<string> cols = List<string>()
+            try this.NameList(ref cols)
+            def.uniques.Push(cols)
+            try this.SkipConflict()
+        } else if (this.Accept("CHECK")) {
+            try this.ExpectPunct("(")
+            def.checks.Push(try this.Expression())
+            try this.ExpectPunct(")")
+        } else if (this.Accept("FOREIGN")) {
+            try this.Expect("KEY")
+            List<string> cols = List<string>()
+            try this.NameList(ref cols)
+            try this.Expect("REFERENCES")
+            try this.ForeignKeyRest()
+        } else {
+            throw this.Fail("syntax error in a table constraint")
+        }
+    }
+}
+
+// Every statement of `sql` (separated by `;`).
+public function Parse(string_view sql) -> Ast throws db.DbError {
+    Parser p = Parser()
+    p.sql = string(sql)
+    p.toks = try Lex(sql)
+    while (true) {
+        while (p.AcceptPunct(";")) {
+        }
+        if (p.toks[p.at].kind == Tok.End) {
+            break
+        }
+        Stmt s = try p.Statement()
+        p.ast.stmts.Push(s)
+        if (p.toks[p.at].kind != Tok.End && !p.IsPunct(";")) {
+            throw p.Fail("syntax error")
+        }
+    }
+    return p.TakeAst()
+}
+
+// An expression alone (a column's DEFAULT read back from the schema, a CHECK).
+public function ParseExpression(string_view sql) -> Ast throws db.DbError {
+    Parser p = Parser()
+    p.sql = string(sql)
+    p.toks = try Lex(sql)
+    try p.Expression()
+    if (p.toks[p.at].kind != Tok.End) {
+        throw p.Fail("syntax error")
+    }
+    return p.TakeAst()
+}
+
+// The words that cannot be a bare name (a subset of SQLite's keyword list that this parser gives meaning to).
+public function IsReserved(string_view w) -> bool {
+    string u = UpperText(w)
+    string_view s = u.AsStr()
+    return s == "SELECT" || s == "FROM" || s == "WHERE" || s == "AND" || s == "OR" || s == "NOT" || s == "NULL" || s == "INSERT" || s == "UPDATE" || s == "DELETE" || s == "INTO" || s == "VALUES" || s == "SET" || s == "CREATE" || s == "TABLE" || s == "DROP" || s == "INDEX" || s == "ON" || s == "GROUP" || s == "ORDER" || s == "BY" || s == "HAVING" || s == "LIMIT" || s == "UNION" || s == "EXCEPT" || s == "INTERSECT" || s == "JOIN" || s == "LEFT" || s == "INNER" || s == "CROSS" || s == "AS" || s == "IN" || s == "IS" || s == "LIKE" || s == "BETWEEN" || s == "CASE" || s == "WHEN" || s == "THEN" || s == "ELSE" || s == "END" || s == "DISTINCT" || s == "EXISTS" || s == "PRIMARY" || s == "UNIQUE" || s == "CHECK" || s == "DEFAULT" || s == "REFERENCES" || s == "CONSTRAINT" || s == "COLLATE" || s == "USING" || s == "ALL" || s == "CAST" || s == "OFFSET" || s == "RETURNING" || s == "ESCAPE" || s == "GLOB" || s == "NATURAL" || s == "OUTER" || s == "FULL" || s == "RIGHT" || s == "FOREIGN" || s == "ISNULL" || s == "NOTNULL" || s == "TO" || s == "TRANSACTION"
+}
+
+public function UpperText(string_view s) -> string {
+    string out = string("")
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c >= 97 && c <= 122) {
+            c = c - 32
+        }
+        out.PushByte(c)
+    }
+    return out
+}
+
+// A whole-number literal: decimal (a number too large for 64 bits becomes a real, as SQLite does) or 0x hex (64 bits,
+// two's complement).
+public function IntegerLiteral(string_view t) -> db.Value throws db.DbError {
+    if (t.length > 2 && t[0] == 48 && (t[1] == 120 || t[1] == 88)) {
+        unsigned long v = 0
+        if (t.length > 18) {
+            throw db.DbError.Query(string("SQLITE_ERROR"), $"hex literal too big: {t}")
+        }
+        for (unsigned long i = 2; i < t.length; i++) {
+            unsigned long d = 0
+            unsigned char c = t[i]
+            if (c >= 48 && c <= 57) {
+                d = (c - 48) as unsigned long
+            } else if (c >= 97 && c <= 102) {
+                d = (c - 87) as unsigned long
+            } else {
+                d = (c - 55) as unsigned long
+            }
+            v = (v << 4) | d
+        }
+        return db.Value.Int(v as long)
+    }
+    long n = 0
+    if (ParseI64(t, ref n)) {
+        return db.Value.Int(n)
+    }
+    double d = 0.0
+    if (ParseF64(t, ref d)) {
+        return db.Value.Real(d)
+    }
+    throw db.DbError.Query(string("SQLITE_ERROR"), $"not a number: {t}")
+}
+
+public function BlobLiteral(string_view hex, string_view sql, unsigned long at) -> db.Value throws db.DbError {
+    if (hex.length % 2 != 0) {
+        throw SyntaxError(sql, at, "unrecognized token (a blob needs an even number of hex digits)")
+    }
+    string out = string("")
+    for (unsigned long i = 0; i < hex.length; i = i + 2) {
+        int hi = HexDigit(hex[i])
+        int lo = HexDigit(hex[i + 1])
+        if (hi < 0 || lo < 0) {
+            throw SyntaxError(sql, at, "unrecognized token (not a hex digit in a blob)")
+        }
+        out.PushByte((hi * 16 + lo) as unsigned char)
+    }
+    return db.Value.Blob(out)
+}
+
+function HexDigit(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) {
+        return (c - 48) as int
+    }
+    if (c >= 97 && c <= 102) {
+        return (c - 87) as int
+    }
+    if (c >= 65 && c <= 70) {
+        return (c - 55) as int
+    }
+    return -1
+}

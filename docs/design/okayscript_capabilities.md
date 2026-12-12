@@ -53,9 +53,15 @@ Run by this audit on 2026-12-12, with the compiler built from main f4053864f (`o
 | `tests/freestanding/run_freestanding.sh` | 10 checks passed |
 | `tests/fmt/run_fmt.sh` | every file of main formatted and compared (the one failure it showed was a file of this work in progress, since fixed) |
 | `tests/lsp/test_lsp.py` | **138 of 139 passed; 1 failed**: "lsp definition in the standard library: got nothing" (seen twice; reported to **diag**) |
+| `tests/run_interop.sh` (linux-x64) | 108 interop programs passed, 0 failed |
+| `tests/debug/run_debug.sh` | ok (`--no-launch`, no debugger, a gdb session with List, Map, string and string_view, `--mi`) |
+| `tests/profile/run_profile.sh` | ok (110 samples) |
+| `tests/commands.sh` | 56 passed, 0 failed |
+| `tests/both/run_both.sh` (native and script VM agree) | 968 passed, 0 failed |
+| `tests/window/run_window.sh` (this work, against Xvfb) | 6 checks passed |
 
 Not run for this tracker (rows that rest on them say "untested (here)"): the linux-arm64 and windows-x64 runs of
-`run_tests.sh`, the interop runs, `tests/debug`, `tests/profile`, `tests/both`, the VM's C++ tests, and every engine test.
+`run_tests.sh`, the arm64 and Windows interop runs, the VM's C++ tests, and every engine test.
 
 
 ## 0. Audit of the toolchain
@@ -235,7 +241,7 @@ section: In progress (other session) — **db**.
 | Dynamic library creation | Partially implemented | position-independent objects linked into a `.so` by g++ (`OKAY_INTEROP_TARGET=linux-x64-shared` in `build.sh --test`) | no `--emit shared` (Y-19) |
 | Static library creation | Not implemented | `--emit obj` only | Y-18 |
 | Foreign function interfaces | Partially implemented | `extern "C"` in objects: `tests/interop/cfunc`; refused in programs: `tests/bad/extern_in_executable.okay` | programs calling C: **systems** |
-| C-compatible ABI | Implemented but untested (here) | `tests/interop/abi` (System V, Win64, AAPCS64) | the interop run is part of `build.sh --test`, not run for this tracker |
+| C-compatible ABI | Tested and functional (linux-x64) | `tests/interop/abi` (108 interop programs passed); `tests/bad/cfunc_struct_param`, `class_c_boundary` | Win64 and AAPCS64 not run here |
 | Hardware communication | Not implemented | - | needs `volatile` (Y-13) |
 | Serial ports | Not implemented | - | |
 | Operating system APIs | Tested and functional | `tests/run/os_calls.okay`, `syscall_direct.okay`; `tests/bad/target_*` | Windows: kernel32 only |
@@ -323,8 +329,8 @@ section: In progress (other session) — **db**.
 | Build system | Partially implemented | `okayscript build <file>` follows imports itself; no project file | In progress (other session) — **workflow** |
 | Code formatter | Tested and functional | `okayscript fmt`, `src/Format.cpp`; `tests/fmt/run_fmt.sh` (every file formatted and compared; `--check` and a broken file refused are its negative cases) | |
 | Linter | Partially implemented | warnings OS3001 to OS3006 (`tests/warn/`) | no separate lint rules |
-| Debugger | Implemented but untested (here) | `okayscript debug`, `src/Debug.cpp`; `tests/debug/run_debug.sh` | Windows launch never run |
-| Profiler | Implemented but untested (here) | `okayscript profile`, `src/Profile.cpp`; `tests/profile/run_profile.sh` | Linux x86-64, main thread |
+| Debugger | Tested and functional (Linux) | `okayscript debug`, `src/Debug.cpp`; `tests/debug/run_debug.sh` (a gdb session; no debugger: exit 69) | Windows launch never run |
+| Profiler | Implemented but untested | `okayscript profile`, `src/Profile.cpp`; `tests/profile/run_profile.sh` passes (positive only: no negative test, so not "Tested") | Linux x86-64, main thread |
 | Language Server Protocol | Implemented but untested | `src/Lsp.cpp`; `tests/lsp/test_lsp.py`: 138 of 139 checks pass, "definition in the standard library" fails on main | **diag** |
 | IDE integration | Implemented but untested | `tools/okayscript-vscode/` | never run in VS Code (D-15) |
 | Autocomplete | Implemented but untested (here) | `src/Lsp.cpp` completion | |
@@ -358,7 +364,7 @@ section: In progress (other session) — **db**.
 |---|---|---|---|
 | Native ahead-of-time compilation | Tested and functional | `tests/run_tests.sh` (run and bad files) | |
 | Just-in-time compilation | Not implemented | decision: no JIT (wiki roadmap, "Decisions already taken") | the owner can change it |
-| Bytecode execution | Implemented but untested (here) | `okayscript script` (the VM, `okayscript/src/`); `okayscript/tests/test_*.cpp`, `tests/both/run_both.sh` | **unify** |
+| Bytecode execution | Tested and functional | `okayscript script`: `tests/both/run_both.sh` (968 agree with the compiler, including refusals); `tests/commands.sh` (56) | the engine's VM C++ tests not run here; **unify** |
 | WebAssembly | Not implemented | - | **web** |
 | Cross-compilation | Tested and functional (building) | section 7 | |
 | Debug and release builds | Tested and functional | `--release`, `--no-opt`, `-O`: `tests/run/release_wrap.okay`, `when_release.okay` | |
@@ -447,8 +453,8 @@ Counted by row (sections 1 to 16): see the table below; recount when rows move.
 |---|---|
 | Not implemented | 120 |
 | Partially implemented | 55 |
-| Implemented but untested | 23 |
-| Tested and functional | 52 |
+| Implemented but untested | 20 |
+| Tested and functional | 55 |
 | Production-ready | 0 |
 | total | 250 |
 

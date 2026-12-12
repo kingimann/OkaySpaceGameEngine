@@ -369,11 +369,11 @@ The plan for the `okayscript` command (design note 10):
 
 The owner asked for OkayScript to become a general-purpose language for every kind of software. The audit and the one
 capability tracker are the internal record `docs/design/okayscript_capabilities.md`: one row per capability of the
-owner's request (249 rows), each with one of the statuses Not implemented, Partially implemented, Implemented but
-untested, Tested and functional or Production-ready, and the test that proves it. On 2026-12-12: 51 rows Tested and
+owner's request (250 rows), each with one of the statuses Not implemented, Partially implemented, Implemented but
+untested, Tested and functional or Production-ready, and the test that proves it. On 2026-12-12: 55 rows Tested and
 functional (command-line tools, automation, concurrency, files, networking, HTTP/1.1, the data formats, the test
-runner, the formatter), none Production-ready (no reference application is finished), 125 Not implemented (most of web,
-desktop, mobile, databases, AI and science).
+runner, the formatter, the debugger, C interop on linux-x64), none Production-ready (no reference application is
+finished), 120 Not implemented (most of web, mobile, databases, AI and science).
 
 Foundations, each unlocking several kinds of software. All are **Planned** (none is on main):
 

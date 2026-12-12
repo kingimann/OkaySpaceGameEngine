@@ -43,6 +43,7 @@
 #include "okayscript/Migrate.hpp"
 #include "okayscript/CoreBuiltins.hpp"  // detail::JsonEscape (--report json)
 #include "okayscript/Parser.hpp"
+#include "../../../engine/include/okay/Core/Base64.hpp"  // the base64 digits of a source map's VLQ
 
 #include "arm64/linux_elf.hpp"
 #include "ir/ir.hpp"
@@ -396,7 +397,7 @@ std::vector<okaycodegen::arm64::CEdge> PresentEdges(const okaycodegen::Module& m
 // One number of a source map's mappings: base64 VLQ (Source Map revision 3, "mappings"): the sign in the lowest bit,
 // then five bits a digit, lowest first, 32 set on every digit but the last.
 void Vlq(std::string& out, long long v) {
-    static const char* digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const char* digits = okay::base64::Chars(okay::base64::Alphabet::Standard);
     unsigned long long u = v < 0 ? ((static_cast<unsigned long long>(-v)) << 1) | 1 : static_cast<unsigned long long>(v) << 1;
     do {
         unsigned d = static_cast<unsigned>(u & 31);
@@ -412,7 +413,7 @@ void Vlq(std::string& out, long long v) {
 // text inside it (sourcesContent), so the map works without the .okay files being served. The module gets a
 // "sourceMappingURL" custom section naming the map beside it.
 int WriteSourceMap(const std::string& output, const std::vector<std::string>& paths, const std::vector<SourceFile>& files,
-                   const std::vector<okaycodegen::wasm::LineRow>& rows, std::vector<unsigned char>& module) {
+                   const std::vector<okaycodegen::Image::LineRow>& rows, std::vector<unsigned char>& module) {
     std::vector<int> used(paths.size(), -1);  // the file index -> its index in "sources"
     std::vector<int> order;
     for (const auto& r : rows)
@@ -428,11 +429,11 @@ int WriteSourceMap(const std::string& output, const std::vector<std::string>& pa
         if (!first) mappings += ',';
         first = false;
         const long long source = used[static_cast<std::size_t>(r.file)], line = r.line - 1, col = r.col > 0 ? r.col - 1 : 0;
-        Vlq(mappings, static_cast<long long>(r.offset) - lastOffset);
+        Vlq(mappings, static_cast<long long>(r.addr) - lastOffset);
         Vlq(mappings, source - lastSource);
         Vlq(mappings, line - lastLine);
         Vlq(mappings, col - lastCol);
-        lastOffset = r.offset;
+        lastOffset = static_cast<long long>(r.addr);
         lastSource = source;
         lastLine = line;
         lastCol = col;
@@ -640,7 +641,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         wo.imports = WasmImports(*p);
         wo.threads = !o.noThreads;
         wo.unwind = o.noJspi;
-        std::vector<okaycodegen::wasm::LineRow> rows;
+        std::vector<okaycodegen::Image::LineRow> rows;
         if (o.sourceMap) wo.lines = &rows;
         exe = okaycodegen::wasm::wasmModule(m, error, wo);
         if (o.sourceMap && !exe.empty())

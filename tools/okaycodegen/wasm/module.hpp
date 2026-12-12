@@ -22,22 +22,13 @@
 //   (the method above); a function whose graph is not reducible is run by a dispatch loop instead (a label variable
 //   and a br_table), which is slower but always right.
 #include "ir/ir.hpp"
+#include "obj/image.hpp"  // Image::LineRow, the line table's row
 
 #include <string>
 #include <vector>
 
 namespace okaycodegen {
 namespace wasm {
-
-// A row of a module's line table (WasmOptions::lines): the byte offset in the module's file where the code of a source
-// position starts, and that position (as ir.hpp's SrcPos: an index into Module::files, the line and the column,
-// 1-based).
-struct LineRow {
-    std::uint32_t offset = 0;
-    int file = -1;
-    int line = 0;
-    int col = 0;
-};
 
 struct WasmOptions {
     // The function the exported `_start` calls after the __okay_init_* functions; its result is passed to the exit
@@ -73,8 +64,8 @@ struct WasmOptions {
     // their JavaScript-facing type (an adapter of the IR's form calls each). One no call reaches is left out.
     std::vector<Boundary> imports;
     // When set: filled with the line table of the module's code, in offset order (one row where the source position
-    // changes), for a source map (OkayScript's --source-map).
-    std::vector<LineRow>* lines = nullptr;
+    // changes; `addr` the byte offset in the module's file), for a source map (OkayScript's --source-map).
+    std::vector<Image::LineRow>* lines = nullptr;
 };
 
 // The module's bytes, or empty with `error` set (a function uses something the target does not have yet).

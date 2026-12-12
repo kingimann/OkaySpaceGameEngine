@@ -10,13 +10,20 @@
 const fs = require("fs");
 const { openPage } = require("../browser_page.js");
 
-const DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+// a base64 digit's value (RFC 4648 table 1: A-Z, a-z, 0-9, + and /), -1 for another character
+function digit(ch) {
+  const c = ch.charCodeAt(0);
+  if (c >= 65 && c <= 90) return c - 65;
+  if (c >= 97 && c <= 122) return c - 71;
+  if (c >= 48 && c <= 57) return c + 4;
+  return ch === "+" ? 62 : ch === "/" ? 63 : -1;
+}
 
 function decodeSegment(text) {  // the numbers of one segment
   const out = [];
   let value = 0, shift = 0;
   for (const ch of text) {
-    const d = DIGITS.indexOf(ch);
+    const d = digit(ch);
     if (d < 0) throw new Error("not base64: " + ch);
     value += (d & 31) * 2 ** shift;
     if (d & 32) {

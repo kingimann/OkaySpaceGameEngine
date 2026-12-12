@@ -94,7 +94,7 @@ void irToBoundary(std::vector<unsigned char>& c, char k) {
 
 struct ModuleState {
     bool wantLines = false;      // WasmOptions::lines is set
-    std::vector<LineRow> rows;   // its rows, offsets from the start of the code section's contents
+    std::vector<Image::LineRow> rows;   // its rows, offsets from the start of the code section's contents
     std::map<Sig, std::uint32_t> types;
     std::vector<Sig> typeList;
     std::map<std::string, std::uint32_t> funcIndex;  // IR name (or import name) to wasm function index
@@ -186,7 +186,7 @@ private:
     ModuleState& ms_;
     const Function& f_;
     Bytes code_;
-    std::vector<LineRow> rows_;  // WasmOptions::lines: offsets in code_ where an instruction's source position starts
+    std::vector<Image::LineRow> rows_;  // WasmOptions::lines: offsets in code_ where an instruction's source position starts
     int nregs_ = 0;
     int nfp_ = 0;
     std::uint32_t scratchBase_ = 0;  // first local after the values: i64 frame base, i64 saved sp, i64 t0, t1, t2,
@@ -1474,7 +1474,7 @@ bool FuncWriter::emitBlockBody(int x, const Inst*& term) {
         if (ms_.wantLines && in.pos.line > 0 &&
             (rows_.empty() || rows_.back().file != in.pos.file || rows_.back().line != in.pos.line ||
              rows_.back().col != in.pos.col))
-            rows_.push_back({static_cast<std::uint32_t>(code_.size()), in.pos.file, in.pos.line, in.pos.col});
+            rows_.push_back({code_.size(), in.pos.file, in.pos.line, in.pos.col});
         if (!emitInst(in)) return false;
     }
     return true;
@@ -1930,8 +1930,8 @@ bool FuncWriter::write(Bytes& body) {
     uleb(body, fn.size());
     // the line table's rows, from offsets in code_ to offsets in the code section's contents
     const std::uint32_t codeStart = static_cast<std::uint32_t>(body.size() + locals.size());
-    for (LineRow r : rows_) {
-        r.offset += codeStart;
+    for (Image::LineRow r : rows_) {
+        r.addr += codeStart;
         ms_.rows.push_back(r);
     }
     body.insert(body.end(), fn.begin(), fn.end());
@@ -2685,8 +2685,8 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         Bytes size;
         uleb(size, code.size());
         const std::uint32_t at = static_cast<std::uint32_t>(out.size() + 1 + size.size());
-        for (LineRow r : ms.rows) {
-            r.offset += at;
+        for (Image::LineRow r : ms.rows) {
+            r.addr += at;
             options.lines->push_back(r);
         }
     }

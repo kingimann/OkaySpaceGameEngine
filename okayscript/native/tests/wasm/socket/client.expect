@@ -1,0 +1,13 @@
+ftp: bad handshake: an address the browser refuses for a WebSocket
+connecting true open false
+early: the socket is closed
+open true protocol []
+close 1001: protocol error: a close code a page may not send (1000, or 3000 to 4999)
+text [echo: hello]
+binary 255 2 1 0
+text [echo: héllo ✓]
+close 4001 [bye back]
+after close: open false
+late: the socket is closed
+lost: close 1006 []
+done

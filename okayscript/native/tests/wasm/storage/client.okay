@@ -1,0 +1,80 @@
+// The IndexedDB test (W10, run_wasm.sh runs it; wasm32): okay.web.indexeddb's calls one after another (each in the one
+// before's handler, so the lines come in a fixed order): values kept and read back (text, and bytes with 0 and 255),
+// a key not there, the keys in order, a removal, a second store in the same database (the database opened again one
+// version up to make it), a clear. run_storage.js then reads the database with IndexedDB itself and loads the page
+// again to see that the values stayed.
+import okay.web as web
+import okay.web.indexeddb as indexeddb
+
+function Line(string_view what, indexeddb.Answer a) {
+    string keys = string("")
+    foreach (k in a.keys) {
+        keys.Append($" {k.AsStr()}".AsStr())
+    }
+    string value = string("")
+    for (unsigned long i = 0; i < a.value.Length(); i++) {
+        value.Append($" {a.value.AsStr()[i]}".AsStr())
+    }
+    print($"{what}: ok {a.ok} found {a.found} value [{value.AsStr()}] keys [{keys.AsStr()}] error [{a.error.AsStr()}]")
+}
+
+// the two stores, named again where they are used (a Store is only their names)
+function Things() -> indexeddb.Store {
+    return indexeddb.Open("okaytest", "things")
+}
+function Other() -> indexeddb.Store {
+    return indexeddb.Open("okaytest", "other")
+}
+
+string mode = web.Path()
+if (mode.AsStr() == "/again.html") {
+    // the second visit: what the first one kept is still there
+    Things().Keys(own (indexeddb.Answer a) => {
+        Line("again keys", a)
+        Other().Get("x", own (indexeddb.Answer b) => {
+            Line("again other x", b)
+            print("done")
+        })
+    })
+} else {
+    string bytes = string("")
+    bytes.PushByte(0)
+    bytes.PushByte(7)
+    bytes.PushByte(255)
+    Things().Put("b", bytes.AsStr(), own (indexeddb.Answer a) => {
+        Line("put b", a)
+        Things().Put("a", "AB", own (indexeddb.Answer a2) => {
+            Line("put a", a2)
+            Things().Get("b", own (indexeddb.Answer a3) => {
+                Line("get b", a3)
+                Things().Get("zzz", own (indexeddb.Answer a4) => {
+                    Line("get zzz", a4)
+                    Things().Put("c", "C", own (indexeddb.Answer a5) => {
+                        Things().Keys(own (indexeddb.Answer a6) => {
+                            Line("keys", a6)
+                            Things().Remove("a", own (indexeddb.Answer a7) => {
+                                Line("remove a", a7)
+                                Other().Put("x", "in the other store", own (indexeddb.Answer a8) => {
+                                    Line("other put x", a8)
+                                    Things().Keys(own (indexeddb.Answer a9) => {
+                                        Line("keys", a9)
+                                        Other().Put("y", "Y", own (indexeddb.Answer b1) => {
+                                            Other().Clear(own (indexeddb.Answer b2) => {
+                                                Line("other clear", b2)
+                                                Other().Put("x", "X", own (indexeddb.Answer b3) => {
+                                                    Line("other put x", b3)
+                                                    print("done")
+                                                })
+                                            })
+                                        })
+                                    })
+                                })
+                            })
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+web.Run()

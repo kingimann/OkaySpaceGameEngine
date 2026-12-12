@@ -1,0 +1,84 @@
+// The canvas test (W10, run_wasm.sh runs it; wasm32): okay.web.canvas on the page's <canvas id="picture"> (40 x 20) and
+// a second canvas used as an image. Each step's pixels are read back with Pixels and printed; run_canvas.js checks the
+// same pixels with getImageData itself. Antialiased edges and text are checked only as "something was drawn".
+import okay.web as web
+import okay.web.canvas as canvas
+
+function Px(canvas.Canvas c, double x, double y) -> string {
+    string p = c.Pixels(x, y, 1, 1)
+    string_view b = p.AsStr()
+    if (b.length != 4) {
+        return string($"none ({b.length} bytes)")
+    }
+    return string($"{b[0]} {b[1]} {b[2]} {b[3]}")
+}
+
+canvas.Canvas none = canvas.Of(web.Body())
+print($"body is a canvas: {none.Exists()}")
+canvas.Canvas c = canvas.Of(web.ById("picture"))
+print($"canvas {c.Exists()} {c.Width()} x {c.Height()}")
+// rectangles
+c.SetFill("rgb(255, 0, 0)")
+c.FillRect(0, 0, 10, 10)
+print($"red rect: {Px(c, 5, 5).AsStr()}")
+c.SetStroke("#00ff00")
+c.SetLineWidth(2)
+c.StrokeRect(12, 2, 6, 6)   // a 2-pixel line centred on the edges: x 11..13 is green
+print($"green edge: {Px(c, 12, 5).AsStr()} inside: {Px(c, 15, 5).AsStr()}")
+c.ClearRect(2, 2, 2, 2)
+print($"cleared: {Px(c, 3, 3).AsStr()}")
+// a path: a filled square from lines, then a filled circle
+c.SetFill("#0000ff")
+c.BeginPath()
+c.MoveTo(20, 0)
+c.LineTo(30, 0)
+c.LineTo(30, 10)
+c.LineTo(20, 10)
+c.ClosePath()
+c.Fill()
+print($"blue path: {Px(c, 25, 5).AsStr()}")
+c.SetFill("#ffff00")
+c.BeginPath()
+c.Arc(35, 15, 4, 0, 6.283185307179586)
+c.Fill()
+print($"yellow circle centre: {Px(c, 35, 15).AsStr()} outside: {Px(c, 35, 10).AsStr()}")
+// state: Save, Translate, Restore, alpha
+c.Save()
+c.Translate(0, 10)
+c.SetFill("#ffffff")
+c.FillRect(0, 0, 2, 2)
+c.Restore()
+c.FillRect(4, 12, 2, 2)   // yellow again after Restore
+print($"translated white: {Px(c, 1, 11).AsStr()} restored fill: {Px(c, 5, 13).AsStr()}")
+c.SetAlpha(0.5)
+c.SetFill("#000000")
+c.FillRect(8, 12, 2, 2)
+c.SetAlpha(1)
+print($"half black: {Px(c, 9, 13).AsStr()}")
+// pixels: a 2 x 1 block put and read back
+string block = string("")
+foreach (v in [10, 20, 30, 255, 40, 50, 60, 128]) {
+    block.PushByte(v as unsigned char)
+}
+print($"put 2 x 1: {c.PutPixels(block.AsStr(), 12, 15, 2, 1)} wrong size: {c.PutPixels(block.AsStr(), 12, 15, 3, 1)}")
+print($"read back: {Px(c, 12, 15).AsStr()} / {Px(c, 13, 15).AsStr()}")
+// another canvas as an image, drawn at its size and scaled
+canvas.Canvas stamp = canvas.Of(web.ById("stamp"))
+stamp.SetFill("rgb(1, 2, 3)")
+stamp.FillRect(0, 0, 2, 2)
+print($"image drawn: {c.DrawImage(web.ById("stamp"), 16, 12)} scaled: {c.DrawImageScaled(web.ById("stamp"), 20, 12, 4, 4)}")
+print($"image pixel: {Px(c, 17, 13).AsStr()} scaled pixel: {Px(c, 23, 15).AsStr()}")
+print($"not an image: {c.DrawImage(web.Body(), 0, 0)}")
+// text: measured, and drawn somewhere empty
+c.SetFont("10px sans-serif")
+c.SetTextBaseline("top")
+c.SetTextAlign("left")
+print($"text is wider than 0: {c.Measure("Hello") > 0} empty text: {c.Measure("")}")
+c.SetFill("#000000")
+c.FillText("W", 0, 0)
+string area = c.Pixels(0, 0, 10, 10)
+print($"pixels of a 10 x 10 block: {area.Length()}")
+c.StrokeText("x", 30, 0)
+c.SetSize(8, 4)
+print($"new size {c.Width()} x {c.Height()}, cleared: {Px(c, 1, 1).AsStr()}")
+print("done")

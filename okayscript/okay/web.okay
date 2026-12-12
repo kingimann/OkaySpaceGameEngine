@@ -67,8 +67,9 @@ when os == web {
     }
 
     // The text the loader has ready (its UTF-8 length `n`, from the call just made) appended to `out`; false for -1
-    // (there was none: no such attribute, nothing stored under the key).
-    function Take(long n, ref string out) -> bool {
+    // (there was none: no such attribute, nothing stored under the key). Public for okay.web's own modules
+    // (okay.web.websocket, okay.web.indexeddb, okay.web.canvas), whose loader functions leave their answers here too.
+    public function Take(long n, ref string out) -> bool {
         if (n < 0) {
             return false
         }
@@ -98,6 +99,11 @@ when os == web {
         // Whether there is an element (Find and ById give one without, when the page has no match).
         public function Exists(this) -> bool {
             return id != 0
+        }
+        // The number the loader knows the element by (0 for none): for okay.web's own modules (okay.web.canvas draws
+        // an element given to it).
+        public function Handle(this) -> unsigned int {
+            return id
         }
         // Its text (DOM textContent): set replaces everything inside it with this text.
         public function SetText(this, string_view text) {

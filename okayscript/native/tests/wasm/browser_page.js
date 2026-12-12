@@ -68,8 +68,8 @@ async function startProgram(page) {
     const { loadOkayScript } = await import("/okay_loader.js");
     let out = "";
     const prog = await loadOkayScript("/prog.wasm", { output: (fd, bytes) => { out += new TextDecoder().decode(bytes); } });
-    const code = prog.run();
     window.okayOut = () => out;
+    const code = await prog.run();  // a Promise for a program whose calls can wait (JSPI): null once main called Run
     return { code, out };
   });
 }

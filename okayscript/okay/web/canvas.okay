@@ -1,0 +1,227 @@
+module okay.web.canvas
+import okay.mem as mem
+import okay.web as web
+
+// okay.web.canvas: drawing on a <canvas> element of the page with its 2D context (docs/design/okayscript_web.md, stage
+// W10: "canvas 2D"): rectangles, paths, text, images and the pixels themselves.
+//
+//   canvas.Canvas c = canvas.Of(web.ById("picture"))
+//   c.SetFill("#3366cc")
+//   c.FillRect(10, 10, 100, 50)
+//   c.BeginPath()
+//   c.Arc(80, 80, 30, 0, 6.283185307179586)
+//   c.Stroke()
+//   c.SetFont("16px sans-serif")
+//   c.FillText("Hello", 10, 120)
+//   string rgba = c.Pixels(0, 0, 4, 4)      // 4 x 4 pixels, 4 bytes each (red, green, blue, alpha), row by row
+//
+// Coordinates are CSS pixels of the canvas's own grid (its width and height attributes), x to the right and y down;
+// angles are in radians. Colours, fonts and the rest are the texts CSS takes ("red", "#rgb", "rgb(0 0 0 / 50%)",
+// "bold 12px serif"); a text the canvas does not understand is ignored, as the standard says. The drawing state (fill,
+// stroke, line width, font, alignment, transform, alpha) is kept by the canvas until it changes; Save and Restore keep
+// and bring back all of it.
+//
+// For wasm32 only (it imports okay.web). Not here: gradients and patterns, clipping, shadows, compositing modes, line
+// dashes, WebGL and WebGPU (later, through the engine's renderer). Our own code and names, written from the WHATWG HTML
+// Living Standard, section 4.12.5 (the canvas element and CanvasRenderingContext2D: its state, rectangles, paths, text,
+// drawImage and ImageData).
+
+when os == web {
+    extern "C" {
+        function okay_web_canvas_of(unsigned int element) -> unsigned int
+        // `numbers`: the operation's six numbers (a JavaScript boundary function takes six parameters at most)
+        function okay_web_draw(unsigned int canvas, int op, ptr<double> numbers) -> double
+        function okay_web_draw_text(unsigned int canvas, int op, ptr<unsigned char> text, unsigned long length,
+                                    double x, double y) -> double
+        function okay_web_draw_image(unsigned int canvas, unsigned int image, double x, double y, double w,
+                                     double h) -> int
+        function okay_web_pixels(unsigned int canvas, double x, double y, double w, double h) -> long
+        // `place`: x, y, w and h
+        function okay_web_put_pixels(unsigned int canvas, ptr<unsigned char> rgba, unsigned long length,
+                                     ptr<double> place) -> int
+    }
+}
+
+// The 2D drawing context of a canvas element (Of gives one). A small number the loader gives: copies draw on the same
+// canvas.
+public struct Canvas {
+    internal unsigned int id
+
+    // Whether there is one (Of gives none for an element that is not a <canvas>).
+    public function Exists(this) -> bool {
+        return id != 0
+    }
+    // The canvas's grid, in pixels (its width and height attributes; 300 x 150 when they are not set).
+    public function Width(this) -> double {
+        return Op(1, 0, 0, 0, 0, 0, 0)
+    }
+    public function Height(this) -> double {
+        return Op(2, 0, 0, 0, 0, 0, 0)
+    }
+    // A new grid size: the canvas is cleared and its drawing state goes back to the start (as setting width does).
+    public function SetSize(this, double width, double height) {
+        Op(3, width, height, 0, 0, 0, 0)
+    }
+
+    // ---- the drawing state
+    // How shapes are filled and lines drawn (a CSS colour).
+    public function SetFill(this, string_view color) {
+        Text(1, color, 0, 0)
+    }
+    public function SetStroke(this, string_view color) {
+        Text(2, color, 0, 0)
+    }
+    public function SetLineWidth(this, double width) {
+        Op(4, width, 0, 0, 0, 0, 0)
+    }
+    // The font of FillText, StrokeText and Measure (CSS font: "16px sans-serif").
+    public function SetFont(this, string_view font) {
+        Text(3, font, 0, 0)
+    }
+    // Where text sits around its x: "start" (the default), "end", "left", "right" or "center".
+    public function SetTextAlign(this, string_view align) {
+        Text(4, align, 0, 0)
+    }
+    // Where text sits around its y: "alphabetic" (the default), "top", "hanging", "middle", "ideographic" or "bottom".
+    public function SetTextBaseline(this, string_view baseline) {
+        Text(5, baseline, 0, 0)
+    }
+    // How opaque what is drawn next is, from 0 (not at all) to 1 (the default).
+    public function SetAlpha(this, double alpha) {
+        Op(5, alpha, 0, 0, 0, 0, 0)
+    }
+    // The drawing state kept (Save) and brought back (Restore), last kept first.
+    public function Save(this) {
+        Op(6, 0, 0, 0, 0, 0, 0)
+    }
+    public function Restore(this) {
+        Op(7, 0, 0, 0, 0, 0, 0)
+    }
+    // What is drawn next moved, turned (radians, clockwise) or scaled; ResetTransform undoes all of them.
+    public function Translate(this, double x, double y) {
+        Op(8, x, y, 0, 0, 0, 0)
+    }
+    public function Rotate(this, double angle) {
+        Op(9, angle, 0, 0, 0, 0, 0)
+    }
+    public function Scale(this, double x, double y) {
+        Op(10, x, y, 0, 0, 0, 0)
+    }
+    public function ResetTransform(this) {
+        Op(11, 0, 0, 0, 0, 0, 0)
+    }
+
+    // ---- rectangles
+    public function FillRect(this, double x, double y, double w, double h) {
+        Op(12, x, y, w, h, 0, 0)
+    }
+    public function StrokeRect(this, double x, double y, double w, double h) {
+        Op(13, x, y, w, h, 0, 0)
+    }
+    // The pixels made transparent black.
+    public function ClearRect(this, double x, double y, double w, double h) {
+        Op(14, x, y, w, h, 0, 0)
+    }
+
+    // ---- paths: BeginPath, then lines and curves, then Fill or Stroke (the path stays until the next BeginPath)
+    public function BeginPath(this) {
+        Op(15, 0, 0, 0, 0, 0, 0)
+    }
+    public function MoveTo(this, double x, double y) {
+        Op(16, x, y, 0, 0, 0, 0)
+    }
+    public function LineTo(this, double x, double y) {
+        Op(17, x, y, 0, 0, 0, 0)
+    }
+    // A curve to (x, y) bent towards the control point (cx, cy) (quadratic Bezier).
+    public function CurveTo(this, double cx, double cy, double x, double y) {
+        Op(18, cx, cy, x, y, 0, 0)
+    }
+    // A curve to (x, y) with two control points (cubic Bezier).
+    public function BezierTo(this, double c1x, double c1y, double c2x, double c2y, double x, double y) {
+        Op(19, c1x, c1y, c2x, c2y, x, y)
+    }
+    // Part of a circle around (x, y) from angle `start` to `end` (radians, clockwise; counterclockwise with
+    // `backwards`), joined to the path by a line from where it was.
+    public function Arc(this, double x, double y, double radius, double start, double end, bool backwards = false) {
+        Op(if (backwards) 21 else 20, x, y, radius, start, end, 0)
+    }
+    public function Rect(this, double x, double y, double w, double h) {
+        Op(22, x, y, w, h, 0, 0)
+    }
+    // A line back to where the path's last part started.
+    public function ClosePath(this) {
+        Op(23, 0, 0, 0, 0, 0, 0)
+    }
+    // The path filled (nonzero rule) and drawn along.
+    public function Fill(this) {
+        Op(24, 0, 0, 0, 0, 0, 0)
+    }
+    public function Stroke(this) {
+        Op(25, 0, 0, 0, 0, 0, 0)
+    }
+
+    // ---- text
+    public function FillText(this, string_view text, double x, double y) {
+        Text(6, text, x, y)
+    }
+    public function StrokeText(this, string_view text, double x, double y) {
+        Text(7, text, x, y)
+    }
+    // How wide `text` is in the current font, in pixels.
+    public function Measure(this, string_view text) -> double {
+        return Text(8, text, 0, 0)
+    }
+
+    // ---- images and pixels
+    // An image element (<img>, once loaded), another canvas or a <video> drawn with its top left at (x, y), at its own
+    // size; false when it is none of those or not ready (an image still loading).
+    public function DrawImage(this, web.Element image, double x, double y) -> bool {
+        unsafe {
+            return okay_web_draw_image(id, image.Handle(), x, y, -1, -1) != 0
+        }
+    }
+    // The same, scaled to w x h.
+    public function DrawImageScaled(this, web.Element image, double x, double y, double w, double h) -> bool {
+        unsafe {
+            return okay_web_draw_image(id, image.Handle(), x, y, w, h) != 0
+        }
+    }
+    // The w x h pixels at (x, y), as bytes: red, green, blue and alpha (0 to 255, not premultiplied) for each pixel,
+    // row by row from the top (getImageData). "" when the browser refuses (a size of 0, or a canvas that drew an image
+    // of another origin).
+    public function Pixels(this, double x, double y, double w, double h) -> string {
+        string out = string("")
+        unsafe {
+            web.Take(okay_web_pixels(id, x, y, w, h), ref out)
+        }
+        return out
+    }
+    // Bytes of that form put at (x, y) as a w x h block, as they are (putImageData: no blending); false when `rgba` is
+    // not w * h * 4 bytes.
+    public function PutPixels(this, string_view rgba, double x, double y, double w, double h) -> bool {
+        unsafe {
+            double[4] place = [x, y, w, h]
+            return okay_web_put_pixels(id, rgba.Data(), rgba.Length(), &place[0]) != 0
+        }
+    }
+
+    internal function Op(this, int op, double a, double b, double c, double d, double e, double f) -> double {
+        unsafe {
+            double[6] numbers = [a, b, c, d, e, f]
+            return okay_web_draw(id, op, &numbers[0])
+        }
+    }
+    internal function Text(this, int op, string_view text, double x, double y) -> double {
+        unsafe {
+            return okay_web_draw_text(id, op, text.Data(), text.Length(), x, y)
+        }
+    }
+}
+
+// The 2D context of a <canvas> element (getContext("2d")); one that does not exist for any other element.
+public function Of(web.Element element) -> Canvas {
+    unsafe {
+        return Canvas { id = okay_web_canvas_of(element.Handle()) }
+    }
+}

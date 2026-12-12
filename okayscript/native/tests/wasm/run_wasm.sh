@@ -5,7 +5,8 @@
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
 # JavaScript interop test (interop/), the okay.web page test (web/), hydration (hydrate/), keyed lists (keyed/),
-# client-side routing (route/), the Notes application's OkayScript front end (notes/),
+# client-side routing (route/), the Notes application's OkayScript front end (notes/), the browser APIs (socket/,
+# storage/, canvas/),
 # the calls that wait (wait/)
 # TCP sockets (net/), a server run as an Edge Function (edge/), secure random bytes (random/)
 # okay.crypto through Web Crypto (crypto/) and okay.tls through the host's TLS (tls/).
@@ -176,6 +177,13 @@ fi
 # the reference web application (examples/okayscript_web/todo) with its own page
 TODO="$(cd "$HERE/../../../../examples/okayscript_web/todo" && pwd)"
 page_test todo web/todo "$TODO" todo.okay todo "$HERE/web/run_todo.js" "$TODO/index.html"
+# the browser APIs of W10: a WebSocket client (socket/, okay.web.websocket against an echo server on the page's
+# origin), IndexedDB as a key/value store (storage/, okay.web.indexeddb, kept across two visits) and canvas 2D drawing
+# (canvas/, okay.web.canvas: rectangles, paths, text, images, pixels)
+page_test socket socket "$HERE/socket" client.okay socket_client "$HERE/socket/run_socket.js" "$HERE/socket/client.expect"
+page_test storage storage "$HERE/storage" client.okay storage_client "$HERE/storage/run_storage.js" \
+  "$HERE/storage/client.expect" "$HERE/storage/again.expect"
+page_test canvas canvas "$HERE/canvas" client.okay canvas_client "$HERE/canvas/run_canvas.js" "$HERE/canvas/client.expect"
 # the calls that wait (wait/): a sleep and standard input given later, with the page running meanwhile (JSPI)
 page_test wait wait "$HERE/wait" wait.okay wait "$HERE/wait/run_wait.js" "$HERE/wait/wait.expect"
 # TCP sockets through the loader's provider (net/): a client, a refused connection, a server, a waiting export

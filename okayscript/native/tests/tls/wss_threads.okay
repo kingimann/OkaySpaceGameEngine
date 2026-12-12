@@ -1,0 +1,140 @@
+module wss_threads
+import okay.crypto
+import okay.fs as fs
+import okay.http
+import okay.http.router
+import okay.http.websocket as ws
+import okay.http.websocket.client as wsclient
+import okay.https
+import okay.net
+import okay.os as os
+import okay.sync
+import okay.thread
+import okay.tls
+
+// HTTPS and wss:// from router.ServeThreads (the site's Prepare makes each connection TLS with https.Secure), run by
+// run_tls.sh with OKAY_TLS_DIR (a test CA, a certificate for localhost and 127.0.0.1, a CA nothing trusts). 3 workers
+// serve a page over https, 4 wss:// clients through okay.http.websocket.client's Dial (each a few messages and the
+// closing handshake) and a client that trusts another CA (refused by its own side, dropped by the server).
+
+function Dir(string_view name) -> string {
+    string d = string("")
+    os.Env("OKAY_TLS_DIR", ref d)
+    return fs.Join(d.AsStr(), name)
+}
+
+function Trusting(string_view ca) -> tls.ClientConfig {
+    tls.ClientConfig c = tls.ClientConfig()
+    c.caFile = Dir(ca)
+    return c
+}
+
+shareable class Secure : router.Site {
+    public sync.Atomic<long> sockets
+    public tls.Server srv
+    public constructor(own tls.Server s) {
+        sockets = sync.Atomic<long>(0)
+        srv = s
+    }
+    public function Prepare(this, ref net.TcpStream s) -> bool {
+        return https.Secure(ref s, srv)
+    }
+    public function Routes(this, ref router.Router out) {
+        out = router.Router()
+        out.Add("GET", "/hello", (http.Request q, router.Params p) => http.NewResponse(200, "hello over https"))
+    }
+    public function Direct(this, http.Request q, ref http.Connection c) -> bool {
+        if (q.Path() != "/ws") {
+            return false
+        }
+        string key = ws.CheckUpgrade(q) catch string("")
+        string digest = crypto.Sha1(ws.AcceptInput(key.AsStr()).AsStr()) catch string("")
+        string accept = ws.AcceptValue(digest.AsStr())
+        http.Response r = if (key.Length() == 0) http.NewResponse(400, "not a WebSocket upgrade")
+                          else ws.UpgradeResponse(accept.AsStr(), "")
+        bool upgraded = r.status == 101
+        if (!http.Answer(ref c, q, r) || !upgraded) {
+            return true
+        }
+        sockets.Add(1, sync.Order.SeqCst)
+        ws.Socket s = ws.Over(c.Release())
+        try {
+            while (true) {
+                ws.Message m = try s.Read()
+                if (m.kind == ws.Kind.Close) {
+                    break
+                }
+                string back = string("secure echo: ")
+                back.Append(m.data.AsStr())
+                try s.SendText(back.AsStr())
+            }
+        } catch (ws.WsError e) {
+        }
+        return true
+    }
+}
+
+// One wss:// client: 3 messages and their echoes, then the close; how many checks were right.
+function Talk(unsigned short port, long id) -> long {
+    long good = 0
+    string url = $"wss://localhost:{port}/ws"
+    try {
+        wsclient.Client s = try wsclient.Dial(url.AsStr(), "", 10000, Trusting("ca.pem"))
+        for (long k = 0; k < 3; k++) {
+            string say = $"{id}.{k}"
+            try s.SendText(say.AsStr())
+            ws.Message m = try s.Read()
+            string want = $"secure echo: {id}.{k}"
+            if (m.data.AsStr() == want.AsStr()) {
+                good++
+            }
+        }
+        try s.Close(1000, "")
+        good++
+    } catch (ws.WsError e) {
+        print($"client {id}: {ws.ErrorText(e).AsStr()} {tls.LastError().AsStr()}")
+    }
+    return good
+}
+
+function main() {
+    tls.Server srv = tls.NewServer(Dir("server.pem").AsStr(), Dir("server.key").AsStr()) catch tls.Server()
+    print($"server certificate loaded: {srv.IsOpen()}")
+    Secure site = Secure(srv)
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short port = (l.LocalAddress() catch net.Any4(0)).port
+    var page = spawn () => {
+        string url = $"https://localhost:{port}/hello"
+        http.Response r = https.Get(url.AsStr(), 10000, Trusting("ca.pem")) catch http.Response()
+        return $"https page: {r.status} [{r.body.AsStr()}]"
+    }
+    List<thread.Handle<long>> clients = List<thread.Handle<long>>()
+    for (long i = 0; i < 4; i++) {
+        clients.Push(spawn () => Talk(port, i))
+    }
+    var stranger = spawn () => {
+        string url = $"wss://localhost:{port}/ws"
+        string o = string("")
+        try {
+            wsclient.Client s = try wsclient.Dial(url.AsStr(), "", 10000, Trusting("other_ca.pem"))
+            o.Append("not refused")
+        } catch (ws.WsError e) {
+            match (e) {
+                Net(n) => o.Append(if (tls.LastError().AsStr().Find("certificate verify failed") >= 0) "refused: certificate not trusted" else "refused: TLS")
+                _ => o.Append(ws.ErrorText(e).AsStr())
+            }
+        }
+        return o
+    }
+    // 1 page + 4 wss clients + 1 refused: 6 connections
+    unsigned long served = router.ServeThreads(l, site, 3, 6, 10000) catch 0
+    print(page.Join().AsStr())
+    long good = 0
+    while (clients.Length() > 0) {
+        var t = clients.Pop()
+        good += t.Join()
+    }
+    print($"wss clients: {good} of 16 checks right")
+    print($"untrusted CA: {stranger.Join().AsStr()}")
+    print($"sockets opened: {site.sockets.Load(sync.Order.SeqCst)}, requests served: {served}")
+}

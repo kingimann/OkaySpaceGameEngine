@@ -7,7 +7,8 @@
 // writes from its own message types (okay.json.typescript), so the two sides share one definition of every message.
 //
 // The notes are kept in memory (a database-backed store waits on the database work; the API does not change for it).
-// Sign-in is a fixed token given on the command line: accounts and password hashes wait on the cryptography module.
+// Sign-in is a fixed token given on the command line, compared in constant time (auth.SameSecret, okay.crypto); so the
+// program is hosted on linux-x64 and needs libsodium. Accounts with passwords (auth.HashPassword) wait on the database.
 //
 //   okayscript run server.okay                serves http://127.0.0.1:8080 (site/ beside the program's folder)
 //   okayscript run server.okay contract       prints the TypeScript declarations (what site/contract.d.ts holds)
@@ -218,7 +219,7 @@ function Guard(Book g, http.Request q) -> http.Response? {
     string_view m = q.method.AsStr()
     bool write = m == "POST" || m == "PUT" || m == "DELETE"
     if (write && g.token.Length() > 0) {
-        if ((auth.Bearer(q.headers) ?? "") != g.token.AsStr()) {
+        if (!auth.SameSecret(auth.Bearer(q.headers) ?? "", g.token.AsStr())) {   // constant time (okay.crypto)
             return Fail(401, "a write needs the token (Authorization: Bearer ...)")
         }
     }

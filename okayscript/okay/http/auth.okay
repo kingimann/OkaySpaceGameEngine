@@ -1,24 +1,29 @@
 module okay.http.auth
 import okay.base64
+import okay.crypto
 import okay.http
 import okay.text
 
-// okay.http.auth: the credentials a request carries, read from its Authorization field, and the challenge a 401 answer
-// sends. For a server: `string_view? token = auth.Bearer(q.headers)`, then look the token up in a session.Store; a
-// request without one gets `auth.Challenge("Bearer", "api")`.
+// okay.http.auth: the credentials a request carries, read from its Authorization field, the challenge a 401 answer
+// sends, and the secrets a server keeps: passwords stored as Argon2id strings, random tokens, and tokens compared in
+// constant time. For a server: `string_view? token = auth.Bearer(q.headers)`, then look the token up in a session.Store;
+// a request without one gets `auth.Challenge("Bearer", "api")`. On sign-up `string stored = try auth.HashPassword(pw)`
+// (kept with the account); on sign-in `auth.CheckPassword(storedOrNone, pw)`, then a session (okay.http.session).
 //
 // What it does: RFC 9110 section 11 (the Authorization field: a scheme name, compared in any case, then its
 // credentials; WWW-Authenticate with a realm), RFC 6750 section 2.1 (Bearer tokens: the b64token characters) and RFC
-// 7617 (Basic: base64 of "user:password", the user without ':'; UTF-8 checked).
+// 7617 (Basic: base64 of "user:password", the user without ':'; UTF-8 checked). The secrets follow the OWASP Password
+// Storage and Session Management Cheat Sheets: Argon2id with a salt of its own per password; a sign-in for an account
+// that does not exist costs the same time as one that does (no way to learn which accounts exist from the timing);
+// tokens of 256 bits from the operating system's secure source; secrets compared in a time that does not depend on
+// where they differ.
 //
-// What it does not do: hash or compare passwords and tokens. Storing a password needs a slow password hash (Argon2id)
-// and comparing secrets needs a constant-time compare; both come from the libsodium-based cryptography module (CLAUDE.md
-// rule 18 and the owner's 2026-12-12 rule: third-party code for cryptography only), which another branch is building.
-// Until it lands, a program keeps no passwords: it signs people in through the engine's account service (C++, over
-// Supabase's web API) or a token it was given.
+// Cryptography is okay.crypto's (CLAUDE.md rule 18, never written by us): crypto.PasswordHash, PasswordVerify and
+// PasswordNeedsRehash (libsodium's Argon2id), crypto.RandomBytes, crypto.Equal (libsodium's sodium_memcmp). Importing
+// this module makes a linux-x64 program hosted (okay.crypto loads libraries, design note 60).
 //
-// Our own code, written from RFC 9110 (11.1 to 11.6.2), RFC 6750 (2.1, 3) and RFC 7617 (2). No other project's code was
-// read or followed.
+// Our own code, written from RFC 9110 (11.1 to 11.6.2), RFC 6750 (2.1, 3), RFC 7617 (2), RFC 4648 (base64url, through
+// okay.base64) and the OWASP cheat sheets named above. No other project's code was read or followed.
 
 // The Authorization field's credentials for `scheme` (any case), after the scheme and one or more spaces; None when the
 // field is missing, appears more than once or is for another scheme.
@@ -27,14 +32,14 @@ public function Credentials(http.Headers h, string_view scheme) -> string_view? 
         return None
     }
     string_view v = h.Get("Authorization") ?? ""
-    if (v.length <= scheme.length || !http.SameNoCase(v[0..scheme.length], scheme) || v[scheme.length] != 32) {
+    if (v.length <= scheme.length || !http.SameNoCase(v.ByteRange(0, scheme.length), scheme) || v[scheme.length] != 32) {
         return None
     }
     unsigned long at = scheme.length
     while (at < v.length && v[at] == 32) {
         at++
     }
-    return v[at..v.length]
+    return v.ByteRange(at, v.length)
 }
 
 // The Bearer token (RFC 6750 2.1: letters, digits and "-._~+/", then '=' padding only at the end), or None.
@@ -81,8 +86,8 @@ public function Basic(http.Headers h, ref string user, ref string password) -> b
     if (colon < 0) {
         return false
     }
-    user = string(raw.AsStr()[0..(colon as unsigned long)])
-    password = string(raw.AsStr()[((colon as unsigned long) + 1)..raw.Length()])
+    user = string(raw.AsStr().ByteRange(0, (colon as unsigned long)))
+    password = string(raw.AsStr().ByteRange(((colon as unsigned long) + 1), raw.Length()))
     return true
 }
 
@@ -101,4 +106,75 @@ public function Challenge(string_view scheme, string_view realm) -> http.Respons
     http.Response r = http.NewResponse(401, "sign in first")
     r.headers.Add("WWW-Authenticate", $"{scheme} realm=\"{realm}\"".AsStr())
     return r
+}
+
+// ---- secrets a server keeps (2026-12-12, with okay.crypto)
+
+// The longest password HashPassword takes (bytes). Argon2id takes any length, but a limit keeps a huge body from
+// costing time before the hash starts.
+public const unsigned long kMaxPassword = 4096
+
+// What CheckPassword found.
+public enum PasswordCheck {
+    Wrong,        // no such account, or the wrong password
+    Right,        // the password is right
+    RightRehash   // right, and the stored string was made with an older cost: store HashPassword(password) again
+}
+
+// A password storage string for `password` (Argon2id with its own random salt; crypto.PasswordHash). BadInput when the
+// password is empty, longer than kMaxPassword or not UTF-8.
+public function HashPassword(string_view password) -> string throws crypto.CryptoError {
+    if (password.length == 0 || password.length > kMaxPassword || !text.IsValidUtf8(password)) {
+        throw crypto.CryptoError.BadInput(string("a password must be 1 to 4096 bytes of UTF-8"))
+    }
+    return try crypto.PasswordHash(password)
+}
+
+// `password` checked against an account's stored string (None when there is no such account). With None, a hash of
+// the password is made and thrown away, so the answer takes as long as for a real account and the time does not say
+// which accounts exist.
+public function CheckPassword(string? stored, string_view password) -> PasswordCheck throws crypto.CryptoError {
+    if (password.length == 0 || password.length > kMaxPassword) {
+        return PasswordCheck.Wrong
+    }
+    match (stored) {
+        Has(s) => {
+            if (!(try crypto.PasswordVerify(s.AsStr(), password))) {
+                return PasswordCheck.Wrong
+            }
+            if (try crypto.PasswordNeedsRehash(s.AsStr())) {
+                return PasswordCheck.RightRehash
+            }
+            return PasswordCheck.Right
+        }
+        None => {
+            string _same = try crypto.PasswordHash(password)
+            return PasswordCheck.Wrong
+        }
+    }
+    return PasswordCheck.Wrong
+}
+
+// A new random token: `bytes` (16 to 1024) from the operating system's secure source, as base64url without padding
+// (RFC 4648 5; letters, digits, '-' and '_', so it fits a cookie, a URL and a Bearer field). 32 bytes give 43
+// characters (256 bits). Session ids, API keys, sign-in links, CSRF tokens.
+public function NewToken(unsigned long bytes = 32) -> string throws crypto.CryptoError {
+    if (bytes < 16 || bytes > 1024) {
+        throw crypto.CryptoError.BadInput(string("a token is 16 to 1024 random bytes"))
+    }
+    string raw = try crypto.RandomBytes(bytes)
+    string t = base64.EncodeText(raw.AsStr(), base64.URL, false)
+    crypto.Wipe(ref raw)
+    return t
+}
+
+// Whether the secret `given` (a token a request carried) is `want`, compared in a time that does not depend on where
+// they differ (crypto.Equal). False when okay.crypto cannot compare (its library is missing): a check that cannot be
+// made refuses.
+public function SameSecret(string_view given, string_view want) -> bool {
+    try {
+        return try crypto.Equal(given, want)
+    } catch (crypto.CryptoError e) {
+    }
+    return false
 }

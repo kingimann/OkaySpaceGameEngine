@@ -1,6 +1,10 @@
 module okay.https
 import okay.net as net
+import okay.base64 as base64
+import okay.crypto as crypto
 import okay.http as http
+import okay.os as os
+import okay.text as text
 import okay.tls as tls
 
 // okay.https (design note 198): okay.http's messages over okay.tls, for https URLs and HTTPS servers. Everything about
@@ -76,12 +80,7 @@ public function OpenGet(string_view url, long ms = 10000, tls.ClientConfig cfg =
 function SendHead(string_view url, ref http.Request r, long ms, tls.ClientConfig cfg) -> http.Connection throws http.HttpError {
     http.Url u = try ParseUrl(url)
     http.PrepareRequest(ref r, u)
-    http.Connection c = http.Connection()
-    try {
-        c = http.Over(try tls.Connect(u.host.AsStr(), u.port, ms, cfg))
-    } catch (net.NetError e) {
-        throw http.HttpError.Net(e)
-    }
+    http.Connection c = http.Over(try ConnectTls(u.host.AsStr(), u.port, ms, cfg))
     c.SetTimeout(ms)
     try c.WriteRequest(ref r)
     return c
@@ -114,4 +113,198 @@ public function Serve<F: (http.Request) => http.Response>(net.TcpListener listen
         served = served + http.ServeConnection(ref c, handler)
     }
     return served
+}
+
+// `s` (an accepted connection, its timeout set) made TLS, the server's side, with `srv`'s certificate: true, or false
+// when the handshake failed (tls.LastError() says why). For router.Site.Prepare, so router.ServeThreads serves HTTPS (and
+// a WebSocket upgrade there is wss://): `function Prepare(this, ref net.TcpStream s) -> bool { return https.Secure(ref s,
+// srv) }`, with `srv` (tls.NewServer) a field of the site.
+public function Secure(ref net.TcpStream s, tls.Server srv) -> bool {
+    try {
+        try tls.StartServer(ref s, srv)
+    } catch (net.NetError e) {
+        return false
+    }
+    return true
+}
+
+// ---- through a proxy (HTTPS_PROXY), 2026-12-12
+
+// A verified TLS connection to `host` on `port`, through the proxy HTTPS_PROXY names when there is one for this host
+// (ProxyFor), else straight (tls.Connect). Every https client call of this module and okay.http.websocket.client's
+// wss:// connect this way. Each step waits at most `ms` milliseconds.
+public function ConnectTls(string_view host, unsigned short port, long ms = 10000,
+                           tls.ClientConfig cfg = tls.ClientConfig()) -> net.TcpStream throws http.HttpError {
+    string proxy = ProxyFor(host)
+    if (proxy.Length() == 0) {
+        try {
+            return try tls.Connect(host, port, ms, cfg)
+        } catch (net.NetError e) {
+            throw http.HttpError.Net(e)
+        }
+    }
+    net.TcpStream s = try Tunnel(proxy.AsStr(), host, port, ms)
+    try {
+        try tls.StartClient(ref s, host, cfg)
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+    return s
+}
+
+// The proxy URL to reach `host` through: HTTPS_PROXY (or https_proxy, which wins when both are set), unless NO_PROXY
+// (or no_proxy) names the host; "" for none. NO_PROXY is a comma-separated list: "*" (every host), a name (that host
+// and every name under it: "example.com" and ".example.com" both match "api.example.com"), or an address (that address
+// exactly); a ":port" after an entry is ignored, as are spaces around entries and case.
+public function ProxyFor(string_view host) -> string {
+    string proxy = string("")
+    if (!os.Env("https_proxy", ref proxy) || proxy.Length() == 0) {
+        proxy.Clear()
+        os.Env("HTTPS_PROXY", ref proxy)
+    }
+    if (proxy.Length() == 0) {
+        return proxy
+    }
+    string skip = string("")
+    if (!os.Env("no_proxy", ref skip) || skip.Length() == 0) {
+        skip.Clear()
+        os.Env("NO_PROXY", ref skip)
+    }
+    if (Bypassed(host, skip.AsStr())) {
+        return string("")
+    }
+    return proxy
+}
+
+// Whether NO_PROXY's list `list` names `host` (ProxyFor's rules).
+public function Bypassed(string_view host, string_view list) -> bool {
+    string h = text.ToLower(host)
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= list.length; i++) {
+        if (i < list.length && list[i] != 44) {
+            continue
+        }
+        string entry = text.ToLower(text.Trim(list.ByteRange(start, i)))
+        start = i + 1
+        string_view e = entry.AsStr()
+        if (e.length == 0) {
+            continue
+        }
+        if (e == "*") {
+            return true
+        }
+        // ":port" at the end taken off (not inside an IPv6 address's brackets)
+        long colon = e.FindLast(":")
+        long close = e.FindLast("]")
+        if (colon > 0 && colon > close && e.Find(":") == colon) {
+            e = e.ByteRange(0, (colon as unsigned long))
+        }
+        if (e.length >= 2 && e[0] == 91 && e[e.length - 1] == 93) {
+            e = e.ByteRange(1, (e.length - 1))
+        }
+        if (e.length > 0 && e[0] == 46) {
+            e = e.ByteRange(1, e.length)
+        }
+        if (e.length == 0) {
+            continue
+        }
+        string_view hv = h.AsStr()
+        if (hv == e) {
+            return true
+        }
+        if (hv.length > e.length && hv.ByteRange((hv.length - e.length), hv.length) == e && hv[hv.length - e.length - 1] == 46) {
+            return true
+        }
+    }
+    return false
+}
+
+// A tunnel to `host`:`port` through the proxy at `proxyUrl` ("http://[user:password@]proxy[:port]", or the same without
+// "http://"; the port is 80 when none is written): a TCP connection to the proxy, "CONNECT host:port" (RFC 9110 9.3.6:
+// the request target is the host and port, the authority form), and a 2xx answer, after which the connection carries
+// the bytes to and from `host`. The URL's user and password, percent-decoded, go in a Proxy-Authorization field (Basic,
+// RFC 7617) only when the URL has them; they are never put in an error or anything printed. Errors: BadUrl (the proxy
+// URL), Net (the proxy cannot be reached), ProxyRefused (its status: 407 when it wants credentials), BadMessage.
+public function Tunnel(string_view proxyUrl, string_view host, unsigned short port, long ms) -> net.TcpStream throws http.HttpError {
+    string_view rest = proxyUrl
+    long scheme = proxyUrl.Find("://")
+    if (scheme >= 0) {
+        if (!http.SameNoCase(proxyUrl.ByteRange(0, (scheme as unsigned long)), "http")) {
+            throw http.HttpError.BadUrl("the proxy URL must be http:// (a TLS connection to the proxy itself is not supported)")
+        }
+        rest = proxyUrl.ByteRange(((scheme as unsigned long) + 3), proxyUrl.length)
+    }
+    // user information ("user:password@") taken off before http.ParseUrl, which refuses it
+    string auth = string("")
+    long slash = rest.Find("/")
+    string_view authority = if (slash >= 0) rest.ByteRange(0, (slash as unsigned long)) else rest
+    long at = authority.FindLast("@")
+    string plain = string("http://")
+    if (at >= 0) {
+        string_view info = authority.ByteRange(0, (at as unsigned long))
+        long colon = info.Find(":")
+        string user = string("")
+        string password = string("")
+        bool good = text.PercentDecode(if (colon >= 0) info.ByteRange(0, (colon as unsigned long)) else info, ref user)
+        if (colon >= 0) {
+            good = good && text.PercentDecode(info.ByteRange(((colon as unsigned long) + 1), info.length), ref password)
+        }
+        if (!good) {
+            throw http.HttpError.BadUrl("the proxy URL's user information is not percent-encoded right")
+        }
+        string pair = string(user.AsStr())
+        pair.Append(":")
+        pair.Append(password.AsStr())
+        auth = string("Basic ")
+        auth.Append(base64.EncodeText(pair.AsStr()).AsStr())
+        plain.Append(rest.ByteRange(((at as unsigned long) + 1), rest.length))
+    } else {
+        plain.Append(rest)
+    }
+    http.Url pu = try http.ParseUrl(plain.AsStr())
+    // the request target: host:port, an IPv6 address in brackets
+    string target = string("")
+    bool v6 = host.Find(":") >= 0
+    if (v6) {
+        target.Append("[")
+    }
+    target.Append(host)
+    if (v6) {
+        target.Append("]")
+    }
+    target.Append(":")
+    target.AppendU64(port as unsigned long)
+    http.Connection c = http.Connection()
+    try {
+        c = http.Over(try net.ConnectHost(pu.host.AsStr(), pu.port, ms))
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+    c.SetTimeout(ms)
+    string head = string("CONNECT ")
+    head.Append(target.AsStr())
+    head.Append(" HTTP/1.1\r\nHost: ")
+    head.Append(target.AsStr())
+    head.Append("\r\n")
+    if (auth.Length() > 0) {
+        head.Append("Proxy-Authorization: ")
+        head.Append(auth.AsStr())
+        head.Append("\r\n")
+    }
+    head.Append("\r\n")
+    try c.WriteBytes(head.AsStr())
+    crypto.Wipe(ref head)   // the credentials do not stay in freed memory
+    crypto.Wipe(ref auth)
+    bool hasBody = false
+    http.Response r = try c.ReadResponseHead("CONNECT", ref hasBody)
+    if (r.status < 200 || r.status > 299) {
+        c.Close()
+        throw http.HttpError.ProxyRefused(r.status)
+    }
+    net.TcpStream s = net.TcpStream()
+    if (!c.ReleaseStream(ref s)) {
+        c.Close()
+        throw http.HttpError.BadMessage("the proxy sent bytes after its answer to CONNECT before the tunnel was used")
+    }
+    return s
 }

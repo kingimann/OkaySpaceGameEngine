@@ -7,6 +7,7 @@
 // "[[fill]align][sign][0][width][,][.precision][type]" mini-language; base64 is RFC 4648 section 4 (with '='
 // padding); percent-encoding is RFC 3986 section 2 (unreserved characters kept); UTF-8 is RFC 3629.
 #include "okayscript/detail/Support.hpp"
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -101,6 +102,145 @@ template <class V> std::string FormatOne(const V& v, const std::string& spec) {
     return std::string(pad, fill) + body;
 }
 
+/// d with exactly `decimals` digits after the point (at most 30), rounded from its exact binary value as C's
+/// printf("%.*f") rounds; nan, inf and -inf as those words; -0.0 keeps its sign. okay.text's AppendFixed.
+inline std::string DecimalsText(double d, int decimals) {
+    if (std::isnan(d)) return "nan";
+    if (std::isinf(d)) return d < 0 ? "-inf" : "inf";
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "%.*f", decimals < 0 ? 0 : decimals > 30 ? 30 : decimals, d);
+    return buf;
+}
+
+/// The text one of okay.text's string appends adds (`s.AppendI64(v)` in a script is `s += __text_piece("AppendI64",
+/// v)`, design note 221): Append, Push, PushByte, AppendI64, AppendU64, AppendF64, AppendF32, AppendHex (v, digits,
+/// upper), AppendFixed (v, decimals); Reserve adds nothing.
+template <class V> std::string AppendedText(const std::string& m, const V* a, std::size_t n) {
+    auto num = [&](std::size_t k) -> double {
+        if (k >= n) return 0.0;
+        if constexpr (HasInt<V>::value) return a[k].AsNumber();
+        else return (double)a[k].AsFloat();
+    };
+    auto bits = [&](std::size_t k) -> std::uint64_t {
+        if (k >= n) return 0;
+        if (const std::int64_t* i = IntOf(a[k])) return (std::uint64_t)*i;
+        return (std::uint64_t)SafeInt64(num(k));
+    };
+    if (m == "Append" || m == "Push") return n ? a[0].AsString() : std::string();
+    if (m == "PushByte") return std::string(1, (char)(unsigned char)bits(0));
+    if (m == "AppendI64") return std::to_string((long long)(std::int64_t)bits(0));
+    if (m == "AppendU64") return std::to_string((unsigned long long)bits(0));
+    if (m == "AppendF64" || m == "AppendF32") {
+        if constexpr (HasInt<V>::value) return V::FormatReal(num(0), m == "AppendF32");
+        else return n ? a[0].AsString() : std::string();
+    }
+    if (m == "AppendHex") {
+        std::uint64_t u = bits(0);
+        const std::uint64_t digits = n > 1 ? bits(1) : 0;
+        const bool upper = n > 2 && a[2].AsBool();
+        const char* hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+        std::string out;
+        do { out.insert(out.begin(), hex[u & 15]); u >>= 4; } while (u);
+        if (digits > out.size() && digits <= 4096) out.insert(0, (std::size_t)digits - out.size(), '0');
+        return out;
+    }
+    if (m == "AppendFixed") return DecimalsText(num(0), (int)std::min<std::uint64_t>(bits(1), 30));
+    return std::string();   // Reserve
+}
+
+/// Whether `m` is written in the native compiler's format marks, in their order: x or X, +, 0, a width, .N
+/// (`{v:x16}`, `{v:+08}`, `{v:.3}`; ModuleParser.cpp's ReadFormatMarks reads the same).
+inline bool IsNativeMarks(const std::string& m) {
+    std::size_t i = 0;
+    if (i < m.size() && (m[i] == 'x' || m[i] == 'X')) ++i;
+    if (i < m.size() && m[i] == '+') ++i;
+    if (i < m.size() && m[i] == '0') ++i;
+    while (i < m.size() && std::isdigit((unsigned char)m[i])) ++i;
+    if (i < m.size() && m[i] == '.') {
+        if (++i == m.size()) return false;
+        while (i < m.size() && std::isdigit((unsigned char)m[i])) ++i;
+    }
+    return !m.empty() && i == m.size();
+}
+
+/// A hole with native format marks (`$"{v:X8}"` in the typed number model, design note 220), as the native compiler
+/// writes it (okay.text's AppendHex, AppendLongMarked, AppendUnsignedMarked, AppendDoubleMarked, PadStart): hex is the
+/// bits of the number at its own width, filled with zeros; `+` a sign on numbers that are not negative; `0` zeros
+/// after the sign; `.N` the digits after the point of a float; a width counts UTF-8 characters and puts spaces before
+/// anything else. A mark the value's type does not take stops the program (OS2152, which the native compiler gives
+/// when it compiles). Other value types: FormatOne.
+template <class V> std::string FormatHoleMarks(const V& v, const std::string& m) {
+    if constexpr (!HasInt<V>::value) {
+        return FormatOne<V>(v, m);
+    } else {
+        std::size_t i = 0;
+        char hex = 0;
+        bool plus = false, zero = false;
+        if (i < m.size() && (m[i] == 'x' || m[i] == 'X')) hex = m[i++];
+        if (i < m.size() && m[i] == '+') { plus = true; ++i; }
+        if (i < m.size() && m[i] == '0') { zero = true; ++i; }
+        int width = 0, decimals = -1;
+        while (i < m.size() && std::isdigit((unsigned char)m[i]) && width < 256) width = width * 10 + (m[i++] - '0');
+        if (i < m.size() && m[i] == '.') {
+            decimals = 0;
+            ++i;
+            while (i < m.size() && std::isdigit((unsigned char)m[i]) && decimals < 31) decimals = decimals * 10 + (m[i++] - '0');
+        }
+        const auto* iv = v.IntValuePtr();
+        const auto* rv = v.RealPtr();
+        const bool isInt = iv && iv->kind != IntKind::Char;
+        const bool isFloat = rv != nullptr || v.NumberPtr() != nullptr;
+        auto refuse = [&](const std::string& why) -> std::string {
+            throw RuntimeError("error OS2152: " + why + ", and the value is " + std::string(v.TypeName()), 0);
+        };
+        if (hex && !isInt) refuse(std::string("`") + hex + "` writes a whole number in hex");
+        if (decimals >= 0 && !isFloat) refuse("`." + std::to_string(decimals) + "` sets the digits after the point of a float or double");
+        if ((plus || zero) && !isInt && !isFloat) refuse(plus ? "`+` is for numbers" : "`0` is for numbers");
+        std::string body;
+        bool zeros = false;
+        if (hex) {   // the bits at the number's own width
+            std::uint64_t u = (std::uint64_t)iv->v;
+            switch (iv->kind) {
+                case IntKind::I8: case IntKind::U8: u &= 0xFFu; break;
+                case IntKind::I16: case IntKind::U16: u &= 0xFFFFu; break;
+                case IntKind::I32: case IntKind::U32: u &= 0xFFFFFFFFu; break;
+                case IntKind::Lit: if (iv->v >= INT32_MIN && iv->v <= INT32_MAX) u &= 0xFFFFFFFFu; break;   // an int literal
+                default: break;
+            }
+            const char* digits = hex == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+            do { body.insert(body.begin(), digits[u & 15]); u >>= 4; } while (u);
+            if ((int)body.size() < width) body.insert(0, (std::size_t)width - body.size(), '0');
+            return body;
+        }
+        if (isInt) {
+            const bool unsignedKind = iv->kind == IntKind::U8 || iv->kind == IntKind::U16 || iv->kind == IntKind::U32 ||
+                                      iv->kind == IntKind::U64;
+            body = v.AsString();
+            if (plus && (unsignedKind || iv->v >= 0)) body.insert(body.begin(), '+');
+            zeros = zero;
+        } else if (isFloat) {
+            const double d = v.AsNumber();
+            if (plus && !std::signbit(d) && d == d) body = "+";
+            if (decimals >= 0) {
+                body += DecimalsText(d, decimals);
+            } else {
+                body += v.AsString();
+            }
+            zeros = zero && std::isfinite(d);
+        } else {
+            body = v.AsString();
+        }
+        std::size_t chars = 0;
+        for (unsigned char c : body) if ((c & 0xC0) != 0x80) ++chars;
+        if ((int)chars >= width) return body;
+        const std::size_t pad = (std::size_t)width - chars;
+        std::size_t at = 0;
+        if (zeros && !body.empty() && (body[0] == '+' || body[0] == '-')) at = 1;
+        body.insert(at, pad, zeros ? '0' : ' ');
+        return body;
+    }
+}
+
 /// format("hp={} of {}", 7, 9) and format("{0} / {1:.2f}", a, b): `{}` is the next value, `{n}` value n, either may
 /// have `:spec` (FormatOne); `{{` and `}}` are braces. Anything else in braces stays as written. `args` are the
 /// values after the template. Moved from the engine's format builtin (OkayScriptVM_Math.cpp), which had no specs.
@@ -146,6 +286,61 @@ inline std::string Utf8Encode(std::uint32_t cp) {
     s[0] = (char)((0xF00u >> n) | cp);   // 2: 0xC0, 3: 0xE0, 4: 0xF0
     return s;
 }
+/// One character of UTF-8 text from byte i: its code point in `cp` and the bytes it takes (0 at the end). Unicode's
+/// well-formed sequences (Table 3-7: after E0 the second byte is A0..BF, after ED 80..9F, after F0 90..BF, after F4
+/// 80..8F); a broken sequence is one U+FFFD over its longest valid start (1 to 3 bytes), as okay.core's Utf8Decode
+/// reads it natively (`foreach` over text, text.Chars; design note 222).
+inline std::size_t ReadUtf8Char(const std::string& s, std::size_t i, std::uint32_t& cp) {
+    if (i >= s.size()) { cp = 0; return 0; }
+    const std::uint32_t b0 = (unsigned char)s[i];
+    if (b0 < 0x80) { cp = b0; return 1; }
+    cp = 0xFFFD;
+    if (b0 < 0xC2 || b0 > 0xF4) return 1;
+    const std::size_t left = s.size() - i;
+    if (left < 2) return 1;
+    const std::uint32_t b1 = (unsigned char)s[i + 1];
+    const std::uint32_t lo = b0 == 0xE0 ? 0xA0 : b0 == 0xF0 ? 0x90 : 0x80;
+    const std::uint32_t hi = b0 == 0xED ? 0x9F : b0 == 0xF4 ? 0x8F : 0xBF;
+    if (b1 < lo || b1 > hi) return 1;
+    if (b0 < 0xE0) { cp = ((b0 & 31) << 6) | (b1 & 63); return 2; }
+    if (left < 3) return 2;
+    const std::uint32_t b2 = (unsigned char)s[i + 2];
+    if ((b2 & 0xC0) != 0x80) return 2;
+    if (b0 < 0xF0) { cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63); return 3; }
+    if (left < 4) return 3;
+    const std::uint32_t b3 = (unsigned char)s[i + 3];
+    if ((b3 & 0xC0) != 0x80) return 3;
+    cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
+    return 4;
+}
+/// Bytes from..to of the text, as natively: a range outside it stops the program ("slice range out of bounds"), and
+/// with `boundary` (a slice `s[a..b]`, `s.Slice(a, b)`; not ByteRange) one that starts or ends inside a character does
+/// too (design notes 221, 223).
+inline std::string TextSlice(const std::string& str, long long from, long long to, bool boundary) {
+    const std::string range = "(range " + std::to_string(from) + ".." + std::to_string(to) + ", length " +
+                              std::to_string(str.size()) + ")";
+    if (from < 0 || to < from || to > (long long)str.size()) throw PanicError("slice range out of bounds " + range, 0);
+    auto inside = [&](long long at) { return at < (long long)str.size() && ((unsigned char)str[(std::size_t)at] & 0xC0) == 0x80; };
+    if (boundary && (inside(from) || inside(to))) throw PanicError("string slice not on a character boundary " + range, 0);
+    return str.substr((std::size_t)from, (std::size_t)(to - from));
+}
+/// Whether the text is UTF-8: every character reads whole (a U+FFFD only where it is written, EF BF BD).
+inline bool ValidUtf8Text(const std::string& s) {
+    std::uint32_t cp = 0;
+    for (std::size_t i = 0, n = 0; (n = ReadUtf8Char(s, i, cp)) != 0; i += n)
+        if (cp == 0xFFFD && !(n == 3 && (unsigned char)s[i] == 0xEF)) return false;
+    return true;
+}
+/// The characters of UTF-8 text as `char` values of the typed number model, read by ReadUtf8Char.
+template <class V> V Utf8Chars(const std::string& s) {
+    V out = V::MakeArray();
+    if constexpr (HasInt<V>::value) {
+        std::uint32_t cp = 0;
+        for (std::size_t i = 0, n = 0; (n = ReadUtf8Char(s, i, cp)) != 0; i += n) out.AsArray()->push_back(V::Int(cp, IntKind::Char));
+    }
+    return out;
+}
+
 /// The code points of UTF-8 text; a byte that does not start a valid sequence reads as U+FFFD.
 inline std::vector<std::uint32_t> Utf8Decode(const std::string& s) {
     std::vector<std::uint32_t> out;

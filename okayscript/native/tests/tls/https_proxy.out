@@ -1,0 +1,10 @@
+bypassed: true true false true true true false
+proxy for localhost: true
+through the proxy: 200 [secure /through]
+no credentials: the proxy refused the tunnel: 407
+NO_PROXY localhost, straight: 200 [secure /direct]
+bad proxy URL: bad URL: the proxy URL must be http:// (a TLS connection to the proxy itself is not supported)
+proxy saw [CONNECT localhost:PORT HTTP/1.1] credentials [user:p@ss]
+proxy saw [CONNECT localhost:PORT HTTP/1.1] credentials [none]
+
+target requests: 2

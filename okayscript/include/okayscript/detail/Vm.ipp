@@ -4,6 +4,7 @@
 // return, break and continue are plain control flow, no C++ exceptions; a runtime error is a RuntimeError, and one
 // raised inside a try body goes to its catch through the handler TryBegin set up.
 #include "okayscript/detail/Runtime.ipp"
+#include "okayscript/detail/Text.hpp"
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -574,6 +575,8 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                             if (GeneratorOf(st.coll)) { st.kind = 1; break; }
                             if (FindMethod(ClassOf(st.coll), "MoveNext")) { st.kind = 2; break; }
                         }
+                        if constexpr (detail::HasInt<V>::value)   // text: its characters, as natively (design note 222)
+                            if (detail::TypedNumbersOn() && st.coll.IsString()) st.coll = detail::Utf8Chars<V>(st.coll.AsString());
                         if (auto arr = st.coll.AsArray()) st.n = arr->size();
                         else if (auto m = st.coll.AsMap()) {
                             st.keys.reserve(m->size());

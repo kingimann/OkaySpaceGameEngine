@@ -5,6 +5,7 @@
 // nobody set reads as 0. A runtime error without a line gets the line of the statement running (Stamp).
 #include "okayscript/detail/Runtime.ipp"
 #include "okayscript/detail/Vm.ipp"
+#include "okayscript/detail/Query.ipp"
 #include "okayscript/Parser.hpp"
 #include "okayscript/BytecodeFile.hpp"
 #include <algorithm>
@@ -252,6 +253,8 @@ template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, co
 template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals) {
     V out;
     if (name == "__with") return WithFields(v, vals);   // `v with { .. }` (design note 127)
+    if (QueryMethod(v, name, vals, out)) return out;   // a query step (design note 231)
+    if (EventMethod(v, name, vals, out)) return out;   // an event's Count, Subscribe .. (design note 232)
     if (detail::IsClassInstance(v)) return CallMethod(v, name, vals, true);
     if (hooks && hooks->CallMember(*this, v, name, vals, out)) return out;
     if (GeneratorMethod(v, name, vals, out)) return out;
@@ -434,7 +437,7 @@ template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V
 // A lambda value: {"__lambda": id} ("__mod": the module that made it, when not the main program). Made in a body
 // with a box (it captures, or runs in a lambda that does), it keeps that box: its variables stay alive and shared
 // (closures by reference).
-template <class V> V BasicRuntime<V>::MakeLambda(const std::shared_ptr<const LambdaProto>& proto) {
+template <class V> V BasicRuntime<V>::MakeLambda(const std::shared_ptr<const LambdaProto>& proto, bool owning) {
     auto& slot = lambdas[proto->id];
     if (slot != proto) slot = proto;
     V v = V::MakeMap();
@@ -447,11 +450,20 @@ template <class V> V BasicRuntime<V>::MakeLambda(const std::shared_ptr<const Lam
             closureSweepAt = closures.size() * 2 > 64 ? closures.size() * 2 : 64;
         }
         auto m = v.AsMap();
-        closures[m.get()] = ClosureRef{std::weak_ptr<const void>(std::shared_ptr<const void>(m)), env};
+        closures[m.get()] = ClosureRef{std::weak_ptr<const void>(std::shared_ptr<const void>(m)), owning ? OwnedEnv(env) : env};
     }
     return v;
 }
 
+// `own (..) => ..` (design note 232): the boxes of the names it can see copied, each value copied as natively an
+// owning lambda keeps copies; a change after it was made is not seen, and its own changes stay in it.
+template <class V> V BasicRuntime<V>::OwnedEnv(const V& env) {
+    if (!env.IsMap()) return env;
+    V out = V::MakeMap();
+    for (auto& kv : *env.AsMap())
+        (*out.AsMap())[kv.first] = kv.first == "__up" ? OwnedEnv(kv.second) : CopyKept(kv.second);
+    return out;
+}
 // ---- Generators ----------------------------------------------------------------------------------------------------
 template <class V>
 V BasicRuntime<V>::MakeGenerator(ChunkPtr code, V* slots, unsigned char* state, std::size_t n, const V& env,
@@ -740,6 +752,11 @@ template <class V> void BasicRuntime<V>::EmitEvent(const V& ev, std::vector<V>& 
         return;
     }
     auto list = own->second.AsArray();
+    if (auto ar = m->find("__arity"); ar != m->end() && detail::TypedNumbersOn() && (std::size_t)detail::NumOf(ar->second) != args.size()) {
+        const std::size_t want = (std::size_t)detail::NumOf(ar->second);
+        throw RuntimeError("error OS2221: this event takes " + std::to_string(want) + (want == 1 ? " argument" : " arguments") +
+                           ", got " + std::to_string(args.size()), line);
+    }
     struct Depth {
         decltype(m) map;
         decltype(list) subs;
@@ -753,7 +770,12 @@ template <class V> void BasicRuntime<V>::EmitEvent(const V& ev, std::vector<V>& 
         ~Depth() {
             if (Bump(-1) > 0) return;
             map->erase("__emitting");
-            subs->erase(std::remove_if(subs->begin(), subs->end(), [](const V& f) { return !detail::IsCallableValue(f); }), subs->end());
+            auto ids = map->count("__ids") ? (*map)["__ids"].AsArray() : nullptr;   // the handlers removed meanwhile
+            for (std::size_t i = subs->size(); i-- > 0;)
+                if (!detail::IsCallableValue((*subs)[i])) {
+                    subs->erase(subs->begin() + (std::ptrdiff_t)i);
+                    if (ids && i < ids->size()) ids->erase(ids->begin() + (std::ptrdiff_t)i);
+                }
         }
     } depth(m, list);
     const std::size_t n = list->size();   // one added during this emit is not called by it
@@ -763,6 +785,65 @@ template <class V> void BasicRuntime<V>::EmitEvent(const V& ev, std::vector<V>& 
         std::vector<V> a = args;
         CallValue(fnv, a);
     }
+}
+
+// An event's own methods, as natively okay.core's Event (design note 232): Count(), Clear(), Subscribe(f) (its
+// number), Cancel(number) and Unsubscribe(f) (whether one was there). The typed number model only.
+template <class V> bool BasicRuntime<V>::EventMethod(const V& ev, const std::string& name, std::vector<V>& args, V& out) {
+  if constexpr (!detail::HasInt<V>::value) {
+    (void)ev; (void)name; (void)args; (void)out;
+    return false;
+  } else {
+    if (!detail::TypedNumbersOn() || !ev.IsMap()) return false;
+    auto m = ev.AsMap();
+    if (!m || !m->count("__event") || !m->count("__subs")) return false;
+    auto need = [&](std::size_t n) {
+        if (args.size() != n)
+            throw RuntimeError("error OS2005: `" + name + "` takes " + std::to_string(n) + (n == 1 ? " argument" : " arguments") +
+                               ", got " + std::to_string(args.size()), 0);
+    };
+    auto subs = (*m)["__subs"].AsArray();
+    if (name == "Count") {
+        need(0);
+        std::int64_t n = 0;
+        for (const V& f : *subs) if (detail::IsCallableValue(f)) ++n;
+        out = V::Int(n, IntKind::U64);
+        return true;
+    }
+    if (name == "Clear") {
+        need(0);
+        for (std::size_t i = subs->size(); i-- > 0;)
+            if (detail::IsCallableValue((*subs)[i])) detail::EventDrop(*m, i);
+        out = V{};
+        return true;
+    }
+    if (name == "Subscribe") {
+        need(1);
+        if (!detail::IsCallableValue(args[0])) throw RuntimeError("`Subscribe` takes a function", 0);
+        out = V::Int(detail::EventAdd(*m, args[0]), IntKind::U64);
+        return true;
+    }
+    if (name == "Unsubscribe") {
+        need(1);
+        out = V{detail::EventUnsubscribe(*m, args[0])};
+        return true;
+    }
+    if (name == "Cancel") {
+        need(1);
+        const std::int64_t id = (std::int64_t)detail::NumOf(args[0]);
+        bool found = false;
+        auto ids = m->count("__ids") ? (*m)["__ids"].AsArray() : nullptr;
+        for (std::size_t i = 0; id != 0 && ids && i < ids->size(); ++i)
+            if ((std::int64_t)detail::NumOf((*ids)[i]) == id && detail::IsCallableValue((*subs)[i])) {
+                detail::EventDrop(*m, i);
+                found = true;
+                break;
+            }
+        out = V{found};
+        return true;
+    }
+    return false;
+  }
 }
 
 // ---- Modules -------------------------------------------------------------------------------------------------------
@@ -926,6 +1007,10 @@ template <class V> V BasicRuntime<V>::Subscribe(const std::string& event, bool r
         } else if (!selfClass.empty() && detail::IsClassInstance(self) && SelfField(key)) {
             auto it = self.AsMap()->find(key);
             if (it != self.AsMap()->end()) { ev = it->second; ok = true; }
+        }
+        if (!ok && key.find('.') == std::string::npos && Has(key)) {   // a top-level event (design note 232)
+            ev = Get(key);
+            ok = true;
         }
         if (ok) if (auto m = ev.AsMap()) if (m->count("__subs") && m->count("__event")) {
             BinarySlow(remove ? Tok::Minus : Tok::Plus, ev, fn);

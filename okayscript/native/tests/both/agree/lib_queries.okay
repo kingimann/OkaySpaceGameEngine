@@ -1,0 +1,121 @@
+// Every query step on both sides (L-60, design note 231): views walked item by item, results, a Map, text, a range,
+// Iterate, a struct with Next(), Paired, Grouped, and the lambda given an index and an item or a tuple.
+struct Unit {
+    public string_view name
+    public int hp
+    public int team
+}
+struct Countdown {
+    public long left
+    public function Next(ref this) -> long? {
+        if (left == 0) {
+            return None
+        }
+        left = left - 1
+        return left
+    }
+}
+function Loud(long x) -> long {
+    print($"saw {x}")
+    return x
+}
+
+List<long> xs = List<long>()
+for i in 0..10 {
+    xs.Push(i as long)
+}
+print(xs.Keep((x) => x > 3).Total())
+print(xs.Convert((x) => x * 2).Keep((x) => x % 3 == 0).CountOf())
+long limit = 5
+print(xs.CountOf((x) => x < limit))
+print(xs.Count((x) => x < limit))
+print(xs.Count())
+print(xs.Any((x) => x == 7))
+print(xs.All((x) => x >= 0))
+print(xs.All((x) => x > 0))
+print(xs.FindFirst((x) => x * x > 20) ?? -1)
+print(xs.Find((x) => x > 100))
+print(xs.IndexOf(6) ?? 99)
+print(xs.IndexOf(60) ?? 99)
+print(xs.Smallest() ?? -1)
+print(xs.Largest() ?? -1)
+print(xs.Combine(100 as long, (acc, x) => acc + x))
+print(xs.Keep((x) => x % 2 == 0).ToList())
+print(xs.After(7).ToList())
+print(xs.First(3).ToList())
+print(xs.Reversed().First(3).ToList())
+print(xs.Convert((x) => 10 - x).Sorted())
+print(xs.Convert((x) => x % 4).Unique())
+print(xs.SmallestBy((x) => (x - 6) * (x - 6)) ?? -1)
+print(xs.LargestBy((x) => x % 7) ?? -1)
+print(xs.Keep((x) => x < 4).Convert((x) => $"n{x}").Joined(", "))
+print(xs.Convert((x) => x as double / 4.0).Joined("|"))
+print(xs.SortedBy((x) => (x * 7) % 10))
+foreach (i, x in xs.Keep((x) => x > 6).Indexed()) {
+    print(i * 100 + x as unsigned long)
+}
+foreach (y in xs.Keep((x) => x > 7).Convert((x) => x * x)) {
+    print(y)
+}
+print(xs.Keep((x) => x > 5).Indexed().Convert((i, x) => i as long * x).ToList())
+print(xs.Indexed().Convert((t) => t).First(2).ToList())
+print(xs.Indexed().FindFirst((i, x) => x > 4) ?? (0 as unsigned long, 0 as long))
+print(xs.Grouped((x) => x % 3)[1])
+// the lambdas run item by item, and First stops reading
+print(xs.Convert((x) => Loud(x)).First(2).Total())
+print(xs.Convert((x) => Loud(x)).Any((x) => x == 1))
+
+print((0..5).Convert((i) => i * i).Total())
+print((2..6).ToList())
+print(Iterate(1 as long, (x) => x * 3).First(5).ToList())
+print(Iterate(1 as long, (x) => x * 2).FindFirst((x) => x > 1000) ?? 0)
+print(Countdown { left = 4 }.ToList())
+Countdown cd = Countdown { left = 3 }
+print(cd.Convert((x) => x * 10).Total())
+print(cd.left)
+
+Unit[4] units = [Unit { name = "ann", hp = 3, team = 1 }, Unit { name = "bob", hp = 0, team = 1 },
+                 Unit { name = "cy", hp = 7, team = 2 }, Unit { name = "di", hp = 5, team = 2 }]
+print(units.CountOf((u) => u.hp > 0))
+print(units.Keep((u) => u.team == 2).Total((u) => u.hp))
+print((units.LargestBy((u) => u.hp) ?? units[0]).name)
+print(units.SortedBy((u) => u.hp).Convert((u) => u.name).ToList())
+print(units.Grouped((u) => u.team)[2].Length())
+print(xs.Paired(units).Convert((x, u) => x * u.hp as long).Total())
+print(xs.After(8).Paired(units).CountOf())
+
+Map<string_view, int> stock = Map<string_view, int>()
+stock.Set("apple", 3)
+stock.Set("pear", 0)
+stock.Set("fig", 12)
+print(stock.Total((k, v) => v))
+print(stock.CountOf((k, v) => v == 0))
+print(stock.Keep((k, v) => v > 2).Convert((k, v) => k).Sorted())
+print(stock.Convert((kv) => kv).ToList().Length())
+int sum = 0
+foreach (k, v in stock) {
+    sum += v
+}
+print(sum)
+
+string_view text = "the cat and the hat"
+print(text.Keep((c) => c == 'a').CountOf())
+print("hé!".Convert((c) => c).ToList())
+List<string> words = List<string>()
+words.Push(string("delta"))
+words.Push(string("alpha"))
+words.Push(string("charlie"))
+print(words.Keep((w) => w.Length() == 5).Sorted())
+print(words.Convert((w) => w.Length()).Total())
+print(words.Smallest() ?? string("none"))
+List<double> ds = List<double>()
+ds.Push(1.5)
+ds.Push(-0.0)
+ds.Push(0.0)
+print(ds.Total())
+print(ds.Smallest())
+print(ds.Largest())
+List<int> none = List<int>()
+print(none.Total())
+print(none.Smallest())
+print(none.Keep((x) => x > 0).ToList())

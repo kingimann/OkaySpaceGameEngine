@@ -6,6 +6,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/Lexer.hpp"
+#include "okayscript/TypeNames.hpp"             // QueryViewStep, QueryResultStep: the query steps (design note 231)
 #include "okayscript/detail/Text.hpp"           // IsNativeMarks: a hole's marks, as the native compiler reads them
 #include "okayscript/detail/TypedNumbers.hpp"   // TypedNumbersOn: block scopes and names are checked in the typed model
 #include <algorithm>
@@ -84,7 +85,8 @@ public:
                 ForEachBodyToken(i + 2, [&](std::size_t q) {
                     if (m_toks[q].type == Tok::Ident && m_toks[q].text == "from" && m_toks[q + 1].type == Tok::Ident &&
                         m_toks[q - 1].type == Tok::LParen)
-                        m_enumFrom[m_toks[i + 1].text].insert(m_toks[q + 1].text);
+                        m_enumFrom[m_toks[i + 1].text].insert(m_toks[q + 1].text),
+                        m_fromCase[m_toks[i + 1].text][m_toks[q + 1].text] = m_toks[q - 2].text;
                 });
             }
             if (t.type == Tok::Ident && (t.text == "class" || t.text == "struct") && m_toks[i + 1].type == Tok::Ident &&
@@ -543,7 +545,11 @@ public:
                                 m_aliasError = std::make_unique<ScriptError>(
                                     "error OS1002: expected a name for the case's value, found '" + std::string(t == Tok::Comma ? "," : ")") + "'",
                                     m_toks[k].line, m_toks[k].column);
-                            if (k > from) c.types.push_back(Spell(from, k - from >= 2 ? k - 1 : k));
+                            // `Low(from Small s)`: the value's type is Small (`from` says an error converts to the
+                            // case; design note 234)
+                            std::size_t typeAt = from;
+                            if (k - from >= 3 && m_toks[from].type == Tok::Ident && m_toks[from].text == "from") ++typeAt;
+                            if (k > from) c.types.push_back(Spell(typeAt, k - from >= 2 ? k - 1 : k));
                             from = k + 1;
                             if (t == Tok::RParen) break;
                         }
@@ -1455,7 +1461,7 @@ public:
                                   std::to_string(funcs[nt.text].line) + ")", nt.line, nt.column);
             const int fl = Peek().line; std::string name; FunctionDecl decl = ParseFunction(name);
             decl.name = name; decl.line = fl; funcs[name] = std::move(decl);
-        } else if (IsTypedFunctionAhead() || IsBareFunctionAhead()) {
+        } else if (!IsEventDeclAhead() && (IsTypedFunctionAhead() || IsBareFunctionAhead())) {
             RefuseOldFunction("");                      // `void Start() { }`, `int F(int a) { }`, `update(dt) { }`
         } else {
             top.push_back(ParseStatement());
@@ -1500,15 +1506,20 @@ public:
         }
     }
 
+    // The words before `enum`, `class` or `struct` are on its line: `import okay.math` on the line above is a
+    // statement of its own, not a modifier (design note 233: such an import was dropped).
     bool IsEnumAhead() const {
         std::size_t i = m_pos;
-        while (m_toks[i].type == Tok::Ident) { if (m_toks[i].text == "enum") return m_toks[i + 1].type == Tok::Ident; ++i; }
+        while (m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line) {
+            if (m_toks[i].text == "enum") return m_toks[i + 1].type == Tok::Ident;
+            ++i;
+        }
         return false;
     }
     // A run of identifiers containing "class" (e.g. `public class Foo`).
     bool IsClassAhead() const {
         std::size_t i = m_pos;
-        while (m_toks[i].type == Tok::Ident) {
+        while (m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line) {
             if (m_toks[i].text == "class" || m_toks[i].text == "struct") return m_toks[i + 1].type == Tok::Ident;
             ++i;
         }
@@ -2036,7 +2047,13 @@ private:
                               "runs the tasks until this one ends)", w.line, w.column);
         auto call = std::make_unique<CallExpr>("__await");
         call->line = w.line;
-        call->args.push_back(ParseUnary());
+        ExprPtr task = ParseUnary();
+        if (auto* c = dynamic_cast<CatchExpr*>(task.get()); c && c->orElse) {   // `await F(x) catch v`: v when the awaited task fails
+            call->args.push_back(std::move(c->e));               // (as natively; design note 233)
+            call->argNames.push_back("");
+            return std::make_unique<CatchExpr>(std::move(call), std::move(c->orElse));
+        }
+        call->args.push_back(std::move(task));
         call->argNames.push_back("");
         return call;
     }
@@ -2571,13 +2588,9 @@ private:
                 while (Peek().text != "event") ++m_pos;
                 ++m_pos;
                 const std::string ename = ConsumeIdentRun("event name");
+                const int arity = ParseEventParams();
                 Match(Tok::Semicolon);
-                auto ev = std::make_unique<MapExpr>();
-                ev->keys.push_back("__event");
-                ev->values.push_back(std::make_unique<StringExpr>(name + "." + ename));
-                ev->keys.push_back("__subs");
-                ev->values.push_back(std::make_unique<ArrayExpr>());
-                addField(ename, KAny, pub, std::move(ev), false, 0, Prev().line);
+                addField(ename, KAny, pub, EventValue(name + "." + ename, arity), false, 0, Prev().line);
                 continue;
             }
             const int vis = MemberVisibility();  // design note 75
@@ -2706,7 +2719,7 @@ private:
                     continue;
                 }
             }
-            if (IsTypedFunctionAhead() || IsBareFunctionAhead()) RefuseOldFunction(name);
+            if (!IsEventDeclAhead() && (IsTypedFunctionAhead() || IsBareFunctionAhead())) RefuseOldFunction(name);
             if (Check(Tok::Function)) {
                 const Token nameTok = m_toks[m_pos + 1];
                 const std::string& nm = nameTok.text;
@@ -3026,7 +3039,10 @@ private:
                 // `catch (A a) { .. } catch (B b) { .. }` (design note 211, as natively): one clause per error type. The
                 // try keeps one typed catch of a hidden name; its block picks the clause by the error's enum
                 // (__error_of), and an error no clause takes goes on (`throw`)
-                if (st->typedCatch && Check(Tok::Ident) && Peek().text == "catch" && m_toks[m_pos + 1].type == Tok::LParen) {
+                // One clause of an enum of the file goes the same way (design note 234): it takes that enum's errors
+                // only, as natively, not every error of the VM.
+                if (st->typedCatch && ((Check(Tok::Ident) && Peek().text == "catch" && m_toks[m_pos + 1].type == Tok::LParen) ||
+                                       (m_scoped && m_enums.count(firstType)))) {
                     struct Clause { std::string type, name; StmtList body; int line; };
                     std::vector<Clause> clauses;
                     clauses.push_back({firstType, st->catchVar, std::move(st->catchB), firstAt.line});
@@ -3048,7 +3064,14 @@ private:
                     static std::atomic<int> caughtIds{0};
                     const std::string hidden = "__caught" + std::to_string(caughtIds.fetch_add(1));
                     StmtList chain;
-                    {
+                    {   // an error of the VM itself (not a thrown value) goes on as it was (__rethrow_error)
+                        auto again = std::make_unique<CallExpr>("__rethrow_error");
+                        again->line = clauses.back().line;
+                        again->args.push_back(std::make_unique<VarExpr>(hidden));
+                        again->argNames.push_back(std::string());
+                        auto st2 = std::make_unique<ExprStmt>(std::move(again));
+                        st2->line = clauses.back().line;
+                        chain.push_back(std::move(st2));
                         auto rethrow = std::make_unique<ThrowStmt>(std::make_unique<VarExpr>(hidden));
                         rethrow->line = clauses.back().line;
                         chain.push_back(std::move(rethrow));
@@ -3086,10 +3109,11 @@ private:
             }
             return st;
         }
-        // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load).
+        // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load); in
+        // `okayscript script` a library module too (Delay, Offload; design note 233).
         // `import okay.math` is a library module the VM has (below); its constraint names (math.Number, math.Integer,
         // math.Floating) for generics are read from the file before (design note 153).
-        if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
+        if (!m_scoped && Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
             m_toks[m_pos + 1].text == "okay.async" &&
             m_toks[m_pos + 1].line == Peek().line) {
             m_pos += 2;
@@ -3151,6 +3175,7 @@ private:
             Expect(Tok::LParen, "'('");
             Match(Tok::Var);
             if ((Check(Tok::LBracket) || Check(Tok::LBrace)) && IsUnpackLoopAhead()) return ParseUnpackLoop(true);
+            if (m_scoped && Check(Tok::Ident) && m_toks[m_pos + 1].type == Tok::Comma) return ParseNamesLoop();
             const bool kvType = Check(Tok::Ident) && Peek().text == "KeyValuePair";
             std::string var = ConsumeIdentRun("loop variable");   // `var x`, `int x`, `KeyValuePair<K, V> kv`
             const Token varAt = Prev();
@@ -3574,16 +3599,19 @@ private:
     // What `for x in ...` and `foreach (x in ...)` walk: a collection, or the whole numbers of `a..b` (b not included;
     // round E6 natively). `..` is two '.' tokens side by side; only here may a range be written.
     void ParseLoopSource(ForEachStmt& fe) {
-        const bool saved = m_rangeHead;
+        const bool saved = m_rangeHead, savedSource = m_loopSource;
         m_rangeHead = true;
+        m_loopSource = true;
         ExprPtr lo;
         try {
             lo = ParseExpression();
         } catch (...) {
             m_rangeHead = saved;
+            m_loopSource = savedSource;
             throw;
         }
         m_rangeHead = saved;
+        m_loopSource = savedSource;
         fe.iterable = std::move(lo);
         if (!IsRangeAhead()) return;
         m_pos += 2;
@@ -3667,6 +3695,127 @@ private:
         for (auto& st : ParseBlockOrStmt()) fe->body.push_back(std::move(st));
         return fe;
     }
+    // The rest of `foreach (a, b in x) body` (m_pos at a), as natively (design note 231): a Map's keys and values, or a
+    // query that gives two values or more per turn (`xs.Indexed()`); each turn's tuple unpacked into the names, which
+    // the loop's body can read and not change. A count that differs is OS2163 (natively while compiling).
+    StmtPtr ParseNamesLoop() {
+        BlockScope scope(*this);
+        auto un = std::make_unique<DestructureStmt>();
+        un->declare = true;
+        un->line = Peek().line;
+        un->column = Peek().column;
+        std::vector<Token> at;
+        do {
+            const Token t = Expect(Tok::Ident, "a name for the loop");
+            if (t.text.find('.') != std::string::npos) throw ScriptError("parse error: expected a name for the loop, got '" + t.text + "'", t.line, t.column);
+            for (const std::string& prev : un->names)
+                if (prev == t.text) throw ScriptError("'" + t.text + "' is named twice", t.line, t.column);
+            CheckNewName(t.text, t.line, t.column);
+            un->names.push_back(t.text);
+            at.push_back(t);
+        } while (Match(Tok::Comma));
+        Expect(Tok::In, "'in'");
+        auto fe = std::make_unique<ForEachStmt>();
+        fe->line = at[0].line;
+        fe->column = at[0].column;
+        fe->var = "__item" + std::to_string(m_unpackLoops++);
+        auto src = std::make_unique<CallExpr>("__foreach_pairs");
+        src->line = at[0].line;
+        {
+            const bool saved = m_loopSource;
+            m_loopSource = true;
+            try {
+                src->args.push_back(ParseExpression());
+            } catch (...) {
+                m_loopSource = saved;
+                throw;
+            }
+            m_loopSource = saved;
+        }
+        src->args.push_back(std::make_unique<NumberExpr>((double)un->names.size()));
+        src->argNames.assign(2, std::string());
+        fe->iterable = std::move(src);
+        Expect(Tok::RParen, "')'");
+        for (const Token& t : at) DeclareName(t.text, t.line, t.column);   // seen in the body only
+        auto item = std::make_unique<CallExpr>("__foreach_item");
+        item->line = at[0].line;
+        item->args.push_back(std::make_unique<VarExpr>(fe->var));
+        item->args.push_back(std::make_unique<NumberExpr>((double)un->names.size()));
+        item->argNames.assign(2, std::string());
+        un->init = std::move(item);
+        fe->body.push_back(std::move(un));
+        for (auto& st : ParseBlockOrStmt()) fe->body.push_back(std::move(st));
+        return fe;
+    }
+    // Natively a query view is walked where it is written (OS2165): `xs.Keep(f)` must go on to a result
+    // (`.Total()`) or be what a foreach walks. The reader refuses one left over at the end of an expression when what
+    // it works on is known to be a query (another step, a range, Iterate, a List or Map variable, text); the rest the
+    // runtime finds (design note 231).
+    static const char* QueryStepOf(const Expr* e, const Expr** recv, std::string* base) {
+        if (auto* mc = dynamic_cast<const MethodCallExpr*>(e)) {
+            if (recv) *recv = mc->obj.get();
+            return mc->name.c_str();
+        }
+        if (auto* c = dynamic_cast<const CallExpr*>(e)) {
+            const std::size_t dot = c->name.rfind('.');
+            if (dot == std::string::npos || dot == 0) return nullptr;
+            if (base) *base = c->name.substr(0, dot);
+            return c->name.c_str() + dot + 1;
+        }
+        return nullptr;
+    }
+    bool IsQueryValue(const Expr* e) const {
+        const Expr* recv = nullptr;
+        std::string base;
+        if (auto* c = dynamic_cast<const CallExpr*>(e); c && (c->name == "__query_range" || c->name == "__query_iterate")) return true;
+        const char* step = QueryStepOf(e, &recv, &base);
+        if (!step) return false;
+        const std::string n = step;
+        if (!QueryViewStep(n) && !QueryResultStep(n)) return false;
+        if (recv) return IsQueryValue(recv) || QuerySourceKnown(recv);
+        if (base.find('.') != std::string::npos) return false;
+        VarExpr v(base);
+        return QuerySourceKnown(&v);
+    }
+    bool QuerySourceKnown(const Expr* e) const {
+        if (auto* v = dynamic_cast<const VarExpr*>(e); v && !v->dotted) {
+            const auto items = ItemsOfVar(v->n);
+            if (items.first != KAny || items.second) return true;
+        }
+        const KnownTy k = KnownType(e);
+        return k.kind == KString && k.opt.empty();
+    }
+    // A lambda given to a query step is one expression (`(x) => x.hp > 0`, or a block of one `return`), as natively
+    // (OS2164): every step of the chain that ends at e.
+    void CheckQueryLambdas(const Expr* e) const {
+        while (e) {
+            const Expr* recv = nullptr;
+            const char* step = QueryStepOf(e, &recv, nullptr);
+            if (!step || !(QueryViewStep(step) || QueryResultStep(step)) || !IsQueryValue(e)) return;
+            const std::vector<ExprPtr>* args = nullptr;
+            if (auto* mc = dynamic_cast<const MethodCallExpr*>(e)) args = &mc->args;
+            else if (auto* c = dynamic_cast<const CallExpr*>(e)) args = &c->args;
+            for (const ExprPtr& a : *args) {
+                auto* lam = dynamic_cast<const LambdaExpr*>(a.get());
+                if (!lam) continue;
+                auto* ret = lam->body.size() == 1 ? dynamic_cast<const ReturnStmt*>(lam->body[0].get()) : nullptr;
+                if (!ret || !ret->e)
+                    throw ScriptError(std::string("error OS2164: a lambda given to `") + step + "` is one expression "
+                                      "(`(x) => x.hp > 0`): put longer work in a function and call it there (`(x) => "
+                                      "Worth(x)`)", lam->line, lam->column ? lam->column : 1);
+            }
+            e = recv;
+        }
+    }
+    void CheckViewWalked(const Expr* e) const {
+        if (!m_scoped) return;
+        CheckQueryLambdas(e);
+        if (m_loopSource) return;
+        const char* step = QueryStepOf(e, nullptr, nullptr);
+        if (!step || !QueryViewStep(step) || !IsQueryValue(e)) return;
+        throw ScriptError("error OS2165: a query view is walked where it is written: walk it with `foreach (x in ..)`, or "
+                          "end it with a result such as `.ToList()`, `.Total()` or `.CountOf()`", e->line, e->line == Prev().line ? Prev().column : 1);
+    }
     // `[a, b] = ...` at the start of a statement: a bracket of plain names (or _) closed and followed by '='.
     bool IsDestructureAssignAhead() const {
         std::size_t i = m_pos + 1;
@@ -3748,7 +3897,47 @@ private:
         int idents = 0;
         const std::size_t end = ScanIdentRun(i + 1, idents);
         const Tok after = m_toks[end].type;
+        if (after == Tok::LParen && idents == 1 && m_toks[end].line == m_toks[i].line) return true;   // `event Died(int n)`
         return after == Tok::Semicolon || after == Tok::RBrace || after == Tok::End || m_toks[end].line != m_toks[i].line;
+    }
+    // `(T a, U b)` after an event's name, as natively (design note 73; the VM's events have them since design note
+    // 232): how many values its handlers get (-1 when the event has no list: any count). No `ref` or `own` (OS2222),
+    // no result (OS2223).
+    int ParseEventParams() {
+        if (!Check(Tok::LParen)) return -1;
+        ++m_pos;
+        int count = 0, depth = 0;
+        bool any = false;
+        while (!Check(Tok::End) && !(depth == 0 && Check(Tok::RParen))) {
+            const Token& t = Peek();
+            if (t.type == Tok::LParen || t.type == Tok::Lt || t.type == Tok::LBracket) ++depth;
+            if (t.type == Tok::RParen || t.type == Tok::Gt || t.type == Tok::RBracket) --depth;
+            if (t.type == Tok::Ident && (t.text == "ref" || t.text == "own") && m_scoped)
+                throw ScriptError("error OS2222: an event's parameters are read only: its handlers get the values lent (no "
+                                  "`ref`)", t.line, t.column);
+            if (depth == 0 && t.type == Tok::Comma) ++count;
+            any = true;
+            ++m_pos;
+        }
+        Expect(Tok::RParen, "')'");
+        if (Check(Tok::ResultArrow) && m_scoped)
+            throw ScriptError("error OS2223: an event gives no result: its handlers return nothing (`event Asked(..)` with "
+                              "no `->`)", Peek().line, Peek().column);
+        return any ? count + 1 : 0;
+    }
+    // The value an event starts as: {"__event": name, "__subs": [], "__arity": n} (the handlers and their numbers are
+    // kept in it; detail/Eval.ipp's events).
+    static std::unique_ptr<MapExpr> EventValue(const std::string& name, int arity) {
+        auto ev = std::make_unique<MapExpr>();
+        ev->keys.push_back("__event");
+        ev->values.push_back(std::make_unique<StringExpr>(name));
+        ev->keys.push_back("__subs");
+        ev->values.push_back(std::make_unique<ArrayExpr>());
+        if (arity >= 0) {
+            ev->keys.push_back("__arity");
+            ev->values.push_back(std::make_unique<NumberExpr>((double)arity));
+        }
+        return ev;
     }
     StmtPtr ParseEventDecl() {
         while (Peek().text != "event") ++m_pos;
@@ -3758,10 +3947,16 @@ private:
         if (name.find('.') != std::string::npos)
             throw ScriptError("an event needs a plain name, not '" + name + "'", line, Prev().column);
         DeclareName(name, line, Prev().column);   // design note 144
+        const int arity = ParseEventParams();
         Match(Tok::Semicolon);
-        auto ev = std::make_unique<MapExpr>();
-        ev->keys.push_back("__event");
-        ev->values.push_back(std::make_unique<StringExpr>(name));
+        std::unique_ptr<MapExpr> ev;
+        if (m_scoped) {
+            ev = EventValue(name, arity);   // its own list of handlers, as an object's event (design note 232)
+        } else {
+            ev = std::make_unique<MapExpr>();
+            ev->keys.push_back("__event");
+            ev->values.push_back(std::make_unique<StringExpr>(name));
+        }
         auto st = std::make_unique<VarDeclStmt>(name, std::move(ev));
         st->line = line;
         return st;
@@ -3888,6 +4083,15 @@ private:
     }
     ExprPtr ParseAssignment() {
         if (IsLambdaAhead()) return ParseLambda();
+        if (m_scoped && Check(Tok::Ident) && Peek().text == "own" && Peek().line == m_toks[m_pos + 1].line) {
+            ++m_pos;   // `own (x) => ..`: a lambda that keeps copies of what it uses, as natively (design note 232)
+            if (IsLambdaAhead()) {
+                ExprPtr lam = ParseLambda();
+                if (auto* l = dynamic_cast<LambdaExpr*>(lam.get())) l->owning = true;
+                return lam;
+            }
+            --m_pos;
+        }
         const Token targetAt = Peek();
         ExprPtr left = ParseTernary();
         // `K[0] = 5`, `K[i] += 1`, `K[0]++` on a constant array (design note 155): natively OS2022
@@ -4251,7 +4455,16 @@ private:
                     throw ScriptError("error OS2094: this call cannot fail (its function does not throw): remove `try`",
                                       tw.line, tw.column);
                 m_handledCalls.insert(InnerCall(x.get()));
-                PassError(c.err, tw.line, tw.column, "`" + c.display + "`");
+                const std::string into = PassError(c.err, tw.line, tw.column, "`" + c.display + "`");
+                if (!into.empty() && m_scoped) {   // the error becomes `into`'s `Case(from E e)` (design note 234)
+                    auto conv = std::make_unique<CatchExpr>(std::move(x), nullptr);
+                    conv->line = tw.line;
+                    conv->fromErr = c.err;
+                    conv->fromEnum = into;
+                    conv->fromCase = m_fromCase[into][c.err];
+                    if (const EnumCase* ec = FindCase(into + "." + conv->fromCase)) conv->fromValue = ec->value;
+                    return conv;
+                }
             }
             return x;
         }
@@ -4480,6 +4693,7 @@ private:
                 e = ParseMemberStep(std::move(e), safe);
             } else break;
         }
+        CheckViewWalked(e.get());
         return e;
     }
     // `{ a, b, c }` — a C# collection / array initializer (nested for dictionaries).
@@ -5341,7 +5555,34 @@ private:
         }
         if (Match(Tok::LParen)) {
             const Token open = Prev();
-            auto e = ParseExpression();
+            ExprPtr e;
+            {   // `(a..b).Convert(..)`: a range at the start of a query (design note 231)
+                const bool saved = m_rangeHead;
+                if (m_scoped) m_rangeHead = true;
+                try {
+                    e = ParseExpression();
+                } catch (...) {
+                    m_rangeHead = saved;
+                    throw;
+                }
+                m_rangeHead = saved;
+            }
+            if (m_scoped && IsRangeAhead()) {
+                const Token dots = Peek();
+                m_pos += 2;
+                auto hi = ParseExpression();
+                Expect(Tok::RParen, "')'");
+                if (!Check(Tok::Dot) || m_toks[m_pos + 1].type != Tok::Ident ||
+                    !(QueryViewStep(m_toks[m_pos + 1].text) || QueryResultStep(m_toks[m_pos + 1].text)))
+                    throw ScriptError("error OS2161: a range is walked, not kept: `for i in a..b`, `foreach (i in a..b)`, or "
+                                      "the start of a query (`(a..b).Convert(..)`)", dots.line, dots.column);
+                auto r = std::make_unique<CallExpr>("__query_range");
+                r->line = open.line;
+                r->args.push_back(std::move(e));
+                r->args.push_back(std::move(hi));
+                r->argNames.assign(2, std::string());
+                return r;
+            }
             if (m_scoped && Check(Tok::Comma)) {   // `(a, b)`: a tuple of up to 4 items, as natively (T-26, design note 217)
                 auto t = std::make_unique<CallExpr>("__tuple");
                 t->line = open.line;
@@ -5554,6 +5795,8 @@ private:
                 if (m_scoped && !Check(Tok::RParen) && !SeenLine(name) && !m_fnNames.count(name) && IsExactNumberKind(TypeKind(name)))
                     throw ScriptError("error OS2005: `" + name + "()` makes a value that starts as zeros and takes no "
                                       "arguments", nameLine, nameCol);
+                // `Iterate(start, step)`: the start of a query (design note 231), unless the program has its own
+                if (m_scoped && name == "Iterate" && !SeenLine(name) && !m_fnNames.count(name)) name = "__query_iterate";
                 auto call = std::make_unique<CallExpr>(name); call->line = Peek().line;
                 std::vector<RefArg> refs;
                 std::vector<Token> starts;
@@ -5720,6 +5963,7 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> m_throwTypes;   // owner -> function -> E
     std::unordered_map<std::string, std::set<std::string>> m_fileFns, m_voidFns;   // owner -> the file's functions
     std::unordered_map<std::string, std::set<std::string>> m_enumFrom;   // W -> each E a case `Case(from E e)` takes
+    std::unordered_map<std::string, std::map<std::string, std::string>> m_fromCase;   // W -> E -> that case's name
     struct ErrCtx { std::string display, throws; bool lambda = false; };
     std::vector<ErrCtx> m_errCtx;                      // the function bodies being read, innermost last (none: the top level)
     std::vector<std::vector<std::string>> m_tryBlocks; // each `try` block's catch types around ("*": any)
@@ -5828,12 +6072,14 @@ private:
         return f != m_enumFrom.end() && f->second.count(err);
     }
     /// An error of type `err` from `what` goes to the innermost `try` block, or out of the function (native PassError).
-    void PassError(const std::string& err, int line, int column, const std::string& what) {
+    /// The enum it becomes on the way, when that is a `Case(from err e)` of another (design note 234); else "".
+    std::string PassError(const std::string& err, int line, int column, const std::string& what) {
         if (!m_tryBlocks.empty()) {
             const std::vector<std::string>& types = m_tryBlocks.back();
             std::string list;
+            for (const std::string& t : types) if (t == "*" || t == err) return std::string();
             for (const std::string& t : types) {
-                if (t == "*" || t == err || FromCase(t, err)) return;
+                if (FromCase(t, err)) return t;
                 list += (list.empty() ? "" : ", ") + t;
             }
             throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but this `try` block catches " + list +
@@ -5841,8 +6087,9 @@ private:
                               " e) { throw .. }`, or a case of " + types[0] + " written `Case(from " + err + " e)`)", line, column);
         }
         if (m_errCtx.empty()) {   // the top level takes the type of the first error that leaves it
-            if (m_topError.empty()) { m_topError = err; return; }
-            if (m_topError == err || FromCase(m_topError, err)) return;
+            if (m_topError.empty()) { m_topError = err; return std::string(); }
+            if (m_topError == err) return std::string();
+            if (FromCase(m_topError, err)) return m_topError;
             throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but the top-level code throws " +
                               m_topError + ": an error changes type only where the code says how (`try { .. } catch (" + err +
                               " e) { throw .. }`, or a case of " + m_topError + " written `Case(from " + err + " e)`)", line, column);
@@ -5859,6 +6106,7 @@ private:
             throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but `" + f.display + "` throws " + f.throws +
                               ": an error changes type only where the code says how (`try { .. } catch (" + err +
                               " e) { throw .. }`, or a case of " + f.throws + " written `Case(from " + err + " e)`)", line, column);
+        return f.throws != err ? f.throws : std::string();
     }
     /// A call just read: one that can fail waits for its statement's end, where it must have been marked (OS2090).
     void NoteFailingCall(const Expr* e, int line, int column) {
@@ -6593,6 +6841,7 @@ private:
     int m_unpackLoops = 0;                                  // hidden variables of `for [a, b] in xs` loops
     int m_rangeLoops = 0;                                   // hidden variables of `for i in a..b` and `repeat n`
     bool m_rangeHead = false;                               // reading what a loop walks: `a..b` may follow
+    bool m_loopSource = false;                              // reading what a foreach walks: a query view may end it
     int m_operators = 0;                                    // binary operators in this expression
     std::set<std::string> m_enums;                          // enum type names
     std::set<std::string> m_userClasses;                    // plain classes (no base), from the prepass

@@ -1,0 +1,11 @@
+// A struct field of a struct type starts as that struct's zero value, as natively (design note 224).
+struct Pos {
+    public long x
+}
+struct Unit {
+    public Pos at
+}
+Unit u = Unit()
+print(u.at.x)
+u.at.x = 4
+print(u.at.x)

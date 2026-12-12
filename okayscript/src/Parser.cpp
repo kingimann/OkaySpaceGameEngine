@@ -49,8 +49,8 @@ public:
         } catch (const ScriptError& e) {   // thrown where the program is parsed, as any other mistake
             m_aliasError = std::make_unique<ScriptError>(e);
         }
-        ScanEnums(); ScanInterfaces(); ScanUserClasses(); ScanGenerics();
         m_scoped = detail::TypedNumbersOn();   // design note 144
+        ScanEnums(); ScanInterfaces(); ScanUserClasses(); ScanGenerics();
         for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
             if (m_toks[i].type == Tok::Function && m_toks[i + 1].type == Tok::Ident) m_fnNames.insert(m_toks[i + 1].text);
         ScanDeclaredTypes();
@@ -569,8 +569,9 @@ public:
             if (m_toks[i + 1].type != Tok::Ident) continue;
             const std::size_t j = SkipTypeSuffix(i + 2);
             if (m_toks[j].type == Tok::LBrace) m_userClasses.insert(m_toks[i + 1].text);
-            else if (m_toks[j].type == Tok::Colon && m_toks[j + 1].type == Tok::Ident && m_interfaces.count(m_toks[j + 1].text))
-                m_userClasses.insert(m_toks[i + 1].text);   // `struct Circle : Shape` (design note 156)
+            else if (m_toks[j].type == Tok::Colon && m_toks[j + 1].type == Tok::Ident &&
+                     (m_interfaces.count(m_toks[j + 1].text) || (m_scoped && IsCoreInterface(m_toks[j + 1].text))))
+                m_userClasses.insert(m_toks[i + 1].text);   // `struct Circle : Shape` (design note 156), `struct P : Text`
             else if (m_toks[j].type == Tok::Colon && m_toks[j + 1].type == Tok::Ident && m_toks[SkipTypeSuffix(j + 2)].type == Tok::LBrace)
                 withBase.push_back({m_toks[i + 1].text, m_toks[j + 1].text});
         }
@@ -850,7 +851,22 @@ public:
         if (m_toks[i].type != Tok::Ident || m_toks[i + 1].type != Tok::Ident) return false;
         i = SkipTypeSuffix(i + 2);
         return m_toks[i].type == Tok::Colon && m_toks[i + 1].type == Tok::Ident &&
-               (m_userClasses.count(m_toks[i + 1].text) || m_interfaces.count(m_toks[i + 1].text));
+               (m_userClasses.count(m_toks[i + 1].text) || m_interfaces.count(m_toks[i + 1].text) ||
+                (m_scoped && IsCoreInterface(m_toks[i + 1].text)));
+    }
+    struct StructField { std::string owner, field, type; int line = 0, column = 0; };
+    std::vector<StructField> m_structFields;   // fields whose type is a struct of the file (CheckInterfaces)
+    // `struct Name` is declared in the file (a value type: a field of it starts as its zero value).
+    bool IsStructName(const std::string& n) const {
+        for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
+            if (m_toks[i].type == Tok::Ident && m_toks[i].text == "struct" && m_toks[i + 1].type == Tok::Ident &&
+                m_toks[i + 1].text == n && m_toks[SkipTypeSuffix(i + 2)].type != Tok::Lt)
+                return m_userClasses.count(n) != 0;
+        return false;
+    }
+    // okay.core's interfaces a struct lists to have methods made from its fields (T-60, design note 224)
+    static bool IsCoreInterface(const std::string& n) {
+        return n == "Text" || n == "Equality" || n == "Hashing" || n == "Ordered" || n == "Copying";
     }
     // ---- `when` and the build values (design note 157; C-8, C-18): a choice made before the script runs, from what it
     // runs on (`os`, `arch`; the VM is never a release build) and the file's top-level `const bool` flags. Only the
@@ -1145,6 +1161,24 @@ public:
     // After the file is read: an interface that extends itself (OS2004), and a struct or class without a method one of
     // its interfaces needs (OS2063, at the struct's name), as natively.
     void CheckInterfaces() const {
+        // a struct that lists one of okay.core's interfaces, and a field of a struct type that has neither the method nor
+        // the interface: natively OS2132 at the field (T-60, design note 224)
+        static const std::pair<const char*, const char*> kMade[] = {
+            {"Equality", "Equals"}, {"Hashing", "Hash"}, {"Ordered", "Compare"}, {"Copying", "Copy"}, {"Text", "AppendText"}};
+        for (const StructField& sf : m_structFields) {
+            auto owner = m_classes.find(sf.owner);
+            auto type = m_classes.find(sf.type);
+            if (owner == m_classes.end() || type == m_classes.end()) continue;
+            for (const auto& im : kMade) {
+                const auto& li = owner->second.interfaces;
+                const auto& ti = type->second.interfaces;
+                if (std::find(li.begin(), li.end(), im.first) == li.end()) continue;
+                if (std::find(ti.begin(), ti.end(), im.first) != ti.end() || type->second.methods.count(im.second)) continue;
+                throw ScriptError("error OS2132: " + std::string(im.first) + "'s `" + im.second + "` is made field by field, and "
+                                  "the field `" + sf.field + "` (" + sf.type + ") of " + sf.owner + " cannot take part (give " +
+                                  sf.type + " the same interface, or write the method by hand)", sf.line, sf.column);
+            }
+        }
         for (const auto& kv : m_ifaceInfo) {
             std::vector<std::string> todo = kv.second.bases;
             std::set<std::string> seen;
@@ -2481,7 +2515,7 @@ private:
             do {
                 const std::string b = Expect(Tok::Ident, "base class").text;
                 m_pos = SkipTypeSuffix(m_pos);
-                if (m_interfaces.count(b)) { cls.interfaces.push_back(b); continue; }
+                if (m_interfaces.count(b) || (m_scoped && IsCoreInterface(b))) { cls.interfaces.push_back(b); continue; }
                 if (!cls.base.empty() || !cls.interfaces.empty())
                     throw ScriptError(name + " can extend one class, written first: '" + b + "' is not an interface", line);
                 cls.base = b;
@@ -2711,12 +2745,19 @@ private:
                 const unsigned char items = opt ? opt : CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
                 const int declLine = Peek().line;
                 signed char typeParam = -1;   // `T v` in `struct Box<T>` (design note 153)
+                std::string structType;       // `public Pos at`: a struct's value (design note 224)
+                int structCol = 0;
                 {
                     int idents = 0;
                     const std::size_t end = ScanIdentRun(m_pos, idents);
-                    if (idents >= 2 && m_toks[end - 2].type == Tok::Ident && m_toks[end - 1].type == Tok::Ident)
+                    if (idents >= 2 && m_toks[end - 2].type == Tok::Ident && m_toks[end - 1].type == Tok::Ident) {
                         for (std::size_t k = 0; k < cls.typeParams.size(); ++k)
                             if (cls.typeParams[k] == m_toks[end - 2].text) typeParam = (signed char)k;
+                        if (m_scoped && IsStructName(m_toks[end - 2].text)) {
+                            structType = m_toks[end - 2].text;
+                            structCol = m_toks[end - 1].column;
+                        }
+                    }
                 }
                 const std::size_t fieldStart = m_pos;
                 std::string fname = ConsumeIdentRun("field name");
@@ -2731,6 +2772,12 @@ private:
                     m_pos = here;
                 }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
+                if (!structType.empty()) m_structFields.push_back({name, fname, structType, declLine, structCol});
+                if (!init && !opt && !isVarWord && !structType.empty()) {   // natively zeroed: the struct's own zero value
+                    auto make = std::make_unique<NewExpr>(structType);
+                    make->line = declLine;
+                    init = std::move(make);
+                }
                 addField(std::move(fname), kind, vis, std::move(init), isStatic, items, declLine);
                 (isStatic ? cls.staticFields : cls.fields).back().typeParam = typeParam;
                 while (Match(Tok::Comma)) {

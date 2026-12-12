@@ -1,0 +1,21 @@
+// A struct listing okay.core's Text: its own AppendText, or its fields as `Name { f = v }` (T-60, design note 224).
+struct P : Text {
+    public long x
+    public double y
+}
+struct Q : Text {
+    public long x
+    public function AppendText(this, ref string out) {
+        out.Append("Q#")
+        out.AppendI64(x)
+    }
+}
+P p = P()
+p.x = 3
+print(p)
+Q q = Q()
+q.x = 9
+print(q)
+print($"<{p}> <{q}>")
+List<Q> qs = [q, q]
+print(qs)

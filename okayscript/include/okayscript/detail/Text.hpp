@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -286,6 +287,49 @@ inline std::string Utf8Encode(std::uint32_t cp) {
     s[0] = (char)((0xF00u >> n) | cp);   // 2: 0xC0, 3: 0xE0, 4: 0xF0
     return s;
 }
+/// okay.hash's HashU64 and HashStr (our own hash.okay): what `x.Hash()` gives natively for a whole number, bool, char
+/// and text, and what a struct listing Hashing mixes (design notes 216, 224).
+inline std::uint64_t HashU64(std::uint64_t x) {
+    const std::uint64_t spread = 0x9E3779B97F4A7C15ull;
+    std::uint64_t h = x ^ (x >> 31);
+    h *= spread;
+    h = h ^ (h >> 29);
+    h *= spread;
+    return h ^ (h >> 32);
+}
+inline std::uint64_t HashStr(const std::string& s) {
+    const std::uint64_t spread = 0x9E3779B97F4A7C15ull;
+    std::uint64_t h = (std::uint64_t)s.size() * spread;
+    for (unsigned char c : s) {
+        h = (h ^ (std::uint64_t)c) * spread;
+        h = h ^ (h >> 27);
+    }
+    return HashU64(h);
+}
+/// x.Hash() of a value of the typed number model, as natively; false for a value that has no Hash here.
+template <class V> bool ValueHash(const V& v, std::uint64_t& h) {
+    if constexpr (HasInt<V>::value) {
+        if (const auto* i = v.IntValuePtr()) { h = HashU64((std::uint64_t)i->v); return true; }
+        if (const auto* r = v.RealPtr()) {
+            const double d = r->v + 0.0;   // 0.0 and -0.0 alike
+            if (r->kind == RealKind::F32) {
+                const float f = (float)d;
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &f, 4);
+                h = HashU64(bits);
+            } else {
+                std::uint64_t bits = 0;
+                std::memcpy(&bits, &d, 8);
+                h = HashU64(bits);
+            }
+            return true;
+        }
+    }
+    if (v.IsBool()) { h = HashU64(v.AsBool() ? 1 : 0); return true; }
+    if (v.IsString()) { h = HashStr(v.AsString()); return true; }
+    return false;
+}
+
 /// One character of UTF-8 text from byte i: its code point in `cp` and the bytes it takes (0 at the end). Unicode's
 /// well-formed sequences (Table 3-7: after E0 the second byte is A0..BF, after ED 80..9F, after F0 90..BF, after F4
 /// 80..8F); a broken sequence is one U+FFFD over its longest valid start (1 to 3 bytes), as okay.core's Utf8Decode

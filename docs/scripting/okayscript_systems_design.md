@@ -13778,3 +13778,34 @@ OS2012: take `s.AsStr()[a..b]`) is not refused, because the reader does not tell
 
 **Written from, and IP.** Our own native slice rules (okay/core.okay, the checker). **Possible IP conflicts:** none
 found.
+
+## 224. Equality, Hashing, Ordered, Copying and Text from the fields in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-60 (found while checking L-1, print). Natively a struct that lists okay.core's interfaces
+gets their methods made from its fields (round E3, design note 67). In `okayscript script` such a struct was not read as
+a struct at all: `struct P : Text` took the engine's component-class path, its fields became top-level names, and a
+second struct with a field of the same name was "already defined".
+
+**What changed.**
+- The reader knows the five as interfaces in the typed number model (and sets that model before its first scans, so
+  `ScanUserClasses` sees them).
+- `BasicRuntime::DerivedMethod` makes Equals (every field `==`), Compare (the first field that differs; a nested struct
+  by its own Compare), Hash (h * 31 + each field's Hash, wrapping; a List's count then its items, as List.Hash; a plain
+  enum case its index) and Copy (each field copied; a List gets its own items) when the struct lists the interface and
+  does not write the method; `==`, `<` and the others use them, and so does `Sort()` of a List of structs
+  (`SortObjects`). `Text` writes `Name { field = value, .. }`, or calls the struct's own `AppendText(ref out)`.
+- Numbers, bool and char have `Hash()` (okay.hash's HashU64, HashF64, HashF32: `detail::HashU64`, `ValueHash`; the
+  text hash moved beside them).
+- A field of a struct type that has neither the interface nor the method is OS2132 at the field before the script
+  runs; printing a struct without Text is OS2150 when it is printed (natively OS2002 when compiled; the same line).
+- A struct-typed field with no value starts as that struct's zero value (before: 0, so `u.at.x = 4` was lost).
+- `Sort()` of whole numbers compares them exactly (before: as 32-bit floats, so longs past 2^24 could be misordered).
+
+**Tests.** `both/agree/derive_text`, `derive_methods`, `derive_nested`, `struct_field_zero`, `number_hash`;
+`both/refuse/derive_field_without_equality`, `print_struct_without_text`.
+
+**Not done, unverified.** The Hash of an enum case with data inside such a struct (natively EnumHash over its
+fields) was not tested; Text of a class (not a struct) keeps the VM's older text.
+
+**Written from, and IP.** Our own okay/core.okay (the interfaces' default bodies), okay/hash.okay and
+okay/collections.okay. **Possible IP conflicts:** none found.

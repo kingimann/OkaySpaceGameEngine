@@ -1,0 +1,44 @@
+// Equality, Hashing, Ordered, Copying made from the fields; a Compare of its own; Map keys and Sort (T-60, design note 224).
+struct Key : Equality, Hashing, Ordered, Copying, Text {
+    public string_view name
+    public long id
+}
+struct Ver : Ordered, Equality {
+    public long major
+    public long minor
+    public function Compare(this, Ver other) -> int {
+        if (major != other.major) { return if (major < other.major) -1 else 1 }
+        return 0
+    }
+}
+Key a = Key()
+a.name = "b"
+a.id = 2
+Key b = Key()
+b.name = "b"
+b.id = 2
+Key c = Key()
+c.name = "a"
+c.id = 9
+print(a == b, a != b, a == c)
+print(a < c, c < a, a <= b, a.Compare(c), c.Compare(a), a.Compare(b))
+print(a.Hash() == b.Hash(), a.Hash() == c.Hash())
+print(a.Hash())
+Map<Key, long> m = Map<Key, long>()
+m[a] = 1
+m[c] = 3
+m[b] = 7
+print(m.Count(), m[a], m[c])
+Key d = a.Copy()
+d.id = 5
+print(a, d)
+List<Key> ks = [a, c, d]
+ks.Sort()
+print(ks)
+Ver v1 = Ver()
+v1.major = 1
+v1.minor = 5
+Ver v2 = Ver()
+v2.major = 1
+v2.minor = 9
+print(v1 < v2, v1 == v2, v1.Compare(v2))

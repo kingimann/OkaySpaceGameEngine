@@ -1,0 +1,5 @@
+server certificate: loaded
+page: 200 [hello over SChannel GET /page]
+big: 200 200000 bytes, right: true
+by address: refused: hostname mismatch
+server answered: 2

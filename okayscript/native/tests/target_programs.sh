@@ -10,7 +10,7 @@
 # the environment, files and folders made in the current folder (no OKAY_TEST_DIR there) and removed, the program
 # starting itself with arguments that need quoting; okay.io's buffered files, File.Seek/ReadAt/WriteAt, SetEnv and a
 # started program's working folder; fs.Copy, temporary files and folders, the path helpers and Walk), and the thread
-# programs (with Channel's try and timed calls), and okay.window's Windows back end. Their expected files are the exit
+# programs (with Channel's try and timed calls), okay.window's Windows back end, and okay.tls through SChannel. Their expected files are the exit
 # test's own (run/, panic/), or NAME.real.out where the stand-ins cannot print what a real machine does.
 set -euo pipefail
 OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
@@ -31,6 +31,9 @@ PROGRAMS+=(run/dylib_windows)
 # okay.window's Windows back end (user32, gdi32): a window shown, read back, sized and closed. The stand-ins have no
 # user32, so its .out is the stand-ins' (an error at Open); NAME.real.out, when there, is what a real machine prints.
 PROGRAMS+=(run/window_windows)
+# okay.tls through SChannel (Windows only, .targets): a server and a client on the machine, with the test certificate the
+# workflow makes (OKAY_TLS_PFX, OKAY_TLS_PASSWORD); the stand-ins load no libraries (NAME.out), NAME.real.out is Windows'.
+PROGRAMS+=(run/tls_windows)
 for t in windows-x64 linux-arm64; do
   mkdir -p "$OUT/$t"
   : > "$OUT/$t/expect.txt"

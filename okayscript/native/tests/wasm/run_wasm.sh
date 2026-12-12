@@ -223,6 +223,16 @@ if [[ -z "$FILTER" || "tls" == *"$FILTER"* ]]; then
     echo "FAIL wasm tls: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
+# a panic's stack (panic/): the failed check's position, then the WebAssembly frames by function name
+if [[ -z "$FILTER" || "trace" == *"$FILTER"* ]]; then
+  if (cd "$HERE/panic" && "$OK" build --target wasm32 trace.okay -o "$W/trace.wasm" > "$W/build.txt" 2>&1) &&
+     timeout 300 node "$HERE/browser_run.js" "$W/trace.js" "$W/trace.wasm" &&
+     cmp -s "$W/trace.wasm.stderr" "$HERE/panic/trace.expect" && [[ "$(cat "$W/trace.wasm.code")" == 70 ]]; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm trace: $(head -c 300 "$W/build.txt") $(head -c 400 "$W/trace.wasm.stderr" 2>/dev/null)"; fail=$((fail + 1))
+  fi
+fi
 # the platform's secure random source (random/): getrandom answered by crypto.getRandomValues
 if [[ -z "$FILTER" || "random" == *"$FILTER"* ]]; then
   if (cd "$HERE/random" && "$OK" build --target wasm32 random.okay -o "$W/random.wasm" > "$W/build.txt" 2>&1) &&

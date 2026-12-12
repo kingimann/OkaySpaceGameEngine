@@ -136,7 +136,13 @@ code on OkayCodegen's IR (no Binaryen).
   pages whose WebAssembly.Suspending and promising are removed (`OKAY_TEST_NO_JSPI`, `browser_page.js`): all pass.
   By hand: OpenWar's real server, built this way, on such a page, against a throwaway local PostgreSQL 16 with
   SCRAM-SHA-256: /healthz 200, and 200 again after the database restarted. `run_wasm.sh` `node` also runs the wait and
-  crypto programs built this way in plain Node 22, which has no JSPI at all. Not yet run on Supabase itself.
+  crypto programs built this way in plain Node 22, which has no JSPI at all.
+- **On Supabase (2026-12-12, run by the OpenWar session):** OpenWar's server built `--no-threads --no-jspi` runs as an
+  Edge Function on Supabase Edge Runtime 1.79.1: /healthz 200 in 0.3 s, GET /api/regions 200, POST /api/guest 200 (a new
+  player), GET /api/me 200, against Supabase's PostgreSQL through its session pooler with TLS (Deno.startTls) and
+  SCRAM-SHA-256, no extra CA. One loader bug found there and fixed: the runtime has no `performance.timeOrigin`, so the
+  wall clock was NaN; the loader now falls back to `Date.now() - performance.now()` (test: `node`, which removes
+  timeOrigin before the loader loads).
 - **Clear failures on the wrong build:** a module built for threads on a host without shared memory fails with "build
   the program with --no-threads"; a module that waits through JSPI on a host without it gets a warning naming
   `--no-jspi`.

@@ -325,7 +325,7 @@ Sockets: TCP works where the host has it, through `options.net`, an object shape
 function as a Promise that may wait on sockets; such calls and main run one at a time. A server program (`net.Listen`
 and `http.Serve`) runs as a Supabase Edge Function or under any `Deno.serve` through the loader's `serveOkayScript`:
 each request reaches the program as a connection on its listener, and its answer comes back as a `Response`.
-Supabase's Edge Runtime has neither shared memory nor JSPI: build for it with `--no-threads --no-jspi`. Experimental, run in tests in Chromium only (also with JSPI removed), not yet on Deno.
+Supabase's Edge Runtime has neither shared memory nor JSPI: build for it with `--no-threads --no-jspi`. Experimental: tested in Chromium (also with JSPI removed) and plain Node, and a real server (OpenWar's) runs this way on Supabase Edge Functions.
 
 ```text
 import { serveOkayScript } from "./server.js";

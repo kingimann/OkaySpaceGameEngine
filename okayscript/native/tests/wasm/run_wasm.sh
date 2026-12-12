@@ -251,6 +251,7 @@ if [[ -z "$FILTER" || "node" == *"$FILTER"* ]]; then
   mkdir -p "$W/node"
   if (cd "$HERE/wait" && "$OK" build --target wasm32 --no-threads --no-jspi wait.okay -o "$W/node/wait.wasm" > "$W/build.txt" 2>&1) &&
      (cd "$HERE/crypto" && "$OK" build --target wasm32 --no-threads --no-jspi crypto.okay -o "$W/node/crypto.wasm" >> "$W/build.txt" 2>&1) &&
+     (cd "$HERE/node" && "$OK" build --target wasm32 --no-threads --no-jspi clock.okay -o "$W/node/clock.wasm" >> "$W/build.txt" 2>&1) &&
      timeout 300 node "$HERE/node/run_node.mjs" "$W/node/wait.js" "$W/node" "$HERE"; then
     pass=$((pass + 1))
   else

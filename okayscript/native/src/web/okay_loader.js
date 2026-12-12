@@ -428,6 +428,11 @@ function makeSockets(provider, m) {
 // memory() the module's memory, write(fd, bytes), stdin(n), mapMemory(bytes) -> address or ENOMEM, futex(op, word
 // index, value, timeout ms or -1) for FUTEX_WAIT (op 0) and FUTEX_WAKE (1), sleepMs(ms), exit(code) for exit_group,
 // threadExit(code) for a thread's exit. One copy for the page and the thread workers.
+// Unix time in milliseconds when performance.now() was 0: the High Resolution Time specification's timeOrigin, or,
+// where the host has none (Supabase's Edge Runtime 1.79.1), Date.now() less performance.now() at load. Taken once, so
+// the wall clock and the monotonic clock move together.
+const wallOrigin = Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : Date.now() - performance.now();
+
 function makeSyscall(host) {
   const view = () => new DataView(host.memory().buffer);
   const addr = (at) => (typeof at === "bigint" ? Number(at) : at >>> 0);
@@ -439,7 +444,7 @@ function makeSyscall(host) {
   }
   function nowNs(clock) {
     // CLOCK_REALTIME (0): Unix time; the others: a clock that does not go back (the page's own time origin)
-    const ms = clock === 0n ? performance.timeOrigin + performance.now() : performance.now();
+    const ms = clock === 0n ? wallOrigin + performance.now() : performance.now();
     return BigInt(Math.floor(ms * 1e6));
   }
   const timespecMs = (at) => {

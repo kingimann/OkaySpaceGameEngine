@@ -1,0 +1,360 @@
+import okay.fs
+import okay.os
+import okay.window
+import okay.window.controls
+
+// A desktop text editor in OkayScript, without OkayEngine: the reference application "a desktop text editor" of the
+// capability tracker (docs/design/okayscript_capabilities.md, section 16). It opens, edits and saves text files
+// (Save, Save as), finds text, undoes and redoes, copies, cuts and pastes through the window clipboard, has a context
+// menu on the text, and opens more windows (File > New window), each with its own file.
+//   okayscript build examples/okayscript_desktop/text_editor/text_editor.okay -o text_editor
+//   ./text_editor [file]
+// Linux: an X11 display ($DISPLAY, over TCP for now). Windows: user32 and gdi32 (unverified until it runs there).
+// Tested end to end by okayscript/native/tests/window/run_window.sh (editor_driver.okay types, clicks and saves, and
+// the files on disk are compared). Our own code.
+
+const unsigned int CTRL = window.MOD_CONTROL
+const unsigned int SHIFT = window.MOD_SHIFT
+
+// What a window waits for: a file dialog's answer, or a choice about unsaved changes.
+enum Pending {
+    Nothing,
+    OpenFile,
+    SaveAs,
+    SaveAsThenClose,
+    CloseQuestion
+}
+
+struct Editor {
+    public window.Window w
+    public controls.Form f
+    public controls.TextEdit t
+    public controls.FileDialog dlg
+    public string path            // "" for a file not saved yet
+    public string findText
+    public bool finding           // the find bar is shown
+    public bool lineNumbers
+    public string message         // the last thing that happened, on the status line
+    public string title           // the window's title now
+    public Pending pending
+    public bool open
+    public int redraw             // frames still to draw (input came, or the window must be drawn again)
+}
+
+function NewEditor(ref window.Display d, string_view path) -> Editor throws window.WindowError {
+    Editor ed = Editor {
+        w = try d.NewWindow("Text editor", 640, 400), f = controls.Form(d), t = controls.TextEdit(),
+        dlg = controls.FileDialog(), path = string(""), findText = string(""), finding = false, lineNumbers = true,
+        message = string(""), title = string(""), pending = Pending.Nothing, open = true, redraw = 2
+    }
+    ed.f.SetFocus("text")
+    if (path.length > 0) {
+        Load(ref ed, path)
+    }
+    return ed
+}
+
+function Load(ref Editor ed, string_view path) {
+    try {
+        string data = try fs.ReadAll(path)
+        ed.t.SetText(data.AsStr())
+        ed.path = string(path)
+        ed.message = $"Opened {fs.FileName(path)}"
+    } catch (os.IoError e) {
+        ed.message = $"Could not open {path}: {os.ErrorText(e)}"
+    }
+}
+
+// Save to the editor's file; false when it has none yet or writing failed.
+function Save(ref Editor ed) -> bool {
+    if (ed.path.Length() == 0) {
+        return false
+    }
+    try {
+        try fs.WriteAll(ed.path.AsStr(), ed.t.Text())
+        ed.t.Saved()
+        ed.message = $"Saved {fs.FileName(ed.path.AsStr())}"
+        return true
+    } catch (os.IoError e) {
+        ed.message = $"Could not save {ed.path}: {os.ErrorText(e)}"
+    }
+    return false
+}
+
+function Folder(Editor ed) -> string {
+    if (ed.path.Length() > 0) {
+        return string(fs.Parent(ed.path.AsStr()))
+    }
+    string here = string(".")
+    try {
+        here = try os.CurrentDir()
+    } catch (os.IoError e) {
+    }
+    return here
+}
+
+function AskFile(ref window.Display d, ref Editor ed, controls.DialogMode mode, Pending why) throws window.WindowError {
+    string folder = Folder(ed)
+    string name = string(if (ed.path.Length() > 0) fs.FileName(ed.path.AsStr()) else "")
+    if (mode == controls.DialogMode.Open) {
+        name = string("")
+    }
+    ed.pending = why
+    try ed.dlg.Start(ref d, ed.w, mode, folder.AsStr(), name.AsStr())
+}
+
+function FindNext(ref Editor ed) {
+    if (ed.findText.Length() == 0) {
+        return
+    }
+    if (ed.t.Find(ed.findText.AsStr(), false)) {
+        ed.message = string("")
+    } else {
+        ed.message = $"\"{ed.findText}\" was not found"
+    }
+}
+
+// Ask to close: at once when nothing is unsaved, otherwise the question bar comes first.
+function AskClose(ref window.Display d, ref Editor ed) throws window.WindowError {
+    if (ed.t.modified) {
+        ed.pending = Pending.CloseQuestion
+    } else {
+        try d.CloseWindow(ed.w)
+        ed.open = false
+    }
+}
+
+// One frame of one window. `more` is set when a new window is wanted (File > New window, or a file opened while this
+// window has one), with the file it opens in `openNext` ("" for none).
+function Frame(ref window.Display d, ref Editor ed, ref bool more, ref string openNext) throws window.WindowError {
+    try ed.f.SyncClipboard(ref d, ed.w)
+    ed.f.Begin(ed.w.width, ed.w.height)
+    if (ed.dlg.active) {
+        controls.DialogResult r = ed.f.ShowFileDialog(ref ed.dlg)
+        if (r == controls.DialogResult.Chosen) {
+            if (ed.pending == Pending.OpenFile) {
+                if (ed.t.modified || ed.path.Length() > 0) {
+                    openNext = ed.dlg.path.Copy()      // this window has a file already: a new window opens it
+                    more = true
+                } else {
+                    string chosen = ed.dlg.path.Copy()
+                    Load(ref ed, chosen.AsStr())
+                }
+            } else {
+                ed.path = ed.dlg.path.Copy()
+                bool saved = Save(ref ed)
+                if (saved && ed.pending == Pending.SaveAsThenClose) {
+                    ed.f.End()
+                    try d.CloseWindow(ed.w)
+                    ed.open = false
+                    return
+                }
+            }
+            ed.pending = Pending.Nothing
+            ed.f.SetFocus("text")
+        } else if (r == controls.DialogResult.Cancelled) {
+            ed.pending = Pending.Nothing
+            ed.f.SetFocus("text")
+        }
+        ed.f.End()
+        try d.Show(ed.w, ed.f.canvas)
+        if (!ed.dlg.active) {
+            ed.redraw = 2                              // the editor itself again on the next frames
+        }
+        return
+    }
+    bool newWindow = ed.f.Shortcut('n' as unsigned int, CTRL)
+    bool openFile = ed.f.Shortcut('o' as unsigned int, CTRL)
+    bool saveAs = ed.f.Shortcut('s' as unsigned int, CTRL | SHIFT)
+    bool save = ed.f.Shortcut('s' as unsigned int, CTRL)
+    bool close = ed.f.Shortcut('w' as unsigned int, CTRL)
+    bool find = ed.f.Shortcut('f' as unsigned int, CTRL)
+    bool findNext = ed.f.Shortcut(window.KEY_F1 + 2, 0)
+    bool cut = false
+    bool copy = false
+    bool paste = false
+    bool selectAll = false
+    // the menu bar
+    ed.f.MenuBar()
+    if (ed.f.Menu("File")) {
+        newWindow = ed.f.MenuItem("New window", "Ctrl+N") || newWindow
+        openFile = ed.f.MenuItem("Open...", "Ctrl+O") || openFile
+        save = ed.f.MenuItem("Save", "Ctrl+S") || save
+        saveAs = ed.f.MenuItem("Save as...", "Ctrl+Shift+S") || saveAs
+        ed.f.MenuSeparator()
+        close = ed.f.MenuItem("Close window", "Ctrl+W") || close
+        ed.f.EndMenu()
+    }
+    if (ed.f.Menu("Edit")) {
+        if (ed.f.MenuItem("Undo", "Ctrl+Z", ed.t.CanUndo())) {
+            ed.t.Undo()
+        }
+        if (ed.f.MenuItem("Redo", "Ctrl+Y", ed.t.CanRedo())) {
+            ed.t.Redo()
+        }
+        ed.f.MenuSeparator()
+        cut = ed.f.MenuItem("Cut", "Ctrl+X", ed.t.HasSelection())
+        copy = ed.f.MenuItem("Copy", "Ctrl+C", ed.t.HasSelection())
+        paste = ed.f.MenuItem("Paste", "Ctrl+V")
+        ed.f.MenuSeparator()
+        selectAll = ed.f.MenuItem("Select all", "Ctrl+A")
+        find = ed.f.MenuItem("Find...", "Ctrl+F") || find
+        findNext = ed.f.MenuItem("Find next", "F3") || findNext
+        ed.f.EndMenu()
+    }
+    if (ed.f.Menu("View")) {
+        if (ed.f.MenuItem(if (ed.lineNumbers) "Hide line numbers" else "Show line numbers")) {
+            ed.lineNumbers = !ed.lineNumbers
+        }
+        ed.f.EndMenu()
+    }
+    ed.f.EndMenuBar()
+    // the question about unsaved changes
+    if (ed.pending == Pending.CloseQuestion) {
+        ed.f.Row()
+        ed.f.Label("This file has changes that are not saved.")
+        bool yes = ed.f.Button("Save")
+        bool no = ed.f.Button("Close without saving")
+        bool cancel = ed.f.Button("Cancel")
+        ed.f.EndRow()
+        if (yes) {
+            ed.pending = Pending.Nothing
+            if (ed.path.Length() == 0) {
+                try AskFile(ref d, ref ed, controls.DialogMode.Save, Pending.SaveAsThenClose)
+            } else if (Save(ref ed)) {
+                ed.f.End()
+                try d.CloseWindow(ed.w)
+                ed.open = false
+                return
+            }
+        } else if (no) {
+            ed.f.End()
+            try d.CloseWindow(ed.w)
+            ed.open = false
+            return
+        } else if (cancel) {
+            ed.pending = Pending.Nothing
+        }
+    }
+    // the find bar
+    if (find) {
+        ed.finding = true
+        ed.f.SetFocus("find")
+    }
+    if (ed.finding) {
+        ed.f.Row()
+        ed.f.Label("Find")
+        bool entered = ed.f.TextField("find", ref ed.findText, 30)
+        bool next = ed.f.Button("Next")
+        bool done = ed.f.Button("Done")
+        ed.f.EndRow()
+        if (entered || next) {
+            FindNext(ref ed)
+        }
+        if (done || (ed.f.Focused() == "find" && ed.f.Shortcut(window.KEY_ESCAPE, 0))) {
+            ed.finding = false
+            ed.f.SetFocus("text")
+        }
+    }
+    if (findNext) {
+        FindNext(ref ed)
+    }
+    // the text, and its context menu
+    ed.f.TextArea("text", ref ed.t, 0, 0, ed.lineNumbers)
+    if (ed.f.ContextMenu("text menu")) {
+        cut = ed.f.MenuItem("Cut", "Ctrl+X", ed.t.HasSelection()) || cut
+        copy = ed.f.MenuItem("Copy", "Ctrl+C", ed.t.HasSelection()) || copy
+        paste = ed.f.MenuItem("Paste", "Ctrl+V") || paste
+        ed.f.MenuSeparator()
+        selectAll = ed.f.MenuItem("Select all", "Ctrl+A") || selectAll
+        ed.f.EndMenu()
+    }
+    if (cut || copy) {
+        try d.SetClipboard(ed.w, ed.t.SelectedText().AsStr())
+        if (cut) {
+            ed.t.DeleteSelection()
+        }
+    }
+    if (paste) {
+        string got = try d.Clipboard(ed.w, 1000)
+        ed.t.Insert(got.AsStr())
+    }
+    if (selectAll) {
+        ed.t.SelectAll()
+    }
+    string name = string(if (ed.path.Length() > 0) fs.FileName(ed.path.AsStr()) else "Untitled")
+    string changed = string(if (ed.t.modified) " (changed)" else "")
+    ed.f.StatusLine($"{name}{changed}   Line {ed.t.CaretLine() + 1}, Column {ed.t.CaretColumn() + 1}   {ed.message}")
+    ed.f.End()
+    try d.Show(ed.w, ed.f.canvas)
+    // after the frame: the actions that change the window or start a dialog
+    string title = $"{name}{if (ed.t.modified) " *" else ""} - Text editor"
+    if (title.AsStr() != ed.title.AsStr()) {
+        try d.SetTitle(ed.w, title.AsStr())
+        ed.title = title
+    }
+    if (newWindow) {
+        more = true
+    }
+    if (openFile) {
+        try AskFile(ref d, ref ed, controls.DialogMode.Open, Pending.OpenFile)
+    } else if (saveAs || (save && ed.path.Length() == 0)) {
+        try AskFile(ref d, ref ed, controls.DialogMode.Save, Pending.SaveAs)
+    } else if (save) {
+        Save(ref ed)
+    }
+    if (close) {
+        try AskClose(ref d, ref ed)
+    }
+}
+
+function Run(string_view first) throws window.WindowError {
+    window.Display d = try window.Open()
+    List<Editor> editors = List<Editor>()
+    editors.Add(try NewEditor(ref d, first))
+    window.Event e = window.Event()
+    long open = 1
+    while (open > 0) {
+        while (try d.Wait(ref e, 30)) {
+            for i in 0..editors.Length() {
+                if (!editors[i].open || editors[i].w.id != e.window) {
+                    continue
+                }
+                editors.At(i).f.Feed(e)
+                editors.At(i).redraw = 2
+                if (e.kind == window.EventKind.Resize) {
+                    editors.At(i).w.width = e.width
+                    editors.At(i).w.height = e.height
+                } else if (e.kind == window.EventKind.Close) {
+                    try AskClose(ref d, ref editors.At(i))
+                }
+            }
+        }
+        bool more = false
+        string openNext = string("")
+        for i in 0..editors.Length() {
+            if (editors[i].open && editors[i].redraw > 0) {
+                editors.At(i).redraw = editors[i].redraw - 1
+                try Frame(ref d, ref editors.At(i), ref more, ref openNext)
+            }
+        }
+        if (more) {
+            editors.Add(try NewEditor(ref d, openNext.AsStr()))
+        }
+        open = 0
+        foreach (ed in editors) {
+            if (ed.open) {
+                open++
+            }
+        }
+    }
+    d.Close()
+}
+
+try {
+    List<string> args = os.Args()
+    try Run(if (args.Length() > 1) args[1].AsStr() else "")
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+    os.Exit(1)
+}

@@ -1,0 +1,8 @@
+// A generic interface is named with its type arguments (OS2056, T-42), on both sides.
+interface Source<T> {
+    function Next(ref this) -> T
+}
+function Use(Source s) -> long {
+    return 1
+}
+print(1)

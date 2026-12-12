@@ -595,6 +595,15 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         }
         names = &ownNames;
     }
+    if constexpr (detail::HasInt<V>::value) {   // the object keeps its type arguments for its methods (design note 213)
+        std::string joined;
+        bool any = false;
+        for (std::size_t t = 0; t < typeArgs.size(); ++t) {
+            joined += (t ? "\x1f" : "") + typeArgs[t];
+            any = any || !typeArgs[t].empty();
+        }
+        if (any) (*inst.AsMap())["__targs"] = V{joined};
+    }
     struct TypedFields {   // once the object is made, each field written as a type parameter is converted
         const UserClass& c; V& inst; const std::vector<std::string>& types;
         void Apply() const {
@@ -1287,6 +1296,29 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             const std::size_t p = nm.empty() ? next++ : (std::size_t)(std::find(fn.params.begin(), fn.params.end(), nm) - fn.params.begin());
             if (p < fn.paramIface.size() && !fn.paramIface[p].empty()) IfaceValue(args[i], fn.paramIface[p]);
         }
+    // A method of a generic struct (`struct Box<T>`, design note 213): its `T x` and `-> T` take the type its object
+    // was made with (kept in the object as "__targs"), as natively each copy of the struct has its own methods
+    std::vector<std::string> classTypes;
+    if constexpr (detail::HasInt<V>::value) {
+        if (fn.typeParams.empty() && (fn.resultTypeParam >= 0 || !fn.paramTypeParam.empty()) && detail::TypedNumbersOn())
+            if (auto m = self.AsMap()) {
+                auto t = m->find("__targs");
+                if (t != m->end() && t->second.IsString()) {
+                    const std::string all = t->second.AsString();
+                    for (std::size_t a = 0, b; a <= all.size(); a = b + 1) {
+                        b = all.find('\x1f', a);
+                        if (b == std::string::npos) b = all.size();
+                        classTypes.push_back(all.substr(a, b - a));
+                    }
+                }
+            }
+    }
+    auto classTyped = [&](std::size_t i, V v) {
+        if (classTypes.empty() || i >= fn.paramTypeParam.size()) return v;
+        const signed char tp = fn.paramTypeParam[i];
+        if (tp < 0 || (tp & 0x40) || (std::size_t)tp >= classTypes.size() || classTypes[(std::size_t)tp].empty()) return v;
+        return detail::GenericArg<V>(classTypes[(std::size_t)tp], v);
+    };
     if (!names && !generic) {
         // Positional arguments (nearly every call): bind them straight, no slot lists.
         for (std::size_t i = 0; i < np; ++i) {
@@ -1297,6 +1329,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else if (k) v = DefaultForKind<V>(k);
             if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
+            if (!classTypes.empty()) v = classTyped(i, std::move(v));
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     } else {
@@ -1317,6 +1350,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else v = k ? DefaultForKind<V>(k) : V{};
             if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
+            if (!classTypes.empty()) v = classTyped(i, std::move(v));
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     }
@@ -1335,6 +1369,9 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     curLine = callerLine; curCol = callerCol;
     if (fn.returnKind & 0x0F) ret = CoerceToKind<V>(fn.returnKind, ret, what());
     if (generic && !generic->resultType.empty()) ret = detail::GenericArg<V>(generic->resultType, ret);
+    if (!classTypes.empty() && fn.resultTypeParam >= 0 && (std::size_t)fn.resultTypeParam < classTypes.size() &&
+        !classTypes[(std::size_t)fn.resultTypeParam].empty())
+        ret = detail::GenericArg<V>(classTypes[(std::size_t)fn.resultTypeParam], ret);
     if (fn.paramRef.empty()) return ret;
     // `ref` parameters (design note 139): their last values go back with the result, one per argument of the call,
     // for the caller's code to write into its places (__ref_result, __ref_out)

@@ -19,11 +19,11 @@ import okay.tls as tls
 // The parts of an https URL: http.ParseUrl's, with the port 443 when the URL names none.
 public function ParseUrl(string_view text) -> http.Url throws http.HttpError {
     long colon = text.Find("://")
-    if (colon < 0 || !http.SameNoCase(text.ByteRange(0, colon as unsigned long), "https")) {
+    if (colon < 0 || !http.SameNoCase(text.ByteRange(0, (colon as unsigned long)), "https")) {
         throw http.HttpError.BadUrl("only https URLs")
     }
     string plain = string("http")
-    plain.Append(text.ByteRange(colon as unsigned long, text.Length()))
+    plain.Append(text.ByteRange((colon as unsigned long), text.Length()))
     http.Url u = try http.ParseUrl(plain)
     string_view a = u.authority.AsStr()
     // no port written: the authority ends with the host (a name, an IPv4 address, or "[v6]")
@@ -65,7 +65,7 @@ public function Post(string_view url, string_view contentType, string_view body,
 // `r` sent to the https `url`, and the response with its body still to read (http.BodyReader).
 public function Open(string_view url, own http.Request r, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.BodyReader throws http.HttpError {
     http.Connection c = try SendHead(url, ref r, ms, cfg)
-    return try http.Stream(c, r.method.AsStr())
+    return try http.StreamBody(c, r.method.AsStr())
 }
 
 // GET the https `url` with the body to read a part at a time.

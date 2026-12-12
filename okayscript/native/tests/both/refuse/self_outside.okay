@@ -1,0 +1,5 @@
+// `Self` outside an interface or a type's methods is refused (OS2121, T-45).
+function Twice(Self x) -> long {
+    return 2
+}
+print(1)

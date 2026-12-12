@@ -13285,12 +13285,10 @@ address, the system store refusing the test CA, chunked over TLS, and openssl's 
 **Threads in objects**: already done by design note 96 (`interop/threads_obj`, `net_obj`, `panic_thread_obj`, run by
 run_interop.sh); OpenWar's note predates it. Nothing changed for it here.
 ## 210. Read-only slices `const T[]`, and the standard library from threads (2026-12-12)
-
 (Numbers 198 to 209 are left to the sessions working on OkayScript beside this one, so two branches do not take the same
 number.) `LANGUAGE_COMPLETENESS.md` T-68 and Q-39. Found by a real program, OpenWar's threaded server: a spawned thread
 could not parse or print a number, call okay.math, read JSON or look up a name, because each of those reads a module
 array, and the race check (OS2084) refused every module array a thread reaches.
-
 **Existing code (rules 19c, 19d).** Branch `claude/okayscript-const-array-threads` (2f9307958, merged here and
 finished): the race check skips constant arrays (design note 82: nothing changes them after the program starts), the
 read-only tables of okay.core, okay.math, okay.net and okay.text were made `const`, and okay.net's DNS query counter
@@ -13299,12 +13297,10 @@ the helper `Horner(double[] c, ..)` as a slice, and a constant array could not b
 items) — and it had made others that are lent the same way const (ERF_Q, LGAMMA_G1, LGAMMA_G2, LGAMMA_ZG), so `math.Erfc` and `math.LogGamma` no longer
 compiled. The slice type (`SliceOf`), the constant-array checks (`ConstArrayRoot`, `ConstArrayChanged`) and the one place
 check (`Changeable`) are extended, not copied.
-
 **The spelling.** The owner asked for no new syntax where an existing spelling can carry it. `const` already means "only
 read" for declarations and constant arrays; written before a parameter's slice type, `const T[] xs`, it says the
 function only reads the items. Nothing else was added: no new word, no new operator, and `const T[] NAME = [..]` at a
 declaration stays a constant array (only a parameter list reads `const` as part of the type).
-
 **What changed (native).**
 - The parameter reader takes `const` before a slice type (`TypeRef::readOnly`); before any other type it is OS2002 (a
   parameter is already read-only).
@@ -13322,19 +13318,15 @@ declaration stays a constant array (only a parameter list reads `const` as part 
   fast path still reads it through `Data()` in `unsafe`). These were found after the first list (OpenWar's own
   table-free Base64 was the workaround); every module array of `okayscript/okay/` was searched again: the ones left
   are locals and `panicHandlerBits` (`--freestanding` only, written by `SetPanicHandler`).
-
 **What changed (script VM, `okayscript script`).** The file's first scan records each function's plain `T[]`
 parameters (`m_sliceParams`); a constant array given to one is OS2022 with the native words, and a `const T[]`
 parameter given to one is OS2002, both while reading; `const` on a parameter that is no slice is OS2002. A change
 through a slice parameter was already refused while running at the same line (OS2006). Under the engine's rules
 nothing changes.
-
 **Not done.** `const T[]` written as the type of a local, a field or a result, or inside a function type. The VM's
 refusal of every change through a *plain* slice parameter (natively allowed) is a separate gap, not changed here.
-
 **Speed (rule 2b).** No code changes: a read-only slice is the same 16 bytes and the same loads; the math functions are
 the same instructions (the benchmark check, below in the report, runs the compiled programs).
-
 **Tests.** `run/readonly_slice`, `run/thread_stdlib_shared` (four threads: ParseF64 and ParseF64Status (what
 okay.db.postgres reads float8 and numeric with), float printing, okay.math's Log, Exp, Sin, Erfc, LogGamma, Gamma below
 0, Pow, Atan, okay.json Read and Write, base64 EncodeText and DecodeText, Crc32Str, net.Lookup("localhost")),
@@ -13343,7 +13335,6 @@ okay.db.postgres reads float8 and numeric with), float printing, okay.math's Log
 `const_array_slicing` (now the change through the part is refused), `const_array_slice_arg` (new words);
 `both/agree/readonly_slice`; `both/refuse/readonly_slice_write`, `readonly_slice_to_slice`, `const_array_to_slice`,
 `readonly_param_not_slice`.
-
 **Written from, and IP.** Written from our own checker's slice and constant-array rules (design notes 82, 155) and the
 general idea of a read-only view, in our own words. **Possible IP conflicts:** none found.
 
@@ -13464,7 +13455,7 @@ instruction of design note 129 (`copy_value`, after a value read from a place wh
 with its items (`CopyKept`, which `CopyStruct` uses for fields too), and a struct field that holds a fixed array stays
 one when it is set (`WriteField`, with the native length check). `T[N][M]` (any number of sizes) is read too: each level
 a fixed array, the rows of a literal made fixed row by row, and zeros without a value (before, `long[2][2] m` was "used
-before it is set"). An array given to a slice parameter (`long[] xs`, `const long[] xs`) of the file's function is lent, not copied (`__lend`, which the copy step reads through), so a change through a plain slice parameter reaches the caller's array as natively; a method's slice parameter and a call through a function value still get a copy (not yet lent). A List stays shared, and the engine's rules (no typed model) are unchanged. No new instruction and no
+before it is set"). An array given to a slice parameter (`long[] xs`, `const long[] xs`) of the file's function is lent, not copied (`__lend`, which the copy step reads through), so a change through a plain slice parameter reaches the caller's array as natively; since design note 213 a method's slice parameter too (the receiver's class known while reading); a call through a function value still gets a copy (not yet lent). A List stays shared, and the engine's rules (no typed model) are unchanged. No new instruction and no
 bytecode change: a `.okbc` file makes the arrays while running, as before.
 
 **Speed.** Nothing changes while running in the VM except the copy of a fixed array where natively one is copied too (a
@@ -13478,3 +13469,76 @@ test of one byte for any other list); natively a `finally` is the `defer` code i
 
 **Written from, and IP.** Written from our native checker's error rules and messages and our own VM reader, in our own
 words. **Possible IP conflicts:** none found.
+
+## 213. `extend`, generic structs' methods and `Self` in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-42, T-45, T-47, T-49 (work order step 8).
+
+**Existing code (rules 19c, 19d).** The VM reader's token passes before parsing (type aliases, design note 150), its
+class reader (ParseUserClass) and generic machinery (design note 153: `__tp_` arguments, `GenericArg`,
+`paramTypeParam`, `resultTypeParam`, `MakeInstance`'s TypedFields). Extended in place.
+
+**`extend` (T-49).** `extend Name [: I, J] { methods }` of a struct or class of the same file is a token pass
+(`ExpandExtends`, beside `ExpandTypeAliases`): its method tokens move before the type's closing `}`, its interfaces join
+the type's `:` list, so the one class reader reads them; every token keeps its line and column. A method written twice
+is now refused as natively, OS2004 at the second with the first's line (it was "already has a method named" without a
+column). `extend` of a generic type (`extend List<T>`), of another module's type or of a type of the language is
+refused with its place (`both/vm_refuses/extend_list`). A word `extend` that is not followed by a name and `:` or `{`
+on its line stays a name.
+
+**Generic structs' methods (T-47; a silent wrong answer).** `Box<double> b; b.Set(2)` kept the whole number 2 and
+`b.Plus(1) / 2` divided whole numbers, since a method's `T x` was not converted: the VM kept no type arguments with
+the object. `MakeInstance` now keeps them in the object (`"__targs"`, the types joined by `\x1f`), and `InvokeCall`
+converts a method's parameters written as one of its struct's type parameters (`paramTypeParam`, read already for
+constructors) and its result (`-> T`, now read for a method without type parameters of its own) with `GenericArg`, so
+a wrong argument is OS2002 when the call runs. A bytecode file's type-parameter marks of a function with no type
+parameters of its own (its struct's) were refused by the reader (`a type parameter mark is ..`); they are read now (up
+to 16), with no format change.
+
+**`Self` (T-45).** The script VM ran `Self` everywhere: a plain function's `Self x` and a value of an interface whose
+methods take or give `Self` (which natively is a constraint only, since such a value would not know its argument's
+type). The reader now refuses both while reading with the native words (OS2121 at `Self`, OS2122 at the type;
+`CheckSelfType`), from the interfaces found by the first scan.
+
+**A generic interface named without its type arguments (T-42).** `function Use(Source s)` for `interface Source<T>`
+ran in the VM (the type parameters were erased); natively OS2056. The first scan records each interface's type
+parameters, and a parameter's or declaration's type that names one without `<..>` is refused with the native words.
+Still not checked in the VM: a method's types against the interface's with its type arguments put in.
+
+**A method's slice parameter** is lent an array as a function's is (design note 212's `__lend`): the first scan records
+each method's slice parameters (after its `this`), and a call whose receiver's class the reader knows lends to them.
+
+**Speed.** A call of a function with no type-parameter marks does nothing new (one test of two fields); a method of a
+generic struct looks its object's type arguments up once per call.
+
+**Tests.** `both/agree/extend_methods`, `generic_struct_methods`, `self_constraint`, `slice_param_method`;
+`both/refuse/extend_method_twice`, `generic_method_param_wrong`, `self_interface_value`, `self_outside`,
+`generic_interface_args`; `both/agree/generic_interface_impl`;
+`both/vm_refuses/extend_list`; `test_bytecode` (a generic struct's method marks).
+
+**Written from, and IP.** Written from our native compiler's `extend` and generic rules (design note section 47, round
+E6) and our own VM, in our own words. **Possible IP conflicts:** none found.
+
+## 214. One library surface, first step: the native List's methods in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-52, L-109 (work order step 9). Each native `List<T>` method was run through both sides
+(`okayscript run` and `okayscript script`) with the same program. The VM lacked `At`, `Swap`, `Reserve`, `Resize(n, v)`,
+`Fill(v)` and `Copy`, and gave a different answer for `IndexOf`: natively a `long?` (`Has(2)`, `None`), in the VM the
+index as a 32-bit float or -1 (a silent wrong answer for any program that tests it with `??` or `is Has`).
+
+**Existing code (rules 19c, 19d).** The VM's list methods (`ValueMethods.ipp`, CallListMethod) with their typed-model
+panics (design note 126) and item conversion (`ItemFor`); the optional value of design note 138 (`MakeOptional`).
+
+**What changed.** The six methods were added with the native meaning and panics (an index outside the list: `index out
+of bounds (index i, length n)`, exit 70, in the typed model), and `IndexOf` gives a `long?` in the typed model (the
+engine's rules keep the number). The VM's older names (`Add`, `Count`, `First`, `Last`, `Sum`, `Dictionary`) stay beside
+the native ones for the engine's scripts. No tracked script used `IndexOf`.
+
+**Not changed, with the reason.** A text literal used as a `Map<string, V>` key is a `string_view` natively, refused
+where a `string` is wanted (OS2002); the VM takes it. Refusing it in scripts would stop every `m["key"]` in them; that is
+an owner decision (natively a `Map<string_view, V>` or `string("key")`).
+
+**Tests.** `both/agree/list_native_methods`; `both/panic/list_at_out_of_range`.
+
+**Written from, and IP.** Written from our own `okay.collections` List and the VM's list code, in our own words.
+**Possible IP conflicts:** none found.

@@ -1,0 +1,32 @@
+module secure_random
+import okay.arch.linux_x64 as sys
+
+// The platform's secure random source on wasm32: the loader answers getrandom(2) (Linux x86-64 number 318, which
+// okay.crypto's RandomBytes calls) with Web Crypto's getRandomValues. Two 64-byte draws must both be filled and differ;
+// a too-long request gets at most 65536 bytes.
+
+function Draw(ref unsigned char[64] into) -> long {
+    unsafe {
+        return sys.Syscall3(318, &into[0] as long, 64, 0)
+    }
+}
+
+function main() {
+    unsigned char[64] a
+    unsigned char[64] b
+    print(Draw(ref a))
+    print(Draw(ref b))
+    long same = 0
+    long zeros = 0
+    for (int i = 0; i < 64; i++) {
+        if (a[i] == b[i]) {
+            same++
+        }
+        if (a[i] == 0) {
+            zeros++
+        }
+    }
+    // equal bytes by chance: about 64/256 expected; all 64 equal or all zero would mean no randomness
+    print(if (same < 32) "different" else "the same")
+    print(if (zeros < 32) "filled" else "empty")
+}

@@ -119,6 +119,58 @@ template <class V> bool IsCallableValue(const V& v) {
     auto m = v.AsMap();
     return m && (m->count("__lambda") || m->count("__fn") || m->count("__event"));
 }
+/// okay.collections' sort (List.Sort, SortBy, PartialSort of everything; design note 226), the same steps as the
+/// native code so items equal by the order end in the same places on both sides: introsort with the median of three
+/// moved to the front, Hoare's split, insertion sort for runs of 16 or fewer, heapsort past 2 * log2(n) levels.
+/// Our own code, from collections.okay's SortItems (a textbook algorithm).
+template <class T, class Before> void SiftDownRange(std::vector<T>& a, std::size_t first, std::size_t at, std::size_t n,
+                                                    const Before& before) {
+    std::size_t root = at;
+    while (root * 2 + 1 < n) {
+        std::size_t child = root * 2 + 1;
+        if (child + 1 < n && before(a[first + child], a[first + child + 1])) ++child;
+        if (!before(a[first + root], a[first + child])) return;
+        std::swap(a[first + root], a[first + child]);
+        root = child;
+    }
+}
+template <class T, class Before> void SortRange(std::vector<T>& a, std::size_t first, std::size_t n, std::size_t depth,
+                                                const Before& before) {
+    while (n > 16) {
+        if (depth == 0) {   // heapsort
+            for (std::size_t start = n / 2; start > 0;) SiftDownRange(a, first, --start, n, before);
+            for (std::size_t end = n; end > 1;) { --end; std::swap(a[first], a[first + end]); SiftDownRange(a, first, 0, end, before); }
+            return;
+        }
+        --depth;
+        const std::size_t mid = first + n / 2, last = first + n - 1;
+        if (before(a[mid], a[first])) std::swap(a[mid], a[first]);
+        if (before(a[last], a[first])) std::swap(a[last], a[first]);
+        if (before(a[last], a[mid])) std::swap(a[last], a[mid]);
+        std::swap(a[first], a[mid]);
+        std::size_t i = first, j = first + n;
+        while (true) {
+            ++i;
+            while (before(a[i], a[first])) ++i;
+            --j;
+            while (before(a[first], a[j])) --j;
+            if (i >= j) break;
+            std::swap(a[i], a[j]);
+        }
+        std::swap(a[first], a[j]);
+        const std::size_t left = j - first, right = n - left - 1;
+        if (left < right) { SortRange(a, first, left, depth, before); first = j + 1; n = right; }
+        else { SortRange(a, j + 1, right, depth, before); n = left; }
+    }
+    for (std::size_t k = first + 1; k < first + n; ++k)   // insertion sort, stable
+        for (std::size_t m = k; m > first && before(a[m], a[m - 1]); --m) std::swap(a[m], a[m - 1]);
+}
+template <class T, class Before> void IntroSort(std::vector<T>& a, const Before& before) {
+    std::size_t depth = 0;
+    for (std::size_t n = a.size(); n > 1; n /= 2) depth += 2;
+    SortRange(a, 0, a.size(), depth, before);
+}
+
 /// A plain-class object: a map tagged with the class that made it.
 template <class V> bool IsClassInstance(const V& v) {
     auto m = v.AsMap();

@@ -1,0 +1,9 @@
+// A field without Equality inside a struct that lists it (natively OS2132; design note 224).
+struct Plain {
+    public int x
+}
+struct Key : Equality {
+    public int id
+    public Plain p
+}
+print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })

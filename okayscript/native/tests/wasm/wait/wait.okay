@@ -1,0 +1,29 @@
+module wait
+import okay.os
+import okay.io
+
+// The calls that wait (the wasm32 target's env.syscall_wait, docs/design/okayscript_wasm.md): a sleep, then lines of
+// standard input that the page gives later (a Promise). With JSPI the page goes on running while main waits. Nap is
+// an export that sleeps: called as a plain function it waits in place (no promising: a suspending call would trap
+// there), through the loader's `waiting` it suspends.
+
+export "C" function Nap() -> int {
+    os.SleepMs(5)
+    return 7
+}
+
+function main() {
+    print("start")
+    os.SleepMs(200)
+    print("slept")
+    io.Reader input = io.Stdin()
+    string line = string("")
+    try {
+        while (try input.ReadLine(ref line)) {
+            print($"read {line}")
+        }
+    } catch (os.IoError e) {
+        print($"read failed: {os.ErrorText(e)}")
+    }
+    print("end")
+}

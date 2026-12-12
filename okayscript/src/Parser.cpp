@@ -38,6 +38,7 @@ class ParserImpl {
         bool floatLit = false;    // a literal with a fraction or an exponent (a double that fits a float too)
         bool textLit = false;     // a text literal: natively a string_view
         std::string en;           // a case of this enum of the file (design note 193)
+        bool owned = false;       // a field declared `string` (not a string_view; design note 227)
     };
 public:
     explicit ParserImpl(std::vector<Token> toks) : m_toks(std::move(toks)) {
@@ -49,8 +50,8 @@ public:
         } catch (const ScriptError& e) {   // thrown where the program is parsed, as any other mistake
             m_aliasError = std::make_unique<ScriptError>(e);
         }
-        ScanEnums(); ScanInterfaces(); ScanUserClasses(); ScanGenerics();
         m_scoped = detail::TypedNumbersOn();   // design note 144
+        ScanEnums(); ScanInterfaces(); ScanUserClasses(); ScanGenerics();
         for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
             if (m_toks[i].type == Tok::Function && m_toks[i + 1].type == Tok::Ident) m_fnNames.insert(m_toks[i + 1].text);
         ScanDeclaredTypes();
@@ -224,6 +225,7 @@ public:
             else f.kind = (unsigned char)(flags & 0x0F);
             const std::size_t typeTok = run[run.size() - 2];
             if (SkipTypeSuffix(typeTok + 1) == typeTok + 1 && m_userClasses.count(m_toks[typeTok].text)) f.cls = m_toks[typeTok].text;
+            f.owned = m_toks[typeTok].text == "string" && SkipTypeSuffix(typeTok + 1) == typeTok + 1;
             m_fieldTypes[owner].emplace(m_toks[run.back()].text, f);
         }
         m_pos = keepPos;
@@ -536,6 +538,11 @@ public:
                         if (t == Tok::LParen || t == Tok::Lt) ++depth;
                         else if ((t == Tok::RParen || t == Tok::Gt) && depth > 0) --depth;
                         else if ((t == Tok::Comma || t == Tok::RParen) && depth == 0) {
+                            // `Graze(double)`: natively each value has a type and a name (OS1002, design note 227)
+                            if (m_scoped && k > from && (k - from < 2 || m_toks[k - 1].type != Tok::Ident) && !m_aliasError)
+                                m_aliasError = std::make_unique<ScriptError>(
+                                    "error OS1002: expected a name for the case's value, found '" + std::string(t == Tok::Comma ? "," : ")") + "'",
+                                    m_toks[k].line, m_toks[k].column);
                             if (k > from) c.types.push_back(Spell(from, k - from >= 2 ? k - 1 : k));
                             from = k + 1;
                             if (t == Tok::RParen) break;
@@ -569,8 +576,9 @@ public:
             if (m_toks[i + 1].type != Tok::Ident) continue;
             const std::size_t j = SkipTypeSuffix(i + 2);
             if (m_toks[j].type == Tok::LBrace) m_userClasses.insert(m_toks[i + 1].text);
-            else if (m_toks[j].type == Tok::Colon && m_toks[j + 1].type == Tok::Ident && m_interfaces.count(m_toks[j + 1].text))
-                m_userClasses.insert(m_toks[i + 1].text);   // `struct Circle : Shape` (design note 156)
+            else if (m_toks[j].type == Tok::Colon && m_toks[j + 1].type == Tok::Ident &&
+                     (m_interfaces.count(m_toks[j + 1].text) || (m_scoped && IsCoreInterface(m_toks[j + 1].text))))
+                m_userClasses.insert(m_toks[i + 1].text);   // `struct Circle : Shape` (design note 156), `struct P : Text`
             else if (m_toks[j].type == Tok::Colon && m_toks[j + 1].type == Tok::Ident && m_toks[SkipTypeSuffix(j + 2)].type == Tok::LBrace)
                 withBase.push_back({m_toks[i + 1].text, m_toks[j + 1].text});
         }
@@ -850,7 +858,22 @@ public:
         if (m_toks[i].type != Tok::Ident || m_toks[i + 1].type != Tok::Ident) return false;
         i = SkipTypeSuffix(i + 2);
         return m_toks[i].type == Tok::Colon && m_toks[i + 1].type == Tok::Ident &&
-               (m_userClasses.count(m_toks[i + 1].text) || m_interfaces.count(m_toks[i + 1].text));
+               (m_userClasses.count(m_toks[i + 1].text) || m_interfaces.count(m_toks[i + 1].text) ||
+                (m_scoped && IsCoreInterface(m_toks[i + 1].text)));
+    }
+    struct StructTypedField { std::string owner, field, type; int line = 0, column = 0; };
+    std::vector<StructTypedField> m_structFields;   // fields whose type is a struct of the file (CheckInterfaces)
+    // `struct Name` is declared in the file (a value type: a field of it starts as its zero value).
+    bool IsStructName(const std::string& n) const {
+        for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
+            if (m_toks[i].type == Tok::Ident && m_toks[i].text == "struct" && m_toks[i + 1].type == Tok::Ident &&
+                m_toks[i + 1].text == n && m_toks[SkipTypeSuffix(i + 2)].type != Tok::Lt)
+                return m_userClasses.count(n) != 0;
+        return false;
+    }
+    // okay.core's interfaces a struct lists to have methods made from its fields (T-60, design note 224)
+    static bool IsCoreInterface(const std::string& n) {
+        return n == "Text" || n == "Equality" || n == "Hashing" || n == "Ordered" || n == "Copying";
     }
     // ---- `when` and the build values (design note 157; C-8, C-18): a choice made before the script runs, from what it
     // runs on (`os`, `arch`; the VM is never a release build) and the file's top-level `const bool` flags. Only the
@@ -1145,6 +1168,24 @@ public:
     // After the file is read: an interface that extends itself (OS2004), and a struct or class without a method one of
     // its interfaces needs (OS2063, at the struct's name), as natively.
     void CheckInterfaces() const {
+        // a struct that lists one of okay.core's interfaces, and a field of a struct type that has neither the method nor
+        // the interface: natively OS2132 at the field (T-60, design note 224)
+        static const std::pair<const char*, const char*> kMade[] = {
+            {"Equality", "Equals"}, {"Hashing", "Hash"}, {"Ordered", "Compare"}, {"Copying", "Copy"}, {"Text", "AppendText"}};
+        for (const StructTypedField& sf : m_structFields) {
+            auto owner = m_classes.find(sf.owner);
+            auto type = m_classes.find(sf.type);
+            if (owner == m_classes.end() || type == m_classes.end()) continue;
+            for (const auto& im : kMade) {
+                const auto& li = owner->second.interfaces;
+                const auto& ti = type->second.interfaces;
+                if (std::find(li.begin(), li.end(), im.first) == li.end()) continue;
+                if (std::find(ti.begin(), ti.end(), im.first) != ti.end() || type->second.methods.count(im.second)) continue;
+                throw ScriptError("error OS2132: " + std::string(im.first) + "'s `" + im.second + "` is made field by field, and "
+                                  "the field `" + sf.field + "` (" + sf.type + ") of " + sf.owner + " cannot take part (give " +
+                                  sf.type + " the same interface, or write the method by hand)", sf.line, sf.column);
+            }
+        }
         for (const auto& kv : m_ifaceInfo) {
             std::vector<std::string> todo = kv.second.bases;
             std::set<std::string> seen;
@@ -1837,8 +1878,10 @@ private:
                         if (m_scoped) throw ScriptError("error OS2004: parameter `" + p + "` is already defined", pAt.line, pAt.column);
                         throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                     }
-                DeclareName(p, pAt.line, pAt.column, true, (refView ? kRefViewParam : 0) | (readOnlySlice ? kReadOnlySlice : 0),
-                            pk, optType, ClassAt(typeAt));
+                const bool ownedParam = m_toks[typeAt].type == Tok::Ident && m_toks[typeAt].text == "string" &&
+                                        m_toks[typeAt + 1].type == Tok::Ident;   // `string s` (design note 227)
+                DeclareName(p, pAt.line, pAt.column, true, (refView ? kRefViewParam : 0) | (readOnlySlice ? kReadOnlySlice : 0) |
+                            (ownedParam ? kOwnedText : 0), pk, optType, ClassAt(typeAt));
                 SetItemType(p, ItemTypeAt(typeAt));
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
@@ -2265,6 +2308,9 @@ private:
                 kind = TypeKind(w + " " + m_toks[run[r + 1].first].text);   // `unsigned int`, `signed char`: one type
                 ++r;
             }
+            else if ((w == "signed" || w == "unsigned") && r + 2 < run.size() && run[r + 1].second &&
+                     TypeKind(w + " " + m_toks[run[r + 1].first].text))
+                ++r;   // `unsigned char[] b`, `unsigned long[4] v`: an array, as `long[] xs` is (design note 229)
             else if (!run[r].second && TypeKind(w)) kind = TypeKind(w);
         }
         return (unsigned char)(kind | flags);
@@ -2481,7 +2527,7 @@ private:
             do {
                 const std::string b = Expect(Tok::Ident, "base class").text;
                 m_pos = SkipTypeSuffix(m_pos);
-                if (m_interfaces.count(b)) { cls.interfaces.push_back(b); continue; }
+                if (m_interfaces.count(b) || (m_scoped && IsCoreInterface(b))) { cls.interfaces.push_back(b); continue; }
                 if (!cls.base.empty() || !cls.interfaces.empty())
                     throw ScriptError(name + " can extend one class, written first: '" + b + "' is not an interface", line);
                 cls.base = b;
@@ -2711,12 +2757,19 @@ private:
                 const unsigned char items = opt ? opt : CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
                 const int declLine = Peek().line;
                 signed char typeParam = -1;   // `T v` in `struct Box<T>` (design note 153)
+                std::string structType;       // `public Pos at`: a struct's value (design note 224)
+                int structCol = 0;
                 {
                     int idents = 0;
                     const std::size_t end = ScanIdentRun(m_pos, idents);
-                    if (idents >= 2 && m_toks[end - 2].type == Tok::Ident && m_toks[end - 1].type == Tok::Ident)
+                    if (idents >= 2 && m_toks[end - 2].type == Tok::Ident && m_toks[end - 1].type == Tok::Ident) {
                         for (std::size_t k = 0; k < cls.typeParams.size(); ++k)
                             if (cls.typeParams[k] == m_toks[end - 2].text) typeParam = (signed char)k;
+                        if (m_scoped && IsStructName(m_toks[end - 2].text)) {
+                            structType = m_toks[end - 2].text;
+                            structCol = m_toks[end - 1].column;
+                        }
+                    }
                 }
                 const std::size_t fieldStart = m_pos;
                 std::string fname = ConsumeIdentRun("field name");
@@ -2731,6 +2784,12 @@ private:
                     m_pos = here;
                 }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
+                if (!structType.empty()) m_structFields.push_back({name, fname, structType, declLine, structCol});
+                if (!init && !opt && !isVarWord && !structType.empty()) {   // natively zeroed: the struct's own zero value
+                    auto make = std::make_unique<NewExpr>(structType);
+                    make->line = declLine;
+                    init = std::move(make);
+                }
                 addField(std::move(fname), kind, vis, std::move(init), isStatic, items, declLine);
                 (isStatic ? cls.staticFields : cls.fields).back().typeParam = typeParam;
                 while (Match(Tok::Comma)) {
@@ -3195,6 +3254,8 @@ private:
             std::string name = ConsumeIdentRun("variable name");
             const Token nameAt = Prev();
             const bool isView = !isVar && ViewTypeAt(typeAt, m_pos - 1);
+            const int owned = !isVar && m_toks[typeAt].type == Tok::Ident && m_toks[typeAt].text == "string" &&
+                              SkipTypeSuffix(typeAt + 1) == m_pos - 1 ? kOwnedText : 0;   // `string s` (design note 225)
             CheckNewName(name, nameAt.line, nameAt.column);   // design note 144 (seen after its value)
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
@@ -3246,7 +3307,7 @@ private:
             }
             const KnownTy declared = DeclaredType(isVar, opt, kind, optType, typeAt, init.get());
             AddName(name, nameAt.line, (kind & KConst) != 0,
-                    (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(init.get()) ? kLambdaLocal : 0),
+                    (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(init.get()) ? kLambdaLocal : 0) | owned,
                     declared.kind, declared.opt, declared.cls);
             if (!isVar) SetItemType(name, ItemTypeAt(typeAt));
             if (!declared.en.empty())
@@ -3268,7 +3329,7 @@ private:
                 NoteItems(n2, item, i2.get());
                 const KnownTy declared2 = DeclaredType(isVar, opt, kind, optType, typeAt, i2.get());
                 AddName(n2, n2At.line, (kind & KConst) != 0,
-                        (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(i2.get()) ? kLambdaLocal : 0),
+                        (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(i2.get()) ? kLambdaLocal : 0) | owned,
                         declared2.kind, declared2.opt, declared2.cls);
                 const bool noValue2 = !i2 && !(kind & KStatic);
                 multi->list.push_back(std::make_unique<VarDeclStmt>(n2, std::move(i2), kind));
@@ -3388,8 +3449,26 @@ private:
         }
         const Token stmtAt = Peek();
         auto e = TextAppendStatement(ParseExpression(), stmtAt.column);
+        PrintLiteralsFit(e.get(), stmtAt);
         EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
+    }
+    // `print(123456789012345678)`: natively a whole literal given to `print` is an `int` (L-1, design note 225), so one
+    // past int's range is OS2003; `print(123456789012345678 as long)` writes it.
+    void PrintLiteralsFit(const Expr* e, const Token& at) const {
+        auto* call = dynamic_cast<const CallExpr*>(e);
+        if (!m_scoped || !call || call->name != "print") return;
+        for (const ExprPtr& x : call->args) {
+            const Expr* v = x.get();
+            bool negative = false;
+            if (auto* u = dynamic_cast<const UnaryExpr*>(v); u && u->op == Tok::Minus) { negative = true; v = u->e.get(); }
+            auto* n = dynamic_cast<const NumberExpr*>(v);
+            if (!n || !n->isWhole || n->isInt) continue;
+            const bool fits = n->wholeFits && (negative ? n->whole <= 2147483648ull : n->whole <= 2147483647ull);
+            if (!fits)
+                throw ScriptError("error OS2003: " + std::string(negative ? "-" : "") + std::to_string(n->whole) +
+                                  " does not fit in int (write `as long` after it)", x->line ? x->line : at.line, at.column);
+        }
     }
     // okay.text's string appends as a statement on a `string` in the typed number model (design note 221):
     // `s.AppendI64(v)` is `s += __text_piece("AppendI64", v)` (Append, Push, PushByte, AppendI64, AppendU64,
@@ -4304,6 +4383,11 @@ private:
                               std::to_string((long long)hi->v) + " runs backwards", at.line, at.column);
         const KnownTy k = KnownType(of.get());
         const auto* var = dynamic_cast<const VarExpr*>(of.get());
+        int nameFlags = 0;
+        const std::string shown = var ? var->n : std::string("x");
+        if (k.owned || (var && !var->dotted && SeenLine(var->n, nullptr, &nameFlags) && (nameFlags & kOwnedText)))
+            throw ScriptError("error OS2012: `[a..b]` needs an array, a slice or a string_view, found string (take "
+                              "`" + shown + ".AsStr()[a..b]` or `" + shown + ".Slice(a, b)`)", at.line, at.column);
         const bool items = var && !var->dotted && ItemsOfVar(var->n).first != KAny;
         if (k.kind != KString && (k.kind != 0 || !k.cls.empty() || !k.opt.empty() || items))
             throw ScriptError("a slice `x[a..b]` of an array or a List is not in the script VM yet (programs only); a slice "
@@ -5558,7 +5642,7 @@ private:
     struct ClassDecl { std::string name; int line, column; bool param; };
     /// What a `defer` may not use (design note 146, as natively): a local `string_view` and a local holding a lambda
     /// (OS2186), and a `ref string_view` parameter it uses may not be set again before it runs (OS2185).
-    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4, kReadOnlySlice = 8 };   // 8: design note 210
+    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4, kReadOnlySlice = 8, kOwnedText = 16 };   // 8: design note 210; 16: a `string` (note 225)
     bool m_scoped = false;                   // the typed number model was on when the parser was made
     std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
     std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too
@@ -5665,6 +5749,16 @@ private:
     void LendToSlices(const Expr* call, std::vector<ExprPtr>& args, const std::vector<std::string>* names) {
         if (!m_scoped) return;
         const std::vector<unsigned char>* vp = ViewParamsOf(call);
+        // okay.random's Rng.Shuffle(items) and ShuffleI32(items) change a slice's items: a fixed array given there is
+        // lent too, as natively (design note 229)
+        static const std::vector<unsigned char> kFirstLent{1};
+        if (!vp && call && call->kind == ExprKind::Call) {
+            const std::string& n = static_cast<const CallExpr*>(call)->name;
+            const std::size_t dot = n.rfind('.');
+            if (dot != std::string::npos && (n.compare(dot + 1, std::string::npos, "Shuffle") == 0 ||
+                                             n.compare(dot + 1, std::string::npos, "ShuffleI32") == 0))
+                vp = &kFirstLent;
+        }
         if (!vp) return;
         for (std::size_t i = 0; i < args.size() && i < vp->size(); ++i) {
             if (!(*vp)[i] || (names && (names->size() <= i || !(*names)[i].empty()))) continue;

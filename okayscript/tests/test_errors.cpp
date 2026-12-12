@@ -192,7 +192,7 @@ int main() {
     // `import okay.<name>`: the library modules the VM has (U-16) are bound; one it lacks is an error naming them
     CHECK_EQ(Run("import okay.math\nprint(1)"), std::string("1\n"));
     CHECK_EQ(Run("import okay.fs\nprint(1)"),
-             std::string("ERROR runtime 1: `import okay.fs`: the script VM does not have this library module (it has okay.csv, okay.ini, okay.json, okay.log, okay.math, okay.random, okay.text, okay.time, okay.toml); `okayscript run` compiles it"));
+             std::string("ERROR runtime 1: `import okay.fs`: the script VM does not have this library module (it has okay.base64, okay.csv, okay.ini, okay.json, okay.log, okay.math, okay.random, okay.text, okay.time, okay.toml); `okayscript run` compiles it"));
     CHECK_EQ(Run("import okay.math as m\nprint(m.Max(2, 7))\nprint(m.Sqroot(2.0))"),
              std::string("7\nERROR runtime 3: `m.Sqroot` is not in okay.math (in the script VM)"));
 

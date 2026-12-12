@@ -1,0 +1,37 @@
+// Nested structs, List fields, a struct field that starts as its zero value, exact long sorting (T-60, design note 224).
+struct Pos : Equality, Hashing, Ordered, Copying, Text {
+    public long x
+    public long y
+}
+struct Unit : Equality, Hashing, Copying, Text {
+    public string_view name
+    public Pos at
+    public double hp
+    public bool alive
+    public List<long> tags
+}
+Unit u = Unit()
+u.name = "scout"
+u.at.x = 3
+u.at.y = -4
+u.hp = 0.5
+u.alive = true
+u.tags = [1, 2]
+Unit w = u.Copy()
+print(u == w, u.Hash() == w.Hash())
+w.at.x = 9
+w.tags.Add(3)
+print(u)
+print(w)
+print(u == w, u.at < w.at, w.at.Compare(u.at))
+print(u.at.Hash(), u.Hash())
+List<long> big = [16777217, 16777216, -5, 9223372036854775807]
+big.Sort()
+print(big)
+Map<Pos, string_view> where = Map<Pos, string_view>()
+where[u.at] = "u"
+where[w.at] = "w"
+Pos q = Pos()
+q.x = 3
+q.y = -4
+print(where[q], where.Count())

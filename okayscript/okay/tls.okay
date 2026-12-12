@@ -31,7 +31,8 @@ import okay.os.layer as oslayer
 // for certificates.
 // Where: Linux (x64 programs are hosted, design note 60; arm64 in objects), libssl.so.3 or libssl.so.1.1 (`apt install
 // libssl3`). Windows: client and server through SChannel, the system's own TLS (secur32.dll; see "Windows" below; a
-// server's certificate is a PFX file there, NewServer's `keyFile` its password). Not async (ReadAsync and
+// server's certificate is a PFX file there, NewServer's `keyFile` its password). wasm32: Connect and StartClient use
+// the host's TLS (Deno.startTls) with its trusted authorities; the server side throws Tls. Not async (ReadAsync and
 // WriteAsync do not go through TLS).
 // Our own code, written from OpenSSL's manual pages (ssl(7), SSL_CTX_new(3), SSL_CTX_set_min_proto_version(3),
 // SSL_CTX_set_verify(3), SSL_CTX_load_verify_locations(3), SSL_CTX_use_certificate(3), SSL_set1_host(3),
@@ -168,7 +169,10 @@ unsigned long[33] fns
 // libssl's function `i`, loading the library on first use (two threads may load at once: both store the same values).
 function Fn(int i) -> ptr<unsigned char> throws net.NetError {
     when os == windows {
-        throw net.NetError.NotSupported  // SChannel is not done yet
+        throw net.NetError.NotSupported  // libssl is not used on Windows: SChannel is (SchLoad, below)
+    }
+    when os == web {
+        throw Fail("libssl is not in a WebAssembly program: on wasm32 okay.tls has Connect and StartClient (the host's TLS)")
     }
     unsafe {
         if (sys.AtomicLoad(&state) == 2) {
@@ -497,6 +501,10 @@ public function StartClient(ref net.TcpStream s, string_view host, ClientConfig 
         try SchClient(ref s, host, cfg)
         return
     }
+    when os == web {
+        try StartClientWeb(ref s, host, cfg)
+        return
+    }
     string h = try CText(host)
     unsigned long ctx = try ClientContext(cfg)
     unsigned long ssl = 0
@@ -536,6 +544,7 @@ public function StartClient(ref net.TcpStream s, string_view host, ClientConfig 
 public function Connect(string_view host, unsigned short port, long ms = 10000, ClientConfig cfg = ClientConfig()) -> net.TcpStream throws net.NetError {
     when os == windows {
         try SchLoad()  // a missing secur32.dll is reported before any network traffic
+    } else when os == web {
     } else {
         try Fn(kInit)  // a missing library is reported before any network traffic
     }
@@ -543,6 +552,38 @@ public function Connect(string_view host, unsigned short port, long ms = 10000, 
     s.SetTimeout(ms)
     try StartClient(ref s, host, cfg)
     return s
+}
+
+// wasm32 (docs/design/okayscript_wasm.md 7a): the host's own TLS on the loader's socket (Deno.startTls, which verifies
+// the server's certificate for `host` against the host's trusted authorities), while the program waits; Read and Write
+// then go through it in the loader. 0, or less than 0: -95 when the host has no TLS, -38 when it cannot wait here, -71
+// when the handshake or the verification failed.
+when os == web {
+    extern "C" function okay_tls_start_wait(long socket, ptr<unsigned char> host, unsigned long length) -> long
+
+    function StartClientWeb(ref net.TcpStream s, string_view host, ClientConfig cfg) throws net.NetError {
+        if (cfg.caFile.Length() > 0 || cfg.caDir.Length() > 0) {
+            throw Fail("a CA file or folder cannot be read by a WebAssembly program: the host's trusted authorities are used")
+        }
+        long r = 0
+        unsafe {
+            r = okay_tls_start_wait(s.Handle(), host.Data(), host.Length())
+        }
+        if (r == 0) {
+            return
+        }
+        try {
+            try s.Close()
+        } catch (net.NetError e) {
+        }
+        if (r == -95) {
+            throw Fail("the host has no TLS for a WebAssembly program")
+        }
+        if (r == -38) {
+            throw Fail("TLS needs to wait for the host, which it cannot do here (call it from main or a waiting export)")
+        }
+        throw Fail("the TLS handshake or the server's certificate failed")
+    }
 }
 
 // ---- server

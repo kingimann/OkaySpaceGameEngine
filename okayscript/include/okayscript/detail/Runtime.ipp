@@ -3,6 +3,7 @@
 // Written for this project; the rules are the engine OkayScriptVM's (engine/src/Scripting/OkayScriptVM.cpp).
 #include "okayscript/Runtime.hpp"
 #include <algorithm>
+#include <functional>
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/detail/ValueMethods.ipp"
 #include <algorithm>
@@ -11,6 +12,10 @@ namespace okayscript {
 
 namespace detail {
 template <class V> V Arith(Tok op, const V& a, const V& b);   // Eval.ipp
+// A tuple's array marks itself (`tuple`, design note 217); the engine's script values have no such mark, so their
+// arrays are never tuples. The overloads pick the member when the array type has it (C++17, no requires).
+template <class A> auto IsTupleArray(const A& a, int) -> decltype(bool(a.tuple)) { return a.tuple; }
+template <class A> bool IsTupleArray(const A&, long) { return false; }
 template <class V> bool SameListener(const V& a, const V& b);   // below (events)
 // The error names the function only when it is raised: building that text on every call cost a heap allocation.
 /// The memory meter went over the run's limit (RunBudgets).
@@ -558,6 +563,8 @@ template <class V> V BasicRuntime<V>::CallMethod(const V& inst, const std::strin
             V fv = it == mp->end() ? V{} : it->second;
             if (detail::IsCallableValue(fv)) return CallValue(fv, args);   // a lambda or an event kept in a field
         }
+        V derived;
+        if (DerivedMethod(inst, c, method, args, derived)) return derived;
         throw RuntimeError(c->name + " has no method '" + method + "'", 0);
     }
     if (external && !MaySee(md->isPublic, md->isInternal, owner)) Private(method, *owner);
@@ -954,7 +961,10 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
         case Tok::Lt: case Tok::Gt: case Tok::Le: case Tok::Ge: method = "Compare"; break;
         default: return false;
     }
-    if (!FindMethod(ClassOf(a), method)) {
+    const bool derived = detail::TypedNumbersOn() &&
+                         ListsInterface(ClassOf(a), std::string(method) == "Equals" ? "Equality" : "Ordered") &&
+                         (std::string(method) == "Equals" || std::string(method) == "Compare");
+    if (!FindMethod(ClassOf(a), method) && !derived) {
         // natively OS2012 while compiling; the engine's rules keep their old answer
         if (detail::TypedNumbersOn() && op != Tok::Eq && op != Tok::Ne && !b.IsString())
             throw RuntimeError(std::string("error OS2012: `") + (sym + 8) + "` on " + ClassOf(a)->name +
@@ -1066,13 +1076,179 @@ template <class V> V BasicRuntime<V>::BinarySlow(Tok op, const V& a, const V& b)
     }
     return detail::Arith<V>(op, a, b);
 }
+template <class V> bool BasicRuntime<V>::SortObjects(const V& v, const std::string& m, std::vector<V>& a) {
+    auto items = v.AsArray();
+    if (m != "Sort" || !a.empty() || !items || items->empty() || classes.empty() || !detail::TypedNumbersOn()) return false;
+    for (const V& x : *items) if (!detail::IsClassInstance(x)) return false;
+    detail::IntroSort(*items, [this](const V& x, const V& y) {   // as natively: SortItems (design note 226)
+        V less;
+        return ClassOperator(Tok::Lt, x, y, less) && less.AsBool();
+    });
+    return true;
+}
+template <class V> bool BasicRuntime<V>::ListsInterface(const UserClass* c, const char* iface) {
+    return c && std::find(c->interfaces.begin(), c->interfaces.end(), iface) != c->interfaces.end();
+}
+template <class V> bool BasicRuntime<V>::DerivedMethod(const V& inst, const UserClass* c, const std::string& method,
+                                                     std::vector<V>& args, V& out) {
+  if constexpr (!detail::HasInt<V>::value) {
+    (void)inst; (void)c; (void)method; (void)args; (void)out;
+    return false;
+  } else {
+    if (!detail::TypedNumbersOn() || !c) return false;
+    auto obj = inst.AsMap();
+    if (!obj) return false;
+    auto field = [&](const V& o, const std::string& name) {
+        auto m = o.AsMap();
+        auto f = m ? m->find(name) : m->end();
+        return m && f != m->end() ? f->second : V{};
+    };
+    // a field that is a struct without the method the interface needs: natively OS2132 when it compiles
+    auto needs = [&](const V& x, const FieldDef& f, const char* m, const char* iface) {
+        const UserClass* fc = detail::IsClassInstance(x) ? ClassOf(x) : nullptr;
+        if (fc && !FindMethod(fc, m) && !ListsInterface(fc, iface))
+            throw RuntimeError("error OS2132: " + c->name + "." + f.name + " is a " + fc->name + ", which has no `" + m +
+                               "` (list " + iface + " on " + fc->name + ", or write " + m + ")", 0);
+    };
+    if (method == "Equals" && args.size() == 1 && ListsInterface(c, "Equality")) {   // every field equal
+        for (const FieldDef& f : c->fields) {
+            needs(field(inst, f.name), f, "Equals", "Equality");
+            if (!BinarySlow(Tok::Eq, field(inst, f.name), field(args[0], f.name)).AsBool()) { out = V{false}; return true; }
+        }
+        out = V{true};
+        return true;
+    }
+    if (method == "Compare" && args.size() == 1 && ListsInterface(c, "Ordered")) {   // the first field that differs
+        int r = 0;
+        for (const FieldDef& f : c->fields) {
+            const V x = field(inst, f.name), y = field(args[0], f.name);
+            needs(x, f, "Compare", "Ordered");
+            if (detail::IsClassInstance(x)) {
+                std::vector<V> one{y};
+                r = (int)CallMethod(x, "Compare", one, true).AsNumber();
+            } else {
+                r = BinarySlow(Tok::Lt, x, y).AsBool() ? -1 : BinarySlow(Tok::Gt, x, y).AsBool() ? 1 : 0;
+            }
+            if (r != 0) break;
+        }
+        out = V::Int(r < 0 ? -1 : r > 0 ? 1 : 0, IntKind::I32);
+        return true;
+    }
+    if (method == "Hash" && args.empty() && ListsInterface(c, "Hashing")) {   // h * 31 + each field's Hash, wrapping
+        // a value's Hash as natively: a struct's own (or the one Hashing makes), a List's or array's (its count, then
+        // h * 31 + each item's), a plain enum case's (its index), a number's, bool's, char's or text's (okay.hash)
+        std::function<bool(const V&, std::uint64_t&)> hashOf = [&](const V& x, std::uint64_t& out) -> bool {
+            if (detail::IsClassInstance(x)) {
+                std::vector<V> none;
+                const V r = CallMethod(x, "Hash", none, true);
+                const std::int64_t* p = detail::IntOf(r);
+                out = p ? (std::uint64_t)*p : 0;
+                return true;
+            }
+            if (auto items = x.AsArray()) {
+                std::uint64_t h = items->size();
+                for (const V& item : *items) {
+                    std::uint64_t ih = 0;
+                    if (!hashOf(item, ih)) return false;
+                    h = h * 31 + ih;
+                }
+                out = h;
+                return true;
+            }
+            if (auto m = x.AsMap(); m && m->count("__enum")) {   // okay.core's EnumHash: the case's index, then its values
+                std::uint64_t h = 0;
+                if (auto v = m->find("value"); v != m->end())
+                    if (const std::int64_t* p = detail::IntOf(v->second)) h = (std::uint64_t)*p;
+                if (auto items = m->find("items"); items != m->end())
+                    if (auto xs = items->second.AsArray())
+                        for (const V& item : *xs) {
+                            std::uint64_t ih = 0;
+                            if (!hashOf(item, ih)) return false;
+                            h = h * 31 + ih;
+                        }
+                out = h;
+                return true;
+            }
+            return detail::NumberOrTextHash(x, out);
+        };
+        std::uint64_t h = 0;
+        for (const FieldDef& f : c->fields) {
+            needs(field(inst, f.name), f, "Hash", "Hashing");
+            std::uint64_t fh = 0;
+            if (!hashOf(field(inst, f.name), fh))
+                throw RuntimeError("error OS2132: " + c->name + "." + f.name + " has no Hash, which Hashing needs", 0);
+            h = h * 31 + fh;
+        }
+        out = V::Int((std::int64_t)h, IntKind::U64);
+        return true;
+    }
+    if (method == "Copy" && args.empty() && ListsInterface(c, "Copying")) {   // each field copied
+        V copy = V::MakeMap();
+        for (const auto& kv : *obj) {
+            V x = kv.second;
+            if (detail::IsClassInstance(x) && ListsInterface(ClassOf(x), "Copying")) {
+                std::vector<V> none;
+                x = CallMethod(x, "Copy", none, true);
+            } else if (auto items = x.AsArray()) {
+                V list = V::MakeArray();
+                *list.AsArray() = *items;
+                x = list;
+            }
+            (*copy.AsMap())[kv.first] = x;
+        }
+        out = copy;
+        return true;
+    }
+    return false;
+  }
+}
 template <class V> std::string BasicRuntime<V>::Text(const V& v) {
     if (!classes.empty() && detail::IsClassInstance(v)) {
-        if (FindMethod(ClassOf(v), "ToString")) {
+        const UserClass* k = ClassOf(v);
+        // a struct that lists okay.core's Text (T-60, design note 224): its own AppendText, or `Name { field = value, .. }`
+        // with each field's text, as natively
+        if (k && detail::TypedNumbersOn() && std::find(k->interfaces.begin(), k->interfaces.end(), "Text") != k->interfaces.end()) {
+            if (FindMethod(k, "AppendText")) {
+                V mark = V::MakeMap();   // `ref out` (design note 139)
+                (*mark.AsMap())["__ref"] = V{std::string()};
+                std::vector<V> args{mark};
+                const V r = CallMethod(v, "AppendText", args, true);
+                if (auto m = r.AsMap()) {
+                    auto out = m->find("__out");
+                    if (out != m->end())
+                        if (auto list = out->second.AsArray(); list && !list->empty()) return (*list)[0].AsString();
+                }
+                return std::string();
+            }
+            auto obj = v.AsMap();
+            std::string t = k->name + " {";
+            for (std::size_t i = 0; i < k->fields.size(); ++i) {
+                t += i ? ", " : " ";
+                t += k->fields[i].name + " = ";
+                auto f = obj ? obj->find(k->fields[i].name) : obj->end();
+                if (obj && f != obj->end()) t += Text(f->second);
+            }
+            return t + " }";
+        }
+        if (FindMethod(k, "ToString")) {
             std::vector<V> none;
             return CallMethod(v, "ToString", none, true).AsString();
         }
+        if (k && k->isStruct && detail::TypedNumbersOn())   // natively refused while compiling (OS2002, OS2150)
+            throw RuntimeError("error OS2150: " + k->name + " has no text form: list `Text` on the struct to have its text "
+                               "made from its fields, or write AppendText", 0);
     }
+    if (!classes.empty() && detail::TypedNumbersOn())
+        if (auto items = v.AsArray()) {   // a List or tuple that holds struct values: each by its own text
+            bool objects = false;
+            for (const V& x : *items) if (detail::IsClassInstance(x)) { objects = true; break; }
+            if (objects) {
+                const bool tuple = detail::IsTupleArray(*items, 0);
+                std::string t = tuple ? "(" : "[";
+                for (std::size_t i = 0; i < items->size(); ++i) t += (i ? ", " : "") + Text((*items)[i]);
+                return t + (tuple ? ")" : "]");
+            }
+        }
     return v.AsString();
 }
 template <class V> V BasicRuntime<V>::CallSuper(const std::string& name, std::vector<V>& args, int line) {
@@ -1491,6 +1667,7 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
                 if (it != obj.AsMap()->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, args, names);
             }
             detail::LambdaInvoker<V> inv = [this](const V& fv, std::vector<V>& xs) { return CallLambda(fv, xs); };
+            if (ok && SortObjects(obj, method, args)) return V{};
             if (ok && detail::CallValueMethod<V>(obj, method, args, out, &inv)) return out;
             if (ok && (obj.IsString() || obj.IsArray()) && LibraryMethod(obj, method, args, out)) return out;   // after its own
             if (ok && !obj.IsObject() && base.find('.') == std::string::npos && Has(base)) {   // a script variable

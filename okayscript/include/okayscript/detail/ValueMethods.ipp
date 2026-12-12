@@ -80,6 +80,11 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         out = V{v.AsString()}; return true;
     }
     if (m == "Equals")    { out = V{ValuesEqual(v, arg(0))}; return true; }
+    if constexpr (HasInt<V>::value)   // a number's, bool's or char's Hash(), as natively (design note 224)
+        if (m == "Hash" && a.empty() && TypedNumbersOn() && (v.IsNumber() || v.IsBool())) {
+            std::uint64_t h = 0;
+            if (NumberOrTextHash(v, h)) { out = V::Int((std::int64_t)h, IntKind::U64); return true; }
+        }
     if (m == "CompareTo") { float x = v.AsFloat(), y = arg(0).AsFloat(); out = V{x < y ? -1.0f : (x > y ? 1.0f : 0.0f)}; return true; }
     if (v.IsString()) {
         const std::string str = v.AsString();
@@ -106,17 +111,7 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             return true;
         }
         if (m == "Hash" && a.empty()) {   // okay.hash's HashStr, the same number as natively (design note 216)
-            const std::uint64_t spread = 0x9E3779B97F4A7C15ull;
-            std::uint64_t h = (std::uint64_t)str.size() * spread;
-            for (unsigned char c : str) {
-                h = (h ^ (std::uint64_t)c) * spread;
-                h = h ^ (h >> 27);
-            }
-            std::uint64_t x = h ^ (h >> 31);
-            x *= spread;
-            x = x ^ (x >> 29);
-            x *= spread;
-            x = x ^ (x >> 32);
+            const std::uint64_t x = MixedTextHash(str);
             out = MakeInt<V>((std::int64_t)x);
             if constexpr (HasInt<V>::value) out = V::Int((std::int64_t)x, IntKind::U64);
             return true;
@@ -354,8 +349,22 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
                 return true;
             }
             bool nums = true; for (auto& x : *arr) nums = nums && !x.IsString();
-            std::stable_sort(arr->begin(), arr->end(), [&](const V& x, const V& y) {
-                return nums ? x.AsFloat() < y.AsFloat() : x.AsString() < y.AsString(); });
+            // whole numbers exactly (a long past 2^24 is not a float; an unsigned long by its own order), others as
+            // numbers (design note 224)
+            auto less = [&](const V& x, const V& y) {
+                if (!nums) return x.AsString() < y.AsString();
+                if constexpr (HasInt<V>::value) {
+                    const auto* p = x.IntValuePtr();
+                    const auto* q = y.IntValuePtr();
+                    if (p && q) {
+                        if (p->kind == IntKind::U64 || q->kind == IntKind::U64) return (std::uint64_t)p->v < (std::uint64_t)q->v;
+                        return p->v < q->v;
+                    }
+                    return NumOf(x) < NumOf(y);
+                }
+                return x.AsFloat() < y.AsFloat();
+            };
+            std::stable_sort(arr->begin(), arr->end(), less);
             return true;
         }
         if (m == "ToArray" || m == "ToList" || m == "copy") { out = V::MakeArray(); *out.AsArray() = *arr; return true; }

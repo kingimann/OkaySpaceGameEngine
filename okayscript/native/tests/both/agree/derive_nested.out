@@ -1,0 +1,7 @@
+true true
+Unit { name = scout, at = Pos { x = 3, y = -4 }, hp = 0.5, alive = true, tags = [1, 2] }
+Unit { name = scout, at = Pos { x = 9, y = -4 }, hp = 0.5, alive = true, tags = [1, 2, 3] }
+false true 1
+15659328646478848268 14670348101091436958
+[-5, 16777216, 16777217, 9223372036854775807]
+u 2

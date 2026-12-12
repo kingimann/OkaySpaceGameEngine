@@ -5544,7 +5544,7 @@ int main() {
         }
         {   // A fast turn (the editor at 12 FPS: about 15 pixels a frame here) keeps little history, so the new frame shows: it
             // must not shake by its jitter. Each frame's error against its own 16-sample reference changes from one frame to
-            // the next about as much as without anti-aliasing (68 against 71 here), not more (110 before the jitter was undone).
+            // the next about as much as without anti-aliasing (68 against 71 here), not 1.5 times as much (110 before the jitter was undone).
             auto camAt = [&](int f, Vec3& e3) {
                 const float a = 0.09f * (float)f;
                 e3 = Vec3{4.0f * std::sin(a), 0.0f, 4.0f * std::cos(a)};
@@ -5961,7 +5961,7 @@ int main() {
                 if (ref16[i] > 20) { eT += std::abs((int)taa[i] - (int)ref16[i]); eN += std::abs((int)ref[i] - (int)ref16[i]); ++n16; }
             if (n16) { eT /= n16; eN /= n16; }
             std::printf("  ... against the 16-sample reference (%d pixels): TAA %.2f, without AA %.2f\n", n16, eT, eN);
-            CHECK(armN > 50 && n16 > 50 && eT < eN * 0.7);   // 9.3 against 15.9 here (7.8 before the jitter was undone)
+            CHECK(armN > 50 && n16 > 50 && eT < eN * 0.7);   // 8.6 against 15.9 here (7.8 before the jitter was undone)
             int n = 0; *worst = 0;
             for (int y = 2; y < SH2 - 2; ++y)
                 for (int x = 2; x < SW2 - 2; ++x) {

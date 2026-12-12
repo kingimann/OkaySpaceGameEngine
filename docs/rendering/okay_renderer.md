@@ -448,7 +448,7 @@ fought).
   exact; GPU-skinned meshes keep last frame's joint matrices per view (`ViewState::joints`, `u_mPrevJoints`), so an
   animated limb has its own motion: an arm swinging 5 degrees a frame under TAA is 9.6 away from its frame without
   anti-aliasing (13.7 when the joints were left out in a trial run) and leaves no ghost. (Since the jitter is undone in the
-  resolve the test judges it against a 16-sample reference instead: 9.2, against 15.9 without anti-aliasing.) Meshes deformed on the CPU
+  resolve the test judges it against a 16-sample reference instead: 8.6, against 15.9 without anti-aliasing.) Meshes deformed on the CPU
   (dual quaternion or big rigs, Characters) draw the motion pass with `DEFORMED`: each corner carries its world position
   of last frame (kept per view, `ViewState::corners`; a changed corner count starts again), so their motion is the
   vertices' own: the same arm skinned on the CPU is 7.1 away (24.1 without the kept positions in a trial run). Transparent objects and the sky
@@ -472,8 +472,10 @@ fought).
   error changed by 110 a frame against 71 without anti-aliasing: TAA made edges flicker more than none. Now 4.9 and 68
   (`okay_renderer_gl`, 64 x 64, llvmpipe). On the owner's own scene (448 objects, the Scene view camera, 640 x 360) the
   pixels changing by more than 8 levels between two frames of a still camera went from 0.25 % to 0.09 % (4-sample MSAA:
-  0 %). Measured and not kept: the Catmull-Rom filter for that read (sharper in motion, 8.8 against 9.2 from the
-  16-sample reference on the swinging arm, but a still edge 6.1 and the fast turn 77); no sharpening (0.06 % still, the
+  0 %). Measured and not kept: the Catmull-Rom filter for that read (tried twice; with the neighbourhood at the pixels'
+  centres: the thin line overshoots to 218 against 201.5, a still edge 6.05 against 4.89, the fast turn 76 against 68,
+  worse than no anti-aliasing's 70.5, the still box's edges 13.5 against 11.7 from the reference; clear coat 183.7
+  against 182.4); no sharpening (0.06 % still, the
   fast turn worse); keeping more history in fast motion (smears: 1.7 against 1.1 from the reference).
 - **Screen-space reflections** (`ssr.okayshader`, `SsrSettings`; **on by default**, `OKAY_SSR=0` turns it off): a second
   run of the motion program (`MODE 1`) writes each surface's world normal, a third (`MODE 2`) the weight `lit.okayshader`

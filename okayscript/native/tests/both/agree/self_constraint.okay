@@ -1,0 +1,14 @@
+// `Self` in an interface used as a constraint (T-45): the same on both sides.
+interface Addable {
+    function Add(this, Self other) -> Self
+}
+struct V2 : Addable {
+    public long x
+    public function Add(this, V2 other) -> V2 {
+        return V2 { x = x + other.x }
+    }
+}
+function Sum<T: Addable>(T a, T b) -> T {
+    return a.Add(b)
+}
+print(Sum(V2 { x = 2 }, V2 { x = 3 }).x)

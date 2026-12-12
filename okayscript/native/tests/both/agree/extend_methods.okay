@@ -1,0 +1,39 @@
+// `extend` (T-49, design note 213): methods of a struct written in more than one place, an interface added later, a
+// `ref this` method, and a method of one `extend` calling one of another.
+interface Printable {
+    function Show(this)
+}
+
+struct Point {
+    public long x
+    public long y
+}
+
+extend Point : Printable {
+    public function Show(this) {
+        print(x)
+        print(y)
+    }
+    public function Sum(this) -> long {
+        return x + y
+    }
+    public function Move(ref this, long dx) {
+        x += dx
+    }
+}
+
+extend Point {
+    public function Twice(this) -> long {
+        return Sum() * 2
+    }
+}
+
+function ShowAll(Printable p) {
+    p.Show()
+}
+
+var p = Point { x = 3, y = 4 }
+p.Move(10)
+print(p.Sum())
+print(p.Twice())
+ShowAll(p)

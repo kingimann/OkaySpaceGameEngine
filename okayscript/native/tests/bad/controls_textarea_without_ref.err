@@ -1,0 +1,1 @@
+bad/controls_textarea_without_ref.okay:7:24: error OS2048: `Form.TextArea` changes this argument: write `ref` before it

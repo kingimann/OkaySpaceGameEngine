@@ -1,0 +1,8 @@
+// A walked dynamic cannot move out inside its loop: OS2057 (design note 241).
+function Walk() {
+    dynamic d = DynamicList()
+    foreach (v in d) {
+        dynamic e = d
+    }
+}
+Walk()

@@ -1,0 +1,8 @@
+module module_file_statement
+
+// A module file holds declarations only: a statement at its top level is OS2111 (design note 242).
+long count = 0
+print(count)
+
+function main() {
+}

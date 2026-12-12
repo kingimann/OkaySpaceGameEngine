@@ -1,0 +1,6 @@
+// A dynamic walked by a `foreach` cannot change inside the loop: OS2006 (design note 241).
+dynamic d = DynamicList()
+d.Push(1)
+foreach (v in d) {
+    d.Push(2)
+}

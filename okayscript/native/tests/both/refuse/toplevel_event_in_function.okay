@@ -1,0 +1,8 @@
+// A top-level event is a variable of the top-level code too: a function cannot raise it (OS2112; design note 237).
+event Tick(int n)
+
+function Fire() {
+    emit Tick(1)
+}
+
+Fire()

@@ -1,0 +1,22 @@
+case 1: offers STARTTLS true, AUTH=PLAIN false
+case 1, login before STARTTLS: a password would be sent unencrypted (StartTls or OpenTls first, or set allowPlainAuth for a local server)
+case 1: encrypted true, offers STARTTLS false, AUTH=PLAIN true
+case 1, again: the server does not offer STARTTLS (or the connection is already encrypted)
+  1 message, uidvalidity 7: subject x, text hi|
+case 1: read
+case 1: server steps 6
+case 2: offers STARTTLS true, AUTH=PLAIN false
+case 2, login before STARTTLS: a password would be sent unencrypted (StartTls or OpenTls first, or set allowPlainAuth for a local server)
+case 2: TLS refused, certificate not trusted
+case 2: server steps 1
+case 3: offers STARTTLS true, AUTH=PLAIN false
+case 3, login before STARTTLS: a password would be sent unencrypted (StartTls or OpenTls first, or set allowPlainAuth for a local server)
+case 3: the server's response is not IMAP
+case 3: server steps 1
+case 4: encrypted true from the start
+  1 message, uidvalidity 7: subject x, text hi|
+case 4: read
+case 4: server steps 4
+case 5: offers STARTTLS false, AUTH=PLAIN true
+case 5: the server does not offer STARTTLS (or the connection is already encrypted)
+case 5: server steps 1

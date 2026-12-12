@@ -1,0 +1,488 @@
+module okay.pop3
+import okay.http
+import okay.mime
+import okay.net
+import okay.sasl
+
+// okay.pop3: reading mail with POP3, a client on okay.net's TCP (the reading half of okay.smtp's mail).
+//
+//   pop3.Client c = pop3.Client()
+//   try c.Open("mail.example.com", 110, 30000)          greeting and CAPA
+//   try pop3s.Stls(ref c, "mail.example.com")            okay.pop3s: STLS (or pop3s.OpenTls on port 995)
+//   try c.Login("ann", "secret")
+//   var (count, bytes) = try c.Stat()
+//   string raw = try c.Retrieve(1)                       the message as it is stored, CRLF line ends
+//   mime.ParsedMessage m = try c.RetrieveMessage(1)      the same read by okay.mime
+//   try c.Delete(1)
+//   try c.Quit()                                         messages marked deleted go only now (the UPDATE state)
+//
+// What it does: the greeting (RFC 1939 section 4), replies "+OK" and "-ERR" with their text (section 3, 9), multi-line
+// replies ended by a line of one "." with the dot-stuffing taken off (section 3), STAT, LIST, UIDL (section 5 and 7;
+// a unique-id is 1 to 70 characters 0x21 to 0x7E), RETR, TOP, DELE, RSET, NOOP and QUIT (sections 5, 6, 7). CAPA (RFC
+// 2449 sections 5 and 6) is asked for in Open; a server without it (it answers -ERR) has an empty `capabilities`.
+// Login uses AUTH PLAIN with its initial response (RFC 5034 section 4, RFC 4616 through okay.sasl) when CAPA lists
+// "SASL PLAIN", else USER and PASS (RFC 1939 section 7). APOP is not there: it needs MD5, and cryptography is never
+// our own code (CLAUDE.md rule 18).
+//
+// Limits, so a server cannot make the client use all its memory: a status line (and a CAPA, LIST or UIDL line) is at
+// most 4096 bytes (RFC 2449 section 4 says 512), and a whole multi-line reply at most `maxResponse` bytes (64 MiB at the
+// start; a message larger than that is TooLarge, and the connection is closed, since the rest of it is still coming).
+// Every read and write has the timeout given to Open. Nothing a server sends makes the program panic: a reply that is
+// not POP3 is BadReply.
+//
+// Encryption is okay.pop3s's (the TLS handshake, through okay.tls): pop3s.Stls upgrades a plain connection with STLS
+// (RFC 2595 section 4) and pop3s.OpenTls connects with TLS from the first byte (port 995, RFC 8314 section 3.3). It is
+// a module of its own, as okay.smtps is, so a program that reads mail without TLS does not load the TLS library. Login
+// refuses to send a password over a connection that is not encrypted (NeedsEncryption) unless the program sets
+// `allowPlainAuth` (for a server on this machine or a test).
+//
+// Our own code, written from RFC 1939 (sections 3 to 7 and 9), RFC 2449 (sections 4 to 6), RFC 2595 section 4, RFC 5034
+// (sections 4 and 6), RFC 4616 section 2 and RFC 8314 section 3.3. No other project's code was read or followed.
+
+// What went wrong.
+public enum Pop3Error {
+    Net(net.NetError e)  // the connection failed, closed or timed out
+    BadReply             // what the server sent is not a POP3 reply (or a line over 4096 bytes, or a listing that is not numbers)
+    Rejected             // the server answered -ERR; its text is in lastText
+    TooLarge             // a multi-line reply over maxResponse bytes (the connection is closed)
+    NeedsEncryption      // Login on an unencrypted connection without allowPlainAuth
+    BadArgument          // a user, password or command with CR, LF or NUL, or message number 0
+    BadMessage           // RetrieveMessage: okay.mime could not read the message
+    NotOpen              // no connection (Open first)
+    NoStls               // Stls on a server that does not offer STLS, or a second time
+}
+
+public function ErrorText(Pop3Error e) -> string {
+    string o = string("")
+    match (e) {
+        Net(n) => {
+            o.Append("network: ")
+            o.Append(net.ErrorText(n))
+        }
+        BadReply => o.Append("the server's reply is not POP3")
+        Rejected => o.Append("the server answered -ERR")
+        TooLarge => o.Append("the server's reply is larger than maxResponse")
+        NeedsEncryption => o.Append("a password would be sent unencrypted (Stls or OpenTls first, or set allowPlainAuth for a local server)")
+        BadArgument => o.Append("a user, password or command with CR, LF or NUL, or message number 0")
+        BadMessage => o.Append("the message is not one okay.mime can read")
+        NotOpen => o.Append("not connected")
+        NoStls => o.Append("the server does not offer STLS (or the connection is already encrypted)")
+    }
+    return o
+}
+
+const unsigned long MAX_LINE = 4096
+
+// One line of a LIST reply: a message's number and its size in bytes.
+public struct Listing {
+    public unsigned long number
+    public unsigned long size
+}
+
+// One line of a UIDL reply: a message's number and its unique-id (the same in every session, RFC 1939 section 7).
+public struct UidListing {
+    public unsigned long number
+    public string uid
+}
+
+// A POP3 connection. After each command, lastOk and lastText hold the server's answer (the text after "+OK" or "-ERR").
+public struct Client {
+    internal net.TcpStream stream  // okay.pop3s does the TLS handshake on it
+    net.LineBuffer lines           // bytes read but not used yet
+    public bool lastOk = false
+    public string lastText
+    public List<string> capabilities  // the CAPA reply's lines ("TOP", "UIDL", "SASL PLAIN", "STLS" ...); empty without CAPA
+    public bool allowPlainAuth = false
+    public unsigned long maxResponse = 67108864
+
+    public constructor() {
+        stream = net.TcpStream()
+        lines = net.LineBuffer()
+        lastText = string("")
+        capabilities = List<string>()
+    }
+
+    // Connect to `host` on `port` (110), read the greeting and ask for the capabilities (CAPA). `ms` is the timeout of
+    // the connection and of every read and write after it.
+    public function Open(ref this, string_view host, unsigned short port, long ms) throws Pop3Error {
+        net.TcpStream s = net.TcpStream()
+        try {
+            s = try net.ConnectHost(host, port, ms)
+        } catch (net.NetError e) {
+            throw Pop3Error.Net(e)
+        }
+        try Start(s, ms)
+    }
+    // The same on a TCP connection made by the caller (it moves into the client).
+    public function Start(ref this, own net.TcpStream s, long ms) throws Pop3Error {
+        stream = s
+        stream.SetTimeout(ms)
+        lines = net.LineBuffer()
+        try ReadStatus()
+        if (!lastOk) {
+            throw Pop3Error.Rejected
+        }
+        try Capabilities()
+    }
+
+    public function IsOpen(this) -> bool {
+        return stream.IsOpen()
+    }
+    // Whether the connection is encrypted (okay.pop3s's Stls or OpenTls).
+    public function IsEncrypted(this) -> bool {
+        return stream.IsTls()
+    }
+
+    // CAPA (RFC 2449 section 5): the server's capabilities into `capabilities`. False (and none) when the server does
+    // not know CAPA.
+    public function Capabilities(ref this) -> bool throws Pop3Error {
+        capabilities = List<string>()
+        try Command("CAPA")
+        if (!lastOk) {
+            return false
+        }
+        string all = string("")
+        try ReadData(ref all, MAX_LINE)
+        foreach (line in Lines(all.AsStr())) {
+            if (line.length > 0) {
+                capabilities.Push(string(line))
+            }
+        }
+        return true
+    }
+    // Does CAPA list `keyword` (its first word, compared without case: "TOP", "UIDL", "STLS", "SASL")?
+    public function HasCapability(this, string_view keyword) -> bool {
+        foreach (line in capabilities) {
+            string_view l = line.AsStr()
+            long space = l.Find(" ")
+            string_view word = if (space >= 0) l.ByteRange(0, space as unsigned long) else l
+            if (http.SameNoCase(word, keyword)) {
+                return true
+            }
+        }
+        return false
+    }
+    // Does the SASL capability list `mechanism` (RFC 2449 section 6.3)?
+    public function OffersSasl(this, string_view mechanism) -> bool {
+        foreach (line in capabilities) {
+            string_view l = line.AsStr()
+            if (l.length < 5 || !http.SameNoCase(l.ByteRange(0, 4), "SASL") || l[4] != 32) {
+                continue
+            }
+            foreach (word in Split(l.ByteRange(5, l.length), " ")) {
+                if (http.SameNoCase(word, mechanism)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    // Does the server offer STLS (RFC 2595 section 4)?
+    public function OffersStls(this) -> bool {
+        return HasCapability("STLS")
+    }
+    // The plain-text half of STLS, for okay.pop3s.Stls: STLS and the server's +OK. Bytes the server sent after its +OK
+    // are refused (BadReply, the connection closed): read after the handshake, they would pass for encrypted ones.
+    internal function BeginStls(ref this) throws Pop3Error {
+        if (!stream.IsOpen()) {
+            throw Pop3Error.NotOpen
+        }
+        if (stream.IsTls() || !OffersStls()) {
+            throw Pop3Error.NoStls
+        }
+        try Expect("STLS")
+        if (lines.Buffered() != 0) {
+            Close()
+            throw Pop3Error.BadReply
+        }
+    }
+    // After okay.pop3s's handshake: CAPA again, since what the server said before it is forgotten (RFC 2595 section 4).
+    internal function EndStls(ref this) throws Pop3Error {
+        lines.Clear()
+        try Capabilities()
+    }
+
+    // Log in with AUTH PLAIN (RFC 5034) when CAPA lists "SASL PLAIN", else USER and PASS (RFC 1939 section 7). Refused
+    // with NeedsEncryption on a connection that is not encrypted unless `allowPlainAuth` is set: the password would
+    // cross the network as it is.
+    public function Login(ref this, string_view user, string_view password) throws Pop3Error {
+        if (!stream.IsOpen()) {
+            throw Pop3Error.NotOpen
+        }
+        if (!stream.IsTls() && !allowPlainAuth) {
+            throw Pop3Error.NeedsEncryption
+        }
+        if (!sasl.PlainAllowed(user, password)) {
+            throw Pop3Error.BadArgument
+        }
+        if (OffersSasl("PLAIN")) {
+            try Expect($"AUTH PLAIN {sasl.PlainResponse(user, password).AsStr()}")
+            return
+        }
+        try Expect($"USER {user}")
+        try Expect($"PASS {password}")
+    }
+
+    // STAT (RFC 1939 section 5): how many messages there are and their size in bytes (without the ones marked deleted).
+    public function Stat(ref this) -> (unsigned long, unsigned long) throws Pop3Error {
+        try Expect("STAT")
+        Pieces words = Split(lastText.AsStr(), " ")
+        unsigned long count = 0
+        unsigned long size = 0
+        unsigned long k = 0
+        foreach (w in words) {
+            if (k == 0) {
+                count = try Number(w)
+            } else if (k == 1) {
+                size = try Number(w)
+            }
+            k++
+        }
+        if (k < 2) {
+            throw Pop3Error.BadReply
+        }
+        return (count, size)
+    }
+    // LIST (RFC 1939 section 5): every message's number and size.
+    public function ListMessages(ref this) -> List<Listing> throws Pop3Error {
+        try Expect("LIST")
+        string all = string("")
+        try ReadData(ref all, MAX_LINE)
+        List<Listing> out = List<Listing>()
+        foreach (line in Lines(all.AsStr())) {
+            if (line.length == 0) {
+                continue
+            }
+            var (a, b) = try TwoWords(line)
+            out.Push(Listing { number = try Number(a), size = try Number(b) })
+        }
+        return out
+    }
+    // UIDL (RFC 1939 section 7): every message's number and unique-id.
+    public function Uidl(ref this) -> List<UidListing> throws Pop3Error {
+        try Expect("UIDL")
+        string all = string("")
+        try ReadData(ref all, MAX_LINE)
+        List<UidListing> out = List<UidListing>()
+        foreach (line in Lines(all.AsStr())) {
+            if (line.length == 0) {
+                continue
+            }
+            var (a, b) = try TwoWords(line)
+            if (b.length > 70) {
+                throw Pop3Error.BadReply
+            }
+            for (unsigned long i = 0; i < b.length; i++) {
+                if (b[i] < 33 || b[i] > 126) {
+                    throw Pop3Error.BadReply
+                }
+            }
+            out.Push(UidListing { number = try Number(a), uid = string(b) })
+        }
+        return out
+    }
+    // RETR (RFC 1939 section 5): message `n` as the server keeps it (RFC 5322 text), its lines ended with CRLF and the
+    // dot-stuffing taken off.
+    public function Retrieve(ref this, unsigned long n) -> string throws Pop3Error {
+        try CheckNumber(n)
+        try Expect($"RETR {n}")
+        string out = string("")
+        try ReadData(ref out, maxResponse)
+        return out
+    }
+    // RETR, the message read by okay.mime (mime.Parse); BadMessage when it cannot read it.
+    public function RetrieveMessage(ref this, unsigned long n) -> mime.ParsedMessage throws Pop3Error {
+        string raw = try Retrieve(n)
+        try {
+            return try mime.Parse(raw.AsStr())
+        } catch (mime.MimeError e) {
+            throw Pop3Error.BadMessage
+        }
+    }
+    // TOP (RFC 1939 section 7): message `n`'s header, the empty line and the first `bodyLines` lines of its body.
+    public function Top(ref this, unsigned long n, unsigned long bodyLines) -> string throws Pop3Error {
+        try CheckNumber(n)
+        try Expect($"TOP {n} {bodyLines}")
+        string out = string("")
+        try ReadData(ref out, maxResponse)
+        return out
+    }
+    // DELE: mark message `n` deleted (it goes at Quit).
+    public function Delete(ref this, unsigned long n) throws Pop3Error {
+        try CheckNumber(n)
+        try Expect($"DELE {n}")
+    }
+    // RSET: unmark every message marked deleted.
+    public function Reset(ref this) throws Pop3Error {
+        try Expect("RSET")
+    }
+    // NOOP: nothing, the server's +OK.
+    public function Noop(ref this) throws Pop3Error {
+        try Expect("NOOP")
+    }
+    // QUIT (RFC 1939 section 6): the messages marked deleted are removed, and the connection closed (closed even when
+    // the server answers -ERR: some could not be removed).
+    public function Quit(ref this) throws Pop3Error {
+        if (!stream.IsOpen()) {
+            return
+        }
+        try {
+            try Command("QUIT")
+        } catch (Pop3Error e) {
+            Close()
+            throw e
+        }
+        Close()
+        if (!lastOk) {
+            throw Pop3Error.Rejected
+        }
+    }
+    // Close the connection without QUIT (nothing marked deleted is removed).
+    public function Close(ref this) {
+        try {
+            try stream.Close()
+        } catch (net.NetError e) {
+            // closing anyway: nothing more to do
+        }
+    }
+
+    // A command line (CRLF added) and its status line, into lastOk and lastText; for commands this client lacks (a
+    // multi-line reply's lines are then read with ReadData).
+    public function Command(ref this, string_view line) throws Pop3Error {
+        for (unsigned long i = 0; i < line.length; i++) {
+            if (line[i] == 13 || line[i] == 10 || line[i] == 0) {
+                throw Pop3Error.BadArgument
+            }
+        }
+        string o = string(line)
+        o.Append("\r\n")
+        try Write(o.AsStr())
+        try ReadStatus()
+    }
+    // Command, and Rejected when the answer is -ERR.
+    function Expect(ref this, string_view line) throws Pop3Error {
+        try Command(line)
+        if (!lastOk) {
+            throw Pop3Error.Rejected
+        }
+    }
+
+    // A multi-line reply's lines after its status line (RFC 1939 section 3) appended to `out`, each ended with CRLF,
+    // up to the line of one "."; a line starting with "." loses that first ".". A line longer than `lineMax`
+    // is BadReply; more than maxResponse bytes in all is TooLarge, and the connection is closed (the rest is coming).
+    public function ReadData(ref this, ref string out, unsigned long lineMax) throws Pop3Error {
+        unsigned long used = 0
+        string line = string("")
+        while (true) {
+            unsigned long room = maxResponse - used
+            bool byLine = lineMax <= room
+            unsigned long max = if (byLine) lineMax else room
+            bool whole = false
+            try {
+                whole = try lines.ReadLine(stream, max, ref line)
+            } catch (net.NetError e) {
+                throw Pop3Error.Net(e)
+            }
+            if (!whole) {
+                if (byLine) {
+                    throw Broken()
+                }
+                Close()
+                throw Pop3Error.TooLarge
+            }
+            string_view l = line.AsStr()
+            if (l.length == 1 && l[0] == 46) {
+                return
+            }
+            string_view keep = if (l.length > 0 && l[0] == 46) l.ByteRange(1, l.length) else l
+            used = used + keep.length + 2
+            if (used > maxResponse) {
+                Close()
+                throw Pop3Error.TooLarge
+            }
+            out.Append(keep)
+            out.Append("\r\n")
+        }
+    }
+
+    // BadReply, the connection closed: after a reply that is not POP3, what comes next cannot be trusted to be in step.
+    function Broken(ref this) -> Pop3Error {
+        Close()
+        return Pop3Error.BadReply
+    }
+
+    function Write(ref this, string_view bytes) throws Pop3Error {
+        if (!stream.IsOpen()) {
+            throw Pop3Error.NotOpen
+        }
+        try {
+            try stream.Write(bytes)
+        } catch (net.NetError e) {
+            throw Pop3Error.Net(e)
+        }
+    }
+
+    // A status line (RFC 1939 section 3): "+OK" or "-ERR", then nothing or a space and text. Into lastOk and lastText.
+    function ReadStatus(ref this) throws Pop3Error {
+        if (!stream.IsOpen()) {
+            throw Pop3Error.NotOpen
+        }
+        string line = string("")
+        bool whole = false
+        try {
+            whole = try lines.ReadLine(stream, MAX_LINE, ref line)
+        } catch (net.NetError e) {
+            throw Pop3Error.Net(e)
+        }
+        if (!whole) {
+            throw Broken()
+        }
+        string_view l = line.AsStr()
+        unsigned long skip = 0
+        if (l.StartsWith("+OK")) {
+            lastOk = true
+            skip = 3
+        } else if (l.StartsWith("-ERR")) {
+            lastOk = false
+            skip = 4
+        } else {
+            throw Broken()
+        }
+        if (l.length > skip && l[skip] != 32) {
+            throw Broken()
+        }
+        lastText = string(if (l.length > skip) l.ByteRange(skip + 1, l.length) else "")
+    }
+}
+
+// A message number for a command: 0 is no message.
+function CheckNumber(unsigned long n) throws Pop3Error {
+    if (n == 0) {
+        throw Pop3Error.BadArgument
+    }
+}
+
+// The digits of a number in a reply; BadReply for anything else.
+function Number(string_view s) -> unsigned long throws Pop3Error {
+    try {
+        return try ParseDigits(s)
+    } catch (ParseError e) {
+        throw Pop3Error.BadReply
+    }
+}
+
+// A listing line's first two words (RFC 1939 section 5: "number SP size", more after them is allowed).
+function TwoWords(string_view line) -> (string_view, string_view) throws Pop3Error {
+    long sp = line.Find(" ")
+    if (sp <= 0) {
+        throw Pop3Error.BadReply
+    }
+    unsigned long at = sp as unsigned long
+    string_view rest = line.ByteRange(at + 1, line.length)
+    long sp2 = rest.Find(" ")
+    string_view second = if (sp2 >= 0) rest.ByteRange(0, sp2 as unsigned long) else rest
+    if (second.length == 0) {
+        throw Pop3Error.BadReply
+    }
+    return (line.ByteRange(0, at), second)
+}

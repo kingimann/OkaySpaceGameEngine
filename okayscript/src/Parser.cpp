@@ -44,6 +44,7 @@ public:
         for (int i = 0; i < 4; ++i) m_toks.push_back(m_toks.back());   // look-ahead padding past End
         try {
             ExpandTypeAliases();
+            ExpandExtends();
         } catch (const ScriptError& e) {   // thrown where the program is parsed, as any other mistake
             m_aliasError = std::make_unique<ScriptError>(e);
         }
@@ -75,6 +76,14 @@ public:
                 if (!classes.empty() && classes.back().second == depth) classes.pop_back();
                 --depth;
                 continue;
+            }
+            if (t.type == Tok::Ident && t.text == "enum" && m_toks[i + 1].type == Tok::Ident) {
+                // `Case(from E e)`: an error E passed on as this enum's case (typed errors, S-99)
+                ForEachBodyToken(i + 2, [&](std::size_t q) {
+                    if (m_toks[q].type == Tok::Ident && m_toks[q].text == "from" && m_toks[q + 1].type == Tok::Ident &&
+                        m_toks[q - 1].type == Tok::LParen)
+                        m_enumFrom[m_toks[i + 1].text].insert(m_toks[q + 1].text);
+                });
             }
             if (t.type == Tok::Ident && (t.text == "class" || t.text == "struct") && m_toks[i + 1].type == Tok::Ident &&
                 m_userClasses.count(m_toks[i + 1].text)) {
@@ -111,7 +120,66 @@ public:
                     }
                     if (std::find(own.begin(), own.end(), 1) != own.end()) m_ownParams.emplace(m_toks[i + 1].text, own);
                 }
+                {
+                    // slice parameters (design note 210): `T[] xs` may change its items, so a constant array is not given
+                    // to one; `const T[] xs` only reads them. Kept: the item type's words of each plain `T[]`, "" else.
+                    std::vector<std::string> slices;
+                    std::vector<unsigned char> views;   // any slice parameter, `T[]` or `const T[]` (design note 212)
+                    std::size_t segStart = i + 3;
+                    // a method's `this` / `ref this` is no argument
+                    if (!owner.empty()) {
+                        std::size_t q0 = i + 3;
+                        if (m_toks[q0].type == Tok::Ident && m_toks[q0].text == "ref") ++q0;
+                        if (m_toks[q0].type == Tok::Ident && m_toks[q0].text == "this" &&
+                            (m_toks[q0 + 1].type == Tok::Comma || m_toks[q0 + 1].type == Tok::RParen))
+                            segStart = m_toks[q0 + 1].type == Tok::Comma ? q0 + 2 : k;
+                    }
+                    for (std::size_t q = segStart, depthP = 0; q <= k && segStart < k; ++q) {
+                        const Tok qt = m_toks[q].type;
+                        const bool end = q == k || (qt == Tok::Comma && depthP == 0);
+                        if (!end) {
+                            if (qt == Tok::LParen || qt == Tok::Lt || qt == Tok::LBracket) ++depthP;
+                            else if ((qt == Tok::RParen || qt == Tok::Gt || qt == Tok::RBracket) && depthP > 0) --depthP;
+                            continue;
+                        }
+                        std::string plain;
+                        std::size_t from = segStart;
+                        while (from < q && m_toks[from].type == Tok::Ident && (m_toks[from].text == "ref" || m_toks[from].text == "own")) ++from;
+                        const bool readOnly = m_toks[from].type == Tok::Ident && m_toks[from].text == "const";
+                        for (std::size_t w = from; !readOnly && w + 3 < q; ++w)
+                            if (m_toks[w].type == Tok::Ident && m_toks[w + 1].type == Tok::LBracket &&
+                                m_toks[w + 2].type == Tok::RBracket && m_toks[w + 3].type == Tok::Ident) {
+                                plain = Spell(from, w + 1);
+                                break;
+                            }
+                        slices.push_back(plain);
+                        bool view = false;
+                        for (std::size_t w = from; w + 3 < q + 1 && !view; ++w)
+                            view = m_toks[w].type == Tok::Ident && m_toks[w + 1].type == Tok::LBracket &&
+                                   m_toks[w + 2].type == Tok::RBracket && m_toks[w + 3].type == Tok::Ident;
+                        views.push_back(view ? 1 : 0);
+                        segStart = q + 1;
+                    }
+                    const std::string key = owner.empty() ? m_toks[i + 1].text : owner + "." + m_toks[i + 1].text;
+                    for (const std::string& sl : slices)
+                        if (!sl.empty() && owner.empty()) { m_sliceParams.emplace(key, slices); break; }
+                    if (std::find(views.begin(), views.end(), 1) != views.end()) m_viewParams.emplace(key, views);
+                }
                 ++k;
+                {   // typed errors (S-99): which of the file's functions say `throws E`, which have no result
+                    const std::string& fname = m_toks[i + 1].text;
+                    bool isAsync = false;   // an async function's call gives its task and cannot fail (the `await` can)
+                    for (std::size_t q = i; q > 0 && m_toks[q - 1].line == t.line && m_toks[q - 1].type == Tok::Ident; --q)
+                        isAsync = isAsync || m_toks[q - 1].text == "async";
+                    if (!isAsync) m_fileFns[owner].insert(fname);
+                    if (m_toks[k].type != Tok::ResultArrow) m_voidFns[owner].insert(fname);
+                    for (std::size_t q = k; m_toks[q].type != Tok::End && m_toks[q].type != Tok::LBrace &&
+                                            m_toks[q].line == m_toks[k - 1].line; ++q)
+                        if (m_toks[q].type == Tok::Ident && m_toks[q].text == "throws" && m_toks[q + 1].type == Tok::Ident) {
+                            if (!isAsync) m_throwTypes[owner][fname] = m_toks[q + 1].text;
+                            break;
+                        }
+                }
                 if (m_toks[k].type != Tok::ResultArrow || m_toks[k + 1].line != m_toks[k].line) continue;
                 KnownTy r;
                 m_pos = k + 1;
@@ -137,6 +205,12 @@ public:
                 continue;
             }
             if (t.type != Tok::Ident || !lineStart) continue;
+            for (std::size_t q = i; m_toks[q].line == t.line && m_toks[q].type == Tok::Ident; ++q)   // `const T[] items`
+                if (m_toks[q].text == "const" && m_toks[q + 1].type == Tok::Ident && m_toks[q + 2].type == Tok::LBracket &&
+                    m_toks[q + 3].type == Tok::RBracket && m_toks[q + 4].type == Tok::Ident && m_toks[q + 4].line == t.line) {
+                    m_roFields[owner][m_toks[q + 4].text] = m_toks[q + 1].text;
+                    break;
+                }
             m_pos = i;
             if (!IsTypedVarDeclAhead()) continue;
             const unsigned char flags = DeclKindAhead();
@@ -172,6 +246,100 @@ public:
         static const std::set<std::string> k = {"int", "long", "short", "signed", "unsigned", "float", "double", "char",
                                                 "bool", "string", "string_view", "void", "var", "ptr", "dynamic"};
         return k.count(w) != 0;
+    }
+    // ---- `extend Name [: I, J] { methods }` (T-49, design note 213), as natively for a struct or class of this file:
+    // its methods join the type's own (a method written twice is refused by the type's reader, as natively), and its
+    // interfaces join the type's list. Done on the tokens before anything reads the file, like type aliases, so every
+    // line and column stays where it was written. `extend` of a type of another module or of the language's (List<T>,
+    // long) is not in the script VM yet and is refused with its place.
+    void ExpandExtends() {
+        struct Ext { std::string name; std::vector<Token> ifaces; std::vector<Token> body; std::size_t from, to; };
+        std::vector<Ext> exts;
+        int depth = 0;
+        for (std::size_t i = 0; i + 2 < m_toks.size() && m_toks[i].type != Tok::End; ++i) {
+            const Token& t = m_toks[i];
+            if (t.type == Tok::LBrace) ++depth;
+            if (t.type == Tok::RBrace) --depth;
+            if (depth != 0 || t.type != Tok::Ident || t.text != "extend" || m_toks[i + 1].type != Tok::Ident ||
+                m_toks[i + 1].line != t.line || (i > 0 && m_toks[i - 1].line == t.line))
+                continue;
+            std::size_t j = i + 2;
+            const Tok after = m_toks[j].type;
+            if (after != Tok::Colon && after != Tok::LBrace && after != Tok::Lt) continue;   // `extend = 3`: a name
+            Ext e;
+            e.name = m_toks[i + 1].text;
+            e.from = i;
+            if (after == Tok::Lt)
+                throw ScriptError("`extend " + e.name + "<..>`: a generic type is not extended in the script VM yet; write "
+                                  "the methods in the type itself", t.line, t.column);
+            if (after == Tok::Colon) {
+                for (++j; m_toks[j].type != Tok::LBrace && m_toks[j].type != Tok::End; ++j) e.ifaces.push_back(m_toks[j]);
+            }
+            if (m_toks[j].type != Tok::LBrace) continue;
+            int d = 0;
+            std::size_t k = j;
+            for (; m_toks[k].type != Tok::End; ++k) {
+                if (m_toks[k].type == Tok::LBrace) ++d;
+                else if (m_toks[k].type == Tok::RBrace && --d == 0) break;
+            }
+            if (m_toks[k].type == Tok::End) continue;
+            e.body.assign(m_toks.begin() + (long)j + 1, m_toks.begin() + (long)k);
+            e.to = k + 1;
+            exts.push_back(std::move(e));
+            i = k;
+        }
+        if (exts.empty()) return;
+        // the file's structs and classes: where each one's `{` and closing `}` are
+        struct Decl { std::size_t open = 0, close = 0; bool hasList = false; };
+        std::map<std::string, Decl> decls;
+        for (std::size_t i = 0; i + 2 < m_toks.size() && m_toks[i].type != Tok::End; ++i) {
+            if (!(m_toks[i].type == Tok::Ident && (m_toks[i].text == "struct" || m_toks[i].text == "class") &&
+                  m_toks[i + 1].type == Tok::Ident))
+                continue;
+            std::size_t j = i + 2;
+            Decl d;
+            if (m_toks[j].type == Tok::Lt) continue;   // a generic one: not extended here
+            if (m_toks[j].type == Tok::Colon) d.hasList = true;
+            while (m_toks[j].type != Tok::LBrace && m_toks[j].type != Tok::End && m_toks[j].line == m_toks[i].line) ++j;
+            if (m_toks[j].type != Tok::LBrace) continue;
+            d.open = j;
+            int dd = 0;
+            std::size_t k = j;
+            for (; m_toks[k].type != Tok::End; ++k) {
+                if (m_toks[k].type == Tok::LBrace) ++dd;
+                else if (m_toks[k].type == Tok::RBrace && --dd == 0) break;
+            }
+            d.close = k;
+            decls.emplace(m_toks[i + 1].text, d);
+        }
+        std::map<std::size_t, std::vector<Token>> before;   // tokens put in before index i
+        std::vector<char> dropped(m_toks.size(), 0);
+        for (Ext& e : exts) {
+            auto d = decls.find(e.name);
+            if (d == decls.end())
+                throw ScriptError("`extend " + e.name + "`: the script VM extends only a struct or class of this file (not one "
+                                  "of another module or a type of the language yet)", m_toks[e.from].line, m_toks[e.from].column);
+            for (std::size_t q = e.from; q < e.to; ++q) dropped[q] = 1;
+            if (!e.ifaces.empty()) {
+                Token sep = e.ifaces.front();
+                sep.type = d->second.hasList ? Tok::Comma : Tok::Colon;
+                sep.text = d->second.hasList ? "," : ":";
+                std::vector<Token>& at = before[d->second.open];
+                at.push_back(sep);
+                at.insert(at.end(), e.ifaces.begin(), e.ifaces.end());
+                d->second.hasList = true;
+            }
+            std::vector<Token>& body = before[d->second.close];
+            body.insert(body.end(), e.body.begin(), e.body.end());
+        }
+        std::vector<Token> out;
+        out.reserve(m_toks.size());
+        for (std::size_t i = 0; i < m_toks.size(); ++i) {
+            auto b = before.find(i);
+            if (b != before.end()) out.insert(out.end(), b->second.begin(), b->second.end());
+            if (!dropped[i]) out.push_back(m_toks[i]);
+        }
+        m_toks = std::move(out);
     }
     void ExpandTypeAliases() {
         std::unordered_map<std::string, TypeAlias> aliases;
@@ -794,7 +962,53 @@ public:
         for (std::size_t i = 0; i + 2 < m_toks.size(); ++i)
             if (m_toks[i].type == Tok::Ident && m_toks[i].text == "interface" && m_toks[i + 1].type == Tok::Ident &&
                 (i == 0 || m_toks[i - 1].line != m_toks[i].line || m_toks[i - 1].text == "public"))
+            {
                 m_interfaces.insert(m_toks[i + 1].text);
+                if (m_toks[i + 2].type == Tok::Lt) {   // `interface Source<T>`: its type parameters (T-42)
+                    std::string list;
+                    int n = 0;
+                    for (std::size_t q = i + 3; m_toks[q].type != Tok::Gt && m_toks[q].type != Tok::End && m_toks[q].line == m_toks[i].line; ++q)
+                        if (m_toks[q].type == Tok::Ident && (m_toks[q - 1].type == Tok::Lt || m_toks[q - 1].type == Tok::Comma)) {
+                            list += (n ? ", " : "") + m_toks[q].text;
+                            ++n;
+                        }
+                    if (n) m_genericIfaces[m_toks[i + 1].text] = {n, list};
+                }
+                // one whose methods take or give `Self` is a constraint only (OS2122, T-45; design note 213)
+                ForEachBodyToken(i + 2, [&](std::size_t q) {
+                    if (m_toks[q].type == Tok::Ident && m_toks[q].text == "Self") m_selfIfaces.insert(m_toks[i + 1].text);
+                });
+            }
+    }
+    std::set<std::string> m_selfIfaces;
+    /// Each token inside the braces of the body that starts at the first `{` from `from` (nested braces included).
+    template <class F> void ForEachBodyToken(std::size_t from, F f) const {
+        std::size_t q = from;
+        while (m_toks[q].type != Tok::LBrace && m_toks[q].type != Tok::End) ++q;
+        for (int d = 0; m_toks[q].type != Tok::End; ++q) {
+            if (m_toks[q].type == Tok::LBrace) ++d;
+            else if (m_toks[q].type == Tok::RBrace && --d == 0) break;
+            else f(q);
+        }
+    }
+    std::map<std::string, std::pair<int, std::string>> m_genericIfaces;   // interface -> its type parameters (count, list)
+    bool m_inInterface = false;
+    /// `Self` written outside an interface and a struct's or class's methods (OS2121), and an interface whose methods
+    /// use `Self` as a value's type (OS2122), as natively (T-45, design note 213).
+    void CheckSelfType(std::size_t typeAt, const std::string& iface) const {
+        if (!m_scoped) return;
+        const Token& t = m_toks[typeAt];
+        if (t.type == Tok::Ident && t.text == "Self" && m_classNames.empty() && !m_inInterface)
+            throw ScriptError("error OS2121: `Self` is the type a method belongs to: it can be written in an interface and "
+                              "in the methods of a struct or class, not here", t.line, t.column);
+        if (t.type == Tok::Ident && m_toks[typeAt + 1].type != Tok::Lt)   // `Source s` of `interface Source<T>` (T-42)
+            if (auto g = m_genericIfaces.find(t.text); g != m_genericIfaces.end())
+                throw ScriptError("error OS2056: `" + t.text + "` takes " + std::to_string(g->second.first) +
+                                  (g->second.first == 1 ? " type argument" : " type arguments") + " (" + t.text + "<" +
+                                  g->second.second + ">), got 0", t.line, t.column);
+        if (!iface.empty() && m_selfIfaces.count(iface))
+            throw ScriptError("error OS2122: " + iface + " is a constraint only (its methods take or give `Self`, the type "
+                              "that implements it): write a generic, `function F<T: " + iface + ">(T x)`", t.line, t.column);
     }
     bool InterfaceAhead() const {
         std::size_t i = m_pos;
@@ -807,6 +1021,8 @@ public:
     // An interface: kept as a UserClass marked `isInterface`, its default bodies its methods (a struct that does not
     // write one gets it, BasicRuntime::FindMethod); the methods without a body are what a struct must have.
     void ParseInterface() {
+        struct InIface { bool& b; bool was; ~InIface() { b = was; } } inIface{m_inInterface, m_inInterface};
+        m_inInterface = true;
         while (Check(Tok::Ident) && Peek().text != "interface") ++m_pos;
         ++m_pos;
         const Token nameTok = Peek();
@@ -1280,6 +1496,10 @@ private:
     void SkipModifiers() { while (Check(Tok::Ident) && IsModifierWord(Peek().text)) ++m_pos; }
     // `-> type` after a function's parameters: the result (its kind; KAny for a class, a list or an array type).
     unsigned char ParseResultType(const Token& arrow) {
+        // `-> const T[]` (design note 212): a read-only slice; the VM's arrays are the same value either way
+        if (Check(Tok::Ident) && Peek().text == "const" && m_toks[m_pos + 1].type == Tok::Ident && m_toks[m_pos + 2].type == Tok::LBracket &&
+            m_toks[m_pos + 3].type == Tok::RBracket && Peek().line == arrow.line)
+            ++m_pos;
         const Token& t = Peek();
         if (t.type != Tok::Ident || t.line != arrow.line)
             throw ScriptError("parse error: expected the result type after '->', got " + GotText(), t.line, t.column);
@@ -1521,10 +1741,21 @@ private:
                 }
                 const std::string iface = InterfaceTypeAhead();   // `Shape s` (design note 156)
                 const std::size_t typeAt = m_pos;
+                CheckSelfType(typeAt, iface);
                 const std::string optType = opt && m_scoped ? OptionalTypeAhead() : std::string();
                 std::string p = ConsumeIdentRun("parameter");
                 const Token pAt = Prev();
                 const bool refView = isRef && ViewTypeAt(typeAt, m_pos - 1);
+                bool readOnlySlice = false;   // `const T[] xs` (design note 210): its items are only read
+                if (m_scoped && m_toks[typeAt].type == Tok::Ident && m_toks[typeAt].text == "const") {
+                    for (std::size_t w = typeAt; w + 1 < m_pos; ++w)
+                        readOnlySlice = readOnlySlice || (m_toks[w].type == Tok::LBracket && m_toks[w + 1].type == Tok::RBracket);
+                    if (readOnlySlice) m_roSliceNames[m_toks[m_pos - 1].text] = Spell(typeAt + 1, m_pos - 3);
+                    if (!readOnlySlice)
+                        throw ScriptError("error OS2002: `const` before a parameter's type is for a slice (`const T[] xs`, a "
+                                          "read-only view of items); a parameter of any other type is already read-only",
+                                          m_toks[typeAt].line, m_toks[typeAt].column);
+                }
                 if (!iface.empty()) {
                     decl.paramIface.resize(decl.params.size());
                     decl.paramIface.push_back(iface);
@@ -1532,6 +1763,11 @@ private:
                 if (isRef) {
                     decl.paramRef.resize(decl.params.size());
                     decl.paramRef.push_back(1);
+                }
+                if (m_scoped && !readOnlySlice && m_pos >= typeAt + 3 && m_toks[m_pos - 2].type == Tok::RBracket &&
+                    m_toks[m_pos - 3].type == Tok::LBracket) {   // `long[] xs`: its items may change (design note 212)
+                    decl.paramSlice.resize(decl.params.size());
+                    decl.paramSlice.push_back(1);
                 }
                 ExprPtr def;
                 if (Match(Tok::Assign)) def = ParseExpression();   // `void Heal(int hp, int bonus = 2)`
@@ -1542,7 +1778,8 @@ private:
                         if (m_scoped) throw ScriptError("error OS2004: parameter `" + p + "` is already defined", pAt.line, pAt.column);
                         throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                     }
-                DeclareName(p, pAt.line, pAt.column, true, refView ? kRefViewParam : 0, pk, optType, ClassAt(typeAt));
+                DeclareName(p, pAt.line, pAt.column, true, (refView ? kRefViewParam : 0) | (readOnlySlice ? kReadOnlySlice : 0),
+                            pk, optType, ClassAt(typeAt));
                 SetItemType(p, ItemTypeAt(typeAt));
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
@@ -1580,10 +1817,28 @@ private:
                 m_toks[m_pos + 1].type != Tok::Question)
                 for (std::size_t k = 0; k < decl.typeParams.size(); ++k)
                     if (decl.typeParams[k].name == Peek().text) decl.resultTypeParam = (signed char)k;
+            if (Check(Tok::Ident) && decl.typeParams.empty() && m_toks[m_pos + 1].type != Tok::Lt &&
+                m_toks[m_pos + 1].type != Tok::LBracket && m_toks[m_pos + 1].type != Tok::Question)
+                for (std::size_t k = 0; k < m_classTypeParams.size(); ++k)   // `-> T` of `struct Box<T>` (design note 213)
+                    if (m_classTypeParams[k].name == Peek().text) decl.resultTypeParam = (signed char)k;
             decl.returnKind = ParseResultType(arrow);
         }
-        // `throws E` (design note 182): the error type is the native checker's; a script lets any error go on
-        if (Check(Tok::Ident) && Peek().text == "throws" && m_toks[m_pos + 1].type == Tok::Ident) m_pos += 2;
+        // `throws E` (design note 182): the error type is the native checker's; in the typed model its errors are checked
+        // as natively (S-99): what may leave the body
+        std::string throwsType;
+        if (Check(Tok::Ident) && Peek().text == "throws" && m_toks[m_pos + 1].type == Tok::Ident) {
+            throwsType = m_toks[m_pos + 1].text;
+            m_pos += 2;
+        }
+        m_errCtx.push_back({fnName.empty() ? std::string("this function")
+                                           : m_classNames.empty() ? fnName : m_classNames.back() + "." + fnName,
+                            throwsType, fnName.empty()});
+        std::vector<std::vector<std::string>> outerTries;   // a body's `try` sees only its own blocks
+        outerTries.swap(m_tryBlocks);
+        struct PopErr {
+            ParserImpl& p; std::vector<std::vector<std::string>>& outer;
+            ~PopErr() { p.m_errCtx.pop_back(); p.m_tryBlocks.swap(outer); }
+        } popErr{*this, outerTries};
         {   // the body: `await` is for an async function's body (or the top level), not a plain function's
             struct KeepResult { unsigned char& r; unsigned char v; ~KeepResult() { r = v; } } keepResult{m_resultOptional, m_resultOptional};
             KeepResult keepKind{m_returnKind, m_returnKind};
@@ -1984,23 +2239,55 @@ private:
             starts.push_back(i);
         if (starts.size() < 2) return init;
         const std::size_t t = starts[starts.size() - 2], name = starts.back();
-        if (t + 4 != name || m_toks[t + 1].type != Tok::LBracket || m_toks[t + 3].type != Tok::RBracket) return init;
-        const Token& size = m_toks[t + 2];
-        double n = 0;
-        if (size.type == Tok::Number && !size.isFloat) n = size.number;
-        else if (size.type == Tok::Ident && m_enumInfo.count(size.text) && !m_enumInfo.at(size.text).hasData)
-            n = (double)m_enumInfo.at(size.text).cases.size();
-        else return init;
+        // `T[N]`, `T[N][M]`, .. (design note 212: more than one size, each level a fixed array of its own)
+        std::vector<double> dims;
+        std::vector<std::string> sizes;
+        std::size_t j = t + 1;
+        for (; j + 2 < name + 1 && m_toks[j].type == Tok::LBracket && m_toks[j + 2].type == Tok::RBracket; j += 3) {
+            const Token& size = m_toks[j + 1];
+            if (size.type == Tok::Number && !size.isFloat) dims.push_back(size.number);
+            else if (size.type == Tok::Ident && m_enumInfo.count(size.text) && !m_enumInfo.at(size.text).hasData)
+                dims.push_back((double)m_enumInfo.at(size.text).cases.size());
+            else return init;
+            sizes.push_back(size.type == Tok::Number ? std::to_string((long long)size.number) : size.text);
+        }
+        if (dims.empty() || j != name) return init;
         std::string word = m_toks[t].text;
         if (starts.size() >= 3 && (m_toks[t - 1].text == "unsigned" || m_toks[t - 1].text == "signed") && t - 1 == starts[starts.size() - 3])
             word = m_toks[t - 1].text + " " + word;
-        auto call = std::make_unique<CallExpr>("__fixed_array");
-        call->line = m_toks[t].line;
-        call->args.push_back(std::make_unique<NumberExpr>(n));
-        call->args.push_back(std::make_unique<NumberExpr>((double)(TypeKind(word) & 0x0F)));
-        call->args.push_back(std::make_unique<StringExpr>(word + "[" + (size.type == Tok::Number ? std::to_string((long long)n) : size.text) + "]"));
-        if (init) call->args.push_back(std::move(init));
-        return call;
+        for (std::size_t d = 0; d + 1 < dims.size(); ++d)   // a level of rows made one by one: keep it small
+            if (dims[d] > 4096) return init;
+        const int line = m_toks[t].line;
+        const unsigned char kind = (unsigned char)(TypeKind(word) & 0x0F);
+        // level d of the array: __fixed_array(n, kind, "T[n][..]"[, value]); an outer level holds its rows, each made
+        // from the row of a literal or as zeros
+        std::function<ExprPtr(std::size_t, ExprPtr)> level = [&](std::size_t d, ExprPtr value) -> ExprPtr {
+            std::string shown = word;
+            for (std::size_t k = d; k < sizes.size(); ++k) shown += "[" + sizes[k] + "]";
+            auto call = std::make_unique<CallExpr>("__fixed_array");
+            call->line = line;
+            call->args.push_back(std::make_unique<NumberExpr>(dims[d]));
+            const bool last = d + 1 == dims.size();
+            call->args.push_back(std::make_unique<NumberExpr>(last ? (double)kind : 0.0));
+            call->args.push_back(std::make_unique<StringExpr>(shown));
+            if (last) {
+                if (value) call->args.push_back(std::move(value));
+                return call;
+            }
+            auto rows = std::make_unique<ArrayExpr>();
+            rows->line = line;
+            if (auto* lit = dynamic_cast<ArrayExpr*>(value.get())) {
+                for (auto& row : lit->elems) rows->elems.push_back(level(d + 1, std::move(row)));
+                call->args.push_back(std::move(rows));
+            } else if (value) {
+                call->args.push_back(std::move(value));   // another array: copied where it is kept
+            } else {
+                for (std::size_t r = 0; r < (std::size_t)dims[d]; ++r) rows->elems.push_back(level(d + 1, nullptr));
+                call->args.push_back(std::move(rows));
+            }
+            return call;
+        };
+        return level(0, std::move(init));
     }
     // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
     static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
@@ -2201,6 +2488,13 @@ private:
                 }
             }
             const bool isStatic = (flags & KStatic) != 0;
+            if (flags & KConst)   // `const T[] items`: a read-only slice field (design note 212), not a constant field
+                for (std::size_t i = m_pos; m_toks[i].type != Tok::End && m_toks[i].line == Peek().line; ++i)
+                    if (m_toks[i].type == Tok::Ident && m_toks[i].text == "const" && m_toks[i + 1].type == Tok::Ident &&
+                        m_toks[i + 2].type == Tok::LBracket && m_toks[i + 3].type == Tok::RBracket) {
+                        flags = (unsigned char)(flags & ~KConst);
+                        break;
+                    }
             if (flags & KConst)
                 throw ScriptError("plain classes can't have const fields yet", Peek().line);
             // `public static V2 operator +(V2 a, V2 b) { ... }`: a static method named "operator+".
@@ -2320,8 +2614,13 @@ private:
                     cls.staticMethods.emplace(mname, std::move(md));
                     continue;
                 }
-                if (cls.methods.count(mname))
+                if (cls.methods.count(mname)) {
+                    if (m_scoped)   // as natively, at the second one's name (also one an `extend` adds, design note 213)
+                        throw ScriptError("error OS2004: `" + mname + "` is already defined in " + name + " (line " +
+                                          std::to_string(m_methodLines[name + "." + mname]) + ")", nameTok.line, nameTok.column);
                     throw ScriptError(name + " already has a method named '" + mname + "'", Peek().line);
+                }
+                m_methodLines[name + "." + mname] = nameTok.line;
                 cls.methods.emplace(mname, std::move(md));
                 continue;
             }
@@ -2456,7 +2755,9 @@ private:
             ParserImpl& p; std::size_t h, b; bool done = false;
             ~Drop() { if (!done) { p.m_hoists.resize(h); p.m_binds.resize(b); } }
         } drop{*this, hoistsAt, bindsAt};
+        const std::size_t pendingAt = m_pendingCalls.size();
         StmtPtr s = ParseStatementInner();
+        CheckFailingCalls(pendingAt);   // a call that can fail, with neither `try` nor `catch` (OS2090, S-99)
         if (m_binds.size() > bindsAt) RefuseBind(m_binds[bindsAt]);   // a pattern's name outside a condition
         drop.done = true;
         if (s && s->line == 0) s->line = line;
@@ -2553,35 +2854,106 @@ private:
         }
         // throw <expr>;  — raise an error caught by an enclosing try/catch.
         if (Check(Tok::Ident) && Peek().text == "throw") {
-            ++m_pos;
+            const Token tw = m_toks[m_pos++];
             ExprPtr e = Check(Tok::Semicolon) ? nullptr : ParseExpression();
             Match(Tok::Semicolon);
+            if (e && m_scoped)   // an enum case of the file: its error goes where a `try` call's would (S-99)
+                if (const KnownTy k = KnownType(e.get()); !k.en.empty()) PassError(k.en, tw.line, tw.column, "`throw`");
             return std::make_unique<ThrowStmt>(std::move(e));
         }
         // try { ... } catch (e) { ... }  (catch clause optional)
         if (Check(Tok::Ident) && Peek().text == "try" && m_toks[m_pos + 1].type == Tok::LBrace) {
             ++m_pos;
             auto st = std::make_unique<TryStmt>();
-            st->body = ParseBlock();
+            {   // its catch types, read ahead: the body's errors are checked against them (S-99)
+                std::vector<std::string> types = m_scoped ? CatchTypesAhead(m_pos) : std::vector<std::string>();
+                const bool pushed = !types.empty();
+                if (pushed) m_tryBlocks.push_back(std::move(types));
+                struct Pop { std::vector<std::vector<std::string>>& v; bool on; ~Pop() { if (on) v.pop_back(); } } pop{m_tryBlocks, pushed};
+                st->body = ParseBlock();
+            }
             if (Check(Tok::Ident) && Peek().text == "catch") {
                 ++m_pos;
                 st->hasCatch = true;
-                BlockScope scope(*this);   // the name of `catch (e)` is seen in its block only
-                if (Match(Tok::LParen)) {            // optional `(e)` binding
-                    Match(Tok::Var);
-                    if (Check(Tok::Ident)) {
-                        st->catchVar = m_toks[m_pos++].text;
-                        if (Check(Tok::Ident)) { st->catchVar = m_toks[m_pos++].text; st->typedCatch = true; }   // typed
-                        DeclareName(st->catchVar, Prev().line, Prev().column);
+                std::string firstType;
+                const Token firstAt = Prev();
+                {
+                    BlockScope scope(*this);   // the name of `catch (e)` is seen in its block only
+                    if (Match(Tok::LParen)) {            // optional `(e)` binding
+                        Match(Tok::Var);
+                        if (Check(Tok::Ident)) {
+                            st->catchVar = m_toks[m_pos++].text;
+                            if (Check(Tok::Ident)) {   // typed
+                                firstType = st->catchVar;
+                                st->catchVar = m_toks[m_pos++].text;
+                                st->typedCatch = true;
+                            }
+                            DeclareName(st->catchVar, Prev().line, Prev().column);
+                        }
+                        Expect(Tok::RParen, "')'");
                     }
-                    Expect(Tok::RParen, "')'");
+                    st->catchB = ParseBlock();
                 }
-                st->catchB = ParseBlock();
+                // `catch (A a) { .. } catch (B b) { .. }` (design note 211, as natively): one clause per error type. The
+                // try keeps one typed catch of a hidden name; its block picks the clause by the error's enum
+                // (__error_of), and an error no clause takes goes on (`throw`)
+                if (st->typedCatch && Check(Tok::Ident) && Peek().text == "catch" && m_toks[m_pos + 1].type == Tok::LParen) {
+                    struct Clause { std::string type, name; StmtList body; int line; };
+                    std::vector<Clause> clauses;
+                    clauses.push_back({firstType, st->catchVar, std::move(st->catchB), firstAt.line});
+                    while (Check(Tok::Ident) && Peek().text == "catch" && m_toks[m_pos + 1].type == Tok::LParen) {
+                        const Token at = m_toks[m_pos++];
+                        Expect(Tok::LParen, "'('");
+                        BlockScope scope(*this);
+                        const Token typeTok = Expect(Tok::Ident, "the error type of the `catch`");
+                        const Token nameTok = Expect(Tok::Ident, "a name for the error");
+                        for (const Clause& c : clauses)
+                            if (c.type == typeTok.text && m_scoped)
+                                throw ScriptError("error OS2004: this `try` already has a `catch` for " + typeTok.text +
+                                                  ": one clause per error type", typeTok.line, typeTok.column);
+                        DeclareName(nameTok.text, nameTok.line, nameTok.column);
+                        Expect(Tok::RParen, "')'");
+                        StmtList body = ParseBlock();
+                        clauses.push_back({typeTok.text, nameTok.text, std::move(body), at.line});
+                    }
+                    static std::atomic<int> caughtIds{0};
+                    const std::string hidden = "__caught" + std::to_string(caughtIds.fetch_add(1));
+                    StmtList chain;
+                    {
+                        auto rethrow = std::make_unique<ThrowStmt>(std::make_unique<VarExpr>(hidden));
+                        rethrow->line = clauses.back().line;
+                        chain.push_back(std::move(rethrow));
+                    }
+                    for (std::size_t k = clauses.size(); k-- > 0;) {
+                        Clause& c = clauses[k];
+                        auto test = std::make_unique<CallExpr>("__error_of");
+                        test->line = c.line;
+                        test->args.push_back(std::make_unique<VarExpr>(hidden));
+                        test->args.push_back(std::make_unique<StringExpr>(m_enums.count(c.type) ? c.type : std::string()));
+                        auto pick = std::make_unique<IfStmt>();
+                        pick->line = c.line;
+                        pick->cond = std::move(test);
+                        auto bind = std::make_unique<VarDeclStmt>(c.name, std::make_unique<VarExpr>(hidden));
+                        bind->line = c.line;
+                        pick->thenB.push_back(std::move(bind));
+                        auto block = std::make_unique<BlockStmt>();
+                        block->line = c.line;
+                        block->body = std::move(c.body);
+                        pick->thenB.push_back(std::move(block));
+                        pick->elseB = std::move(chain);
+                        chain.clear();
+                        chain.push_back(std::move(pick));
+                    }
+                    st->catchVar = hidden;
+                    st->catchB = std::move(chain);
+                }
             }
             if (Check(Tok::Ident) && Peek().text == "finally") {
                 ++m_pos;
                 st->hasFinally = true;
                 st->finallyB = ParseBlock();
+                // natively `finally` is a `defer` of its block (design note 212): it may not leave it (OS2184)
+                if (m_scoped) CheckDeferLeaves(st->finallyB, 0, {});
             }
             return st;
         }
@@ -2740,6 +3112,7 @@ private:
             const std::size_t declStart = typeAt;   // `long[3] cells` (design note 154)
             const std::string optType = opt && m_scoped ? OptionalTypeAhead() : std::string();
             const std::string declIface = isVar ? std::string() : InterfaceTypeAhead();   // `Shape s = v` (note 156)
+            if (!isVar) CheckSelfType(typeAt, declIface);
             // `T x = v` / `T x` in a generic function: v converted to the type T stands for; T's zero (design note 153)
             const bool ofTypeParam = !isVar && IsFnTypeParam(Peek()) && m_toks[m_pos + 1].type == Tok::Ident &&
                                      m_toks[m_pos + 1].line == Peek().line;
@@ -3286,11 +3659,14 @@ private:
         ExprPtr left = ParseTernary();
         // `K[0] = 5`, `K[i] += 1`, `K[0]++` on a constant array (design note 155): natively OS2022
         if (const VarExpr* k = ConstArrayTarget(left.get()))
-            if (BitAssignAhead() != Tok::End || WrappingAhead(true) || Check(Tok::Assign) || Check(Tok::PlusEq) ||
-                Check(Tok::MinusEq) || Check(Tok::StarEq) || Check(Tok::SlashEq) || Check(Tok::PercentEq) ||
-                Check(Tok::Inc) || Check(Tok::Dec) || Check(Tok::QuestionQuestionEq))
+            if (ChangeAhead())
                 throw ScriptError("error OS2022: `" + k->n + "` is a constant array: its items cannot be changed (copy it "
                                   "into a variable to change the copy: `var t = " + k->n + "`)", targetAt.line, targetAt.column);
+        // an item of a read-only slice (`const T[]`: a parameter or a field, design note 212): natively OS2019
+        if (const std::string ro = ReadOnlySliceTarget(left.get()); !ro.empty())
+            if (ChangeAhead())
+                throw ScriptError("error OS2019: the items of a `const " + ro + "[]` cannot be changed: it is a read-only "
+                                  "slice (take `" + ro + "[]` to change them)", targetAt.line, targetAt.column);
         if (const Tok bop = BitAssignAhead(); bop != Tok::End) {   // x <<= n is x = x << n (design note 137)
             m_pos += 2;
             return CompoundAssign(std::move(left), bop, ParseAssignment());
@@ -3626,7 +4002,16 @@ private:
         if (Check(Tok::Ident) && Peek().text == "try" && m_toks[m_pos + 1].line == Peek().line &&
             m_toks[m_pos + 1].type != Tok::LBrace && m_toks[m_pos + 1].type != Tok::End) {
             ++m_pos;
-            return ParseUnary();
+            const Token tw = Peek();   // where the call starts: the native checker's place for these
+            ExprPtr x = ParseUnary();
+            if (const Callee c = CalleeOf(x.get()); c.known) {   // S-99, as natively
+                if (c.err.empty())
+                    throw ScriptError("error OS2094: this call cannot fail (its function does not throw): remove `try`",
+                                      tw.line, tw.column);
+                m_handledCalls.insert(InnerCall(x.get()));
+                PassError(c.err, tw.line, tw.column, "`" + c.display + "`");
+            }
+            return x;
         }
         // Prefix ++x / --x  ->  x = x + 1 / x = x - 1.
         if (Check(Tok::Inc) || Check(Tok::Dec)) {
@@ -3656,8 +4041,14 @@ private:
         }
         for (std::size_t k = 0; k + 1 < parts.size(); ++k)
             e = std::make_unique<MemberExpr>(std::move(e), parts[k], safe);
-        if (Match(Tok::LParen)) {
+        if (Check(Tok::LParen)) {
+            const Token nameTok = Prev();
+            ++m_pos;
             auto call = std::make_unique<MethodCallExpr>(std::move(e), parts.back(), safe);
+            struct NoteAtEnd {   // once its arguments are read (S-99)
+                ParserImpl& p; const Expr* e; Token at; bool ok = false;
+                ~NoteAtEnd() { if (ok) p.NoteFailingCall(e, at.line, at.column); }
+            } note{*this, call.get(), nameTok};
             if (!Check(Tok::RParen)) {
                 do { call->args.push_back(ParseExpression()); } while (Match(Tok::Comma));
                 // `xs.Add(a)` with a `T?` where a List<T> of a known item type wants a T (design note 146)
@@ -3669,6 +4060,8 @@ private:
                 }
             }
             Expect(Tok::RParen, "')'");
+            note.ok = true;
+            LendToSlices(call.get(), call->args, nullptr);
             return call;
         }
         return std::make_unique<MemberExpr>(std::move(e), parts.back(), safe);
@@ -3777,7 +4170,17 @@ private:
                 if (Check(Tok::Return) || Check(Tok::Break) || Check(Tok::Continue))
                     throw ScriptError("parse error: `catch " + Peek().text + "` is not in script files yet: use `catch` with "
                                       "a value, or `try { .. } catch (E e) { .. }`", Peek().line, Peek().column);
+                const Token valueAt = Peek();
                 ExprPtr orElse = ParseUnary();
+                if (const Callee c = CalleeOf(e.get()); c.known) {   // S-99, as natively
+                    if (c.err.empty())
+                        throw ScriptError("error OS2094: this call cannot fail (its function does not throw): remove `catch`",
+                                          cw.line, cw.column);
+                    if (c.isVoid)
+                        throw ScriptError("error OS2090: `" + c.display + "` gives no value, so `catch` has none to give "
+                                          "instead: put the call in `try { } catch (" + c.err + " e) { }`", valueAt.line, valueAt.column);
+                    m_handledCalls.insert(InnerCall(e.get()));
+                }
                 return std::make_unique<CatchExpr>(std::move(e), std::move(orElse));
             } else if (Match(Tok::QuestionDot)) {
                 safe = true;
@@ -3924,6 +4327,18 @@ private:
                            const std::vector<Token>& starts) {
         if (!m_scoped || !m_fnNames.count(fn) || SeenLine(fn)) return;
         for (const std::string& n : call.argNames) if (!n.empty()) return;   // named arguments: not checked here
+        if (auto sl = m_sliceParams.find(fn); sl != m_sliceParams.end())   // a constant array to a plain slice (note 210)
+            for (std::size_t i = 0; i < call.args.size() && i < starts.size() && i < sl->second.size(); ++i) {
+                const auto* v = dynamic_cast<const VarExpr*>(call.args[i].get());
+                if (!sl->second[i].empty() && v && !v->dotted)
+                    if (const NameInfo* ni = SeenInfo(v->n); ni && (ni->flags & kReadOnlySlice))
+                        throw ScriptError("error OS2002: expected " + sl->second[i] + "[], found const " + sl->second[i] + "[]",
+                                          starts[i].line, starts[i].column);
+                if (!sl->second[i].empty() && v && !v->dotted && IsConstArray(v->n))
+                    throw ScriptError("error OS2022: `" + v->n + "` is a constant array: it is lent only as a read-only slice, "
+                                      "`const " + sl->second[i] + "[]` (a slice can change its items) (copy it into a "
+                                      "variable to change the copy: `var t = " + v->n + "`)", starts[i].line, starts[i].column);
+            }
         for (std::size_t i = 0; i < call.args.size() && i < starts.size(); ++i) {
             bool isRef = false;
             for (const RefArg& r : refs) isRef = isRef || r.arg == i;
@@ -4488,7 +4903,9 @@ private:
         auto* v = dynamic_cast<const VarExpr*>(subject);
         return v && !v->dotted ? v->n : std::string("a place");
     }
-    std::unordered_map<std::string, std::vector<unsigned char>> m_ownParams;   // function -> 1 for each `own` parameter
+    std::unordered_map<std::string, std::vector<unsigned char>> m_ownParams;
+    std::unordered_map<std::string, std::vector<std::string>> m_sliceParams;
+    std::unordered_map<std::string, std::vector<unsigned char>> m_viewParams;   // function -> 1 for each slice parameter   // function -> each plain `T[]`'s T (note 210)   // function -> 1 for each `own` parameter
     /// A name a waiting `defer` uses, while the rest of its block is read (design note 192): moving it is OS2185.
     struct DeferUse { std::string name; int line; std::size_t body; };
     std::vector<DeferUse> m_deferUsed;
@@ -4829,10 +5246,22 @@ private:
                 const Token& firstArg = Peek();
                 ParseCallArguments(call->args, call->argNames, &refs, &starts);
                 Expect(Tok::RParen, "')'");
-                if (name == "panic" && (call->args.size() != 1 || !dynamic_cast<const StringExpr*>(call->args[0].get())))
-                    throw ScriptError("error OS2002: `panic` takes a literal \"...\": the message",   // as natively
-                                      firstArg.line, firstArg.column);
+                if (name == "panic") {   // the message: any text (design note 211), as natively
+                    if (call->args.size() != 1)
+                        throw ScriptError("error OS2005: `panic` takes 1 argument, got " + std::to_string(call->args.size()),
+                                          nameLine, nameCol);
+                    if (m_scoped && !dynamic_cast<const StringExpr*>(call->args[0].get())) {
+                        const KnownTy k = KnownType(call->args[0].get());
+                        const std::string found = !k.opt.empty() ? k.opt : !k.en.empty() ? k.en : !k.cls.empty() ? k.cls
+                                                  : k.wholeLit ? "int" : k.floatLit ? "double"
+                                                  : k.kind && k.kind != KString && k.kind != KAny ? KindWord(k.kind) : "";
+                        if (!found.empty())
+                            throw ScriptError("error OS2002: expected string_view, found " + found, firstArg.line, firstArg.column);
+                    }
+                }
                 NoteCallArguments(name, *call, refs, starts);
+                NoteFailingCall(call.get(), nameLine, nameCol);
+                LendToSlices(call.get(), call->args, &call->argNames);
                 CheckMoves(name, *call, starts);   // `own` arguments and `defer` (design note 192)   // checked against the function once it is known (note 146)
                 if (const std::size_t dot = name.find('.'); m_scoped && dot != std::string::npos && call->args.size() == 1 &&
                     name.find('.', dot + 1) == std::string::npos && (name.compare(dot + 1, std::string::npos, "Add") == 0 ||
@@ -4899,7 +5328,7 @@ private:
     struct ClassDecl { std::string name; int line, column; bool param; };
     /// What a `defer` may not use (design note 146, as natively): a local `string_view` and a local holding a lambda
     /// (OS2186), and a `ref string_view` parameter it uses may not be set again before it runs (OS2185).
-    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4 };
+    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4, kReadOnlySlice = 8 };   // 8: design note 210
     bool m_scoped = false;                   // the typed number model was on when the parser was made
     std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
     std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too
@@ -4971,6 +5400,184 @@ private:
     // for these values, so a mistake the native compiler refuses is refused here before the script runs.
     std::unordered_map<std::string, std::unordered_map<std::string, KnownTy>> m_fieldTypes;    // class -> field
     std::unordered_map<std::string, std::unordered_map<std::string, KnownTy>> m_resultTypes;   // "" or class -> function
+    // ---- typed errors in `okayscript script` (S-99; design note 212), with the native checker's rules and words: a call of
+    // the file's function that throws is marked `try` or `catch` (OS2090), only such a call is (OS2094), and its error
+    // goes to a `try` block that catches it or out of a function that says `throws` it (OS2091, OS2092)
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> m_throwTypes;   // owner -> function -> E
+    std::unordered_map<std::string, std::set<std::string>> m_fileFns, m_voidFns;   // owner -> the file's functions
+    std::unordered_map<std::string, std::set<std::string>> m_enumFrom;   // W -> each E a case `Case(from E e)` takes
+    struct ErrCtx { std::string display, throws; bool lambda = false; };
+    std::vector<ErrCtx> m_errCtx;                      // the function bodies being read, innermost last (none: the top level)
+    std::vector<std::vector<std::string>> m_tryBlocks; // each `try` block's catch types around ("*": any)
+    std::string m_topError;                            // the type of the first error that leaves the top-level code
+    struct PendingCall { const Expr* e; int line, column; std::string display, name, err; };
+    std::vector<PendingCall> m_pendingCalls;           // calls that can fail, checked at their statement's end
+    std::set<const Expr*> m_handledCalls;              // those written with `try` or `catch`
+    struct Callee { bool known = false, isVoid = false; std::string name, display, err; };
+    /// The file's function or method a call runs, when the reader knows it (not a variable's function value, not the
+    /// library's): its error type ("" none) and whether it gives no value.
+    /// The slice parameters of the file's function or method a call runs (CalleeOf's resolution), or null.
+    const std::vector<unsigned char>* ViewParamsOf(const Expr* e) const {
+        const Callee c = CalleeOf(e);
+        if (!c.known) return nullptr;
+        std::string owner = c.display.size() > c.name.size() ? c.display.substr(0, c.display.size() - c.name.size() - 1) : std::string();
+        for (int hops = 0; hops < 16; ++hops) {
+            auto f = m_viewParams.find(owner.empty() ? c.name : owner + "." + c.name);
+            if (f != m_viewParams.end()) return &f->second;
+            if (owner.empty()) return nullptr;
+            auto b = m_classBase.find(owner);
+            if (b == m_classBase.end()) return nullptr;
+            owner = b->second;
+        }
+        return nullptr;
+    }
+    /// An array given to a slice parameter is lent, not copied where it is kept (design note 212): __lend(arg).
+    void LendToSlices(const Expr* call, std::vector<ExprPtr>& args, const std::vector<std::string>* names) {
+        if (!m_scoped) return;
+        const std::vector<unsigned char>* vp = ViewParamsOf(call);
+        if (!vp) return;
+        for (std::size_t i = 0; i < args.size() && i < vp->size(); ++i) {
+            if (!(*vp)[i] || (names && (names->size() <= i || !(*names)[i].empty()))) continue;
+            auto lend = std::make_unique<CallExpr>("__lend");
+            lend->line = args[i]->line;
+            lend->args.push_back(std::move(args[i]));
+            args[i] = std::move(lend);
+        }
+    }
+    /// The call itself inside the value a call with `ref` arguments gives (`__ref_result($ref = F(..), ..)`).
+    static const Expr* InnerCall(const Expr* e) {
+        if (e && e->kind == ExprKind::Call && static_cast<const CallExpr*>(e)->name == "__ref_result") {
+            auto* c = static_cast<const CallExpr*>(e);
+            if (!c->args.empty() && c->args[0] && c->args[0]->kind == ExprKind::Assign)
+                return static_cast<const AssignExpr*>(c->args[0].get())->value.get();
+        }
+        return e;
+    }
+    Callee CalleeOf(const Expr* e) const {
+        Callee c;
+        e = InnerCall(e);
+        if (!m_scoped || !e) return c;
+        std::string owner, name;
+        if (e->kind == ExprKind::Call) {
+            const std::string& n = static_cast<const CallExpr*>(e)->name;
+            if (n.compare(0, 2, "__") == 0) return c;
+            const std::size_t dot = n.rfind('.');
+            if (dot == std::string::npos) {
+                if (SeenLine(n)) return c;
+                name = n;
+            } else {
+                const KnownTy o = DottedType(n.substr(0, dot));
+                if (!o.opt.empty() || o.cls.empty()) return c;
+                owner = o.cls;
+                name = n.substr(dot + 1);
+            }
+        } else if (e->kind == ExprKind::MethodCall) {
+            auto* m = static_cast<const MethodCallExpr*>(e);
+            const KnownTy o = KnownType(m->obj.get());
+            if (!o.opt.empty() || o.cls.empty()) return c;
+            owner = o.cls;
+            name = m->name;
+        } else {
+            return c;
+        }
+        for (int hops = 0; hops < 16; ++hops) {
+            auto f = m_fileFns.find(owner);
+            if (f != m_fileFns.end() && f->second.count(name)) {
+                c.known = true;
+                c.name = name;
+                c.display = owner.empty() ? name : owner + "." + name;
+                auto t = m_throwTypes.find(owner);
+                if (t != m_throwTypes.end()) { auto e2 = t->second.find(name); if (e2 != t->second.end()) c.err = e2->second; }
+                auto v = m_voidFns.find(owner);
+                c.isVoid = v != m_voidFns.end() && v->second.count(name);
+                return c;
+            }
+            if (owner.empty()) return c;
+            auto b = m_classBase.find(owner);
+            if (b == m_classBase.end()) return c;
+            owner = b->second;
+        }
+        return c;
+    }
+    bool FromCase(const std::string& want, const std::string& err) const {
+        auto f = m_enumFrom.find(want);
+        return f != m_enumFrom.end() && f->second.count(err);
+    }
+    /// An error of type `err` from `what` goes to the innermost `try` block, or out of the function (native PassError).
+    void PassError(const std::string& err, int line, int column, const std::string& what) {
+        if (!m_tryBlocks.empty()) {
+            const std::vector<std::string>& types = m_tryBlocks.back();
+            std::string list;
+            for (const std::string& t : types) {
+                if (t == "*" || t == err || FromCase(t, err)) return;
+                list += (list.empty() ? "" : ", ") + t;
+            }
+            throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but this `try` block catches " + list +
+                              ": an error changes type only where the code says how (`try { .. } catch (" + err +
+                              " e) { throw .. }`, or a case of " + types[0] + " written `Case(from " + err + " e)`)", line, column);
+        }
+        if (m_errCtx.empty()) {   // the top level takes the type of the first error that leaves it
+            if (m_topError.empty()) { m_topError = err; return; }
+            if (m_topError == err || FromCase(m_topError, err)) return;
+            throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but the top-level code throws " +
+                              m_topError + ": an error changes type only where the code says how (`try { .. } catch (" + err +
+                              " e) { throw .. }`, or a case of " + m_topError + " written `Case(from " + err + " e)`)", line, column);
+        }
+        const ErrCtx& f = m_errCtx.back();
+        if (f.throws.empty()) {
+            const std::string fix = f.lambda ? "this lambda does not throw (it throws only where a function type `(..) => R throws " +
+                                                   err + "` is wanted): handle it here with `catch` or a `try` block"
+                                             : "write `throws " + err + "` after the parameters of `" + f.display +
+                                                   "`, or handle it with `catch`";
+            throw ScriptError("error OS2091: " + what + " gives an error " + err + ", but nothing here takes it: " + fix, line, column);
+        }
+        if (f.throws != err && !FromCase(f.throws, err))
+            throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but `" + f.display + "` throws " + f.throws +
+                              ": an error changes type only where the code says how (`try { .. } catch (" + err +
+                              " e) { throw .. }`, or a case of " + f.throws + " written `Case(from " + err + " e)`)", line, column);
+    }
+    /// A call just read: one that can fail waits for its statement's end, where it must have been marked (OS2090).
+    void NoteFailingCall(const Expr* e, int line, int column) {
+        const Callee c = CalleeOf(e);
+        if (c.known && !c.err.empty()) m_pendingCalls.push_back({e, line, column, c.display, c.name, c.err});
+    }
+    void CheckFailingCalls(std::size_t from) {
+        for (std::size_t i = from; i < m_pendingCalls.size(); ++i) {
+            const PendingCall& p = m_pendingCalls[i];
+            if (m_handledCalls.count(p.e)) continue;
+            throw ScriptError("error OS2090: `" + p.display + "` can fail with " + p.err + ", and the error cannot be ignored: "
+                              "write `try " + p.name + "(..)` to pass it on, or `" + p.name + "(..) catch value` to use a "
+                              "value instead", p.line, p.column);
+        }
+        if (m_pendingCalls.size() > from) m_pendingCalls.resize(from);
+    }
+    /// The catch types of the `try` block whose `{` is at `at` ("*" for `catch (e)` or a type that is no enum of the
+    /// file), read ahead so the block's calls are checked against them; empty when it has no `catch`.
+    std::vector<std::string> CatchTypesAhead(std::size_t at) const {
+        std::vector<std::string> out;
+        std::size_t q = at;
+        auto skipBlock = [&](std::size_t from) {
+            int d = 0;
+            for (std::size_t k = from; m_toks[k].type != Tok::End; ++k) {
+                if (m_toks[k].type == Tok::LBrace) ++d;
+                else if (m_toks[k].type == Tok::RBrace && --d == 0) return k + 1;
+            }
+            return from;
+        };
+        q = skipBlock(q);
+        while (m_toks[q].type == Tok::Ident && m_toks[q].text == "catch") {
+            if (m_toks[q + 1].type != Tok::LParen) { out.push_back("*"); q = skipBlock(q + 1); continue; }
+            std::size_t w = q + 2;
+            if (m_toks[w].type == Tok::Var) ++w;
+            if (m_toks[w].type == Tok::Ident && m_toks[w + 1].type == Tok::Ident && m_enums.count(m_toks[w].text))
+                out.push_back(m_toks[w].text);
+            else
+                out.push_back("*");
+            while (m_toks[w].type != Tok::RParen && m_toks[w].type != Tok::End) ++w;
+            q = skipBlock(w + 1);
+        }
+        return out;
+    }
     std::unordered_map<std::string, std::string> m_classBase;   // class -> the class it extends
     std::vector<std::string> m_classNames;   // the classes being read, innermost last (what `this` is)
     template <class Map> const KnownTy* MemberOf(const Map& m, std::string cls, const std::string& name) const {
@@ -5597,6 +6204,54 @@ private:
         return std::make_unique<BlockStmt>();
     }
     // The name at the root of an assignment target (`K[0]`, `K[i].x`), if it is a constant array.
+    /// The item type's words of the read-only slice (`const T[]`, a parameter or a field of the file's struct) whose
+    /// item the target `e` names (`xs[i]`, `w.items[i]`, `xs[i].f`), or "" (design note 212).
+    std::string ReadOnlySliceTarget(const Expr* e) const {
+        if (!m_scoped) return std::string();
+        for (;;) {
+            if (auto* ix = dynamic_cast<const IndexExpr*>(e)) {
+                const Expr* a = ix->arr.get();
+                if (auto* v = dynamic_cast<const VarExpr*>(a)) {
+                    if (!v->dotted) {
+                        if (const NameInfo* ni = SeenInfo(v->n); ni && (ni->flags & kReadOnlySlice)) {
+                            auto it = m_roSliceNames.find(v->n);
+                            return it != m_roSliceNames.end() ? it->second : std::string("T");
+                        }
+                    } else {
+                        const std::size_t dot = v->n.rfind('.');
+                        const KnownTy o = DottedType(v->n.substr(0, dot));
+                        if (const std::string* f = RoField(o.cls, v->n.substr(dot + 1))) return *f;
+                    }
+                } else if (auto* m = dynamic_cast<const MemberExpr*>(a)) {
+                    const KnownTy o = KnownType(m->obj.get());
+                    if (const std::string* f = RoField(o.cls, m->name)) return *f;
+                }
+                e = a;
+                continue;
+            }
+            if (auto* m = dynamic_cast<const MemberExpr*>(e)) { e = m->obj.get(); continue; }
+            return std::string();
+        }
+    }
+    const std::string* RoField(std::string cls, const std::string& name) const {
+        for (int hops = 0; !cls.empty() && hops < 16; ++hops) {
+            auto c = m_roFields.find(cls);
+            if (c != m_roFields.end()) { auto f = c->second.find(name); if (f != c->second.end()) return &f->second; }
+            auto b = m_classBase.find(cls);
+            if (b == m_classBase.end()) break;
+            cls = b->second;
+        }
+        return nullptr;
+    }
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> m_roFields;   // class -> field -> T
+    std::unordered_map<std::string, std::string> m_roSliceNames;   // a `const T[]` parameter -> T (last declared)
+    /// An assignment of any kind comes next (`=`, `+=` and the others, `++`, `--`, `??=`, a bit or wrapping assignment):
+    /// the place just read is changed.
+    bool ChangeAhead() {
+        return BitAssignAhead() != Tok::End || WrappingAhead(true) || Check(Tok::Assign) || Check(Tok::PlusEq) ||
+               Check(Tok::MinusEq) || Check(Tok::StarEq) || Check(Tok::SlashEq) || Check(Tok::PercentEq) ||
+               Check(Tok::Inc) || Check(Tok::Dec) || Check(Tok::QuestionQuestionEq);
+    }
     const VarExpr* ConstArrayTarget(const Expr* e) const {
         bool step = false;
         for (;;) {
@@ -5636,6 +6291,7 @@ private:
             if (c.name == qualified.substr(dot + 1)) return &c;
         return nullptr;
     }
+    std::unordered_map<std::string, int> m_methodLines;   // "Class.Method" -> the line it is written on (OS2004)
     std::unique_ptr<ScriptError> m_aliasError;              // a type alias's mistake, thrown when the program is parsed
 };
 

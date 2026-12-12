@@ -506,7 +506,9 @@ new block, and when it ends they are freed, so the compiler checks **the view ru
 2. **A view cannot be kept longer than its string** (OS2156): not in a variable declared outside the block of the
    string, not in the caller's places (a `ref` parameter, `this`) when the string is this function's own, not in a
    class object or a module variable (they can outlive any text), not when the string is a new value of the statement
-   (`Make().AsStr()`), and not from a string inside a class object (any holder of the object can change it).
+   (`Make().AsStr()`), and not from a string inside a class object (any holder of the object can change it). A struct
+   made from a class object whose only such fields are function values (owning lambdas that keep the object, as a
+   router's handlers do) holds the object, not a view, and is allowed (since 2026-12-12, design note 211).
 3. **A function returns only views of what its caller gave it** (OS2157): a `string_view` parameter, a string
    parameter (not given with `own`), a field of `this`. A view of its own local string, or of a new string, is refused.
    A thrown error follows the same rule (OS2157): `throw Fail($"line {n}")` with a `string_view` reason is refused,

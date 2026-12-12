@@ -3,6 +3,7 @@ import okay.binary
 import okay.net
 import okay.fs
 import okay.os
+import okay.os.layer as layer
 import okay.text
 
 // okay.window: windows for programs, without OkayEngine (capability tracker, section 2: docs/design/okayscript_capabilities.md).
@@ -29,9 +30,11 @@ import okay.text
 // domain socket, which okay.net does not have yet (being added on another branch), so ":N" is tried over TCP at
 // 127.0.0.1 and the error says so when the server does not listen there. Authorization: none, or MIT-MAGIC-COOKIE-1
 // read from $XAUTHORITY or ~/.Xauthority (a shared secret sent as it is; not cryptography).
-// Windows: not yet (a Windows program may call kernel32 only; user32 and gdi32 come next). Open throws Unsupported.
+// Windows: user32, gdi32 and comdlg32, loaded while the program runs; see "Windows" at the end of this file. The same
+// API; the display name is not used (one desktop). Unverified on real Windows until it runs there.
 // Pixels: a TrueColor visual of 24 or 32 bits deep with 32 bits per pixel (what X servers give today); other visuals
-// throw Unsupported. Text is drawn by the server with its "fixed" font (Latin-1; other characters show as '?').
+// throw Unsupported. Text is drawn by the server with a fixed-width font (LoadFont): one with Unicode glyphs when the
+// server has it (PolyText16), else "fixed" (Latin-1; other characters show as '?').
 
 public enum WindowError {
     NoDisplay(string why),      // no display name, or the server could not be reached
@@ -77,6 +80,7 @@ public struct Event : Copying {
     public unsigned int key
     public string text
     public unsigned int mods    // MOD_SHIFT, MOD_CONTROL, MOD_ALT (bits)
+    public unsigned int time    // keys and the mouse: when, in milliseconds of the window server's clock (it wraps)
 
     public constructor() {
         kind = EventKind.None
@@ -89,6 +93,7 @@ public struct Event : Copying {
         key = 0
         text = string("")
         mods = 0
+        time = 0
     }
 }
 
@@ -108,7 +113,14 @@ public const unsigned int KEY_UP = 0xff52
 public const unsigned int KEY_RIGHT = 0xff53
 public const unsigned int KEY_DOWN = 0xff54
 public const unsigned int KEY_END = 0xff57
+public const unsigned int KEY_PAGE_UP = 0xff55
+public const unsigned int KEY_PAGE_DOWN = 0xff56
+public const unsigned int KEY_INSERT = 0xff63
 public const unsigned int KEY_DELETE = 0xffff
+public const unsigned int KEY_F1 = 0xffbe     // F2 is KEY_F1 + 1, up to F12 (KEY_F1 + 11)
+public const unsigned int KEY_SHIFT = 0xffe1
+public const unsigned int KEY_CONTROL = 0xffe3
+public const unsigned int KEY_ALT = 0xffe9
 
 // One window of a Display: a plain value (its id and size when made); the Display does everything with it.
 public struct Window {
@@ -123,45 +135,97 @@ public struct Window {
     }
 }
 
-// A line of text a Canvas draws: its left end and baseline.
-struct TextItem {
+// A line of text a Canvas draws: its left end and baseline, the clip it was drawn with, and how many covers came
+// before it (later covers hide its characters).
+struct TextItem : Copying {
     internal int x
     internal int y
     internal unsigned int color
     internal string text
+    internal int clipX0
+    internal int clipY0
+    internal int clipX1
+    internal int clipY1
+    internal unsigned long layer
+}
+
+// A rectangle from (x0, y0) up to, not including, (x1, y1).
+struct Area : Copying {
+    internal int x0
+    internal int y0
+    internal int x1
+    internal int y1
 }
 
 // Pixels to show in a window: width x height colours 0xRRGGBB, row by row from the top left, and text drawn on top
-// of them (by the window server, when shown).
+// of them (by the window server, when shown). Drawing stays inside the clip rectangle (the whole canvas at first).
 public struct Canvas {
     public int width
     public int height
     internal List<unsigned int> pixels
     internal List<TextItem> texts
+    internal List<Area> covers
+    internal int clipX0
+    internal int clipY0
+    internal int clipX1
+    internal int clipY1
 
     public constructor(int w, int h) {
         width = if (w < 1) 1 else w
         height = if (h < 1) 1 else h
-        pixels = List<unsigned int>()
-        for i in 0..(width as unsigned long) * (height as unsigned long) {
-            pixels.Add(0)
-        }
+        pixels = ListOf<unsigned int>((width as unsigned long) * (height as unsigned long), 0)
         texts = List<TextItem>()
+        covers = List<Area>()
+        clipX0 = 0
+        clipY0 = 0
+        clipX1 = width
+        clipY1 = height
     }
 
-    // Every pixel `color`, and no text.
+    // Every pixel `color`, and no text (the clip is kept).
     public function Fill(ref this, unsigned int color) {
-        for i in 0..pixels.Length() {
-            pixels[i] = color
-        }
+        pixels.Fill(color)
         texts.Clear()
+        covers.Clear()
     }
-    // The part of the rectangle inside the canvas set to `color`.
+    // Drawing from now on only inside this rectangle (and the canvas).
+    public function Clip(ref this, int x, int y, int w, int h) {
+        clipX0 = if (x < 0) 0 else x
+        clipY0 = if (y < 0) 0 else y
+        clipX1 = if (x + w > width) width else x + w
+        clipY1 = if (y + h > height) height else y + h
+        if (clipX1 < clipX0) {
+            clipX1 = clipX0
+        }
+        if (clipY1 < clipY0) {
+            clipY1 = clipY0
+        }
+    }
+    // Drawing anywhere on the canvas again.
+    public function NoClip(ref this) {
+        clipX0 = 0
+        clipY0 = 0
+        clipX1 = width
+        clipY1 = height
+    }
+    // The clip rectangle now: x, y, width, height.
+    public function ClipArea(this, ref int x, ref int y, ref int w, ref int h) {
+        x = clipX0
+        y = clipY0
+        w = clipX1 - clipX0
+        h = clipY1 - clipY0
+    }
+    // Text drawn before this call does not show inside the rectangle (pixels drawn later paint over pixels anyway):
+    // for something laid on top of what is drawn already, such as an open menu.
+    public function Cover(ref this, int x, int y, int w, int h) {
+        covers.Add(Area { x0 = x, y0 = y, x1 = x + w, y1 = y + h })
+    }
+    // The part of the rectangle inside the canvas and the clip set to `color`.
     public function FillRect(ref this, int x, int y, int w, int h, unsigned int color) {
-        int x0 = if (x < 0) 0 else x
-        int y0 = if (y < 0) 0 else y
-        int x1 = if (x + w > width) width else x + w
-        int y1 = if (y + h > height) height else y + h
+        int x0 = if (x < clipX0) clipX0 else x
+        int y0 = if (y < clipY0) clipY0 else y
+        int x1 = if (x + w > clipX1) clipX1 else x + w
+        int y1 = if (y + h > clipY1) clipY1 else y + h
         int row = y0
         while (row < y1) {
             unsigned long at = (row as unsigned long) * (width as unsigned long)
@@ -181,7 +245,7 @@ public struct Canvas {
         FillRect(x + w - 1, y, 1, h, color)
     }
     public function SetPixel(ref this, int x, int y, unsigned int color) {
-        if (x >= 0 && y >= 0 && x < width && y < height) {
+        if (x >= clipX0 && y >= clipY0 && x < clipX1 && y < clipY1) {
             pixels[(y as unsigned long) * (width as unsigned long) + (x as unsigned long)] = color
         }
     }
@@ -192,9 +256,14 @@ public struct Canvas {
         }
         return pixels[(y as unsigned long) * (width as unsigned long) + (x as unsigned long)]
     }
-    // Text with its left end at x and its baseline at y (the font's ascent is above y, see Display.FontAscent).
+    // Text with its left end at x and its baseline at y (the font's ascent is above y, see Display.fontAscent), cut at
+    // the clip rectangle.
     public function Text(ref this, int x, int y, string_view text, unsigned int color) {
-        texts.Add(TextItem { x = x, y = y, color = color, text = string(text) })
+        if (clipX1 <= clipX0 || clipY1 <= clipY0) {
+            return
+        }
+        texts.Add(TextItem { x = x, y = y, color = color, text = string(text), clipX0 = clipX0, clipY0 = clipY0,
+            clipX1 = clipX1, clipY1 = clipY1, layer = covers.Length() })
     }
 }
 
@@ -222,10 +291,11 @@ public struct Display {
     public int fontAscent
     public int fontDescent
     public int charWidth
+    bool wideFont             // the font has characters above 255 (drawn with PolyText16)
     int minKey
     int keysPerCode
     List<unsigned int> keysyms
-    List<Event> queued        // events read while waiting for a reply
+    internal List<Event> queued        // events read while waiting for a reply
     unsigned int atomProtocols
     unsigned int atomDelete
     unsigned int atomClipboard
@@ -235,7 +305,20 @@ public struct Display {
     string clipboard          // what this Display offers as the clipboard
     unsigned int clipboardOwner
     int xtest                 // the XTEST extension's request number, 0 when the server has none, -1 not asked yet
-    List<unsigned int> windows
+    internal List<unsigned int> windows
+    internal List<unsigned int> pixmaps    // per window (same index): the pixmap Show draws into first, 0 when none yet
+    internal List<int> pixmapWidth         // (Windows: the size the window was last seen with)
+    internal List<int> pixmapHeight
+    // Windows (see "Windows" below)
+    internal List<unsigned long> fn        // the user32, gdi32, kernel32 and comdlg32 functions used, by the k* numbers
+    internal unsigned long instance        // the program's module (GetModuleHandleW)
+    internal unsigned long winFont
+    internal unsigned long backDC          // a memory DC holding the back buffer
+    internal unsigned long backBitmap      // its DIB section, and where its pixels are
+    internal unsigned long backBits
+    internal int backWidth
+    internal int backHeight
+    internal unsigned int winFocus         // the window that had the keys after the last message
 
     public constructor() {
         stream = net.TcpStream()
@@ -260,6 +343,7 @@ public struct Display {
         fontAscent = 0
         fontDescent = 0
         charWidth = 0
+        wideFont = false
         minKey = 0
         keysPerCode = 0
         keysyms = List<unsigned int>()
@@ -274,6 +358,18 @@ public struct Display {
         clipboardOwner = 0
         xtest = -1
         windows = List<unsigned int>()
+        pixmaps = List<unsigned int>()
+        pixmapWidth = List<int>()
+        pixmapHeight = List<int>()
+        fn = List<unsigned long>()
+        instance = 0
+        winFont = 0
+        backDC = 0
+        backBitmap = 0
+        backBits = 0
+        backWidth = 0
+        backHeight = 0
+        winFocus = 0
     }
 
     // ---- reading and writing the connection
@@ -348,6 +444,9 @@ public struct Display {
 
     // A round trip (GetInputFocus): every request before it has been done, and its errors have arrived.
     public function Sync(ref this) throws WindowError {
+        when (os == windows) {
+            return                                         // Windows: every call is done when it returns
+        }
         string r = string("")
         AddHead(ref r, 43, 0, 1)
         try Send(r.AsStr())
@@ -382,6 +481,10 @@ public struct Display {
             n = n * 10 + (((c as unsigned int) as long) - 48)
         }
         bool local = host.Length() == 0 || host.AsStr() == "unix"
+        // SEAM (Unix domain sockets): a local server (":N", "unix:N") listens on the socket /tmp/.X11-unix/XN, and on
+        // most desktops only there. okay.net has no Unix domain sockets yet (the systems branch adds them); when it
+        // does, connect to that path here first and keep TCP below as the second try. `stream` is a net.TcpStream,
+        // so the Display's field becomes the stream type both kinds of connection share.
         if (local) {
             host = string("127.0.0.1")
         }
@@ -509,25 +612,47 @@ public struct Display {
         }
     }
 
+    // The server's font: the one $OKAY_WINDOW_FONT names (an X logical font description) when set, else the
+    // misc-fixed 6x13 font with Unicode (ISO 10646) glyphs when the server has it, else "fixed" (Latin-1, built into
+    // every X server). The first that opens is used for all text; a Unicode font is drawn with 16-bit characters
+    // (PolyText16), so text beyond Latin-1 shows where the font has the glyph.
     function LoadFont(ref this) throws WindowError {
-        font = NewId()
-        string r = string("")
-        AddHead(ref r, 45, 0, 3 + Padded(5) / 4)  // OpenFont
-        binary.PutLittle(ref r, font, 4)
-        binary.PutLittle(ref r, 5, 2)
-        binary.PutLittle(ref r, 0, 2)
-        r.Append("fixed")
-        Pad(ref r)
-        try Send(r.AsStr())
-        string q = string("")
-        AddHead(ref q, 47, 0, 2)  // QueryFont
-        binary.PutLittle(ref q, font, 4)
-        try Send(q.AsStr())
-        string reply = try Reply("QueryFont of the server's \"fixed\" font")
+        List<string> names = List<string>()
+        string asked = string("")
+        if (os.Env("OKAY_WINDOW_FONT", ref asked) && asked.Length() > 0) {
+            names.Add(asked)
+        }
+        names.Add(string("-misc-fixed-medium-r-semicondensed--13-120-75-75-c-60-iso10646-1"))
+        names.Add(string("fixed"))
+        string reply = string("")
+        for i in 0..names.Length() {
+            font = NewId()
+            string r = string("")
+            AddHead(ref r, 45, 0, 3 + Padded(names[i].Length()) / 4)  // OpenFont
+            binary.PutLittle(ref r, font, 4)
+            binary.PutLittle(ref r, names[i].Length(), 2)
+            binary.PutLittle(ref r, 0, 2)
+            r.Append(names[i].AsStr())
+            Pad(ref r)
+            try Send(r.AsStr())
+            string q = string("")
+            AddHead(ref q, 47, 0, 2)  // QueryFont: a Font error when the font did not open
+            binary.PutLittle(ref q, font, 4)
+            try Send(q.AsStr())
+            try {
+                reply = try Reply($"QueryFont of the server's \"{names[i]}\" font")
+                break
+            } catch (WindowError e) {
+                if (i + 1 == names.Length()) {
+                    throw e
+                }
+            }
+        }
         string_view u = reply.AsStr()
         charWidth = Get16(u, 28) as int
         fontAscent = Get16(u, 52) as int
         fontDescent = Get16(u, 54) as int
+        wideFont = u[50] > 0                   // max-byte1: characters above 255
         gc = NewId()
         string g = string("")
         AddHead(ref g, 55, 0, 4 + 3)  // CreateGC: foreground, font, graphics-exposures off
@@ -542,6 +667,9 @@ public struct Display {
 
     // The number of an atom (a name the server keeps), made when it does not exist.
     public function Atom(ref this, string_view name) -> unsigned int throws WindowError {
+        when (os == windows) {
+            throw WindowError.Unsupported(string("atoms are X11's"))
+        }
         string r = string("")
         AddHead(ref r, 16, 0, 2 + Padded(name.length) / 4)  // InternAtom
         binary.PutLittle(ref r, name.length, 2)
@@ -557,6 +685,9 @@ public struct Display {
 
     // A new top-level window of the given size, shown at once, with `title`.
     public function NewWindow(ref this, string_view title, int width, int height) -> Window throws WindowError {
+        when (os == windows) {
+            return try WinNewWindow(ref this, title, width, height)
+        }
         Window w = Window()
         w.id = NewId()
         w.width = if (width < 1) 1 else width
@@ -591,11 +722,18 @@ public struct Display {
         binary.PutLittle(ref m, w.id, 4)
         try Send(m.AsStr())
         windows.Add(w.id)
+        pixmaps.Add(0)
+        pixmapWidth.Add(0)
+        pixmapHeight.Add(0)
         return w
     }
 
     // The window's title (WM_NAME as Latin-1 text, and _NET_WM_NAME as UTF-8 for window managers that read it).
     public function SetTitle(ref this, Window w, string_view title) throws WindowError {
+        when (os == windows) {
+            WinSetTitle(ref this, w, title)
+            return
+        }
         try SetProperty(w.id, 39, 31, title)              // WM_NAME, STRING
         unsigned int netName = try Atom("_NET_WM_NAME")
         try SetProperty(w.id, netName, atomUtf8, title)
@@ -617,6 +755,10 @@ public struct Display {
     // Ask for the window to close, as its close button does (a WM_DELETE_WINDOW message, ICCCM 4.2.8.1): the program
     // gets a Close event for it. For tests and automation.
     public function RequestClose(ref this, Window w) throws WindowError {
+        when (os == windows) {
+            WinRequestClose(ref this, w)
+            return
+        }
         string r = string("")
         AddHead(ref r, 25, 0, 11)                          // SendEvent of a ClientMessage
         binary.PutLittle(ref r, w.id, 4)
@@ -633,6 +775,10 @@ public struct Display {
 
     // Move and size the window (the window manager may change both).
     public function Place(ref this, ref Window w, int x, int y, int width, int height) throws WindowError {
+        when (os == windows) {
+            WinPlace(ref this, ref w, x, y, width, height)
+            return
+        }
         string r = string("")
         AddHead(ref r, 12, 0, 3 + 4)                       // ConfigureWindow x, y, width, height
         binary.PutLittle(ref r, w.id, 4)
@@ -649,13 +795,21 @@ public struct Display {
 
     // Close the window (its id is not used again).
     public function CloseWindow(ref this, Window w) throws WindowError {
+        when (os == windows) {
+            WinCloseWindow(ref this, w)
+            return
+        }
         string r = string("")
         AddHead(ref r, 4, 0, 2)                            // DestroyWindow
         binary.PutLittle(ref r, w.id, 4)
         try Send(r.AsStr())
         for i in 0..windows.Length() {
             if (windows[i] == w.id) {
+                try FreePixmap(i)
                 windows.RemoveAt(i)
+                pixmaps.RemoveAt(i)
+                pixmapWidth.RemoveAt(i)
+                pixmapHeight.RemoveAt(i)
                 break
             }
         }
@@ -668,7 +822,65 @@ public struct Display {
     }
 
     // The canvas in the window, its top left at the window's; the server keeps nothing: show it again after Redraw.
+    // The pixels and the text are drawn into a pixmap of the window's first and then copied into the window in one
+    // request (CopyArea), so the window never shows the pixels without their text.
     public function Show(ref this, Window w, Canvas c) throws WindowError {
+        when (os == windows) {
+            try WinShow(ref this, w, c)
+            return
+        }
+        unsigned int target = try Backing(w.id, c.width, c.height)
+        try Draw(target, c)
+        string r = string("")
+        AddHead(ref r, 62, 0, 7)                           // CopyArea from the pixmap to the window
+        binary.PutLittle(ref r, target, 4)
+        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, gc, 4)
+        binary.PutLittle(ref r, 0, 8)                      // from 0, 0 to 0, 0
+        binary.PutLittle(ref r, c.width as unsigned long, 2)
+        binary.PutLittle(ref r, c.height as unsigned long, 2)
+        try Send(r.AsStr())
+    }
+
+    // The window's pixmap, made again when the canvas has another size (`window` itself when it is not ours).
+    function Backing(ref this, unsigned int window, int width, int height) -> unsigned int throws WindowError {
+        for i in 0..windows.Length() {
+            if (windows[i] != window) {
+                continue
+            }
+            if (pixmaps[i] != 0 && pixmapWidth[i] == width && pixmapHeight[i] == height) {
+                return pixmaps[i]
+            }
+            try FreePixmap(i)
+            unsigned int p = NewId()
+            string r = string("")
+            AddHead(ref r, 53, depth as unsigned long, 4)  // CreatePixmap
+            binary.PutLittle(ref r, p, 4)
+            binary.PutLittle(ref r, window, 4)
+            binary.PutLittle(ref r, width as unsigned long, 2)
+            binary.PutLittle(ref r, height as unsigned long, 2)
+            try Send(r.AsStr())
+            pixmaps[i] = p
+            pixmapWidth[i] = width
+            pixmapHeight[i] = height
+            return p
+        }
+        return window
+    }
+
+    function FreePixmap(ref this, unsigned long i) throws WindowError {
+        if (pixmaps[i] == 0) {
+            return
+        }
+        string r = string("")
+        AddHead(ref r, 54, 0, 2)                           // FreePixmap
+        binary.PutLittle(ref r, pixmaps[i], 4)
+        try Send(r.AsStr())
+        pixmaps[i] = 0
+    }
+
+    // The canvas drawn into `drawable` (a window or a pixmap): its pixels (PutImage), then its text.
+    function Draw(ref this, unsigned int drawable, Canvas c) throws WindowError {
         unsigned long rowBytes = 4 * (c.width as unsigned long)
         unsigned long rowsPer = (maxRequest - 24) / rowBytes
         if (rowsPer == 0) {
@@ -681,7 +893,7 @@ public struct Display {
             string r = string("")
             r.Reserve(24 + rows * rowBytes)
             AddHead(ref r, 72, 2, 6 + rows * rowBytes / 4)  // PutImage, ZPixmap
-            binary.PutLittle(ref r, w.id, 4)
+            binary.PutLittle(ref r, drawable, 4)
             binary.PutLittle(ref r, gc, 4)
             binary.PutLittle(ref r, c.width as unsigned long, 2)
             binary.PutLittle(ref r, rows, 2)
@@ -691,47 +903,125 @@ public struct Display {
             r.PushByte(depth as unsigned char)
             binary.PutLittle(ref r, 0, 2)
             unsigned long at = y * (c.width as unsigned long)
-            for i in 0..rows * (c.width as unsigned long) {
-                binary.PutLittle(ref r, ServerPixel(c.pixels[at + i]), 4)
+            unsigned long n = rows * (c.width as unsigned long)
+            if (redMask == 0xff0000 && greenMask == 0xff00 && blueMask == 0xff) {
+                for i in 0..n {                            // the usual layout: blue, green, red, unused
+                    unsigned int p = c.pixels[at + i]
+                    r.PushByte((p & 255) as unsigned char)
+                    r.PushByte(((p >> 8) & 255) as unsigned char)
+                    r.PushByte(((p >> 16) & 255) as unsigned char)
+                    r.PushByte(0)
+                }
+            } else {
+                for i in 0..n {
+                    binary.PutLittle(ref r, ServerPixel(c.pixels[at + i]), 4)
+                }
             }
             try Send(r.AsStr())
             y = y + rows
         }
-        foreach (t in c.texts) {
-            try DrawText(w.id, t.x, t.y, t.text.AsStr(), t.color)
+        unsigned int lastColor = 0xffffffff
+        for i in 0..c.texts.Length() {
+            try DrawItem(drawable, c, i, ref lastColor)
+        }
+        if (c.texts.Length() > 0) {
+            string g = string("")
+            AddHead(ref g, 56, 0, 3 + 1)                   // ChangeGC clip-mask None: PutImage draws everywhere again
+            binary.PutLittle(ref g, gc, 4)
+            binary.PutLittle(ref g, 0x80000, 4)
+            binary.PutLittle(ref g, 0, 4)
+            try Send(g.AsStr())
         }
     }
 
-    function DrawText(ref this, unsigned int window, int x, int y, string_view line, unsigned int color) throws WindowError {
-        string g = string("")
-        AddHead(ref g, 56, 0, 3 + 1)                       // ChangeGC foreground
-        binary.PutLittle(ref g, gc, 4)
-        binary.PutLittle(ref g, 0x4, 4)
-        binary.PutLittle(ref g, ServerPixel(color), 4)
-        try Send(g.AsStr())
-        string latin = string("")
-        foreach (ch in line) {
+    // Text item `i` of the canvas: its clip rectangle set on the GC (SetClipRectangles), then its characters in runs,
+    // leaving out each character whose cell a later cover reaches.
+    function DrawItem(ref this, unsigned int window, Canvas c, unsigned long i, ref unsigned int lastColor) throws WindowError {
+        TextItem t = c.texts[i].Copy()
+        if (t.color != lastColor) {
+            string g = string("")
+            AddHead(ref g, 56, 0, 3 + 1)                   // ChangeGC foreground
+            binary.PutLittle(ref g, gc, 4)
+            binary.PutLittle(ref g, 0x4, 4)
+            binary.PutLittle(ref g, ServerPixel(t.color), 4)
+            try Send(g.AsStr())
+            lastColor = t.color
+        }
+        string r = string("")
+        AddHead(ref r, 59, 0, 3 + 2)                       // SetClipRectangles, unsorted, one rectangle
+        binary.PutLittle(ref r, gc, 4)
+        binary.PutLittle(ref r, 0, 4)                      // clip origin 0, 0
+        binary.PutLittle(ref r, t.clipX0 as unsigned long, 2)
+        binary.PutLittle(ref r, t.clipY0 as unsigned long, 2)
+        binary.PutLittle(ref r, (t.clipX1 - t.clipX0) as unsigned long, 2)
+        binary.PutLittle(ref r, (t.clipY1 - t.clipY0) as unsigned long, 2)
+        try Send(r.AsStr())
+        // one character a unit: a Latin-1 byte, or with a Unicode font 2 bytes (high, low; '?' above U+FFFF)
+        string units = string("")
+        unsigned long size = if (wideFont) 2 else 1
+        foreach (ch in t.text.AsStr()) {
             unsigned int cp = ch as unsigned int
-            latin.PushByte(if (cp < 32 || cp > 255) 63 else cp as unsigned char)
+            if (cp < 32 || cp > (if (wideFont) 0xffff else 255) as unsigned int) {
+                cp = 63
+            }
+            if (wideFont) {
+                units.PushByte((cp >> 8) as unsigned char)
+            }
+            units.PushByte((cp & 255) as unsigned char)
         }
+        unsigned long count = units.Length() / size
+        int top = t.y - fontAscent
+        int bottom = t.y + fontDescent
         unsigned long at = 0
-        int pen = x
-        while (at < latin.Length()) {                      // PolyText8 takes at most 254 bytes in one item
-            unsigned long n = if (latin.Length() - at > 254) 254 else latin.Length() - at
-            string r = string("")
-            AddHead(ref r, 74, 0, 4 + Padded(2 + n) / 4)
-            binary.PutLittle(ref r, window, 4)
-            binary.PutLittle(ref r, gc, 4)
-            binary.PutLittle(ref r, ((pen as long) as unsigned long) & 0xffff, 2)
-            binary.PutLittle(ref r, ((y as long) as unsigned long) & 0xffff, 2)
-            r.PushByte(n as unsigned char)
-            r.PushByte(0)
-            r.Append(text.ByteRange(latin.AsStr(), at, at + n))
-            Pad(ref r)
-            try Send(r.AsStr())
-            pen = pen + (n as int) * charWidth
-            at = at + n
+        while (at < count) {
+            // skip hidden characters, then take the run of shown ones
+            while (at < count && Hidden(c, t, at, top, bottom)) {
+                at++
+            }
+            unsigned long end = at
+            while (end < count && end - at < 254 && !Hidden(c, t, end, top, bottom)) {
+                end++
+            }
+            if (end > at) {
+                try PolyText(window, t.x + (at as int) * charWidth, t.y, text.ByteRange(units.AsStr(), at * size, end * size), end - at)
+            }
+            at = end
         }
+    }
+
+    // Character `k` of the text item is under a cover made after it, or wholly outside its clip.
+    internal function Hidden(this, Canvas c, TextItem t, unsigned long k, int top, int bottom) -> bool {
+        int x0 = t.x + (k as int) * charWidth
+        int x1 = x0 + charWidth
+        if (x1 <= t.clipX0 || x0 >= t.clipX1 || bottom <= t.clipY0 || top >= t.clipY1) {
+            return true
+        }
+        unsigned long n = c.covers.Length()
+        unsigned long j = t.layer
+        while (j < n) {
+            Area a = c.covers[j].Copy()
+            if (x0 < a.x1 && x1 > a.x0 && top < a.y1 && bottom > a.y0) {
+                return true
+            }
+            j++
+        }
+        return false
+    }
+
+    // One text item of `n` characters (at most 254) at (x, y): PolyText8 with Latin-1 bytes, or PolyText16 with
+    // 2-byte characters for a Unicode font.
+    function PolyText(ref this, unsigned int window, int x, int y, string_view chars, unsigned long n) throws WindowError {
+        string r = string("")
+        AddHead(ref r, if (wideFont) 75 else 74, 0, 4 + Padded(2 + chars.length) / 4)
+        binary.PutLittle(ref r, window, 4)
+        binary.PutLittle(ref r, gc, 4)
+        binary.PutLittle(ref r, ((x as long) as unsigned long) & 0xffff, 2)
+        binary.PutLittle(ref r, ((y as long) as unsigned long) & 0xffff, 2)
+        r.PushByte(n as unsigned char)
+        r.PushByte(0)
+        r.Append(chars)
+        Pad(ref r)
+        try Send(r.AsStr())
     }
 
     // How wide `text` is in pixels with the server's font (every character is charWidth wide).
@@ -745,18 +1035,33 @@ public struct Display {
 
     // What the window shows now, read back from the server (its pixels only; text is in them).
     public function Capture(ref this, Window w) -> Canvas throws WindowError {
-        Canvas c = Canvas(w.width, w.height)
+        when (os == windows) {
+            return try WinGrab(ref this, Hwnd(w.id), w.width, w.height)
+        }
+        return try Grab(w.id, w.width, w.height)
+    }
+
+    // What the whole screen shows now (every window on it): for tests and screenshots.
+    public function CaptureScreen(ref this) -> Canvas throws WindowError {
+        when (os == windows) {
+            return try WinGrab(ref this, 0, screenWidth, screenHeight)
+        }
+        return try Grab(root, screenWidth, screenHeight)
+    }
+
+    function Grab(ref this, unsigned int drawable, int width, int height) -> Canvas throws WindowError {
+        Canvas c = Canvas(width, height)
         string r = string("")
         AddHead(ref r, 73, 2, 5)                           // GetImage, ZPixmap
-        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, drawable, 4)
         binary.PutLittle(ref r, 0, 4)
-        binary.PutLittle(ref r, w.width as unsigned long, 2)
-        binary.PutLittle(ref r, w.height as unsigned long, 2)
+        binary.PutLittle(ref r, c.width as unsigned long, 2)
+        binary.PutLittle(ref r, c.height as unsigned long, 2)
         binary.PutLittle(ref r, 0xffffffff, 4)
         try Send(r.AsStr())
         string reply = try Reply("GetImage")
         string_view u = reply.AsStr()
-        unsigned long count = (w.width as unsigned long) * (w.height as unsigned long)
+        unsigned long count = (c.width as unsigned long) * (c.height as unsigned long)
         if (u.length < 32 + 4 * count) {
             throw WindowError.Protocol(string("GetImage gave fewer pixels than asked"))
         }
@@ -772,6 +1077,9 @@ public struct Display {
     // The next event into `e`: true, or false when `ms` milliseconds passed with none (ms < 0: wait for one).
     // Clipboard requests from other programs are answered here, so a program that waits for events serves its clipboard.
     public function Wait(ref this, ref Event e, long ms) -> bool throws WindowError {
+        when (os == windows) {
+            return try WinWait(ref this, ref e, ms)
+        }
         while (true) {
             if (queued.Length() > 0) {
                 e = queued[0].Copy()
@@ -799,6 +1107,7 @@ public struct Display {
             e.x = Get16Signed(u, 24)
             e.y = Get16Signed(u, 26)
             e.mods = Mods(Get16(u, 28) as unsigned int)
+            e.time = Get32(u, 4) as unsigned int
             e.key = KeysymOf(u[1] as int, e.mods)
             if (e.kind == EventKind.KeyDown) {
                 e.text = TextOf(e.key, e.mods)
@@ -810,12 +1119,14 @@ public struct Display {
             e.x = Get16Signed(u, 24)
             e.y = Get16Signed(u, 26)
             e.mods = Mods(Get16(u, 28) as unsigned int)
+            e.time = Get32(u, 4) as unsigned int
         case 6:
             e.kind = EventKind.MouseMove
             e.window = Get32(u, 12) as unsigned int
             e.x = Get16Signed(u, 24)
             e.y = Get16Signed(u, 26)
             e.mods = Mods(Get16(u, 28) as unsigned int)
+            e.time = Get32(u, 4) as unsigned int
         case 9, 10:
             e.kind = if (code == 9) EventKind.FocusIn else EventKind.FocusOut
             e.window = Get32(u, 4) as unsigned int
@@ -865,6 +1176,10 @@ public struct Display {
 
     // The keycode that types `keysym` (with Shift when `shift` comes back true), or 0.
     public function KeycodeFor(this, unsigned int keysym, ref bool shift) -> int {
+        when (os == windows) {
+            shift = false
+            return 0                                       // X11's keycodes; Windows has virtual-key codes instead
+        }
         for i in 0..keysyms.Length() {
             if (keysyms[i] == keysym) {
                 shift = keysPerCode > 1 && i % (keysPerCode as unsigned long) == 1
@@ -879,6 +1194,10 @@ public struct Display {
 
     // Offer `text` as the clipboard; `w` is the window that owns it (other programs ask that window for it).
     public function SetClipboard(ref this, Window w, string_view text) throws WindowError {
+        when (os == windows) {
+            try WinSetClipboard(ref this, w, text)
+            return
+        }
         clipboard = string(text)
         clipboardOwner = w.id
         string r = string("")
@@ -892,6 +1211,9 @@ public struct Display {
     // The clipboard's text as UTF-8, asked through the server for `w` (so this program's own clipboard comes the same
     // way); "" when nobody offers one or it does not come within `ms` milliseconds.
     public function Clipboard(ref this, Window w, long ms) -> string throws WindowError {
+        when (os == windows) {
+            return try WinClipboard(ref this, w)
+        }
         string r = string("")
         AddHead(ref r, 24, 0, 6)                           // ConvertSelection
         binary.PutLittle(ref r, w.id, 4)
@@ -1018,6 +1340,10 @@ public struct Display {
 
     // Press (down) or release a key, as if typed; `keysym` as in events.
     public function SimulateKey(ref this, unsigned int keysym, bool down) throws WindowError {
+        when (os == windows) {
+            try WinSimulateKey(ref this, keysym, down)
+            return
+        }
         bool shift = false
         int code = KeycodeFor(keysym, ref shift)
         if (code == 0) {
@@ -1035,15 +1361,44 @@ public struct Display {
     }
     // Move the pointer to (x, y) of the screen.
     public function SimulateMove(ref this, int x, int y) throws WindowError {
+        when (os == windows) {
+            WinSimulateMove(ref this, x, y)
+            return
+        }
         try Fake(6, 0, x, y)
     }
     // Press (down) or release mouse button `button` (1 left, 2 middle, 3 right).
     public function SimulateButton(ref this, int button, bool down) throws WindowError {
+        when (os == windows) {
+            WinSimulateButton(ref this, button, down)
+            return
+        }
         try Fake(if (down) 4 else 5, button as unsigned char, 0, 0)
+    }
+
+    // ---- the system's file dialogs
+
+    // Whether the system has file dialogs of its own that ChooseFile shows: Windows does; X11 does not (there
+    // okay.window.controls draws one, controls.FileDialog).
+    public function HasSystemFileDialog(this) -> bool {
+        when (os == windows) {
+            return true
+        }
+        return false
+    }
+
+    // The system's Open (or, with `save`, Save As) dialog for window `w`, starting in `folder` with `name` filled in:
+    // true and the chosen file in `path`, or false when it was cancelled. X11 has none: Unsupported.
+    public function ChooseFile(ref this, Window w, bool save, string_view title, string_view folder, string_view name, ref string path) -> bool throws WindowError {
+        return try SystemFileDialog(ref this, w, save, title, folder, name, ref path)
     }
 
     // Close the connection; the server removes this Display's windows.
     public function Close(ref this) {
+        when (os == windows) {
+            WinClose(ref this)
+            return
+        }
         try {
             try stream.Close()
         } catch (net.NetError e) {
@@ -1051,8 +1406,21 @@ public struct Display {
     }
 }
 
+when os == windows {
+    function SystemFileDialog(ref Display d, Window w, bool save, string_view title, string_view folder, string_view name, ref string path) -> bool throws WindowError {
+        return WinChooseFile(ref d, w, save, title, folder, name, ref path)
+    }
+} else {
+    function SystemFileDialog(ref Display _d, Window _w, bool _save, string_view _title, string_view _folder, string_view _name, ref string _path) -> bool throws WindowError {
+        throw WindowError.Unsupported(string("X11 has no file dialog of the system's (okay.window.controls.FileDialog draws one)"))
+    }
+}
+
 // The display named by $DISPLAY.
 public function Open() -> Display throws WindowError {
+    when (os == windows) {
+        return try OpenNamed("")
+    }
     string name = string("")
     if (!os.Env("DISPLAY", ref name) || name.Length() == 0) {
         throw WindowError.NoDisplay(string("DISPLAY is not set"))
@@ -1062,10 +1430,11 @@ public function Open() -> Display throws WindowError {
 
 // The display `name` ("host:N", ":N").
 public function OpenNamed(string_view name) -> Display throws WindowError {
-    when (os == windows) {
-        throw WindowError.Unsupported(string("windows on Windows (user32 and gdi32 are not reached yet)"))
-    }
     Display d = Display()
+    when (os == windows) {
+        try WinOpen(ref d)                                 // the name is not used: there is one desktop
+        return d
+    }
     try d.Connect(name)
     return d
 }
@@ -1190,7 +1559,6 @@ function FindCookie(long n, ref string cookie) {
     unsigned long at = 0
     while (at + 2 <= d.length) {
         at = at + 2                                        // family: any (local, wild, internet)
-        string_view parts0 = ""
         string_view number = ""
         string_view name = ""
         string_view value = ""
@@ -1205,7 +1573,6 @@ function FindCookie(long n, ref string cookie) {
             }
             string_view part = text.ByteRange(d, at, at + len)
             at = at + len
-            if (k == 0) { parts0 = part }
             if (k == 1) { number = part }
             if (k == 2) { name = part }
             if (k == 3) { value = part }
@@ -1213,6 +1580,903 @@ function FindCookie(long n, ref string cookie) {
         if (name == "MIT-MAGIC-COOKIE-1" && (number == want.AsStr() || number.length == 0)) {
             cookie = string(value)
             return
+        }
+    }
+}
+
+// ---- Windows: user32, gdi32 and comdlg32 (the same API as X11 above)
+//
+// A windows-x64 program imports kernel32 only (design note 28), so the other system libraries are loaded while the
+// program runs (okay.os.layer's LoadLibrary and ProcAddress, the loader okay.dylib uses too) and their functions are
+// called through C function pointers with the Microsoft x64 convention. A program cannot hand Windows a function of its
+// own to call (a window procedure): `export "C"` is for objects only on windows-x64. So the window class's procedure is
+// user32's own DefWindowProcW, and the Display reads each message from the queue before it is dispatched:
+//   - keys and the mouse are posted messages, read before DefWindowProcW sees them (TranslateMessage gives the
+//     character of a key, read at once with the key);
+//   - WM_PAINT is a Redraw event (then dispatched, so DefWindowProcW validates the window);
+//   - a press on the close button (WM_NCLBUTTONDOWN with HTCLOSE), Alt+F4 and a posted WM_CLOSE (RequestClose) are
+//     Close events and are not dispatched, so the window stays until the program closes it; a window closed some other
+//     way (from the taskbar, while DefWindowProcW runs) is gone at once, and its Close event comes after;
+//   - sizes and the focus are sent, not posted, messages: they are read after each message (GetClientRect, GetFocus)
+//     and become Resize, FocusIn and FocusOut events.
+// Show draws into a 32-bit top-down DIB section of a memory DC (its pixels are the canvas's 0x00RRGGBB values as they
+// are), then the text with a fixed-pitch font (ExtTextOutW, clipped), then copies it into the window (BitBlt) in one go.
+// Written from Microsoft's Win32 API reference pages of the functions named below, the structures WNDCLASSEXW, MSG,
+// RECT, POINT, BITMAPINFOHEADER, TEXTMETRICW, INPUT (KEYBDINPUT, MOUSEINPUT) and OPENFILENAMEW with their x64 layouts,
+// "Virtual-Key Codes", the window messages and the constants they name. No other program's code was used.
+// Unverified: this part has not run on Windows yet (it is built and its start is run through the kernel32 stand-ins,
+// which have no user32: tests/run/window_windows.okay).
+when os == windows {
+    // the functions, in the order of kNames (their index in Display.fn)
+    const unsigned long kRegisterClassExW = 0
+    const unsigned long kCreateWindowExW = 1
+    const unsigned long kShowWindow = 2
+    const unsigned long kDestroyWindow = 3
+    const unsigned long kSetWindowTextW = 4
+    const unsigned long kSetWindowPos = 5
+    const unsigned long kGetClientRect = 6
+    const unsigned long kPeekMessageW = 7
+    const unsigned long kMsgWait = 8
+    const unsigned long kTranslateMessage = 9
+    const unsigned long kDispatchMessageW = 10
+    const unsigned long kDefWindowProcW = 11
+    const unsigned long kPostMessageW = 12
+    const unsigned long kGetDC = 13
+    const unsigned long kReleaseDC = 14
+    const unsigned long kOpenClipboard = 15
+    const unsigned long kCloseClipboard = 16
+    const unsigned long kEmptyClipboard = 17
+    const unsigned long kSetClipboardData = 18
+    const unsigned long kGetClipboardData = 19
+    const unsigned long kIsWindow = 20
+    const unsigned long kLoadCursorW = 21
+    const unsigned long kGetSystemMetrics = 22
+    const unsigned long kSendInput = 23
+    const unsigned long kSetCursorPos = 24
+    const unsigned long kVkKeyScanW = 25
+    const unsigned long kGetKeyState = 26
+    const unsigned long kGetFocus = 27
+    const unsigned long kScreenToClient = 28
+    const unsigned long kSetCapture = 29
+    const unsigned long kReleaseCapture = 30
+    const unsigned long kUpdateWindow = 31
+    const unsigned long kAdjustWindowRectEx = 32
+    const unsigned long kCreateCompatibleDC = 33
+    const unsigned long kCreateDIBSection = 34
+    const unsigned long kSelectObject = 35
+    const unsigned long kDeleteObject = 36
+    const unsigned long kDeleteDC = 37
+    const unsigned long kBitBlt = 38
+    const unsigned long kSetTextColor = 39
+    const unsigned long kSetBkMode = 40
+    const unsigned long kExtTextOutW = 41
+    const unsigned long kCreateFontW = 42
+    const unsigned long kGetTextMetricsW = 43
+    const unsigned long kSetTextAlign = 44
+    const unsigned long kGetModuleHandleW = 45
+    const unsigned long kGlobalAlloc = 46
+    const unsigned long kGlobalLock = 47
+    const unsigned long kGlobalUnlock = 48
+    const unsigned long kGlobalFree = 49
+    const unsigned long kGetOpenFileNameW = 50
+    const unsigned long kGetSaveFileNameW = 51
+
+    // The library of each function (0 user32, 1 gdi32, 2 kernel32, 3 comdlg32) and its name, in the order above.
+    function FunctionName(unsigned long i, ref int library) -> string_view {
+        library = if (i < 33) 0 else if (i < 45) 1 else if (i < 50) 2 else 3
+        switch (i as int) {
+        case 0: return "RegisterClassExW"
+        case 1: return "CreateWindowExW"
+        case 2: return "ShowWindow"
+        case 3: return "DestroyWindow"
+        case 4: return "SetWindowTextW"
+        case 5: return "SetWindowPos"
+        case 6: return "GetClientRect"
+        case 7: return "PeekMessageW"
+        case 8: return "MsgWaitForMultipleObjects"
+        case 9: return "TranslateMessage"
+        case 10: return "DispatchMessageW"
+        case 11: return "DefWindowProcW"
+        case 12: return "PostMessageW"
+        case 13: return "GetDC"
+        case 14: return "ReleaseDC"
+        case 15: return "OpenClipboard"
+        case 16: return "CloseClipboard"
+        case 17: return "EmptyClipboard"
+        case 18: return "SetClipboardData"
+        case 19: return "GetClipboardData"
+        case 20: return "IsWindow"
+        case 21: return "LoadCursorW"
+        case 22: return "GetSystemMetrics"
+        case 23: return "SendInput"
+        case 24: return "SetCursorPos"
+        case 25: return "VkKeyScanW"
+        case 26: return "GetKeyState"
+        case 27: return "GetFocus"
+        case 28: return "ScreenToClient"
+        case 29: return "SetCapture"
+        case 30: return "ReleaseCapture"
+        case 31: return "UpdateWindow"
+        case 32: return "AdjustWindowRectEx"
+        case 33: return "CreateCompatibleDC"
+        case 34: return "CreateDIBSection"
+        case 35: return "SelectObject"
+        case 36: return "DeleteObject"
+        case 37: return "DeleteDC"
+        case 38: return "BitBlt"
+        case 39: return "SetTextColor"
+        case 40: return "SetBkMode"
+        case 41: return "ExtTextOutW"
+        case 42: return "CreateFontW"
+        case 43: return "GetTextMetricsW"
+        case 44: return "SetTextAlign"
+        case 45: return "GetModuleHandleW"
+        case 46: return "GlobalAlloc"
+        case 47: return "GlobalLock"
+        case 48: return "GlobalUnlock"
+        case 49: return "GlobalFree"
+        case 50: return "GetOpenFileNameW"
+        case 51: return "GetSaveFileNameW"
+        default: return ""
+        }
+        return ""
+    }
+    const unsigned long kFunctions = 52
+    const unsigned long kStyle = 0x00CF0000          // WS_OVERLAPPEDWINDOW
+    const unsigned long kInfinite = 0xffffffff         // MsgWaitForMultipleObjects' INFINITE
+
+    // ---- calls through function pointers (Microsoft x64: the first four in registers, the rest on the stack; a
+    // caller may pass more than a function takes, so these three shapes serve every function above)
+
+    unsafe function Call4(unsigned long f, unsigned long a, unsigned long b, unsigned long c, unsigned long e) -> unsigned long {
+        var g = (f as ptr<unsigned char>) as extern "C" (unsigned long, unsigned long, unsigned long, unsigned long) => unsigned long
+        return g(a, b, c, e)
+    }
+    unsafe function Call8(unsigned long f, unsigned long a, unsigned long b, unsigned long c, unsigned long e, unsigned long g5, unsigned long g6, unsigned long g7, unsigned long g8) -> unsigned long {
+        var g = (f as ptr<unsigned char>) as extern "C" (unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long) => unsigned long
+        return g(a, b, c, e, g5, g6, g7, g8)
+    }
+    unsafe function Call14(unsigned long f, unsigned long a, unsigned long b, unsigned long c, unsigned long e, unsigned long g5, unsigned long g6, unsigned long g7, unsigned long g8, unsigned long g9, unsigned long g10, unsigned long g11, unsigned long g12, unsigned long g13, unsigned long g14) -> unsigned long {
+        var g = (f as ptr<unsigned char>) as extern "C" (unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long) => unsigned long
+        return g(a, b, c, e, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14)
+    }
+
+    // A 32-bit result (BOOL, int, DWORD): the upper half of the register is not part of it.
+    function Low(unsigned long v) -> unsigned long {
+        return v & 0xffffffff
+    }
+    // A signed number as a register argument (the callee reads the low 32 bits).
+    function Arg(int v) -> unsigned long {
+        return (v as long) as unsigned long
+    }
+
+    // ---- memory of the structures
+
+    unsafe function Put16(ptr<unsigned char> p, unsigned long at, unsigned long v) {
+        ((p + at) as ptr<unsigned short>)[0] = v as unsigned short
+    }
+    unsafe function Put32(ptr<unsigned char> p, unsigned long at, unsigned long v) {
+        ((p + at) as ptr<unsigned int>)[0] = v as unsigned int
+    }
+    unsafe function Put64(ptr<unsigned char> p, unsigned long at, unsigned long v) {
+        ((p + at) as ptr<unsigned long>)[0] = v
+    }
+    unsafe function Read32(ptr<unsigned char> p, unsigned long at) -> unsigned long {
+        return ((p + at) as ptr<unsigned int>)[0] as unsigned long
+    }
+    unsafe function Read64(ptr<unsigned char> p, unsigned long at) -> unsigned long {
+        return ((p + at) as ptr<unsigned long>)[0]
+    }
+    // A signed 16-bit half of a message parameter (a mouse position).
+    function Signed16(unsigned long v) -> int {
+        long x = (v & 0xffff) as long
+        return (if (x >= 32768) x - 65536 else x) as int
+    }
+
+    // `text` as UTF-16 with a 0 at the end ("" when it holds a 0 or is not UTF-8).
+    function Utf16(string_view text) -> List<unsigned short> {
+        List<unsigned short> w = List<unsigned short>()
+        if (!layer.Wide(text, ref w)) {
+            w.Clear()
+            w.Push(0 as unsigned short)
+        }
+        return w
+    }
+
+    // A window's HWND from its id (window handles are 32 bits wide in meaning on 64-bit Windows, sign-extended).
+    function Hwnd(unsigned int id) -> unsigned long {
+        return ((id as int) as long) as unsigned long
+    }
+
+    // ---- the Display's Windows side
+
+    function WinOpen(ref Display d) throws WindowError {
+        List<unsigned long> libs = List<unsigned long>()
+        for k in 0..4 {
+            string_view lib = if (k == 0) "user32.dll" else if (k == 1) "gdi32.dll" else if (k == 2) "kernel32.dll" else "comdlg32.dll"
+            List<unsigned short> w = Utf16(lib)
+            unsigned long h = 0
+            unsafe {
+                h = layer.LoadLibrary(layer.Units(ref w))
+            }
+            if (h == 0) {
+                throw WindowError.NoDisplay($"{lib} could not be loaded (Windows error {layer.LastErrorCode()})")
+            }
+            libs.Add(h)
+        }
+        for i in 0..kFunctions {
+            int library = 0
+            string name = string(FunctionName(i, ref library))
+            name.PushByte(0)
+            unsigned long at = 0
+            unsafe {
+                at = layer.ProcAddress(libs[library as unsigned long], name.AsStr().Data()) as unsigned long
+            }
+            if (at == 0) {
+                throw WindowError.Unsupported($"this Windows has no {FunctionName(i, ref library)}")
+            }
+            d.fn.Add(at)
+        }
+        unsafe {
+            d.instance = Call4(d.fn[kGetModuleHandleW], 0, 0, 0, 0)
+            d.screenWidth = Low(Call4(d.fn[kGetSystemMetrics], 0, 0, 0, 0)) as int     // SM_CXSCREEN
+            d.screenHeight = Low(Call4(d.fn[kGetSystemMetrics], 1, 0, 0, 0)) as int    // SM_CYSCREEN
+            // the window class: DefWindowProcW as its procedure, the arrow cursor, no background brush (Show paints all)
+            List<unsigned short> cls = Utf16("OkayScriptWindow")
+            unsigned long[10] wc
+            ptr<unsigned char> p = &wc[0] as ptr<unsigned char>
+            Put32(p, 0, 80)                                  // cbSize
+            Put32(p, 4, 3)                                   // CS_VREDRAW | CS_HREDRAW
+            Put64(p, 8, d.fn[kDefWindowProcW])
+            Put64(p, 24, d.instance)
+            Put64(p, 40, Call4(d.fn[kLoadCursorW], 0, 32512, 0, 0))   // IDC_ARROW
+            Put64(p, 64, layer.Units(ref cls) as unsigned long)
+            if (Low(Call4(d.fn[kRegisterClassExW], p as unsigned long, 0, 0, 0)) == 0 && layer.LastErrorCode() != 1410) {
+                throw WindowError.Refused($"RegisterClassExW failed (Windows error {layer.LastErrorCode()})")   // 1410: already registered
+            }
+            // the back buffer's DC and the font: a fixed-pitch one, 13 pixels high, from the system's fonts
+            d.backDC = Call4(d.fn[kCreateCompatibleDC], 0, 0, 0, 0)
+            List<unsigned short> face = Utf16("Consolas")
+            // height -13 (character height), normal weight, DEFAULT_CHARSET, FIXED_PITCH | FF_MODERN; Windows picks
+            // another fixed-pitch font when this one is missing
+            d.winFont = Call14(d.fn[kCreateFontW], Arg(-13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0x31,
+                               layer.Units(ref face) as unsigned long)
+            Call4(d.fn[kSelectObject], d.backDC, d.winFont, 0, 0)
+            Call4(d.fn[kSetBkMode], d.backDC, 1, 0, 0)                 // TRANSPARENT
+            Call4(d.fn[kSetTextAlign], d.backDC, 24, 0, 0)             // TA_BASELINE: y is the baseline, as on X11
+            unsigned long[8] tm
+            Call4(d.fn[kGetTextMetricsW], d.backDC, &tm[0] as unsigned long, 0, 0)
+            ptr<unsigned char> m = &tm[0] as ptr<unsigned char>
+            d.fontAscent = Read32(m, 4) as int
+            d.fontDescent = Read32(m, 8) as int
+            d.charWidth = Read32(m, 20) as int
+        }
+        if (d.charWidth <= 0) {
+            d.charWidth = 7
+        }
+    }
+
+    // The outer size of a window whose inside (client area) is `width` x `height` (AdjustWindowRectEx).
+    function OuterSize(ref Display d, int width, int height, ref int ow, ref int oh) {
+        unsigned long[2] rect
+        unsafe {
+            ptr<unsigned char> r = &rect[0] as ptr<unsigned char>
+            Put32(r, 8, Arg(width))
+            Put32(r, 12, Arg(height))
+            Call4(d.fn[kAdjustWindowRectEx], r as unsigned long, kStyle, 0, 0)
+            ow = (Read32(r, 8) as int) - (Read32(r, 0) as int)
+            oh = (Read32(r, 12) as int) - (Read32(r, 4) as int)
+        }
+    }
+
+    function WinNewWindow(ref Display d, string_view title, int width, int height) -> Window throws WindowError {
+        Window w = Window()
+        w.width = if (width < 1) 1 else width
+        w.height = if (height < 1) 1 else height
+        int ow = 0
+        int oh = 0
+        OuterSize(ref d, w.width, w.height, ref ow, ref oh)
+        List<unsigned short> cls = Utf16("OkayScriptWindow")
+        List<unsigned short> name = Utf16(title)
+        unsigned long h = 0
+        unsafe {
+            h = Call14(d.fn[kCreateWindowExW], 0, layer.Units(ref cls) as unsigned long, layer.Units(ref name) as unsigned long,
+                       kStyle, 0x80000000, 0x80000000, Arg(ow), Arg(oh), 0, 0, d.instance, 0, 0, 0)   // CW_USEDEFAULT place
+        }
+        if (h == 0) {
+            throw WindowError.Refused($"CreateWindowExW failed (Windows error {layer.LastErrorCode()})")
+        }
+        unsafe {
+            Call4(d.fn[kShowWindow], h, 1, 0, 0)                      // SW_SHOWNORMAL (no UpdateWindow: its WM_PAINT
+            // stays in the queue, a Redraw event as on X11)
+        }
+        w.id = h as unsigned int
+        d.windows.Add(w.id)
+        d.pixmaps.Add(0)
+        d.pixmapWidth.Add(w.width)                                    // on Windows: the size last seen
+        d.pixmapHeight.Add(w.height)
+        return w
+    }
+
+    function WinSetTitle(ref Display d, Window w, string_view title) {
+        List<unsigned short> name = Utf16(title)
+        unsafe {
+            Call4(d.fn[kSetWindowTextW], Hwnd(w.id), layer.Units(ref name) as unsigned long, 0, 0)
+        }
+    }
+
+    function WinPlace(ref Display d, ref Window w, int x, int y, int width, int height) {
+        int ow = 0
+        int oh = 0
+        OuterSize(ref d, width, height, ref ow, ref oh)
+        unsafe {
+            Call8(d.fn[kSetWindowPos], Hwnd(w.id), 0, Arg(x), Arg(y), Arg(ow), Arg(oh), 0x14, 0)  // SWP_NOZORDER | SWP_NOACTIVATE
+        }
+        w.width = width
+        w.height = height
+    }
+
+    function WinCloseWindow(ref Display d, Window w) {
+        unsafe {
+            Call4(d.fn[kDestroyWindow], Hwnd(w.id), 0, 0, 0)
+        }
+        WinForget(ref d, w.id)
+    }
+
+    function WinForget(ref Display d, unsigned int id) {
+        for i in 0..d.windows.Length() {
+            if (d.windows[i] == id) {
+                d.windows.RemoveAt(i)
+                d.pixmaps.RemoveAt(i)
+                d.pixmapWidth.RemoveAt(i)
+                d.pixmapHeight.RemoveAt(i)
+                return
+            }
+        }
+    }
+
+    // The back buffer at least `width` x `height` (a top-down 32-bit DIB section selected into the back DC).
+    function BackBuffer(ref Display d, int width, int height) throws WindowError {
+        if (d.backBitmap != 0 && d.backWidth == width && d.backHeight == height) {
+            return
+        }
+        unsigned long[6] info
+        unsafe {
+            ptr<unsigned char> b = &info[0] as ptr<unsigned char>
+            Put32(b, 0, 40)                                        // BITMAPINFOHEADER
+            Put32(b, 4, Arg(width))
+            Put32(b, 8, Arg(-height))                              // top-down
+            Put16(b, 12, 1)
+            Put16(b, 14, 32)
+            unsigned long bits = 0
+            unsigned long bmp = Call8(d.fn[kCreateDIBSection], d.backDC, b as unsigned long, 0, &bits as unsigned long, 0, 0, 0, 0)
+            if (bmp == 0 || bits == 0) {
+                throw WindowError.Unsupported($"a {width}x{height} back buffer (CreateDIBSection failed)")
+            }
+            unsigned long old = Call4(d.fn[kSelectObject], d.backDC, bmp, 0, 0)
+            if (d.backBitmap != 0) {
+                Call4(d.fn[kDeleteObject], d.backBitmap, 0, 0, 0)
+            }
+            d.backBitmap = bmp
+            d.backBits = bits
+        }
+        d.backWidth = width
+        d.backHeight = height
+    }
+
+    function WinShow(ref Display d, Window w, Canvas c) throws WindowError {
+        try BackBuffer(ref d, c.width, c.height)
+        unsigned long n = (c.width as unsigned long) * (c.height as unsigned long)
+        unsafe {
+            ptr<unsigned int> px = d.backBits as ptr<unsigned int>
+            for i in 0..n {
+                px[i] = c.pixels[i]                                // 0x00RRGGBB is the DIB's blue, green, red, unused
+            }
+            for i in 0..c.texts.Length() {
+                WinText(ref d, c, i)
+            }
+            unsigned long dc = Call4(d.fn[kGetDC], Hwnd(w.id), 0, 0, 0)
+            Call14(d.fn[kBitBlt], dc, 0, 0, Arg(c.width), Arg(c.height), d.backDC, 0, 0, 0x00CC0020, 0, 0, 0, 0, 0)  // SRCCOPY
+            Call4(d.fn[kReleaseDC], Hwnd(w.id), dc, 0, 0)
+        }
+    }
+
+    // Text item `i` of the canvas into the back buffer: its runs of shown characters (as X11 draws them), clipped.
+    function WinText(ref Display d, Canvas c, unsigned long i) {
+        TextItem t = c.texts[i].Copy()
+        unsigned long[2] rect
+        unsafe {
+            ptr<unsigned char> r = &rect[0] as ptr<unsigned char>
+            Put32(r, 0, Arg(t.clipX0))
+            Put32(r, 4, Arg(t.clipY0))
+            Put32(r, 8, Arg(t.clipX1))
+            Put32(r, 12, Arg(t.clipY1))
+            unsigned int rgb = t.color
+            Call4(d.fn[kSetTextColor], d.backDC, ((rgb & 255) << 16 | (rgb & 0xff00) | ((rgb >> 16) & 255)) as unsigned long, 0, 0)
+            List<string> chars = List<string>()
+            foreach (ch in t.text.AsStr()) {
+                chars.Add($"{ch}")
+            }
+            int top = t.y - d.fontAscent
+            int bottom = t.y + d.fontDescent
+            unsigned long at = 0
+            while (at < chars.Length()) {
+                while (at < chars.Length() && d.Hidden(c, t, at, top, bottom)) {
+                    at++
+                }
+                unsigned long end = at
+                string run = string("")
+                while (end < chars.Length() && !d.Hidden(c, t, end, top, bottom)) {
+                    run.Append(chars[end].AsStr())
+                    end++
+                }
+                if (end > at) {
+                    List<unsigned short> w = Utf16(run.AsStr())
+                    Call8(d.fn[kExtTextOutW], d.backDC, Arg(t.x + (at as int) * d.charWidth), Arg(t.y), 4,    // ETO_CLIPPED
+                          r as unsigned long, layer.Units(ref w) as unsigned long, w.Length() - 1, 0)
+                }
+                at = end
+            }
+        }
+    }
+
+    // What `drawable` shows (a window, or 0: the screen) as a canvas, through a DIB section and BitBlt.
+    function WinGrab(ref Display d, unsigned long hwnd, int width, int height) -> Canvas throws WindowError {
+        Canvas c = Canvas(width, height)
+        try BackBuffer(ref d, c.width, c.height)
+        unsafe {
+            unsigned long dc = Call4(d.fn[kGetDC], hwnd, 0, 0, 0)
+            Call14(d.fn[kBitBlt], d.backDC, 0, 0, Arg(c.width), Arg(c.height), dc, 0, 0, 0x00CC0020, 0, 0, 0, 0, 0)
+            Call4(d.fn[kReleaseDC], hwnd, dc, 0, 0)
+            ptr<unsigned int> px = d.backBits as ptr<unsigned int>
+            for i in 0..c.pixels.Length() {
+                c.pixels[i] = px[i] & 0xffffff
+            }
+        }
+        return c
+    }
+
+    // The keysym (as X11 gives it, see the KEY_* constants) of a virtual-key code, or 0.
+    function KeyOfVk(unsigned long vk, bool shift) -> unsigned int {
+        if (vk >= 0x41 && vk <= 0x5a) {
+            return (if (shift) vk else vk + 32) as unsigned int    // letters: 'a' to 'z', 'A' to 'Z' with Shift
+        }
+        if (vk >= 0x30 && vk <= 0x39) {
+            return vk as unsigned int
+        }
+        if (vk >= 0x70 && vk <= 0x7b) {
+            return KEY_F1 + ((vk - 0x70) as unsigned int)
+        }
+        switch (vk as int) {
+        case 0x08: return KEY_BACKSPACE
+        case 0x09: return KEY_TAB
+        case 0x0d: return KEY_ENTER
+        case 0x1b: return KEY_ESCAPE
+        case 0x20: return 0x20
+        case 0x21: return KEY_PAGE_UP
+        case 0x22: return KEY_PAGE_DOWN
+        case 0x23: return KEY_END
+        case 0x24: return KEY_HOME
+        case 0x25: return KEY_LEFT
+        case 0x26: return KEY_UP
+        case 0x27: return KEY_RIGHT
+        case 0x28: return KEY_DOWN
+        case 0x2d: return KEY_INSERT
+        case 0x2e: return KEY_DELETE
+        case 0x10: return KEY_SHIFT
+        case 0x11: return KEY_CONTROL
+        case 0x12: return KEY_ALT
+        default: return 0
+        }
+        return 0
+    }
+
+    // The virtual-key code of a keysym for SendInput (0 when it is a character: VkKeyScanW then).
+    function VkOfKey(unsigned int key) -> unsigned long {
+        if (key >= KEY_F1 && key < KEY_F1 + 12) {
+            return 0x70 + ((key - KEY_F1) as unsigned long)
+        }
+        switch (key) {
+        case KEY_BACKSPACE: return 0x08
+        case KEY_TAB: return 0x09
+        case KEY_ENTER: return 0x0d
+        case KEY_ESCAPE: return 0x1b
+        case KEY_PAGE_UP: return 0x21
+        case KEY_PAGE_DOWN: return 0x22
+        case KEY_END: return 0x23
+        case KEY_HOME: return 0x24
+        case KEY_LEFT: return 0x25
+        case KEY_UP: return 0x26
+        case KEY_RIGHT: return 0x27
+        case KEY_DOWN: return 0x28
+        case KEY_INSERT: return 0x2d
+        case KEY_DELETE: return 0x2e
+        case KEY_SHIFT: return 0x10
+        case KEY_CONTROL: return 0x11
+        case KEY_ALT: return 0x12
+        default: return 0
+        }
+        return 0
+    }
+
+    // The modifier keys held now (GetKeyState's high bit).
+    function WinMods(ref Display d) -> unsigned int {
+        unsigned int m = 0
+        unsafe {
+            if ((Call4(d.fn[kGetKeyState], 0x10, 0, 0, 0) & 0x8000) != 0) {
+                m = m | MOD_SHIFT
+            }
+            if ((Call4(d.fn[kGetKeyState], 0x11, 0, 0, 0) & 0x8000) != 0) {
+                m = m | MOD_CONTROL
+            }
+            if ((Call4(d.fn[kGetKeyState], 0x12, 0, 0, 0) & 0x8000) != 0) {
+                m = m | MOD_ALT
+            }
+        }
+        return m
+    }
+
+    // One message from the queue into events (queued); false when the queue was empty.
+    function WinPump(ref Display d) -> bool throws WindowError {
+        unsigned long[6] msg
+        unsafe {
+            ptr<unsigned char> m = &msg[0] as ptr<unsigned char>
+            if (Low(Call8(d.fn[kPeekMessageW], m as unsigned long, 0, 0, 0, 1, 0, 0, 0)) == 0) {   // PM_REMOVE
+                return false
+            }
+            unsigned long hwnd = Read64(m, 0)
+            unsigned long what = Read32(m, 8)
+            unsigned long wp = Read64(m, 16)
+            unsigned long lp = Read64(m, 24)
+            Event e = Event()
+            e.window = hwnd as unsigned int
+            e.time = Read32(m, 32) as unsigned int
+            bool dispatch = false
+            if (what == 0x000f) {                                   // WM_PAINT
+                e.kind = EventKind.Redraw
+                for i in 0..d.windows.Length() {
+                    if (d.windows[i] == e.window) {
+                        e.width = d.pixmapWidth[i]
+                        e.height = d.pixmapHeight[i]
+                    }
+                }
+                dispatch = true
+            } else if ((what == 0x0104 && wp == 0x73) || what == 0x0010 || (what == 0x00a1 && wp == 20)) {
+                e.kind = EventKind.Close                            // Alt+F4, WM_CLOSE, a press on the close button
+            } else if (what == 0x0100 || what == 0x0104) {          // WM_KEYDOWN, WM_SYSKEYDOWN
+                e.kind = EventKind.KeyDown
+                e.mods = WinMods(ref d)
+                Call4(d.fn[kTranslateMessage], m as unsigned long, 0, 0, 0)
+                unsigned long[6] next
+                ptr<unsigned char> n = &next[0] as ptr<unsigned char>
+                List<unsigned short> units = List<unsigned short>()
+                while (Low(Call8(d.fn[kPeekMessageW], n as unsigned long, hwnd, 0x0102, 0x0102, 1, 0, 0, 0)) != 0 ||
+                       Low(Call8(d.fn[kPeekMessageW], n as unsigned long, hwnd, 0x0106, 0x0106, 1, 0, 0, 0)) != 0) {
+                    units.Push(Read64(n, 16) as unsigned short)     // WM_CHAR, WM_SYSCHAR: UTF-16 units
+                }
+                string typed = string("")
+                if (units.Length() > 0) {
+                    typed.AppendUtf16(layer.Units(ref units), units.Length())
+                }
+                unsigned int cp = 0
+                foreach (ch in typed.AsStr()) {
+                    cp = ch as unsigned int
+                    break
+                }
+                if (cp >= 32 && cp != 127 && (e.mods & (MOD_CONTROL | MOD_ALT)) == 0) {
+                    e.text = typed
+                    e.key = if (cp < 256) cp else 0x1000000 + cp
+                } else {
+                    e.key = KeyOfVk(wp, (e.mods & MOD_SHIFT) != 0)
+                }
+            } else if (what == 0x0101 || what == 0x0105) {          // WM_KEYUP, WM_SYSKEYUP
+                e.kind = EventKind.KeyUp
+                e.mods = WinMods(ref d)
+                e.key = KeyOfVk(wp, (e.mods & MOD_SHIFT) != 0)
+            } else if (what >= 0x0200 && what <= 0x0208 && what != 0x0203 && what != 0x0206) {
+                e.x = Signed16(lp)
+                e.y = Signed16(lp >> 16)
+                e.mods = WinMods(ref d)
+                if (what == 0x0200) {
+                    e.kind = EventKind.MouseMove
+                } else {
+                    bool down = what == 0x0201 || what == 0x0204 || what == 0x0207
+                    e.kind = if (down) EventKind.MouseDown else EventKind.MouseUp
+                    e.button = if (what <= 0x0202) 1 else if (what <= 0x0205) 3 else 2
+                    if (down) {
+                        Call4(d.fn[kSetCapture], hwnd, 0, 0, 0)     // the release comes here, also outside the window
+                    } else {
+                        Call4(d.fn[kReleaseCapture], 0, 0, 0, 0)
+                    }
+                }
+            } else if (what == 0x020a) {                            // WM_MOUSEWHEEL: on the screen, 120 a step
+                unsigned long[1] pt
+                ptr<unsigned char> q = &pt[0] as ptr<unsigned char>
+                Put32(q, 0, Arg(Signed16(lp)))
+                Put32(q, 4, Arg(Signed16(lp >> 16)))
+                Call4(d.fn[kScreenToClient], hwnd, q as unsigned long, 0, 0)
+                e.x = Read32(q, 0) as int
+                e.y = Read32(q, 4) as int
+                e.mods = WinMods(ref d)
+                int delta = Signed16(wp >> 16)
+                int steps = (if (delta < 0) -delta else delta) / 120
+                e.button = if (delta > 0) 4 else 5
+                long times = if (steps < 1) 1 else steps as long
+                for k in 0..times {
+                    e.kind = EventKind.MouseDown
+                    d.queued.Add(e.Copy())
+                    e.kind = EventKind.MouseUp
+                    d.queued.Add(e.Copy())
+                }
+                return true
+            } else if (what != 0x0102 && what != 0x0106) {
+                dispatch = true
+            }
+            if (dispatch) {
+                Call4(d.fn[kDispatchMessageW], m as unsigned long, 0, 0, 0)
+            }
+            if (e.kind != EventKind.None) {
+                d.queued.Add(e)
+            }
+        }
+        WinPoll(ref d)
+        return true
+    }
+
+    // Sizes, the focus and windows gone, read after each message (these are sent, not posted, messages).
+    function WinPoll(ref Display d) {
+        unsafe {
+            unsigned int focus = Call4(d.fn[kGetFocus], 0, 0, 0, 0) as unsigned int
+            if (focus != d.winFocus) {
+                if (d.winFocus != 0) {
+                    Event out = Event()
+                    out.kind = EventKind.FocusOut
+                    out.window = d.winFocus
+                    d.queued.Add(out)
+                }
+                if (focus != 0) {
+                    Event inside = Event()
+                    inside.kind = EventKind.FocusIn
+                    inside.window = focus
+                    d.queued.Add(inside)
+                }
+                d.winFocus = focus
+            }
+            unsigned long i = 0
+            while (i < d.windows.Length()) {
+                unsigned long h = Hwnd(d.windows[i])
+                if (Low(Call4(d.fn[kIsWindow], h, 0, 0, 0)) == 0) {
+                    Event gone = Event()
+                    gone.kind = EventKind.Close
+                    gone.window = d.windows[i]
+                    d.queued.Add(gone)
+                    WinForget(ref d, d.windows[i])
+                    continue
+                }
+                unsigned long[2] rect
+                ptr<unsigned char> r = &rect[0] as ptr<unsigned char>
+                Call4(d.fn[kGetClientRect], h, r as unsigned long, 0, 0)
+                int cw = Read32(r, 8) as int
+                int ch = Read32(r, 12) as int
+                if (cw > 0 && ch > 0 && (cw != d.pixmapWidth[i] || ch != d.pixmapHeight[i])) {
+                    d.pixmapWidth[i] = cw
+                    d.pixmapHeight[i] = ch
+                    Event size = Event()
+                    size.kind = EventKind.Resize
+                    size.window = d.windows[i]
+                    size.width = cw
+                    size.height = ch
+                    d.queued.Add(size)
+                }
+                i++
+            }
+        }
+    }
+
+    function WinWait(ref Display d, ref Event e, long ms) -> bool throws WindowError {
+        long deadline = os.MonotonicNs() + ms * 1000000
+        while (true) {
+            if (d.queued.Length() > 0) {
+                e = d.queued[0].Copy()
+                d.queued.RemoveAt(0)
+                return true
+            }
+            if (try WinPump(ref d)) {
+                continue
+            }
+            long left = if (ms < 0) -1 else (deadline - os.MonotonicNs()) / 1000000
+            if (ms >= 0 && left <= 0) {
+                e = Event()
+                return false
+            }
+            unsafe {
+                Call8(d.fn[kMsgWait], 0, 0, 0, if (left < 0) kInfinite else left as unsigned long, 0x04ff, 0, 0, 0)  // QS_ALLINPUT
+            }
+        }
+        return false
+    }
+
+    function WinRequestClose(ref Display d, Window w) {
+        unsafe {
+            Call4(d.fn[kPostMessageW], Hwnd(w.id), 0x0010, 0, 0)    // WM_CLOSE, posted: Wait gives a Close event
+        }
+    }
+
+    function WinSetClipboard(ref Display d, Window w, string_view text) throws WindowError {
+        List<unsigned short> units = Utf16(text)
+        unsafe {
+            if (Low(Call4(d.fn[kOpenClipboard], Hwnd(w.id), 0, 0, 0)) == 0) {
+                throw WindowError.Protocol(string("the clipboard is in use (OpenClipboard failed)"))
+            }
+            Call4(d.fn[kEmptyClipboard], 0, 0, 0, 0)
+            unsigned long bytes = 2 * units.Length()
+            unsigned long mem = Call4(d.fn[kGlobalAlloc], 2, bytes, 0, 0)       // GMEM_MOVEABLE
+            if (mem != 0) {
+                ptr<unsigned short> to = Call4(d.fn[kGlobalLock], mem, 0, 0, 0) as ptr<unsigned short>
+                for i in 0..units.Length() {
+                    to[i] = units[i]
+                }
+                Call4(d.fn[kGlobalUnlock], mem, 0, 0, 0)
+                if (Call4(d.fn[kSetClipboardData], 13, mem, 0, 0) == 0) {      // CF_UNICODETEXT
+                    Call4(d.fn[kGlobalFree], mem, 0, 0, 0)
+                }
+            }
+            Call4(d.fn[kCloseClipboard], 0, 0, 0, 0)
+        }
+    }
+
+    function WinClipboard(ref Display d, Window w) -> string throws WindowError {
+        string out = string("")
+        unsafe {
+            if (Low(Call4(d.fn[kOpenClipboard], Hwnd(w.id), 0, 0, 0)) == 0) {
+                return out
+            }
+            unsigned long mem = Call4(d.fn[kGetClipboardData], 13, 0, 0, 0)
+            if (mem != 0) {
+                ptr<unsigned short> from = Call4(d.fn[kGlobalLock], mem, 0, 0, 0) as ptr<unsigned short>
+                if (from as unsigned long != 0) {
+                    unsigned long n = 0
+                    while (from[n] != 0) {
+                        n++
+                    }
+                    out.AppendUtf16(from, n)
+                    Call4(d.fn[kGlobalUnlock], mem, 0, 0, 0)
+                }
+            }
+            Call4(d.fn[kCloseClipboard], 0, 0, 0, 0)
+        }
+        return text.Replace(out.AsStr(), "\r\n", "\n")
+    }
+
+    // One INPUT for SendInput: a key (type 1) or the mouse (type 0).
+    function SendKey(ref Display d, unsigned long vk, bool down) {
+        unsigned long[5] input
+        unsafe {
+            ptr<unsigned char> p = &input[0] as ptr<unsigned char>
+            Put32(p, 0, 1)
+            Put16(p, 8, vk)
+            bool extended = (vk >= 0x21 && vk <= 0x28) || vk == 0x2d || vk == 0x2e
+            Put32(p, 12, (if (down) 0 else 2) | (if (extended) 1 else 0))     // KEYEVENTF_KEYUP, KEYEVENTF_EXTENDEDKEY
+            Call4(d.fn[kSendInput], 1, p as unsigned long, 40, 0)
+        }
+    }
+
+    function WinSimulateKey(ref Display d, unsigned int keysym, bool down) throws WindowError {
+        unsigned long vk = VkOfKey(keysym)
+        bool shift = false
+        if (vk == 0) {
+            unsigned int cp = if (keysym >= 0x1000100) keysym - 0x1000000 else keysym
+            unsigned long scan = 0
+            unsafe {
+                scan = Low(Call4(d.fn[kVkKeyScanW], cp as unsigned long, 0, 0, 0))
+            }
+            if ((scan & 0xffff) == 0xffff) {
+                throw WindowError.Unsupported($"simulated input: no key types keysym {keysym}")
+            }
+            vk = scan & 255
+            shift = (scan & 0x100) != 0
+        }
+        if (shift && down) {
+            SendKey(ref d, 0x10, true)
+        }
+        SendKey(ref d, vk, down)
+        if (shift && !down) {
+            SendKey(ref d, 0x10, false)
+        }
+    }
+
+    function WinSimulateMove(ref Display d, int x, int y) {
+        unsafe {
+            Call4(d.fn[kSetCursorPos], Arg(x), Arg(y), 0, 0)
+        }
+    }
+
+    function WinSimulateButton(ref Display d, int button, bool down) {
+        unsigned long flags = 0
+        unsigned long data = 0
+        if (button == 1) {
+            flags = if (down) 0x2 else 0x4
+        } else if (button == 3) {
+            flags = if (down) 0x8 else 0x10
+        } else if (button == 2) {
+            flags = if (down) 0x20 else 0x40
+        } else if ((button == 4 || button == 5) && down) {
+            flags = 0x800                                           // MOUSEEVENTF_WHEEL
+            data = if (button == 4) 120 else (-120 as long) as unsigned long
+        } else {
+            return
+        }
+        unsigned long[5] input
+        unsafe {
+            ptr<unsigned char> p = &input[0] as ptr<unsigned char>
+            Put32(p, 0, 0)
+            Put32(p, 16, data)
+            Put32(p, 20, flags)
+            Call4(d.fn[kSendInput], 1, p as unsigned long, 40, 0)
+        }
+    }
+
+    // The system's Open or Save As dialog (GetOpenFileNameW, GetSaveFileNameW with an OPENFILENAMEW of 152 bytes).
+    function WinChooseFile(ref Display d, Window w, bool save, string_view title, string_view folder, string_view name, ref string path) -> bool {
+        List<unsigned short> file = Utf16(name)
+        while (file.Length() < 1024) {
+            file.Push(0 as unsigned short)
+        }
+        List<unsigned short> dir = Utf16(folder)
+        List<unsigned short> caption = Utf16(title)
+        List<unsigned short> filter = Utf16("All files|*.*||")
+        for i in 0..filter.Length() {
+            if (filter[i] == 124) {
+                filter[i] = 0 as unsigned short                     // '|' becomes the 0 between the filter's strings
+            }
+        }
+        unsigned long[19] ofn
+        bool ok = false
+        unsafe {
+            ptr<unsigned char> p = &ofn[0] as ptr<unsigned char>
+            Put32(p, 0, 152)                                        // lStructSize
+            Put64(p, 8, Hwnd(w.id))                                 // hwndOwner
+            Put64(p, 24, layer.Units(ref filter) as unsigned long)  // lpstrFilter
+            Put32(p, 44, 1)                                         // nFilterIndex
+            Put64(p, 48, layer.Units(ref file) as unsigned long)    // lpstrFile
+            Put32(p, 56, 1024)                                      // nMaxFile
+            if (folder.length > 0) {
+                Put64(p, 80, layer.Units(ref dir) as unsigned long) // lpstrInitialDir
+            }
+            Put64(p, 88, layer.Units(ref caption) as unsigned long) // lpstrTitle
+            // OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR, and OFN_OVERWRITEPROMPT or OFN_FILEMUSTEXIST
+            Put32(p, 96, 0x80000 | 0x800 | 0x8 | (if (save) 0x2 else 0x1000))
+            ok = Low(Call4(d.fn[if (save) kGetSaveFileNameW else kGetOpenFileNameW], p as unsigned long, 0, 0, 0)) != 0
+            if (ok) {
+                unsigned long n = 0
+                while (file[n] != 0) {
+                    n++
+                }
+                path = string("")
+                path.AppendUtf16(layer.Units(ref file), n)
+            }
+        }
+        return ok
+    }
+
+    function WinClose(ref Display d) {
+        unsafe {
+            while (d.windows.Length() > 0) {
+                Call4(d.fn[kDestroyWindow], Hwnd(d.windows[0]), 0, 0, 0)
+                WinForget(ref d, d.windows[0])
+            }
+            if (d.backBitmap != 0) {
+                Call4(d.fn[kDeleteObject], d.backBitmap, 0, 0, 0)
+                d.backBitmap = 0
+            }
+            if (d.backDC != 0) {
+                Call4(d.fn[kDeleteDC], d.backDC, 0, 0, 0)
+                d.backDC = 0
+            }
+            if (d.winFont != 0) {
+                Call4(d.fn[kDeleteObject], d.winFont, 0, 0, 0)
+                d.winFont = 0
+            }
         }
     }
 }

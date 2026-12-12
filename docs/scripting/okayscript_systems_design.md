@@ -13214,3 +13214,271 @@ operator_compare_shape`, `operator_equals_shape`, `operator_get_shape` (OS2065 o
 **Written from, and IP.** Written from our native compiler's `OperatorCall` and index rules, in our own words.
 **Possible IP conflicts:** none found.
 
+
+## 210. Read-only slices `const T[]`, and the standard library from threads (2026-12-12)
+
+(Numbers 198 to 209 are left to the sessions working on OkayScript beside this one, so two branches do not take the same
+number.) `LANGUAGE_COMPLETENESS.md` T-68 and Q-39. Found by a real program, OpenWar's threaded server: a spawned thread
+could not parse or print a number, call okay.math, read JSON or look up a name, because each of those reads a module
+array, and the race check (OS2084) refused every module array a thread reaches.
+
+**Existing code (rules 19c, 19d).** Branch `claude/okayscript-const-array-threads` (2f9307958, merged here and
+finished): the race check skips constant arrays (design note 82: nothing changes them after the program starts), the
+read-only tables of okay.core, okay.math, okay.net and okay.text were made `const`, and okay.net's DNS query counter
+`threadlocal`. It left five math tables (Erfc's, LogGamma's, Gamma's, SinPi's and CosPi's) plain, because each is lent to
+the helper `Horner(double[] c, ..)` as a slice, and a constant array could not be lent as a slice (a slice can change its
+items) — and it had made others that are lent the same way const (ERF_Q, LGAMMA_G1, LGAMMA_G2, LGAMMA_ZG), so `math.Erfc` and `math.LogGamma` no longer
+compiled. The slice type (`SliceOf`), the constant-array checks (`ConstArrayRoot`, `ConstArrayChanged`) and the one place
+check (`Changeable`) are extended, not copied.
+
+**The spelling.** The owner asked for no new syntax where an existing spelling can carry it. `const` already means "only
+read" for declarations and constant arrays; written before a parameter's slice type, `const T[] xs`, it says the
+function only reads the items. Nothing else was added: no new word, no new operator, and `const T[] NAME = [..]` at a
+declaration stays a constant array (only a parameter list reads `const` as part of the type).
+
+**What changed (native).**
+- The parameter reader takes `const` before a slice type (`TypeRef::readOnly`); before any other type it is OS2002 (a
+  parameter is already read-only).
+- `ReadOnlySliceOf(T)` is a second slice type with `Type::readOnly`, named `const T[]`, laid out and lowered as `T[]`
+  (no change in the code made). `Require` lends an array, a constant array and a plain slice to it; it goes on only
+  where a read-only slice is wanted (a `const long[]` for a `long[]` is "expected long[], found const long[]").
+- Refused through it (OS2019): changing an item or a field of one (`Changeable`), `foreach (ref x in xs)`, and
+  `xs.Data()` outside `unsafe` (a pointer could change the items; `unsafe` code is trusted, as everywhere); `ref var x =
+  xs[i]` is a read-only place (OS2006 on the change).
+- `K[a..b]` of a constant array and `xs[a..b]` of a read-only slice are read-only slices (before, the first was OS2022).
+- okay.math: `Horner(const double[] c, ..)`; ERFC_X, ERFC_W, SINPI_P, COSPI_Q and STIRLING are `const`; the two table
+  generators (`tests/math/gen_math_tables.py`, `fit_special.py`) write `const` so a regenerated file keeps it.
+- okay.base64's two decoding tables and okay.checksum's CRC-32 table (both made while compiling) are `const`; the
+  decoders pick theirs as `var tab = if (alphabet == URL) urlTable[..] else stdTable[..]`, a read-only slice (their
+  fast path still reads it through `Data()` in `unsafe`). These were found after the first list (OpenWar's own
+  table-free Base64 was the workaround); every module array of `okayscript/okay/` was searched again: the ones left
+  are locals and `panicHandlerBits` (`--freestanding` only, written by `SetPanicHandler`).
+
+**What changed (script VM, `okayscript script`).** The file's first scan records each function's plain `T[]`
+parameters (`m_sliceParams`); a constant array given to one is OS2022 with the native words, and a `const T[]`
+parameter given to one is OS2002, both while reading; `const` on a parameter that is no slice is OS2002. A change
+through a slice parameter was already refused while running at the same line (OS2006). Under the engine's rules
+nothing changes.
+
+**Not done.** `const T[]` written as the type of a local, a field or a result, or inside a function type. The VM's
+refusal of every change through a *plain* slice parameter (natively allowed) is a separate gap, not changed here.
+
+**Speed (rule 2b).** No code changes: a read-only slice is the same 16 bytes and the same loads; the math functions are
+the same instructions (the benchmark check, below in the report, runs the compiled programs).
+
+**Tests.** `run/readonly_slice`, `run/thread_stdlib_shared` (four threads: ParseF64 and ParseF64Status (what
+okay.db.postgres reads float8 and numeric with), float printing, okay.math's Log, Exp, Sin, Erfc, LogGamma, Gamma below
+0, Pow, Atan, okay.json Read and Write, base64 EncodeText and DecodeText, Crc32Str, net.Lookup("localhost")),
+`run/thread_const_array_shared` (from the branch), `run/db_threads` (from #1752: okay.db.sqlite and okay.db.postgres on spawned threads, skipped until this change; its `.targets` removed in the follow-up); `bad/readonly_slice_write`, `readonly_slice_to_slice`,
+`readonly_slice_foreach_ref`, `readonly_slice_data`, `readonly_slice_ref_local`, `readonly_param_not_slice`,
+`const_array_slicing` (now the change through the part is refused), `const_array_slice_arg` (new words);
+`both/agree/readonly_slice`; `both/refuse/readonly_slice_write`, `readonly_slice_to_slice`, `const_array_to_slice`,
+`readonly_param_not_slice`.
+
+**Written from, and IP.** Written from our own checker's slice and constant-array rules (design notes 82, 155) and the
+general idea of a read-only view, in our own words. **Possible IP conflicts:** none found.
+
+## 211. Gaps a real server found: `panic(text)`, `@test` functions that throw, several `catch` clauses, okay.http on broken UTF-8 (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` S-123, S-124, D-34, L-112, and T-69, M-42 below. OpenWar (a game server written in OkayScript) listed them
+(`docs/OKAYSCRIPT_GAPS.md` in its repository); each is done on both sides where both have it.
+
+**Existing code (rules 19c, 19d).** The one `panic` builtin (`Check.cpp`, `kPanic` in `Lower.cpp`, okay.core's
+`PanicSite` and its site records); `okayscript test`'s generated `main` (`Test.cpp` MainText) and okay.test's checks;
+the one try/catch path (`TryStatement`, `TryCtx`, `PassError`, `TryLabels`, `SendError`; the VM's `TryStmt` and typed
+catch); okay.text's `ByteRange` (design note 89). Each is extended in place; nothing is added beside them.
+
+**`panic(text)`.** A literal stays as it was (its text in the site record). Any other text (a `string_view`, a
+`string`, `$".."`; checked with the usual `Require`, so a number is "expected string_view, found long") is lowered as a
+site with an empty message and shape 7, the view's address and length in the two value words; `PanicSite` writes it
+after the site's message, the `--freestanding` handler gets it as `PanicInfo.message`, and the panic hook as its
+message. The VM took any value already; under the typed model a value whose known type is no text is OS2002 while
+reading, as natively. Speed: a panic site's code only; nothing on a path that does not panic.
+
+**`@test` functions that throw.** `throws E` is no longer refused on a test. The generated `main` runs such a test as
+`try { try T() } catch (E e) { test.EndedWithError("E.<case>") }`; `EndedWithError` writes "check failed: the test ended
+with the error E.Case" and ends with exit code 1, with no stack trace (the error has left where it came from), so the
+runner reports the test's own line.
+
+**Several `catch` clauses.** `try { .. } catch (A a) { .. } catch (B b) { .. }`. The module parser keeps the later
+clauses as TryCatch nodes in the statement's `body` (declType, name, elseS), so the generic tree walkers (clone, the
+language server, captures) see them. The checker's try context has every clause's type: an error goes to its own
+clause (a `throw` is checked against it), `Case(from E e)` may convert to any clause's type, an error no clause takes is
+OS2092 naming every clause, each clause's flow starts from the fails of its type, a clause no fail reaches is OS2094 at
+it, and the same type twice is OS2004. The lowering gives each clause its own label, error register and (for an error
+over 8 bytes or one that owns something) its own slot; `SendError` and `TargetSlot` pick by the error's type, which every
+caller knows. An error thrown inside a clause goes to the `try` around (the block's labels are gone by then). In the
+script VM the clauses become one typed catch of a hidden name whose block picks the clause with `__error_of(e, "A")`
+(the error's enum), binds the clause's name and runs its block; an error no clause takes is thrown on. Nothing changes
+for a `try` with one clause.
+
+**okay.http on bytes that are not UTF-8.** `s[a..b]` on a `string_view` checks that both ends start a character, which
+is right for text a program makes and wrong for bytes from the network: a response read whose buffer ended inside "é",
+or a field value starting with a continuation byte (`X-Odd:\x80`), stopped the program ("string slice not on a
+character boundary", in `Connection.ReadFields` and `Take`), which any peer could cause. Every cut in `http.okay` (28:
+buffers, lines, fields, the request line, the status line, URLs) is now `ByteRange`, which checks the range and not the
+characters. okay.https lives on the web branch and needs the same change there.
+
+**Two compiler bugs the web branch found (reduced and fixed here).**
+- *A constrained generic's nested lambdas failed to link* (T-69). A generic with an interface constraint is checked
+  once against its constraints as an instance that is never compiled (`templateCheck`, design note 71). The copies of
+  `Tasks.Start`, `Lasting` and `RunNothing` made for that instance's lambdas were compiled, and named a lambda that never
+  was ("missing symbol Serve<S>.lambda#2"): `InstFunc` reset `templateCheck` on any later call with a place, even one
+  from a body that is itself only checked. Now a copy made for a lambda inside a body that is only checked is only
+  checked too, and such a call does not reset it. Reduced to `run/generic_scope_lambdas` (an unconstrained generic, or
+  one lambda level, linked; the constraint and the Scope's lambda calling `Start` were both needed).
+- *OS2156 refused a struct of owning lambdas made from a class object* (M-42). A call given a class object was taken
+  to give a result that may look into the object's text whenever the result type "sees text", and a function value
+  does (a borrowing lambda may hold views). A lambda kept in a struct field is always an owning one (a borrowing lambda
+  is a local only), so a struct whose only such fields are functions holds the object, not a view
+  (`ViewsInsideFields`); a struct with a string_view or a slice from the object is still refused
+  (`bad/struct_view_from_object`).
+
+**Tests.** `panic/panic_text`, `bad/panic_needs_text` (a number; `panic_needs_literal` before), `both/panic/panic_text`,
+`both/refuse/panic_not_literal` (a number still refused); `run/generic_scope_lambdas`; `run/struct_of_lambdas_from_object`,
+`bad/struct_view_from_object`;
+`testcmd/errors_test` (with `bad.expected`'s new words); `run/err_several_catches`, `bad/err_catch_twice`,
+`err_catch_clause_unused`, `err_catch_none_takes`, `both/agree/catch_several`, `both/refuse/catch_same_type_twice`;
+`run/http_split_utf8` (it panicked before the change; linux-x64 and windows-x64).
+
+**Written from, and IP.** Written from our own checker, lowering, runtime and library code and RFC 9112's note that a
+message's bytes are octets (field values may hold any visible octet and obs-text), in our own words. **Possible IP
+conflicts:** none found.
+
+## 212. One error model: typed-error checks in the script VM, `finally` natively; read-only slices in every place (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` S-99, S-102, S-103, U-15, T-68 (work order step 8). Design note 182 gave `okayscript script`
+the native spellings (`throws E`, `try F(..)`, `F(..) catch v`) but checked none of them: a throwing call with neither
+`try` nor `catch` ran, and an error could leave a function that did not say `throws`. Natively `finally` did not exist.
+
+**Existing code (rules 19c, 19d).** The VM reader's prepass (`ScanDeclaredTypes`, design note 190) and its type of a
+call (`KnownType`, `DottedType`); the native checker's rules and words (`Check.cpp` CallError, PassError, FromCase);
+the native `defer` (round E8, design note 143) and the VM's `CheckDeferLeaves`; design notes 210 and 211's read-only
+slice type and several catch clauses. Extended in place.
+
+**Typed errors in `okayscript script`** (typed model only; the engine's scripts are unchanged):
+- The prepass records each of the file's functions and methods (not `async` ones, whose call gives a task), which
+  say `throws E`, and which give no value, and each enum case written `Case(from E e)`.
+- A call the reader can name (the file's function, or a method of a value whose class it knows; `CalleeOf`, through a
+  `ref` argument's write-back too) that can fail waits for the end of its statement, where it must have been written
+  with `try` or `catch` (OS2090; for `catch` after a function with no result, "gives no value"). `try` or `catch` on one
+  that cannot fail is OS2094.
+- `try F(..)` and `throw E.Case` pass the error (`PassError`): to the innermost `try` block, whose catch types are read
+  ahead from its clauses (`CatchTypesAhead`; `catch (e)` or a type that is no enum of the file takes anything), or out of
+  the function, which must say `throws` it (OS2091; a lambda's words when it has no name) or a type with a `from` case
+  for it (OS2092); the top level takes the type of its first error, as natively.
+- Not checked in the VM: calls through function or interface values and the library's functions, generic calls written
+  with type arguments, a lambda's own body (it reads its function's rules), OS2094 for a `try` block where nothing can
+  fail (scripts catch run-time errors with it), and `throw` of a value that is no enum case (scripts throw text and
+  maps). `catch (e)` without a type stays script-only (S-101).
+- **Compiled before and after:** every tracked `.okay` file with `okayscript --compile`: the only new OS2090-OS2094
+  refusals are native `bad/` tests that natively refuse at the same line (`toplevel_two_errors`,
+  `thread_start_error_mismatch`). An `async` function was first counted as throwing (`examples/okayscript_async`);
+  fixed before this note.
+
+**`finally` natively.** `try { B } catch .. finally { F }` is read as `{ defer { F }; try { B } catch .. }`, and `try { B }
+finally { F }` as `{ defer { F }; B }`: the same code path, so every `defer` rule applies (OS2183-OS2186) and F runs on
+each way out. The script VM's own `finally` now refuses what a `defer` may not do (OS2184), so both sides agree.
+
+**Read-only slices in every place.** `const T[]` is read by the type reader wherever a type is written (a field, a
+result; before, only a parameter): `const` before a type that is no slice is OS2002. A declaration's own `const` is read
+before its type, so `const T[N] K = [..]` stays a constant array; a local takes a read-only slice with `var`. In the
+VM: a `const T[]` field or result is read, a change of an item of a read-only field or parameter is OS2019 while reading,
+and a plain `T[]` parameter may now change its items (natively allowed; before, the VM refused every change through a
+parameter), its name still read only (OS2006).
+
+**Fixed arrays are values in the script VM (T-29; a silent wrong answer).** Natively `long[3] b = a` copies the three
+items; the VM shared one list, so `b[0] = 10` changed `a`, and so did a struct copy that held an array, a `return` of a
+local array kept by the caller, and `var row = m[1]`. The VM's list (`ValueList`) has a `fixed` mark, set by
+`__fixed_array` (every `T[N]` declaration with or without a value, and a struct field's default); the one copy
+instruction of design note 129 (`copy_value`, after a value read from a place where it is kept) now copies a fixed array
+with its items (`CopyKept`, which `CopyStruct` uses for fields too), and a struct field that holds a fixed array stays
+one when it is set (`WriteField`, with the native length check). `T[N][M]` (any number of sizes) is read too: each level
+a fixed array, the rows of a literal made fixed row by row, and zeros without a value (before, `long[2][2] m` was "used
+before it is set"). An array given to a slice parameter (`long[] xs`, `const long[] xs`) of the file's function is lent, not copied (`__lend`, which the copy step reads through), so a change through a plain slice parameter reaches the caller's array as natively; since design note 213 a method's slice parameter too (the receiver's class known while reading); a call through a function value still gets a copy (not yet lent). A List stays shared, and the engine's rules (no typed model) are unchanged. No new instruction and no
+bytecode change: a `.okbc` file makes the arrays while running, as before.
+
+**Speed.** Nothing changes while running in the VM except the copy of a fixed array where natively one is copied too (a
+test of one byte for any other list); natively a `finally` is the `defer` code it was always lowered to.
+
+**Tests.** `both/agree/errors_typed_allowed`, `finally_blocks`, `slice_param_items`, `readonly_slice_places`;
+`both/refuse/err_call_ignored`, `err_method_ignored`, `err_try_cannot_fail`, `err_catch_cannot_fail`, `err_throw_no_throws`,
+`err_try_no_throws`, `err_wrong_type`, `err_wrong_type_in_block`, `err_catch_void`, `err_toplevel_two_types`,
+`finally_return`, `slice_param_name`, `readonly_field_write`; `both/agree/fixed_array_values`; `run/readonly_slice_places`; `bad/readonly_result_to_slice`,
+`readonly_type_not_slice`.
+
+**Written from, and IP.** Written from our native checker's error rules and messages and our own VM reader, in our own
+words. **Possible IP conflicts:** none found.
+
+## 213. `extend`, generic structs' methods and `Self` in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-42, T-45, T-47, T-49 (work order step 8).
+
+**Existing code (rules 19c, 19d).** The VM reader's token passes before parsing (type aliases, design note 150), its
+class reader (ParseUserClass) and generic machinery (design note 153: `__tp_` arguments, `GenericArg`,
+`paramTypeParam`, `resultTypeParam`, `MakeInstance`'s TypedFields). Extended in place.
+
+**`extend` (T-49).** `extend Name [: I, J] { methods }` of a struct or class of the same file is a token pass
+(`ExpandExtends`, beside `ExpandTypeAliases`): its method tokens move before the type's closing `}`, its interfaces join
+the type's `:` list, so the one class reader reads them; every token keeps its line and column. A method written twice
+is now refused as natively, OS2004 at the second with the first's line (it was "already has a method named" without a
+column). `extend` of a generic type (`extend List<T>`), of another module's type or of a type of the language is
+refused with its place (`both/vm_refuses/extend_list`). A word `extend` that is not followed by a name and `:` or `{`
+on its line stays a name.
+
+**Generic structs' methods (T-47; a silent wrong answer).** `Box<double> b; b.Set(2)` kept the whole number 2 and
+`b.Plus(1) / 2` divided whole numbers, since a method's `T x` was not converted: the VM kept no type arguments with
+the object. `MakeInstance` now keeps them in the object (`"__targs"`, the types joined by `\x1f`), and `InvokeCall`
+converts a method's parameters written as one of its struct's type parameters (`paramTypeParam`, read already for
+constructors) and its result (`-> T`, now read for a method without type parameters of its own) with `GenericArg`, so
+a wrong argument is OS2002 when the call runs. A bytecode file's type-parameter marks of a function with no type
+parameters of its own (its struct's) were refused by the reader (`a type parameter mark is ..`); they are read now (up
+to 16), with no format change.
+
+**`Self` (T-45).** The script VM ran `Self` everywhere: a plain function's `Self x` and a value of an interface whose
+methods take or give `Self` (which natively is a constraint only, since such a value would not know its argument's
+type). The reader now refuses both while reading with the native words (OS2121 at `Self`, OS2122 at the type;
+`CheckSelfType`), from the interfaces found by the first scan.
+
+**A generic interface named without its type arguments (T-42).** `function Use(Source s)` for `interface Source<T>`
+ran in the VM (the type parameters were erased); natively OS2056. The first scan records each interface's type
+parameters, and a parameter's or declaration's type that names one without `<..>` is refused with the native words.
+Still not checked in the VM: a method's types against the interface's with its type arguments put in.
+
+**A method's slice parameter** is lent an array as a function's is (design note 212's `__lend`): the first scan records
+each method's slice parameters (after its `this`), and a call whose receiver's class the reader knows lends to them.
+
+**Speed.** A call of a function with no type-parameter marks does nothing new (one test of two fields); a method of a
+generic struct looks its object's type arguments up once per call.
+
+**Tests.** `both/agree/extend_methods`, `generic_struct_methods`, `self_constraint`, `slice_param_method`;
+`both/refuse/extend_method_twice`, `generic_method_param_wrong`, `self_interface_value`, `self_outside`,
+`generic_interface_args`; `both/agree/generic_interface_impl`;
+`both/vm_refuses/extend_list`; `test_bytecode` (a generic struct's method marks).
+
+**Written from, and IP.** Written from our native compiler's `extend` and generic rules (design note section 47, round
+E6) and our own VM, in our own words. **Possible IP conflicts:** none found.
+
+## 214. One library surface, first step: the native List's methods in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-52, L-109 (work order step 9). Each native `List<T>` method was run through both sides
+(`okayscript run` and `okayscript script`) with the same program. The VM lacked `At`, `Swap`, `Reserve`, `Resize(n, v)`,
+`Fill(v)` and `Copy`, and gave a different answer for `IndexOf`: natively a `long?` (`Has(2)`, `None`), in the VM the
+index as a 32-bit float or -1 (a silent wrong answer for any program that tests it with `??` or `is Has`).
+
+**Existing code (rules 19c, 19d).** The VM's list methods (`ValueMethods.ipp`, CallListMethod) with their typed-model
+panics (design note 126) and item conversion (`ItemFor`); the optional value of design note 138 (`MakeOptional`).
+
+**What changed.** The six methods were added with the native meaning and panics (an index outside the list: `index out
+of bounds (index i, length n)`, exit 70, in the typed model), and `IndexOf` gives a `long?` in the typed model (the
+engine's rules keep the number). The VM's older names (`Add`, `Count`, `First`, `Last`, `Sum`, `Dictionary`) stay beside
+the native ones for the engine's scripts. No tracked script used `IndexOf`.
+
+**Not changed, with the reason.** A text literal used as a `Map<string, V>` key is a `string_view` natively, refused
+where a `string` is wanted (OS2002); the VM takes it. Refusing it in scripts would stop every `m["key"]` in them; that is
+an owner decision (natively a `Map<string_view, V>` or `string("key")`).
+
+**Tests.** `both/agree/list_native_methods`; `both/panic/list_at_out_of_range`.
+
+**Written from, and IP.** Written from our own `okay.collections` List and the VM's list code, in our own words.
+**Possible IP conflicts:** none found.

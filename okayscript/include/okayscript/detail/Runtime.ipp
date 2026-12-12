@@ -475,6 +475,21 @@ template <class V> void BasicRuntime<V>::WriteField(const V& inst, const FieldDe
     auto mp = inst.AsMap();
     if (!mp) throw RuntimeError("can't set '" + f.name + "': the object is null", 0);
     if (f.items) { (*mp)[f.name] = detail::TypedCollection<V>(v, f.items); return; }   // design note 131
+    if constexpr (detail::HasInt<V>::value) {   // a fixed array field (its default made it one) stays one (note 212)
+        auto had = mp->find(f.name);
+        if (had != mp->end())
+            if (auto old = had->second.AsArray(); old && old->fixed)
+                if (auto arr = v.AsArray(); arr && !arr->fixed) {
+                    if (arr->size() != old->size())
+                        throw RuntimeError("error OS2002: `" + f.name + "` holds " + std::to_string(old->size()) +
+                                           " values, found " + std::to_string(arr->size()), 0);
+                    V copy = CopyKept(v);
+                    copy.AsArray()->fixed = true;
+                    copy.AsArray()->itemKind = old->itemKind;
+                    had->second = copy;
+                    return;
+                }
+    }
     (*mp)[f.name] = (f.kind & 0x0F) ? CoerceToKind<V>(f.kind, v, f.name) : v;
 }
 template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string& name, bool external) {
@@ -579,6 +594,15 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
             args.pop_back();
         }
         names = &ownNames;
+    }
+    if constexpr (detail::HasInt<V>::value) {   // the object keeps its type arguments for its methods (design note 213)
+        std::string joined;
+        bool any = false;
+        for (std::size_t t = 0; t < typeArgs.size(); ++t) {
+            joined += (t ? "\x1f" : "") + typeArgs[t];
+            any = any || !typeArgs[t].empty();
+        }
+        if (any) (*inst.AsMap())["__targs"] = V{joined};
     }
     struct TypedFields {   // once the object is made, each field written as a type parameter is converted
         const UserClass& c; V& inst; const std::vector<std::string>& types;
@@ -708,7 +732,7 @@ template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& val
                            "values (make a new object with " + c->name + "(..))", 0);
     V copy = V::MakeMap();
     *copy.AsMap() = *v.AsMap();
-    for (auto& kv : *copy.AsMap()) kv.second = CopyStruct(kv.second);   // its struct fields too (design note 129)
+    for (auto& kv : *copy.AsMap()) kv.second = CopyKept(kv.second);   // its struct fields and fixed arrays too (notes 129, 212)
     std::vector<std::string> seen;
     for (std::size_t i = 0; i + 1 < vals.size(); i += 2) {
         const std::string name = vals[i].AsString();
@@ -747,8 +771,22 @@ template <class V> V BasicRuntime<V>::CopyStruct(const V& v) {
     auto& into = *copy.AsMap();
     into = *m;
     for (auto& kv : into)
-        if (kv.second.IsMap()) kv.second = CopyStruct(kv.second);
+        if (kv.second.IsMap() || kv.second.IsArray()) kv.second = CopyKept(kv.second);
     return copy;
+}
+template <class V> V BasicRuntime<V>::CopyKept(const V& v) {
+    if constexpr (detail::HasInt<V>::value) {
+        if (auto arr = v.AsArray(); arr && arr->fixed) {   // a fixed array is a value (T-29, design note 212)
+            V copy = V::MakeArray();
+            auto& into = *copy.AsArray();
+            into.reserve(arr->size());
+            for (const V& item : *arr) into.push_back(item.IsMap() || item.IsArray() ? CopyKept(item) : item);
+            into.itemKind = arr->itemKind;
+            into.fixed = true;
+            return copy;
+        }
+    }
+    return v.IsMap() ? CopyStruct(v) : v;
 }
 template <class V> bool BasicRuntime<V>::GuardWalk(const std::string& path, int kind, V& obj) {
     std::size_t at = 0, dot = path.find('.');
@@ -1258,6 +1296,29 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             const std::size_t p = nm.empty() ? next++ : (std::size_t)(std::find(fn.params.begin(), fn.params.end(), nm) - fn.params.begin());
             if (p < fn.paramIface.size() && !fn.paramIface[p].empty()) IfaceValue(args[i], fn.paramIface[p]);
         }
+    // A method of a generic struct (`struct Box<T>`, design note 213): its `T x` and `-> T` take the type its object
+    // was made with (kept in the object as "__targs"), as natively each copy of the struct has its own methods
+    std::vector<std::string> classTypes;
+    if constexpr (detail::HasInt<V>::value) {
+        if (fn.typeParams.empty() && (fn.resultTypeParam >= 0 || !fn.paramTypeParam.empty()) && detail::TypedNumbersOn())
+            if (auto m = self.AsMap()) {
+                auto t = m->find("__targs");
+                if (t != m->end() && t->second.IsString()) {
+                    const std::string all = t->second.AsString();
+                    for (std::size_t a = 0, b; a <= all.size(); a = b + 1) {
+                        b = all.find('\x1f', a);
+                        if (b == std::string::npos) b = all.size();
+                        classTypes.push_back(all.substr(a, b - a));
+                    }
+                }
+            }
+    }
+    auto classTyped = [&](std::size_t i, V v) {
+        if (classTypes.empty() || i >= fn.paramTypeParam.size()) return v;
+        const signed char tp = fn.paramTypeParam[i];
+        if (tp < 0 || (tp & 0x40) || (std::size_t)tp >= classTypes.size() || classTypes[(std::size_t)tp].empty()) return v;
+        return detail::GenericArg<V>(classTypes[(std::size_t)tp], v);
+    };
     if (!names && !generic) {
         // Positional arguments (nearly every call): bind them straight, no slot lists.
         for (std::size_t i = 0; i < np; ++i) {
@@ -1268,6 +1329,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else if (k) v = DefaultForKind<V>(k);
             if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
+            if (!classTypes.empty()) v = classTyped(i, std::move(v));
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     } else {
@@ -1288,6 +1350,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else v = k ? DefaultForKind<V>(k) : V{};
             if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
+            if (!classTypes.empty()) v = classTyped(i, std::move(v));
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     }
@@ -1306,6 +1369,9 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     curLine = callerLine; curCol = callerCol;
     if (fn.returnKind & 0x0F) ret = CoerceToKind<V>(fn.returnKind, ret, what());
     if (generic && !generic->resultType.empty()) ret = detail::GenericArg<V>(generic->resultType, ret);
+    if (!classTypes.empty() && fn.resultTypeParam >= 0 && (std::size_t)fn.resultTypeParam < classTypes.size() &&
+        !classTypes[(std::size_t)fn.resultTypeParam].empty())
+        ret = detail::GenericArg<V>(classTypes[(std::size_t)fn.resultTypeParam], ret);
     if (fn.paramRef.empty()) return ret;
     // `ref` parameters (design note 139): their last values go back with the result, one per argument of the call,
     // for the caller's code to write into its places (__ref_result, __ref_out)

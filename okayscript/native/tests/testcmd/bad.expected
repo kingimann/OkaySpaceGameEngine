@@ -1,3 +1,3 @@
 bad/has_main.okay:9:10: a test file has no `main` of its own (`okayscript test` adds the one that runs the tests)
-bad/takes_a_value.okay:5:10: a test function takes no parameters and gives no result: `@test function NeedsAValue()`
+bad/takes_a_value.okay:5:10: a test function takes no parameters and gives no result: `@test function NeedsAValue()` (it may say `throws E`)
 0 tests: 0 passed, 0 failed, 2 files with a mistake

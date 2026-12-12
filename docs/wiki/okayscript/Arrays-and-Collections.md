@@ -14,6 +14,7 @@ All of it is **Implemented** on linux-x64, linux-arm64 and windows-x64, for modu
 
 - [Fixed arrays: T\[N\]](#fixed-arrays-tn)
 - [Slices: T\[\]](#slices-t)
+  - [Read-only slices: const T\[\]](#read-only-slices-const-t)
 - [Ranges](#ranges)
 - [foreach](#foreach)
 - [string_view as bytes and characters](#string_view-as-bytes-and-characters)
@@ -45,6 +46,9 @@ inside other values, or in the program's data (module variables).
 - `a[i]` reads or writes one element. Any whole-number type may be the index. An index outside 0..N-1 is a panic
   (`index out of bounds`); a constant index outside the range is refused while compiling (OS2023).
 - Assigning or passing an array **copies** it (all N elements), unless its elements need cleanup (then it moves).
+  `okayscript script` copies too since 2026-12-12 (design note 212: a declaration, an assignment, a `return`, a struct
+  that holds one; before, the script VM shared one array, so changing the copy changed the original), and `T[N][M]`
+  without a value starts as zeros there as well.
 - Arrays cannot be compared with `==` (OS2012).
 
 ```okayscript run
@@ -146,6 +150,57 @@ print(Sum([4, 5, 6]))
 36
 0
 15
+```
+
+### Read-only slices: const T[]
+
+**Status: Implemented** (2026-12-12, design note 210) for parameters, and since design note 212 for fields and
+results, in the native compiler and the script VM (`okayscript script`, the same refusals at the same line). linux-x64 run; windows-x64 and linux-arm64 compiled by the
+same checker (their runs unverified here).
+
+A parameter written `const T[] xs` is a slice whose items the function only reads. Anything a `T[]` takes may be given
+to it, and also a **constant array** (whose items never change), so a function over a lookup table needs no copy of it.
+A part of a read-only slice or of a constant array (`xs[a..b]`) is read-only too.
+
+- Changing an item through it (`xs[i] = v`, `+=`, `++`, a field of an item), `foreach (ref x in xs)`, `ref var x =
+  xs[i]`, and `xs.Data()` outside `unsafe` are refused (OS2019, OS2006).
+- It is given on only where a read-only slice is wanted: a `const long[]` where a `long[]` is wanted is OS2002
+  ("expected long[], found const long[]").
+- `const` before any other parameter type is OS2002: every other parameter is already read-only.
+- `const T[]` is also a field's type (`public const double[] items`) and a result's type (`-> const double[]`); a local
+  takes one with `var` (`var part = kTable[0..2]`), since a local `const` is a constant worked out while compiling. Not
+  in a function type yet (a slice parameter of a function type is not in the language yet).
+- A plain `T[]` parameter may change its items (the caller's array changes); its name is read only (OS2006). In
+  `okayscript script` the same since design note 212 (before, the script VM refused every change through a parameter).
+
+```okayscript run
+const double[4] kWeights = [0.5, 0.25, 0.125, 0.125]
+
+function Total(const double[] w) -> double {
+    double s = 0.0
+    foreach (x in w) {
+        s += x
+    }
+    return s
+}
+
+double[2] mine = [1.5, 2.5]
+print(Total(kWeights))
+print(Total(mine))
+```
+
+```output
+1.0
+4.0
+```
+
+```okayscript error=OS2019
+function Clear(const long[] xs) {
+    xs[0] = 0
+}
+
+long[2] a = [1, 2]
+Clear(a)
 ```
 
 A slice as a result and as a field (round E6):

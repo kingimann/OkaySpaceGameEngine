@@ -43,8 +43,9 @@ function Table(int alphabet) -> signed char[256] {
     }
     return t
 }
-signed char[256] stdTable = Table(STANDARD)
-signed char[256] urlTable = Table(URL)
+// Constant arrays (design note 210): only read, so threads may share them.
+const signed char[256] stdTable = Table(STANDARD)
+const signed char[256] urlTable = Table(URL)
 
 // How many characters Encode writes for `n` bytes.
 public function EncodedLength(unsigned long n, bool pad) -> unsigned long {
@@ -105,7 +106,7 @@ public function DecodedLimit(unsigned long n) -> unsigned long { return n / 4 * 
 // Decode, skipping every character outside the alphabet; writes into `out` (room for DecodedLimit(text.length) bytes)
 // and returns how many bytes. Whole groups of four alphabet characters go through a fast path, as in the C++.
 public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alphabet = STANDARD) -> unsigned long {
-    signed char[] tab = if (alphabet == URL) urlTable else stdTable
+    var tab = if (alphabet == URL) urlTable[..] else stdTable[..]  // a read-only slice (const signed char[])
     unsigned long n = text.length
     unsigned long w = 0
     unsigned long i = 0
@@ -177,7 +178,7 @@ public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alp
 // of 4. Writes into `out` (room for DecodedLimit(text.length) bytes) and the count into `written`; false on any broken
 // rule (the bytes written so far are then in `out`, as the C++ leaves them in its vector).
 public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = STANDARD) -> bool {
-    signed char[] tab = if (alphabet == URL) urlTable else stdTable
+    var tab = if (alphabet == URL) urlTable[..] else stdTable[..]  // a read-only slice (const signed char[])
     unsigned long w = 0  // the count stays in a register; `written` is set once on the way out
     unsigned int acc = 0
     int have = 0
@@ -228,7 +229,7 @@ public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsi
 public function DecodeUnpadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = URL) -> bool {
     written = 0
     if (text.length % 4 == 1) { return false }
-    signed char[] tab = if (alphabet == URL) urlTable else stdTable
+    var tab = if (alphabet == URL) urlTable[..] else stdTable[..]  // a read-only slice (const signed char[])
     unsigned long w = 0
     unsigned int acc = 0
     unsigned int bits = 0

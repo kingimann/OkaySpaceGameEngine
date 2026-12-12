@@ -1815,6 +1815,7 @@ Their refusals:
 - **OS2121**: `Self` in a plain function or a type: it names the type in an interface and in a struct's methods only.
 - **OS2122**: a value of an interface whose methods take `Self` (`Ordered`, or your own): such an interface is a
   constraint, `function F<T: Ordered>(T x)`.
+  `okayscript script` refuses OS2121 and OS2122 the same way, while reading the script (since 2026-12-12).
 - **OS2123**: `when T == float` in code that has no type parameter `T`.
 - **OS2124**: inside a generic, an operator, a literal or an `as` that the constraints of `T` do not give: `+` needs
   `math.Number`, `%` and the bit operators `math.Integer`, a float literal `math.Floating`, `<` `Ordered`.
@@ -2320,7 +2321,7 @@ innermost first. Panics cannot be caught.
 | `an Atomic load cannot take Order.Release or Order.AcqRel`, `an Atomic store cannot take Order.Acquire or Order.AcqRel` | a wrong memory order | yes |
 | `the same List item is given twice to one call that changes it with \`ref\`` | `F(ref xs[i], ref xs[j])` (or `At`, or a field of an item) with i == j; the checker allows two items of one List only with this check | yes |
 | `okay_x: \`p\` is a null pointer` (`... with a count above 0` for a slice) | C gave a function of an `export "C"` list a null pointer for a `ref` parameter, a `ref this` or a slice with items (round E8) | yes |
-| your own text | `panic("text")` | yes |
+| your own text | `panic("text")`, or any text such as `panic($"id {id} is over the limit")` | yes |
 
 ```okayscript panic
 int a = 2147483647

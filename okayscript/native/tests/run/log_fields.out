@@ -1,0 +1,12 @@
+INFO plain line, no fields
+INFO started request=r-17 attempt=2
+WARNING slow read request=r-17 attempt=2 path="/maps/a b.json" bytes=-5 cached=false
+INFO quoting request=r-17 attempt=2 empty="" eq="a=b" quote="say \"hi\"" ok=simple
+INFO numbers request=r-17 attempt=2 ratio=0.25 big=1e21
+INFO still no fields
+false
+0
+{"level":"DEBUG","msg":"hello"}
+{"level":"ERROR","msg":"upstream \"failed\"","service":"map tiles","ready":true,"error":"line1\nline2\ttab \"q\" back\\slash","code":503}
+{"level":"INFO","msg":"é ok","service":"map tiles","ready":true,"ctl":"\u0001\u001f","nan":null,"half":0.5}
+json time shape: true

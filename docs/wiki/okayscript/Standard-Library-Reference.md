@@ -20,6 +20,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.mem (prelude)](#okaymem-prelude)
 - [okay.dylib](#okaydylib)
 - [okay.collections (prelude)](#okaycollections-prelude)
+- [okay.cache](#okaycache)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.hash](#okayhash)
 - [okay.checksum](#okaychecksum)
@@ -53,6 +54,8 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.thread](#okaythread)
 - [okay.async](#okayasync)
 - [okay.process](#okayprocess)
+- [okay.jobs](#okayjobs)
+- [okay.metrics](#okaymetrics)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
 - [okay.supabase](#okaysupabase)
@@ -1136,6 +1139,42 @@ WARNING low on memory
 2023-11-14T22:13:20.123Z
 ```
 
+### Fields and JSON lines (2026-12-12)
+
+Status: **Implemented**, tested on all three targets (`run/log_fields`). Key/value fields go on every line of a logger
+(`With`) or on one message (`At(level)`, then `Str`, `Int`, `Float`, `Bool`, then `Send`). Plain lines get
+` key=value` after the message; a value that is empty or holds a space, a control character, `"`, `=` or `\` is quoted
+and escaped as a JSON string (`path="/maps/a b.json"`). With `JsonLines()` each line is one JSON object:
+`{"time":..,"level":..,"msg":..,` then the fields`}` (RFC 8259 escaping, okay.json's `AppendQuoted`; `"time"` only with
+`WithTimes`; a number that is not finite is `null`). `At` on a level that is off gives an Entry that does nothing: no
+copy is made and no text is built. Keys should be plain words (the plain form writes them as they are).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `JsonLines` | `function JsonLines(ref this, bool on = true)` | write each line as one JSON object (false: plain lines again) |
+| `With`, `WithInt`, `WithFloat`, `WithBool` | `function With(this, string_view key, string_view value) -> Logger` | a copy of the logger whose every line carries the field (after the ones it has); the logger itself is unchanged |
+| `At` | `function At(this, Level level) -> Entry` | a message at `level` to add fields to |
+| `Entry.Str`, `Int`, `Float`, `Bool` | `function Str(own this, string_view key, string_view value) -> Entry` | adds a field (nothing when the level is off) |
+| `Entry.Send` | `function Send(this, string_view message)` | writes the message with the logger's and the entry's fields |
+| `Entry.Line`, `Entry.Enabled` | `function Line(this, string_view message) -> string` | the line `Send` would write (`""` when off); whether the level is on |
+
+```okayscript run
+import okay.log
+
+var lg = log.Logger()
+lg.ToStdout()
+var req = lg.With("request", "r-17")
+req.At(log.Level.Warning).Str("path", "/maps/a b.json").Int("bytes", 512).Send("slow read")
+req.At(log.Level.Debug).Str("never", "built").Send("not written")
+req.JsonLines()
+req.At(log.Level.Error).Str("error", "line1\nline2").Bool("retry", true).Send("upstream failed")
+```
+
+```output
+WARNING slow read request=r-17 path="/maps/a b.json" bytes=512
+{"level":"ERROR","msg":"upstream failed","request":"r-17","error":"line1\nline2","retry":true}
+```
+
 ## okay.dynamic
 
 File: `okayscript/okay/dynamic.okay`. Since 2026-12-04 (design note section 62). All three targets. The module is part of
@@ -1772,7 +1811,8 @@ use. All three targets; the work is done by `okay.os.layer` (one file per system
 empty", `InUse` "in use", `InvalidArgument` "invalid argument" (for example a path with a 0 byte), `NameTooLong` "name
 too long", `NotOpen` "not an open file", `NotAProgram` "not a program that can be run", `OtherDrive` "on another drive
 or file system", `NoSpace` "no space left", `OutOfMemory` "out of memory", `TooManyOpen` "too many open files",
-`PipeClosed` "the other end of the pipe is closed", `DeviceFailed` "input/output error", and `Other(int number)`
+`PipeClosed` "the other end of the pipe is closed", `DeviceFailed` "input/output error", `NotSupported` "not supported
+on this system" (Linux 95; signal watching on Windows), and `Other(int number)`
 "error" (any other Linux error number). Windows error codes are turned into these first.
 
 ```okayscript run
@@ -1807,6 +1847,59 @@ true
 no newline, then one
 no such file or folder
 ```
+
+### Signals: a graceful end (2026-12-12)
+
+Status: **Implemented** on linux-x64 and linux-arm64 (tested on linux-x64: `run/os_signals`; the arm64 simulator of the
+test run does not pass these system calls through, so arm64 is built but unverified); **not supported on Windows yet**
+(every call gives `NotSupported`, `run/os_signals_windows`: Windows' console events come to a handler that
+`SetConsoleCtrlHandler` registers and Windows calls on a thread of its own, and the language cannot hand kernel32 such a
+callback yet).
+
+`WatchSignals` blocks the signals asked for (`rt_sigprocmask`), so they no longer end the program, and reads them from a
+descriptor (`signalfd`) instead: the program learns of them when it asks, in plain code. **Call it on the main thread
+before any thread is started** (`spawn`, `thread.Pool`, okay.async's workers, okay.net's reactor): blocking is per
+thread and a thread inherits it when it starts, so a thread started earlier does not block the signals, and one the
+kernel hands to it still ends the program. Programs started with `Run` or okay.process get them unblocked again. One
+watcher at a time; closing it leaves the signals blocked, and those that come meanwhile wait for the next watcher. As
+signal(7) says, a signal that is sent again before it was read is one signal, not two.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Signal` | `public enum Signal { Hangup, Interrupt, Quit, User1, User2, Terminate }` | SIGHUP 1, SIGINT 2 (Ctrl+C), SIGQUIT 3, SIGUSR1 10, SIGUSR2 12, SIGTERM 15 (the "stop" of kill, systemd and container runtimes); the numbers are the same on x86-64 and arm64 | |
+| `SignalNumber` | `function SignalNumber(Signal s) -> int` | its Linux number | |
+| `SignalFromNumber` | `function SignalFromNumber(long number) -> Signal?` | the Signal of a number; `None` for one that cannot be watched (SIGKILL 9 and SIGSTOP 19 can never be caught) | |
+| `SignalName` | `function SignalName(Signal s) -> string_view` | `"SIGTERM"` and so on | |
+| `WatchSignals` | `function WatchSignals(Signal[] signals) -> SignalWatcher throws IoError` | blocks `signals` in this thread and opens the watcher | `InvalidArgument` (empty list), `InUse` (another watcher is open), `NotSupported` (Windows) |
+| `SignalWatcher.Wait` | `function Wait(this) -> Signal throws IoError` | waits for a watched signal (one that came before is given at once) | `NotOpen` after Close |
+| `SignalWatcher.WaitFor` | `function WaitFor(this, long ms) -> Signal? throws IoError` | waits at most `ms` milliseconds (0, or less: only looks); `None` when the time ran out | `NotOpen` |
+| `SignalWatcher.Handle` | `function Handle(this) -> long` | the descriptor, readable while a signal waits: add it to an okay.net `Poller` (`p.Add(w.Handle(), token, net.kReadable)`) and read it with `WaitFor(0)`; -1 once closed | |
+| `SignalWatcher.Close` | `function Close(ref this)` | stops watching (also when the watcher ends); another `WatchSignals` may follow | |
+| `ProcessId` | `function ProcessId() -> long` | this program's process id | |
+| `SendSignal` | `function SendSignal(long pid, Signal s) throws IoError` | sends `s` to process `pid` (`kill`) | `Other(3)` no such process, `NotAllowed`, `NotSupported` (Windows) |
+
+```okayscript run
+import okay.os
+
+try {
+    var w = try os.WatchSignals([os.Signal.Interrupt, os.Signal.Terminate])
+    try os.SendSignal(os.ProcessId(), os.Signal.Terminate)
+    os.Signal s = try w.Wait()
+    print(os.SignalName(s))
+    os.Signal? none = try w.WaitFor(10)
+    print(none is None)
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+SIGTERM
+true
+```
+
+A server's main thread usually waits for the signal and then tells the other threads to stop
+(`os.Signal s = try w.Wait()`, then close the listening socket or a `sync.Channel`).
 
 Running another program (`Run`, `RunCapture`) is shown as a compiled-only example, because the wiki checker does not
 start other programs:
@@ -2202,6 +2295,7 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `TryReceive` | `function TryReceive(this, ref T out) -> bool` | design note 118, **Implemented**: the next item only if one is there now; `false` when empty (open or closed: `Closed()` says which) | |
 | `ReceiveFor` | `function ReceiveFor(this, ref T out, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for an item; `false` when the time ran out, or closed and empty | |
 | `Closed`, `Length` | `function Closed(this) -> bool` | design note 118, **Implemented**: whether `Close` was called; how many items wait now (for reports: other threads change it at once) | |
+| `SendDroppingOldest` | `function SendDroppingOldest(this, own T value) -> int` | 2026-12-12, **Implemented**: sends without ever waiting; when full, the oldest item is dropped (cleaned up) to make room. 1 sent, 2 sent after dropping one, 0 closed (the value cleaned up) | |
 | `Select` | `public struct Select` | design note 120, **Implemented**: waits on several channels at once; cases are `Receive` calls inside `while (sel.Next())`; the first ready case written wins | |
 | `Select(ms)` | `constructor(long ms = -1)` | at most `ms` milliseconds; 0 only looks once (the default branch); negative: no limit | |
 | `Select.Next` | `function Next(ref this) -> bool` | starts the next round; waits until a channel changes when the last round received nothing; `false` once a case received, the time ran out or every channel is closed and empty | |
@@ -2211,6 +2305,67 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Shared<T>(v)` | `constructor(own T v)` | | |
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |
 | `Get` | `function Get(this) -> ref T` | the T, to read only (changing it through `Get` is OS2006) | |
+
+### Topics: publish/subscribe between threads (2026-12-12)
+
+Status: **Implemented**, tested on all three targets (`run/sync_topic`).
+
+A `Topic<T>` hands every message to every subscriber. Each subscriber has a bounded inbox of its own (a `Channel<T>`);
+`Publish` puts a copy of the value into each open inbox and **never waits**: when an inbox is full its oldest message is
+dropped to take the new one, and counted (`Dropped`), so a slow subscriber loses old messages and holds up nobody. T must
+have `Copy()` (numbers, `bool`, `char`, `string`, and structs and enums made `Copying`): each subscriber gets its own
+copy. Publish, Subscribe and Subscribers may be called from any thread (the list of inboxes is under a `Mutex`). Share
+the Topic as a Channel is shared (`sync.Shared<sync.Topic<T>>`); a `Subscription` may move to the thread that reads it.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Topic<T>` | `public struct Topic<T>`, `constructor()` | a topic with no subscribers | |
+| `Subscribe` | `function Subscribe(this, unsigned long capacity) -> Subscription<T>` | a new subscriber with an inbox of `capacity` messages; it gets what is published after this call; on a closed Topic the subscription is closed at once | panic for capacity 0 |
+| `Publish` | `function Publish(this, T value) -> unsigned long` | a copy to every open subscriber, without waiting; how many got it (0 after `Close`) | |
+| `Subscribers` | `function Subscribers(this) -> unsigned long` | the open subscribers now (closed ones are taken off the list here or at the next `Publish`) | |
+| `Published` | `function Published(this) -> unsigned long` | how many times `Publish` ran while open | |
+| `Close`, `Closed` | `function Close(this)` | ends the Topic: every inbox closes (its reader gets what is left, then `false`) | |
+| `Subscription<T>` | `public struct Subscription<T>` | one subscriber's end; its end (or `Close`) unsubscribes | |
+| `Receive`, `TryReceive`, `ReceiveFor` | `function Receive(this, ref T out) -> bool` | as `Channel`'s: wait for the next message, only look, or wait at most `ms`; `false` once closed and empty | |
+| `Dropped` | `function Dropped(this) -> unsigned long` | messages dropped from this inbox because it was full (the oldest each time) | |
+| `Pending` | `function Pending(this) -> unsigned long` | messages waiting now | |
+| `Inbox` | `function Inbox(this) -> ref Channel<T>` | the inbox, for a `Select` case: `sel.Receive(sub.Inbox(), ref msg)` | |
+| `Close`, `Closed` | `function Close(this)` | unsubscribe: nothing more comes in; what waits can still be received | |
+
+```okayscript run
+module topic_example
+import okay.sync
+
+function main() {
+    var prices = sync.Topic<long>()
+    var fast = prices.Subscribe(8)
+    var slow = prices.Subscribe(2)
+    for i in 1..5 {
+        prices.Publish((i * 10) as long)
+    }
+    long p = 0
+    while (fast.TryReceive(ref p)) {
+        print(p)
+    }
+    print(slow.Dropped())
+    while (slow.TryReceive(ref p)) {
+        print(p)
+    }
+    slow.Close()
+    print(prices.Subscribers())
+}
+```
+
+```output
+10
+20
+30
+40
+2
+30
+40
+1
+```
 
 ```okayscript run
 module sync_example
@@ -2798,6 +2953,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
 | `Run(program, args, folder, capture, ref output)` | `pipe2`, `clone`, `dup3`, `chdir`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
 | `Spawn(program, args, pipes, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildKill`, `ChildRelease` (okay.process) | `pipe2`, `clone`, `dup3`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |
+| `SignalWatchOpen(set)`, `SignalWatchWait(handle, ms)`, `SignalWatchClose(handle)`, `SendSignal(pid, number)` (okay.os signals) | `rt_sigprocmask` (SIG_BLOCK; the started copy of `Run` and `Spawn` unblocks them), `signalfd4`, `read`, `ppoll`, `close`, `kill` | not supported: -95 |
 
 ## okay.net.layer (internal)
 
@@ -2833,7 +2989,8 @@ use `okay.os` and `okay.fs`.
   `UNLINKAT`, `RENAMEAT2`, `GETCWD`, `CLOCK_GETTIME`, `NANOSLEEP`, `SCHED_GETAFFINITY`, `PIPE2`, `DUP3`, `CLONE`,
   `EXECVE`, `WAIT4`, `LSEEK`, `PREAD64`, `PWRITE64`, `CHDIR`, and for `okay.net`: `SOCKET`, `CONNECT`, `ACCEPT4`, `SENDTO`, `RECVFROM`, `SHUTDOWN`, `BIND`,
   `LISTEN`, `GETSOCKNAME`, `GETPEERNAME`, `SETSOCKOPT`, `GETSOCKOPT`, `FCNTL`, `PPOLL`, `EPOLL_CREATE1`, `EPOLL_CTL`,
-  `EPOLL_PWAIT`, `EVENTFD2`, and for `okay.process`: `PIDFD_OPEN`, `PIDFD_SEND_SIGNAL`.
+  `EPOLL_PWAIT`, `EVENTFD2`, for `okay.process`: `PIDFD_OPEN`, `PIDFD_SEND_SIGNAL`, and for okay.os signals:
+  `RT_SIGPROCMASK` (x86-64 14, arm64 135), `SIGNALFD4` (x86-64 289, arm64 74), `KILL`.
 - **Targets.** On linux-x64 any number works. On linux-arm64 the number must be one of these constants (the compiler
   turns it into the ARM64 number; `OPEN` does not exist there, OS2031). On windows-x64 only `READ`, `WRITE`, `WRITEV`,
   `GETPID`, `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD` and `MPROTECT` work, through kernel32
@@ -3461,6 +3618,208 @@ u4pruydqqvj
 character 5 is not a geohash digit
 ```
 
+## okay.jobs
+
+File: `okayscript/okay/jobs.okay`; `import okay.jobs`. Status: **Implemented**, tested on all three targets
+(`run/jobs_cron`, `run/jobs_queue`). Scheduled tasks and a job queue for long-running programs. Written from the POSIX
+crontab description (five fields; `*`, numbers, ranges, lists; when both day fields are restricted a day matching
+either is due) plus the usual extensions (steps, names, 7 for Sunday, @shorthands); the rest is our own design on
+okay.sync.
+
+**Cron.** Five fields separated by spaces or tabs: minute (0-59), hour (0-23), day of month (1-31), month (1-12 or
+`jan`-`dec`), day of week (0-7 or `sun`-`sat`; 0 and 7 are Sunday). Each field is a comma-separated list of `*`, `v`,
+`a-b`, each with an optional step `/n` (`*/15`, `1-10/3`; `5/20` is 5 to the field's end every 20). Names are in any
+case. The shorthands `@yearly` (`@annually`), `@monthly`, `@weekly`, `@daily` (`@midnight`) and `@hourly` stand for
+their usual five fields. When both day fields are restricted (neither is exactly `*`; `*/2` counts as restricted), a day
+matching either is due; otherwise only the restricted one counts. Times are UTC.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ParseCron` | `function ParseCron(string_view text) -> Cron throws CronError` | parses a cron expression | `CronError` |
+| `Cron.Next` | `function Next(this, long afterSeconds) -> long?` | the first minute strictly after `afterSeconds` (Unix seconds) at which it runs; `None` when there is none in the next 28 years (`0 0 30 2 *`) | |
+| `Cron.Matches` | `function Matches(this, time.DateTime t) -> bool` | whether the minute of `t` is one it runs at | |
+| `CronError` | `public enum CronError { FieldCount(long found), BadValue(CronField), OutOfRange(CronField), BadRange(CronField), BadStep(CronField), BadShorthand }` | what is wrong, with the field | |
+| `CronField`, `FieldName` | `public enum CronField { Minute, Hour, DayOfMonth, Month, DayOfWeek }` | the field, and its name ("day of month") | |
+| `CronErrorText` | `function CronErrorText(CronError e) -> string` | the error in words, field first: `hour: a value outside 0-23` | |
+| `Schedule` | `public struct Schedule` | a Cron schedule or a fixed interval; `NextMs(afterMs) -> long?` | |
+| `OnCron`, `CronSchedule` | `function CronSchedule(string_view expression) -> Schedule throws CronError` | a Cron schedule (times in Unix milliseconds, UTC) | `CronError` |
+| `Every` | `function Every(long ms) -> Schedule` | every `ms` milliseconds after the time the task was last due | panic below 1 |
+| `Scheduler` | `public struct Scheduler`, `constructor()` | named tasks on schedules, run by the caller | |
+| `Add` | `function Add(ref this, string_view name, Schedule when, own () => void run)` | adds a task (a function value that keeps what it uses, `own () => ..`, and handles its own errors); a name already there is replaced | |
+| `RunDue` | `function RunDue(ref this, long nowMs) -> long` | runs each task that is due at `nowMs`, once (a task that was due several times while nobody called runs once); how many ran. A task is first due at its schedule's first time after the first `RunDue` that sees it | |
+| `NextDueMs` | `function NextDueMs(ref this, long nowMs) -> long?` | the earliest time a task is due, to sleep until | |
+| `Runs`, `Remove`, `Length` | `function Runs(this, string_view name) -> long` | how many times a task ran (-1: none of that name); remove a task; how many | |
+| `JobQueue<T>` | `public struct JobQueue<T>`, `constructor(RetryPolicy retry = RetryPolicy())` | jobs carrying a `T` (which must have `Copy()`), safe from any thread | |
+| `RetryPolicy` | `public struct RetryPolicy { maxAttempts = 5, baseDelayMs = 1000, maxDelayMs = 300000 }` | at most `maxAttempts` attempts; the wait after attempt n is `baseDelayMs * 2^(n-1)`, at most `maxDelayMs` (no random spread); `DelayMs(attempts)` | |
+| `Job<T>` | `public struct Job<T> { id, payload, attempts, readyAtMs, lastError }` | one job: its number (from 1), what it carries, attempts made, when it may run next, the last failure's reason | |
+| `Outcome` | `public enum Outcome { Done, Retry(string reason), Fail(string reason) }` | what a handler says: done; failed, try again after the back-off (dead after `maxAttempts`); failed for good (dead now) | |
+| `Submit`, `SubmitAt` | `function Submit(this, own T payload) -> long` | adds a job (that may run at once, or from `readyAtMs`); its id, -1 once closed | |
+| `WorkOn` | `function WorkOn<T>(JobQueue<T> q, (Job<T>) => Outcome handler)` | works the queue on the calling thread until it is closed and empty, or stopped. Several threads: `thread.Each(4, 4, (a, b) => jobs.WorkOn(q, (j) => ..))`, or `spawn` a function given a `sync.Shared<jobs.JobQueue<T>>` (the handler is made on each worker's own thread, so the thread checker sees what it uses) | |
+| `Take`, `Finish` | `function Take(this, long nowMs) -> Job<T>?` | by hand, on a clock you choose: the oldest job ready at `nowMs`; `Finish(job, outcome, nowMs)` reports it | |
+| `Close`, `Stop` | `function Close(this)` | `Close`: no more jobs (Submit gives -1), workers end once nothing waits or runs, retries included; `Stop`: workers end after their current job, waiting jobs stay | |
+| `Waiting`, `Running`, `Completed`, `Retried` | `function Completed(this) -> long` | counts (Retried: attempts put back to wait) | |
+| `DeadLetters` | `function DeadLetters(this) -> List<Job<T>>` | copies of the jobs that kept failing (or said Fail), oldest first | |
+
+```okayscript run
+module jobs_example
+import okay.jobs
+import okay.thread
+import okay.time
+
+function main() {
+    try {
+        var c = try jobs.ParseCron("0 0 29 2 *")
+        time.DateTime t = time.DateTime()
+        time.ParseIso("2026-03-01T00:00:00Z", ref t)
+        print(time.FromUnix(c.Next(t.UnixSeconds()) ?? 0).Iso())
+        var _bad = try jobs.ParseCron("0 24 * * *")
+    } catch (jobs.CronError e) {
+        print(jobs.CronErrorText(e))
+    }
+    var q = jobs.JobQueue<long>(jobs.RetryPolicy { maxAttempts = 3, baseDelayMs = 1, maxDelayMs = 4 })
+    for i in 1..6 {
+        q.Submit(i as long)
+    }
+    q.Close()
+    thread.Each(2, 2, (a, b) => jobs.WorkOn(q, (job) => {
+        if (job.payload == 4) {
+            return jobs.Outcome.Retry(string("four never works"))
+        }
+        return jobs.Outcome.Done
+    }))
+    print(q.Completed())
+    foreach (d in q.DeadLetters()) {
+        print($"job {d.id}: {d.attempts} attempts, {d.lastError.AsStr()}")
+    }
+}
+```
+
+```output
+2028-02-29T00:00:00Z
+hour: a value outside 0-23
+4
+job 4: 3 attempts, four never works
+```
+
+## okay.metrics
+
+File: `okayscript/okay/metrics.okay`; `import okay.metrics`. Status: **Implemented**, tested on all three targets
+(`run/metrics_prometheus`). Counters, gauges and histograms with labels that many threads update at once (atomic
+operations, no lock on the update path), a `Registry` that writes them in the Prometheus text exposition format 0.0.4
+(written from its public description), and a `Health` registry of named checks. The program serves both on its own
+router: `/metrics` with content type `text/plain; version=0.0.4` and `reg.Text()`, `/health` with
+`report.HttpStatus()` and `report.Json()`.
+
+Format: per family `# HELP name text` (`\` and line breaks escaped as `\\` and `\n`), `# TYPE name counter|gauge|histogram`,
+then `name{label="value",...} number` per sample (in label values `\`, `"` and line breaks escaped); a histogram writes
+`name_bucket{...,le="bound"}` with cumulative counts, then `le="+Inf"` (the count), `name_sum` and `name_count`. Special
+values are `+Inf`, `-Inf`, `NaN`. Families in the order registered, samples in the order first used. Metric names are
+`[a-zA-Z_:][a-zA-Z0-9_:]*`; label names `[a-zA-Z_][a-zA-Z0-9_]*`, not starting with `__`, and not `le` on a histogram.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Registry` | `public struct Registry`, `constructor()` | the metrics of a program; safe from any thread | |
+| `Counter`, `Gauge` | `function Counter(this, string_view name, string_view help) -> Counter throws MetricError` | registers a metric without labels | `BadName`, `Duplicate` |
+| `Histogram` | `function Histogram(this, string_view name, string_view help, double[] bounds) -> Histogram throws MetricError` | registers a histogram with these upper bounds (`+Inf` is added by itself) | `BadName`, `Duplicate`, `BadBuckets` (not finite and strictly increasing, or none) |
+| `CounterFamily`, `GaugeFamily`, `HistogramFamily` | `function CounterFamily(this, string_view name, string_view help, string_view[] labels) -> CounterFamily throws MetricError` (`HistogramFamily` also takes `double[] bounds`) | a metric with labels | as above, `BadLabelName` |
+| `...Family.With` | `function With(this, string_view[] values) -> Counter` | the sample of one set of label values (in the order of the names), made on first use | panic when the number of values is not the number of names |
+| `Text` | `function Text(this) -> string` | every metric in the text format | |
+| `Counter` | `Inc()`, `Add(unsigned long n)`, `Value() -> unsigned long`, `Clone()` | a whole number that only goes up; copies (`Clone`) are the same counter, to hand to threads | |
+| `Gauge` | `Set(double)`, `Add(double)`, `Inc()`, `Dec()`, `Value() -> double`, `Clone()` | a number that goes up and down (`Add` is a compare-and-exchange loop) | |
+| `Histogram` | `Observe(double v)`, `Count()`, `Sum()`, `Clone()` | counts `v` in the first bucket whose bound is at or above it (a value equal to a bound is in that bucket) | |
+| `MetricError`, `MetricErrorText` | `public enum MetricError { BadName, BadLabelName, Duplicate, BadBuckets }` | what is wrong, and in words | |
+| `Health` | `public struct Health`, `constructor()` | named checks; belongs to the thread that serves `/health` | |
+| `Health.Add` | `function Add(ref this, string_view name, own () => CheckResult check)` | adds a check (a function value that keeps what it uses); a name already there is replaced | |
+| `Ok`, `Fail`, `CheckResult` | `function Ok(string_view message = "") -> CheckResult` | what a check says: `{ ok, message }` | |
+| `Health.Run` | `function Run(this) -> HealthReport` | runs every check in the order added; the report is ok only when all are | |
+| `HealthReport.HttpStatus`, `Json` | `function Json(this) -> string` | 200 or 503; `{"status":"ok"\|"fail","checks":{"name":{"status":..,"message":..},..}}` (RFC 8259 escaping) | |
+
+```okayscript run
+module metrics_example
+import okay.metrics
+
+function main() {
+    var reg = metrics.Registry()
+    try {
+        var reqs = try reg.CounterFamily("http_requests_total", "Requests served.", ["code"])
+        reqs.With(["200"]).Add(2)
+        var lat = try reg.Histogram("latency_seconds", "Time to answer.", [0.5, 1.0])
+        lat.Observe(0.5)
+        lat.Observe(3.0)
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    print(reg.Text().AsStr())
+    var health = metrics.Health()
+    health.Add("database", own () => metrics.Fail("no connection"))
+    var report = health.Run()
+    print(report.HttpStatus())
+    print(report.Json())
+}
+```
+
+```output
+# HELP http_requests_total Requests served.
+# TYPE http_requests_total counter
+http_requests_total{code="200"} 2
+# HELP latency_seconds Time to answer.
+# TYPE latency_seconds histogram
+latency_seconds_bucket{le="0.5"} 1
+latency_seconds_bucket{le="1.0"} 1
+latency_seconds_bucket{le="+Inf"} 2
+latency_seconds_sum 3.5
+latency_seconds_count 2
+
+503
+{"status":"fail","checks":{"database":{"status":"fail","message":"no connection"}}}
+```
+
+## okay.cache
+
+File: `okayscript/okay/cache.okay`; `import okay.cache`. Status: **Implemented**, tested on all three targets
+(`run/cache_lru`). `Cache<K, V>`: an in-memory cache of at most a given number of entries; when full, a new key drops
+the entry used longest ago (least recently used); an entry may also expire a time after it was put. Built on okay.collections'
+`Map` (key to slot) and one `List` of slots linked in the order of use, so get, put and eviction take constant time
+apart from hashing. Expired entries are dropped when looked at, or by `PurgeExpired`. Times are nanoseconds on one clock:
+the plain calls read `os.MonotonicNs()`, the `...At` calls take the time from the caller. K needs `Hash`, `==` and
+`Copy()`; V needs `Copy()` (`Get` gives a copy). One thread's value: share it inside a `sync.Mutex`.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Cache<K, V>` | `constructor(unsigned long maxEntries, long ttlNs = 0)` | at most `maxEntries` entries, each living `ttlNs` nanoseconds after it is put (0: until dropped) | panic for 0 entries |
+| `Get`, `GetAt` | `function Get(ref this, K key) -> V?` | a copy of the value, now the most recently used; `None` when missing or expired (a miss) | |
+| `Put`, `PutFor`, `PutAt` | `function Put(ref this, K key, own V value) -> bool` | puts or replaces the value (with the cache's time to live, `PutFor`'s own, or `PutAt(key, value, nowNs, ttlNs)`); it becomes the most recent; `true` when the least recently used entry was dropped for it | |
+| `Contains`, `ContainsAt` | `function Contains(ref this, K key) -> bool` | there and not expired; not counted, order kept | |
+| `Remove`, `Clear` | `function Remove(ref this, K key) -> bool` | removes one entry (`false` when missing); removes all (the counts stay) | |
+| `PurgeExpired` | `function PurgeExpired(ref this, long nowNs) -> unsigned long` | drops every expired entry; how many | |
+| `Keys` | `function Keys(this) -> List<K>` | the keys, most recently used first | |
+| `Length`, `Capacity` | `function Length(this) -> unsigned long` | entries now; the bound | |
+| `Hits`, `Misses`, `Evictions`, `Expirations` | `function Hits(this) -> unsigned long` | gets that found a live entry; gets that did not; entries dropped for room; entries dropped because they expired | |
+
+```okayscript run
+import okay.cache
+
+var c = cache.Cache<long, string>(2)
+c.Put(1, string("one"))
+c.Put(2, string("two"))
+print(c.Get(1) ?? string("missing"))
+c.Put(3, string("three"))
+print(c.Get(2) ?? string("missing"))
+var t = cache.Cache<long, long>(8, 100)
+t.PutAt(7, 49, 0, 100)
+print(t.GetAt(7, 99) ?? -1)
+print(t.GetAt(7, 100) ?? -1)
+print($"{c.Hits()} {c.Misses()} {c.Evictions()}")
+```
+
+```output
+one
+missing
+49
+-1
+1 1 1
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3503,6 +3862,14 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 ## Sources
 
+- `okayscript/okay/log.okay` fields (2026-12-12): RFC 8259 section 7 (string escaping, through okay.json's
+  `AppendQuoted`); the plain `key=value` form is our own design.
+- `okayscript/okay/cache.okay` (okay.cache): our own design (an LRU list over okay.collections' Map, with expiry).
+- `okayscript/okay/metrics.okay` (okay.metrics): the Prometheus text exposition format 0.0.4 (its public description:
+  HELP and TYPE lines, sample lines, label value and help text escaping, histogram buckets, +Inf, NaN); the health
+  registry is our own design.
+- `okayscript/okay/jobs.okay` (okay.jobs): the POSIX crontab description (XCU "crontab", the five fields and the rule
+  for the two day fields); the job queue and scheduler are our own design.
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
   `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment

@@ -113,12 +113,12 @@ module is kept in the table below.
 | `okay.spatial` | Tested and functional | `run/spatial_rtree`, `spatial_geohash` | Guttman 1984 (R-tree, with Delete); Leutenegger et al. 1997 (STR packing); Hjaltason & Samet 1999 (k nearest); geohash (public description) |
 | `okay.osm` | Not implemented | — | OSM wiki "PBF Format", fileformat.proto / osmformat.proto field numbers |
 | `okay.xml` pull reader | Tested and functional | `run/xml_pull_events`, `xml_pull_errors`, `xml_pull_pieces`, `xml_pull_osm`, `xml_pull_file` | XML 1.0 (Fifth Edition) |
-| `okay.sync` topics | Not implemented | — | our design |
-| `okay.jobs` | Not implemented | — | POSIX crontab field syntax |
-| `okay.os` signals | Not implemented | — | Linux man pages rt_sigaction(2), signalfd(2), rt_sigprocmask(2) |
-| `okay.log` fields | Not implemented | — | our design (JSON lines per RFC 8259) |
-| `okay.metrics` | Not implemented | — | Prometheus text exposition format 0.0.4 |
-| `okay.cache` | Not implemented | — | our design (LRU with expiry) |
+| `okay.sync` topics | Tested and functional (all three targets) | `run/sync_topic` | our design (on okay.sync's Channel and Mutex) |
+| `okay.jobs` | Tested and functional (all three targets) | `run/jobs_cron`, `run/jobs_queue` | POSIX crontab field syntax; queue and scheduler our design |
+| `okay.os` signals | Tested and functional (linux-x64; arm64 built, not run: the test simulator lacks these calls; Windows: NotSupported, tested) | `run/os_signals`, `run/os_signals_windows` | Linux man pages signal(7), signalfd(2), rt_sigprocmask(2), kill(2) |
+| `okay.log` fields | Tested and functional (all three targets) | `run/log_fields` | our design (JSON lines per RFC 8259) |
+| `okay.metrics` | Tested and functional (all three targets) | `run/metrics_prometheus` | Prometheus text exposition format 0.0.4; health registry our design |
+| `okay.cache` | Tested and functional (all three targets) | `run/cache_lru` | our design (LRU with expiry) |
 | `okay.decimal` | Tested and functional | `run/decimal_money` | IEEE 754-2008 rounding directions for decimal; our design |
 | `okay.bigint` | Tested and functional | `run/bigint_values`, `run/bigint_random` | Knuth TAOCP vol. 2, 4.3.1 (algorithms A, S, M, D) |
 | `okay.jwt` | Tested and functional (format and claim checks; signatures need `okay.crypto`) | `run/jwt_rfc`, `run/jwt_checks` | RFC 7519, RFC 7515, RFC 4648 section 5 |

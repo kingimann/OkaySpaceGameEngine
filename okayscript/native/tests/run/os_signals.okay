@@ -1,0 +1,131 @@
+module os_signals
+import okay.os
+import okay.thread
+import okay.net
+
+// okay.os signal watching (2026-12-12): the program blocks SIGTERM, SIGINT and SIGUSR1 and reads them from a watcher
+// (Linux: rt_sigprocmask(2) and signalfd(2)). It sends itself signals with kill(2) and sees each one come back through
+// Wait and WaitFor, in the order sent for different signals (signal(7): one pending copy of each standard signal, so a
+// second SIGTERM sent before the first is read is merged with it), WaitFor with nothing pending gives None after its
+// time, a thread started after the watcher can also send one, a second watcher and an empty list are refused, and
+// SignalFromNumber refuses SIGKILL 9 and SIGSTOP 19; the watcher's descriptor works in an okay.net Poller, and a
+// program started while the signals are blocked gets them unblocked (execve(2) keeps the mask otherwise). Expected output worked out by hand from those pages.
+function Name(os.Signal? s) -> string_view {
+    if (s is Has(v)) {
+        return os.SignalName(v)
+    }
+    return "none"
+}
+
+function main() throws os.IoError {
+    List<string> args = os.Args()
+    if (args.Length() >= 2 && args[1].AsStr() == "child") {
+        // started by the parent while it watches SIGTERM: the child must not inherit the block, so this ends it
+        Raise(os.ProcessId(), os.Signal.Terminate)
+        os.SleepMs(200)
+        print("child still running")
+        os.Exit(0)
+    }
+    var w = try os.WatchSignals([os.Signal.Terminate, os.Signal.Interrupt, os.Signal.User1])
+    long me = os.ProcessId()
+    print(me > 0)                                              // true
+
+    // nothing sent yet: WaitFor(0) only looks, WaitFor(30) waits about 30 ms
+    print(Name(try w.WaitFor(0)))                              // none
+    long t0 = os.MonotonicNs()
+    print(Name(try w.WaitFor(30)))                             // none
+    print((os.MonotonicNs() - t0) >= 25000000)                 // true
+
+    // one SIGTERM: the program does not end; Wait gives it
+    try os.SendSignal(me, os.Signal.Terminate)
+    os.Signal got = try w.Wait()
+    print(os.SignalName(got))                                  // SIGTERM
+    print(os.SignalNumber(got))                                // 15
+
+    // two SIGTERMs before a read are one pending signal; a SIGINT next to it is another
+    try os.SendSignal(me, os.Signal.Terminate)
+    try os.SendSignal(me, os.Signal.Terminate)
+    try os.SendSignal(me, os.Signal.Interrupt)
+    long seen = 0
+    while (true) {
+        os.Signal? s = try w.WaitFor(0)
+        if (s is None) {
+            break
+        }
+        seen++
+    }
+    print(seen)                                                // 2
+
+    // from another thread (started after the watcher, so it blocks them too)
+    var h = spawn Sender(me)
+    print(Name(try w.WaitFor(5000)))                           // SIGUSR1
+    h.Join()
+
+    // a second watcher is refused while the first is open; an empty list is refused
+    try {
+        var second = try os.WatchSignals([os.Signal.Hangup])
+        print("second watcher made")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))                                 // in use
+    }
+    List<os.Signal> none = List<os.Signal>()
+    try {
+        var empty = try os.WatchSignals(none.Items())
+        print("empty watcher made")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))                                 // invalid argument
+    }
+    // after Close another watcher may be made; a SIGTERM sent while none was open waits for it
+    w.Close()
+    print(w.Handle())                                          // -1
+    try os.SendSignal(me, os.Signal.Terminate)
+    var again = try os.WatchSignals([os.Signal.Terminate])
+    print(Name(try again.WaitFor(1000)))                       // SIGTERM
+    // a closed watcher says NotOpen
+    try {
+        os.Signal? _x = try w.WaitFor(0)
+        print("read a closed watcher")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))                                 // not an open file
+    }
+
+    // the watcher's descriptor in an okay.net Poller: readable once a signal waits, then read with WaitFor(0)
+    try {
+        var p = try net.NewPoller()
+        try p.Add(again.Handle(), 7, net.kReadable)
+        List<net.Event> events = List<net.Event>()
+        print(try p.Wait(ref events, 0))                       // 0: nothing yet
+        Raise(me, os.Signal.Terminate)
+        print(try p.Wait(ref events, 1000))                    // 1
+        print(events[0].token)                                 // 7
+        print(events[0].readable)                              // true
+        print(Name(again.WaitFor(0) catch None))               // SIGTERM
+        try p.Remove(again.Handle())
+    } catch (net.NetError e) {
+        print(net.ErrorText(e))
+    }
+
+    // a program started while SIGTERM is blocked here gets it unblocked: its own SIGTERM ends it (128 + 15)
+    List<string> childArgs = List<string>()
+    childArgs.Push(string("child"))
+    print(try os.Run(args[0].AsStr(), childArgs))             // 143
+
+    // numbers that cannot be watched
+    print(Name(os.SignalFromNumber(9)))                        // none (SIGKILL)
+    print(Name(os.SignalFromNumber(19)))                       // none (SIGSTOP)
+    print(Name(os.SignalFromNumber(1)))                        // SIGHUP
+    print(os.SignalNumber(os.Signal.User2))                    // 12
+}
+
+function Sender(long pid) {
+    os.SleepMs(10)
+    Raise(pid, os.Signal.User1)
+}
+
+function Raise(long pid, os.Signal s) {
+    try {
+        try os.SendSignal(pid, s)
+    } catch (os.IoError e) {
+        print("kill failed")
+    }
+}

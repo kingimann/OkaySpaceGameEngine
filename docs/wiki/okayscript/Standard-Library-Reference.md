@@ -35,6 +35,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
 - [okay.math](#okaymath)
+- [okay.bigint](#okaybigint)
 - [okay.meta](#okaymeta)
 - [okay.random](#okayrandom)
 - [okay.time](#okaytime)
@@ -1531,6 +1532,53 @@ peach
 2.088487583762545e-45
 24.0
 359.1342053695754
+```
+
+## okay.bigint
+
+File: `okayscript/okay/bigint.okay`; `import okay.bigint`. **Implemented** (2026-12-12) on all three targets
+(linux-x64; ARM64 simulator; Windows stand-ins; `run/bigint_basic`, `panic/bigint_divide_zero`). Integers of any size:
+`BigInt`, with the same operators and rules as `long` (`+ - *`, `/` toward zero, `%` with the sign of the left side,
+unary `-`, `==`, `<` and the rest; division by zero is a panic) and nothing that overflows. Written from Knuth's
+classical algorithms (TAOCP vol. 2, 4.3.1: addition, subtraction, multiplication, long division) with Karatsuba's
+multiplication from 48 digits of 32 bits. **Not for secrets**: the time an operation takes depends on the values. An
+assignment moves a BigInt; `Copy()` makes a second one. The script VM does not have this module.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `BigInt` | `public struct BigInt`; `BigInt()` | zero; operators `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`, `Equals`, `Compare` |
+| `FromLong`, `FromUnsigned` | `function FromLong(long v) -> BigInt` | the value of a built-in integer |
+| `Parse` | `function Parse(string_view text, ref BigInt out, int base = 10) -> bool` | an optional sign and at least one digit in base 2 to 36 (letters in either case); `false` and `out` unchanged otherwise |
+| `Of` | `function Of(string_view text) -> BigInt` | `Parse` for text the program trusts; a panic on bad text |
+| `ToText` | `function ToText(this, int base = 10) -> string` | the digits (lowercase letters above 9), `-` when negative; `$"{x}"` and `print` give the decimal text |
+| `ToLong`, `ToDouble` | `function ToLong(this, ref long out) -> bool` | whether it fits a `long` (and the value); the nearest `double` (toward zero beyond 53 bits) |
+| `Copy`, `Abs`, `Sign`, `IsZero`, `IsNegative`, `BitLength` | `function Sign(this) -> int` | a copy; the magnitude; -1, 0 or 1; bits of the magnitude (255 has 8) |
+| `ShiftLeft`, `ShiftRight` | `function ShiftLeft(this, unsigned long bits) -> BigInt` | times or divided by 2^bits (toward zero, the sign kept) |
+| `Pow`, `PowMod` | `function PowMod(this, BigInt exponent, BigInt modulus) -> BigInt` | a power; a power modulo a positive number (0 to modulus - 1) |
+| `Sqrt` | `function Sqrt(this) -> BigInt` | the largest integer whose square is at most the value; a panic when negative |
+| `DivRem`, `Mod`, `Gcd` | `function DivRem(BigInt a, BigInt b, ref BigInt quotient, ref BigInt remainder)` | both results of a division at once; the remainder from 0 to \|m\| - 1; the greatest common divisor |
+
+```okayscript run
+import okay.bigint
+
+bigint.BigInt f = bigint.FromLong(1)
+for (long k = 2; k <= 25; k++) {
+    f = f * bigint.FromLong(k)
+}
+print(f)
+bigint.BigInt p = bigint.FromLong(2).Pow(89) - bigint.FromLong(1)
+print($"{p} has {p.BitLength()} bits")
+print(f / p)
+print(f % p)
+print(bigint.Mod(bigint.FromLong(-7), bigint.FromLong(3)))
+```
+
+```output
+15511210043330985984000000
+618970019642690137449562111 has 89 bits
+0
+15511210043330985984000000
+2
 ```
 
 ## okay.meta
@@ -3105,7 +3153,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `time.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,

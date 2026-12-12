@@ -1,0 +1,9 @@
+module bigint_divide_zero
+import okay.bigint
+
+// Dividing a BigInt by zero is a panic, as for `long` (docs/design/okayscript_stdlib.md).
+function main() {
+    bigint.BigInt a = bigint.FromLong(10)
+    print(a / bigint.FromLong(2))
+    print(a / bigint.BigInt())
+}

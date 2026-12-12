@@ -1,0 +1,700 @@
+module okay.bigint
+
+// Integers of any size (docs/design/okayscript_stdlib.md; tracker row L-50): BigInt, a sign and a magnitude of 32-bit
+// digits (base 2^32, the lowest first, no zero digits at the top; zero is no digits and never negative). The operators
+// work as on the built-in integers: `+ - *`, `/` truncating toward zero, `%` with the sign of the left side, unary `-`,
+// `==` and the comparisons; division by zero is a panic, as for `long`. Nothing overflows: a result has as many digits
+// as it needs (until memory runs out).
+// Written from Knuth, The Art of Computer Programming vol. 2, section 4.3.1 (the classical algorithms A, S, M and D:
+// addition, subtraction, multiplication, and long division with the normalized trial quotient), Karatsuba's
+// multiplication (Karatsuba and Ofman, 1962) above a size where it pays, and section 4.4 (radix conversion: dividing by
+// 10^9 for decimal text). Not for secrets: the time each operation takes depends on the values (cryptography stays with
+// vetted libraries, CLAUDE.md rule 18). Our own code.
+
+const unsigned long kBase = 4294967296           // 2^32
+const unsigned long kMask = 4294967295
+const unsigned long kKaratsuba = 48               // digits of the smaller factor from which Karatsuba is used
+
+// An integer of any size. `BigInt()` is zero; FromLong and Parse make others.
+public struct BigInt {
+    internal List<unsigned int> mag
+    internal bool neg
+
+    public constructor() {
+        mag = List<unsigned int>()
+        neg = false
+    }
+
+    // A value of its own (an assignment moves; this copies).
+    public function Copy(this) -> BigInt {
+        return Make(mag.Copy(), neg)
+    }
+    public function IsZero(this) -> bool {
+        return mag.Length() == 0
+    }
+    public function IsNegative(this) -> bool {
+        return neg
+    }
+    // -1, 0 or 1.
+    public function Sign(this) -> int {
+        if (mag.Length() == 0) {
+            return 0
+        }
+        return if (neg) -1 else 1
+    }
+    public function Abs(this) -> BigInt {
+        return Make(mag.Copy(), false)
+    }
+    // The number of bits of the magnitude (0 for zero): 255 is 8 bits, 256 is 9.
+    public function BitLength(this) -> unsigned long {
+        unsigned long n = mag.Length()
+        if (n == 0) {
+            return 0
+        }
+        unsigned int top = mag.Get(n - 1)
+        unsigned long bits = (n - 1) * 32
+        while (top != 0) {
+            bits++
+            top = top >> 1
+        }
+        return bits
+    }
+    // Whether the value fits a `long`; if so it is put in `out`.
+    public function ToLong(this, ref long out) -> bool {
+        unsigned long n = mag.Length()
+        if (n > 2) {
+            return false
+        }
+        unsigned long m = 0
+        if (n >= 1) {
+            m = mag.Get(0) as unsigned long
+        }
+        if (n == 2) {
+            m = m | ((mag.Get(1) as unsigned long) << 32)
+        }
+        if (neg) {
+            if (m > 9223372036854775808) {
+                return false
+            }
+            out = if (m == 9223372036854775808) -9223372036854775807 - 1 else -(m as long)
+            return true
+        }
+        if (m > 9223372036854775807) {
+            return false
+        }
+        out = m as long
+        return true
+    }
+    // The nearest `double` (rounded toward zero beyond 53 bits; infinity past the largest double).
+    public function ToDouble(this) -> double {
+        double v = 0.0
+        unsigned long n = mag.Length()
+        for k in 0..n {
+            v = v * 4294967296.0 + (mag.Get(n - 1 - k) as double)
+        }
+        return if (neg) -v else v
+    }
+    // The value as text in `base` (2 to 36; digits above 9 as lowercase letters), with '-' when negative.
+    public function ToText(this, int base = 10) -> string {
+        if (base < 2 || base > 36) {
+            panic("bigint.ToText: the base must be 2 to 36")
+        }
+        if (mag.Length() == 0) {
+            return string("0")
+        }
+        // the largest power of the base that fits a digit, and its exponent
+        unsigned long b = base as unsigned long
+        unsigned long chunk = b
+        int per = 1
+        while (chunk * b <= kMask) {
+            chunk = chunk * b
+            per++
+        }
+        List<unsigned int> rest = mag.Copy()
+        List<unsigned int> pieces = List<unsigned int>()
+        while (rest.Length() > 0) {
+            pieces.Push(DivSmall(ref rest, chunk as unsigned int))
+        }
+        string out = string()
+        if (neg) {
+            out.PushByte(45)
+        }
+        unsigned long np = pieces.Length()
+        for k in 0..np {
+            unsigned int piece = pieces.Get(np - 1 - k)
+            // the top piece without leading zeros, the others with exactly `per` digits
+            unsigned char[32] tmp
+            int d = 0
+            while (piece != 0 || (k > 0 && d < per) || (k == 0 && d == 0)) {
+                unsigned int digit = piece % (base as unsigned int)
+                tmp[d as unsigned long] = if (digit < 10) (48 + digit) as unsigned char else (87 + digit) as unsigned char
+                piece = piece / (base as unsigned int)
+                d++
+            }
+            while (d > 0) {
+                d--
+                out.PushByte(tmp[d as unsigned long])
+            }
+        }
+        return out
+    }
+    // Text form for `$"{x}"` and print: the decimal text.
+    public function AppendText(this, ref string out) {
+        string t = ToText(10)
+        out.Append(t.AsStr())
+    }
+
+    // ---- the operators
+    public function Plus(this, BigInt o) -> BigInt {
+        return AddSigned(this, o, o.neg)
+    }
+    public function Minus(this, BigInt o) -> BigInt {
+        return AddSigned(this, o, !o.neg)
+    }
+    public function Negate(this) -> BigInt {
+        return Make(mag.Copy(), !neg)
+    }
+    public function Times(this, BigInt o) -> BigInt {
+        if (mag.Length() == 0 || o.mag.Length() == 0) {
+            return BigInt()
+        }
+        return Make(MulMag(mag.Items(), o.mag.Items()), neg != o.neg)
+    }
+    // Truncated toward zero, as `long` division; a panic when `o` is zero.
+    public function Divide(this, BigInt o) -> BigInt {
+        BigInt q = BigInt()
+        BigInt r = BigInt()
+        DivRem(this, o, ref q, ref r)
+        return q
+    }
+    // The remainder of Divide: the sign of the left side (`-7 % 3` is -1).
+    public function Remainder(this, BigInt o) -> BigInt {
+        BigInt q = BigInt()
+        BigInt r = BigInt()
+        DivRem(this, o, ref q, ref r)
+        return r
+    }
+    public function Equals(this, BigInt o) -> bool {
+        return neg == o.neg && CompareMag(mag.Items(), o.mag.Items()) == 0
+    }
+    public function Compare(this, BigInt o) -> int {
+        if (neg != o.neg) {
+            return if (neg) -1 else 1
+        }
+        int c = CompareMag(mag.Items(), o.mag.Items())
+        return if (neg) -c else c
+    }
+
+    // ---- more arithmetic
+    // The value times 2^bits (the magnitude shifted; the sign kept).
+    public function ShiftLeft(this, unsigned long bits) -> BigInt {
+        if (mag.Length() == 0) {
+            return BigInt()
+        }
+        unsigned long whole = bits / 32
+        unsigned long part = bits % 32
+        List<unsigned int> out = List<unsigned int>()
+        out.Reserve(mag.Length() + whole + 1)
+        for k in 0..whole {
+            out.Push(0)
+        }
+        unsigned long carry = 0
+        foreach (d in mag.Items()) {
+            unsigned long v = ((d as unsigned long) << part) | carry
+            out.Push((v & kMask) as unsigned int)
+            carry = v >> 32
+        }
+        if (carry != 0) {
+            out.Push(carry as unsigned int)
+        }
+        return Make(out, neg)
+    }
+    // The magnitude divided by 2^bits, rounded toward zero, the sign kept (so -5 >> 1 is -2, as Divide by 2).
+    public function ShiftRight(this, unsigned long bits) -> BigInt {
+        unsigned long whole = bits / 32
+        unsigned long part = bits % 32
+        unsigned long n = mag.Length()
+        if (whole >= n) {
+            return BigInt()
+        }
+        List<unsigned int> out = List<unsigned int>()
+        out.Reserve(n - whole)
+        for k in whole..n {
+            unsigned long v = (mag.Get(k) as unsigned long) >> part
+            if (part != 0 && k + 1 < n) {
+                v = v | (((mag.Get(k + 1) as unsigned long) << (32 - part)) & kMask)
+            }
+            out.Push(v as unsigned int)
+        }
+        return Make(out, neg)
+    }
+    // The value to the power `exponent` (1 for exponent 0, also for zero).
+    public function Pow(this, unsigned long exponent) -> BigInt {
+        BigInt result = FromLong(1)
+        BigInt b = Copy()
+        unsigned long e = exponent
+        while (e != 0) {
+            if ((e & 1) != 0) {
+                result = result * b
+            }
+            e = e >> 1
+            if (e != 0) {
+                b = b * b
+            }
+        }
+        return result
+    }
+    // The value to the power `exponent` modulo `modulus` (the result is 0 to modulus - 1, also for a negative value);
+    // a panic when `modulus` is not positive or `exponent` is negative. Not constant time: not for secrets.
+    public function PowMod(this, BigInt exponent, BigInt modulus) -> BigInt {
+        if (modulus.Sign() <= 0) {
+            panic("bigint.PowMod: the modulus must be positive")
+        }
+        if (exponent.neg) {
+            panic("bigint.PowMod: the exponent must not be negative")
+        }
+        BigInt result = FromLong(1) % modulus
+        BigInt b = Mod(this, modulus)
+        unsigned long bits = exponent.BitLength()
+        for k in 0..bits {
+            unsigned long i = bits - 1 - k
+            result = (result * result) % modulus
+            if (((exponent.mag.Get(i / 32) >> ((i % 32) as unsigned int)) & 1) != 0) {
+                result = (result * b) % modulus
+            }
+        }
+        return result
+    }
+    // The largest integer whose square is at most the value; a panic for a negative value.
+    public function Sqrt(this) -> BigInt {
+        if (neg) {
+            panic("bigint.Sqrt of a negative number")
+        }
+        if (mag.Length() == 0) {
+            return BigInt()
+        }
+        // Newton's iteration from a power of two above the root: x' = (x + n / x) / 2 falls until it stops falling
+        BigInt x = FromLong(1).ShiftLeft((BitLength() + 1) / 2)
+        while (true) {
+            BigInt y = (x + this / x).ShiftRight(1)
+            if (y >= x) {
+                return x
+            }
+            x = y
+        }
+        return x
+    }
+}
+
+// A BigInt from its parts (the digits trimmed; zero is never negative).
+function Make(own List<unsigned int> digits, bool negative) -> BigInt {
+    var b = BigInt()
+    b.mag = digits
+    while (b.mag.Length() > 0 && b.mag.Get(b.mag.Length() - 1) == 0) {
+        b.mag.Pop()
+    }
+    b.neg = negative && b.mag.Length() > 0
+    return b
+}
+
+// The value of a `long`.
+public function FromLong(long v) -> BigInt {
+    List<unsigned int> d = List<unsigned int>()
+    unsigned long m = if (v < 0) (if (v == -9223372036854775807 - 1) 9223372036854775808 else (-v) as unsigned long) else v as unsigned long
+    while (m != 0) {
+        d.Push((m & kMask) as unsigned int)
+        m = m >> 32
+    }
+    return Make(d, v < 0)
+}
+
+// The value of an `unsigned long`.
+public function FromUnsigned(unsigned long v) -> BigInt {
+    List<unsigned int> d = List<unsigned int>()
+    unsigned long m = v
+    while (m != 0) {
+        d.Push((m & kMask) as unsigned int)
+        m = m >> 32
+    }
+    return Make(d, false)
+}
+
+// Text in `base` (2 to 36, letters in either case) to a BigInt in `out`: an optional '+' or '-', then at least one
+// digit, nothing else (no spaces, no '_', no "0x": give base 16 instead). False, and `out` unchanged, otherwise.
+public function Parse(string_view text, ref BigInt out, int base = 10) -> bool {
+    if (base < 2 || base > 36) {
+        return false
+    }
+    unsigned long i = 0
+    bool negative = false
+    if (text.length > 0 && (text[0] == 45 || text[0] == 43)) {
+        negative = text[0] == 45
+        i = 1
+    }
+    if (i >= text.length) {
+        return false
+    }
+    // digits go in by chunks: the largest power of the base that fits one digit, as in ToText
+    unsigned long b = base as unsigned long
+    List<unsigned int> d = List<unsigned int>()
+    unsigned long acc = 0
+    unsigned long accScale = 1
+    while (i < text.length) {
+        unsigned int c = text[i] as unsigned int
+        unsigned int v = 99
+        if (c >= 48 && c <= 57) {
+            v = c - 48
+        } else if (c >= 97 && c <= 122) {
+            v = c - 87
+        } else if (c >= 65 && c <= 90) {
+            v = c - 55
+        }
+        if ((v as unsigned long) >= b) {
+            return false
+        }
+        acc = acc * b + (v as unsigned long)
+        accScale = accScale * b
+        if (accScale * b > kMask) {
+            MulAddSmall(ref d, accScale as unsigned int, acc as unsigned int)
+            acc = 0
+            accScale = 1
+        }
+        i++
+    }
+    if (accScale > 1) {
+        MulAddSmall(ref d, accScale as unsigned int, acc as unsigned int)
+    }
+    out = Make(d, negative)
+    return true
+}
+
+// Parse for text the program trusts: a panic on text Parse refuses.
+public function Of(string_view text) -> BigInt {
+    BigInt v = BigInt()
+    if (!Parse(text, ref v)) {
+        panic("bigint.Of: not an integer")
+    }
+    return v
+}
+
+// The quotient (toward zero) and remainder (sign of `a`) together; a panic when `b` is zero.
+public function DivRem(BigInt a, BigInt b, ref BigInt quotient, ref BigInt remainder) {
+    if (b.mag.Length() == 0) {
+        panic("bigint: division by zero")
+    }
+    if (CompareMag(a.mag.Items(), b.mag.Items()) < 0) {
+        quotient = BigInt()
+        remainder = a.Copy()
+        return
+    }
+    if (b.mag.Length() == 1) {
+        List<unsigned int> q = a.mag.Copy()
+        unsigned int r = DivSmall(ref q, b.mag.Get(0))
+        List<unsigned int> rd = List<unsigned int>()
+        rd.Push(r)
+        quotient = Make(q, a.neg != b.neg)
+        remainder = Make(rd, a.neg)
+        return
+    }
+    List<unsigned int> q = List<unsigned int>()
+    List<unsigned int> r = List<unsigned int>()
+    LongDivide(a.mag.Items(), b.mag.Items(), ref q, ref r)
+    quotient = Make(q, a.neg != b.neg)
+    remainder = Make(r, a.neg)
+}
+
+// The remainder that is 0 to |m| - 1 (floored for a positive `m`): Mod(-7, 3) is 2 where -7 % 3 is -1.
+public function Mod(BigInt a, BigInt m) -> BigInt {
+    BigInt r = a % m
+    if (r.neg) {
+        BigInt am = m.Abs()
+        return r + am
+    }
+    return r
+}
+
+// The greatest common divisor of |a| and |b| (Euclid; 0 when both are 0).
+public function Gcd(BigInt a, BigInt b) -> BigInt {
+    BigInt x = a.Abs()
+    BigInt y = b.Abs()
+    while (!y.IsZero()) {
+        BigInt r = x % y
+        x = y
+        y = r
+    }
+    return x
+}
+
+// ---- magnitudes (slices of digits, the lowest first, no zero digits at the top)
+
+function CompareMag(unsigned int[] a, unsigned int[] b) -> int {
+    if (a.length != b.length) {
+        return if (a.length < b.length) -1 else 1
+    }
+    unsigned long n = a.length
+    for k in 0..n {
+        unsigned int x = a[n - 1 - k]
+        unsigned int y = b[n - 1 - k]
+        if (x != y) {
+            return if (x < y) -1 else 1
+        }
+    }
+    return 0
+}
+
+// a + b, with b counted as negative when `bNeg` (so Minus passes the flipped sign).
+function AddSigned(BigInt a, BigInt b, bool bNeg) -> BigInt {
+    if (a.neg == bNeg) {
+        return Make(AddMag(a.mag.Items(), b.mag.Items()), a.neg)
+    }
+    int c = CompareMag(a.mag.Items(), b.mag.Items())
+    if (c == 0) {
+        return BigInt()
+    }
+    if (c > 0) {
+        return Make(SubMag(a.mag.Items(), b.mag.Items()), a.neg)
+    }
+    return Make(SubMag(b.mag.Items(), a.mag.Items()), bNeg)
+}
+
+// Algorithm A.
+function AddMag(unsigned int[] a, unsigned int[] b) -> List<unsigned int> {
+    unsigned int[] x = if (a.length >= b.length) a else b
+    unsigned int[] y = if (a.length >= b.length) b else a
+    List<unsigned int> out = List<unsigned int>()
+    out.Reserve(x.length + 1)
+    unsigned long carry = 0
+    for k in 0..x.length {
+        unsigned long s = (x[k] as unsigned long) + carry
+        if (k < y.length) {
+            s += y[k] as unsigned long
+        }
+        out.Push((s & kMask) as unsigned int)
+        carry = s >> 32
+    }
+    if (carry != 0) {
+        out.Push(carry as unsigned int)
+    }
+    return out
+}
+
+// Algorithm S: a - b for a >= b.
+function SubMag(unsigned int[] a, unsigned int[] b) -> List<unsigned int> {
+    List<unsigned int> out = List<unsigned int>()
+    out.Reserve(a.length)
+    unsigned long borrow = 0
+    for k in 0..a.length {
+        unsigned long sub = borrow
+        if (k < b.length) {
+            sub += b[k] as unsigned long
+        }
+        unsigned long x = a[k] as unsigned long
+        if (x >= sub) {
+            out.Push((x - sub) as unsigned int)
+            borrow = 0
+        } else {
+            out.Push((x + kBase - sub) as unsigned int)
+            borrow = 1
+        }
+    }
+    return out
+}
+
+// Algorithm M (schoolbook), or Karatsuba's split when both factors are long.
+function MulMag(unsigned int[] a, unsigned int[] b) -> List<unsigned int> {
+    unsigned long shorter = if (a.length < b.length) a.length else b.length
+    if (shorter >= kKaratsuba) {
+        return Karatsuba(a, b)
+    }
+    List<unsigned int> out = ListOf<unsigned int>(a.length + b.length, 0)
+    unsigned int[] w = out.Items()
+    for i in 0..a.length {
+        unsigned long ai = a[i] as unsigned long
+        if (ai == 0) {
+            continue
+        }
+        unsigned long carry = 0
+        for j in 0..b.length {
+            // at most (2^32 - 1)^2 + 2 (2^32 - 1) = 2^64 - 1: no overflow
+            unsigned long t = ai * (b[j] as unsigned long) + (w[i + j] as unsigned long) + carry
+            w[i + j] = (t & kMask) as unsigned int
+            carry = t >> 32
+        }
+        w[i + b.length] = carry as unsigned int
+    }
+    return out
+}
+
+// The digits a[from..to] as a trimmed magnitude.
+function Part(unsigned int[] a, unsigned long from, unsigned long to) -> List<unsigned int> {
+    List<unsigned int> out = List<unsigned int>()
+    unsigned long end = if (to < a.length) to else a.length
+    if (from < end) {
+        out.Reserve(end - from)
+        for k in from..end {
+            out.Push(a[k])
+        }
+    }
+    while (out.Length() > 0 && out.Get(out.Length() - 1) == 0) {
+        out.Pop()
+    }
+    return out
+}
+
+// x * y = z2 B^2m + ((x0 + x1)(y0 + y1) - z2 - z0) B^m + z0, with x = x1 B^m + x0 and y = y1 B^m + y0.
+function Karatsuba(unsigned int[] a, unsigned int[] b) -> List<unsigned int> {
+    unsigned long m = (if (a.length > b.length) a.length else b.length) / 2
+    List<unsigned int> a0 = Part(a, 0, m)
+    List<unsigned int> a1 = Part(a, m, a.length)
+    List<unsigned int> b0 = Part(b, 0, m)
+    List<unsigned int> b1 = Part(b, m, b.length)
+    BigInt z0 = Make(MulOrZero(a0.Items(), b0.Items()), false)
+    BigInt z2 = Make(MulOrZero(a1.Items(), b1.Items()), false)
+    List<unsigned int> sa = AddMag(a0.Items(), a1.Items())
+    List<unsigned int> sb = AddMag(b0.Items(), b1.Items())
+    BigInt mid = Make(MulOrZero(sa.Items(), sb.Items()), false)
+    BigInt z1 = mid - z2 - z0
+    BigInt r = z2.ShiftLeft(64 * m) + z1.ShiftLeft(32 * m) + z0
+    return r.mag.Copy()
+}
+
+function MulOrZero(unsigned int[] a, unsigned int[] b) -> List<unsigned int> {
+    if (a.length == 0 || b.length == 0) {
+        return List<unsigned int>()
+    }
+    return MulMag(a, b)
+}
+
+// d = d * m + add (d a magnitude, changed in place).
+function MulAddSmall(ref List<unsigned int> d, unsigned int m, unsigned int add) {
+    unsigned long carry = add as unsigned long
+    unsigned int[] w = d.Items()
+    for k in 0..w.length {
+        unsigned long t = (w[k] as unsigned long) * (m as unsigned long) + carry
+        w[k] = (t & kMask) as unsigned int
+        carry = t >> 32
+    }
+    if (carry != 0) {
+        d.Push(carry as unsigned int)
+    }
+}
+
+// d = d / v (in place, trimmed); the remainder.
+function DivSmall(ref List<unsigned int> d, unsigned int v) -> unsigned int {
+    unsigned long rem = 0
+    unsigned long dv = v as unsigned long
+    unsigned int[] w = d.Items()
+    unsigned long n = w.length
+    for k in 0..n {
+        unsigned long i = n - 1 - k
+        unsigned long cur = (rem << 32) | (w[i] as unsigned long)
+        w[i] = (cur / dv) as unsigned int
+        rem = cur % dv
+    }
+    while (d.Length() > 0 && d.Get(d.Length() - 1) == 0) {
+        d.Pop()
+    }
+    return rem as unsigned int
+}
+
+// Algorithm D: u / v for v of at least two digits and u >= v; the quotient and the remainder.
+function LongDivide(unsigned int[] u0, unsigned int[] v0, ref List<unsigned int> quotient, ref List<unsigned int> remainder) {
+    unsigned long n = v0.length
+    unsigned long m = u0.length - n
+    // D1: normalize so the divisor's top digit has its high bit set
+    unsigned int top = v0[n - 1]
+    unsigned long s = 0
+    while ((top & 2147483648) == 0) {
+        top = top << 1
+        s++
+    }
+    List<unsigned int> vl = ListOf<unsigned int>(n, 0)
+    List<unsigned int> ul = ListOf<unsigned int>(u0.length + 1, 0)
+    unsigned int[] v = vl.Items()
+    unsigned int[] u = ul.Items()
+    for k in 0..n {
+        unsigned long x = ((v0[k] as unsigned long) << s) & kMask
+        if (s != 0 && k > 0) {
+            x = x | ((v0[k - 1] as unsigned long) >> (32 - s))
+        }
+        v[k] = x as unsigned int
+    }
+    for k in 0..u0.length {
+        unsigned long x = ((u0[k] as unsigned long) << s) & kMask
+        if (s != 0 && k > 0) {
+            x = x | ((u0[k - 1] as unsigned long) >> (32 - s))
+        }
+        u[k] = x as unsigned int
+    }
+    if (s != 0) {
+        u[u0.length] = ((u0[u0.length - 1] as unsigned long) >> (32 - s)) as unsigned int
+    }
+    List<unsigned int> q = ListOf<unsigned int>(m + 1, 0)
+    unsigned long vTop = v[n - 1] as unsigned long
+    unsigned long vNext = v[n - 2] as unsigned long
+    for step in 0..m + 1 {
+        unsigned long j = m - step
+        // D3: the trial quotient from the top two digits, corrected with the next one
+        unsigned long num = ((u[j + n] as unsigned long) << 32) | (u[j + n - 1] as unsigned long)
+        unsigned long qhat = num / vTop
+        unsigned long rhat = num % vTop
+        while (qhat >= kBase || qhat * vNext > ((rhat << 32) | (u[j + n - 2] as unsigned long))) {
+            qhat--
+            rhat += vTop
+            if (rhat >= kBase) {
+                break
+            }
+        }
+        // D4: u[j..j+n] -= qhat * v
+        unsigned long carry = 0
+        unsigned long borrow = 0
+        for i in 0..n {
+            unsigned long p = qhat * (v[i] as unsigned long) + carry
+            carry = p >> 32
+            unsigned long sub = (p & kMask) + borrow
+            unsigned long x = u[i + j] as unsigned long
+            if (x >= sub) {
+                u[i + j] = (x - sub) as unsigned int
+                borrow = 0
+            } else {
+                u[i + j] = (x + kBase - sub) as unsigned int
+                borrow = 1
+            }
+        }
+        unsigned long sub = carry + borrow
+        unsigned long x = u[j + n] as unsigned long
+        if (x >= sub) {
+            u[j + n] = (x - sub) as unsigned int
+        } else {
+            // D6: qhat was one too large (rare): add v back
+            u[j + n] = (x + kBase - sub) as unsigned int
+            qhat--
+            unsigned long c = 0
+            for i in 0..n {
+                unsigned long t = (u[i + j] as unsigned long) + (v[i] as unsigned long) + c
+                u[i + j] = (t & kMask) as unsigned int
+                c = t >> 32
+            }
+            u[j + n] = (((u[j + n] as unsigned long) + c) & kMask) as unsigned int
+        }
+        q.Items()[j] = qhat as unsigned int
+    }
+    // D8: the remainder is u[0..n] shifted back
+    List<unsigned int> r = ListOf<unsigned int>(n, 0)
+    unsigned int[] rw = r.Items()
+    for k in 0..n {
+        unsigned long x = (u[k] as unsigned long) >> s
+        if (s != 0) {
+            x = x | (((u[k + 1] as unsigned long) << (32 - s)) & kMask)
+        }
+        rw[k] = x as unsigned int
+    }
+    while (q.Length() > 0 && q.Get(q.Length() - 1) == 0) {
+        q.Pop()
+    }
+    while (r.Length() > 0 && r.Get(r.Length() - 1) == 0) {
+        r.Pop()
+    }
+    quotient = q
+    remainder = r
+}

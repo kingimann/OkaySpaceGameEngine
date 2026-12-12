@@ -1,0 +1,98 @@
+module bigint_basic
+import okay.bigint
+import okay.random
+
+// okay.bigint (docs/design/okayscript_stdlib.md, row L-50). Known values: 2^64 = 18446744073709551616, 2^100 in hex is
+// 1 followed by 25 zeros, 30! = 265252859812191058636308480000000, 100! has 158 digits and starts 93326215443944152681,
+// 2^127 - 1 (a Mersenne prime) is 170141183460469231731687303715884105727, so Fermat gives 3^(p-1) mod p = 1;
+// 7^1000 mod (10^30 + 57) and isqrt(2^200 + 12345) were worked out with exact integer arithmetic outside the program.
+// Then properties on random numbers of up to 100 digits (Karatsuba from 48): (a*b)/b == a, (a*b + r) % b == r, the
+// distributive law, and the signs of / and % as for `long`.
+
+function Factorial(long n) -> bigint.BigInt {
+    bigint.BigInt f = bigint.FromLong(1)
+    for (long k = 2; k <= n; k++) {
+        f = f * bigint.FromLong(k)
+    }
+    return f
+}
+
+function Random(ref random.Rng rng, unsigned int digits) -> bigint.BigInt {
+    bigint.BigInt v = bigint.BigInt()
+    bigint.BigInt base = bigint.FromUnsigned(4294967296)
+    for k in 0..digits {
+        v = v * base + bigint.FromUnsigned(rng.NextUInt32() as unsigned long)
+    }
+    return if (rng.Bool()) -v else v
+}
+
+function main() {
+    bigint.BigInt two = bigint.FromLong(2)
+    print(two.Pow(64))
+    print(two.Pow(100).ToText(16))
+    print(Factorial(30))
+    string f100 = Factorial(100).ToText()
+    print($"{f100.Length()} {f100.Slice(0, 20)}")
+    bigint.BigInt p = two.Pow(127) - bigint.FromLong(1)
+    print(p)
+    print(bigint.FromLong(3).PowMod(p - bigint.FromLong(1), p))
+    print(bigint.FromLong(7).PowMod(bigint.FromLong(1000), bigint.Of("1000000000000000000000000000057")))
+    print((two.Pow(200) + bigint.FromLong(12345)).Sqrt())
+    print(bigint.Gcd(two.Pow(64), bigint.FromLong(6).Pow(20)))
+    // signs: as long's / and %
+    long[4] xs = [7, -7, 7, -7]
+    long[4] ys = [3, 3, -3, -3]
+    for k in 0..4 {
+        bigint.BigInt a = bigint.FromLong(xs[k])
+        bigint.BigInt b = bigint.FromLong(ys[k])
+        print($"{a} / {b} = {a / b} r {a % b} mod {bigint.Mod(a, b)} (long: {xs[k] / ys[k]} {xs[k] % ys[k]})")
+    }
+    // text both ways, and refusals
+    bigint.BigInt v = bigint.BigInt()
+    print($"{bigint.Parse("zz", ref v, 36)} {v} {bigint.Parse("-ff", ref v, 16)} {v} {bigint.Parse("+0007", ref v)} {v}")
+    print($"{bigint.Parse("", ref v)} {bigint.Parse("-", ref v)} {bigint.Parse("12a", ref v)} {bigint.Parse(" 1", ref v)} {bigint.Parse("1", ref v, 1)} {v}")
+    print(bigint.Of("-123456789012345678901234567890").ToText(2).Length())
+    // long both ways at the edges
+    long got = 0
+    bigint.BigInt lo = bigint.FromLong(-9223372036854775807 - 1)
+    print($"{lo} {lo.ToLong(ref got)} {got} {(lo - bigint.FromLong(1)).ToLong(ref got)}")
+    bigint.BigInt hi = bigint.FromLong(9223372036854775807)
+    print($"{hi.ToLong(ref got)} {(hi + bigint.FromLong(1)).ToLong(ref got)} {(hi + bigint.FromLong(1)).BitLength()}")
+    print($"{bigint.FromLong(-5).ShiftRight(1)} {bigint.FromLong(-5).ShiftLeft(70)} {bigint.FromLong(255).BitLength()}")
+    print($"{bigint.BigInt().Sign()} {bigint.FromLong(-3).Sign()} {(bigint.FromLong(3) - bigint.FromLong(3)).IsNegative()}")
+    print($"{bigint.FromLong(-3) < bigint.FromLong(2)} {bigint.FromLong(-3) < bigint.FromLong(-4)} {two.Pow(70) > two.Pow(69)}")
+    print(two.Pow(80).ToDouble())
+    // random properties
+    var rng = random.Rng(2026)
+    int bad = 0
+    for round in 0..120 {
+        bigint.BigInt a = Random(ref rng, rng.Below(100) + 1)
+        bigint.BigInt b = Random(ref rng, rng.Below(100) + 1)
+        bigint.BigInt c = Random(ref rng, rng.Below(70) + 1)
+        if (b.IsZero()) {
+            continue
+        }
+        bigint.BigInt ab = a * b
+        if (ab / b != a || ab % b != bigint.BigInt()) {
+            bad++
+        }
+        bigint.BigInt r = c.Abs() % b.Abs()
+        bigint.BigInt n = ab.Abs() + r
+        if (n % b.Abs() != r || n / b.Abs() != a.Abs()) {
+            bad++
+        }
+        if (a * (b + c) != a * b + a * c) {
+            bad++
+        }
+        bigint.BigInt q = a / c
+        bigint.BigInt m = a % c
+        if (q * c + m != a || m.Abs() >= c.Abs() || (!m.IsZero() && m.IsNegative() != a.IsNegative())) {
+            bad++
+        }
+        bigint.BigInt back = bigint.BigInt()
+        if (!bigint.Parse(a.ToText(7).AsStr(), ref back, 7) || back != a) {
+            bad++
+        }
+    }
+    print($"random checks failed: {bad}")
+}

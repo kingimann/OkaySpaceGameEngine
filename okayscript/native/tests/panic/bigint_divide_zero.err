@@ -1,0 +1,4 @@
+panic: bigint: division by zero
+  at okay.bigint.DivRem (okay/bigint.okay:383:9)
+  at okay.bigint.BigInt.Divide (okay/bigint.okay:167:9)
+  at main (tests/panic/bigint_divide_zero.okay:8:13)

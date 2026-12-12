@@ -41,7 +41,7 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 
 | Capability | Status | What exists | Gaps |
 |---|---|---|---|
-| Mathematics | Tested and functional | `okay.math`: exact basics (0 ulp vs `<cmath>`), transcendentals within 1 ulp (Log10 2), Payne-Hanek reduction, `Expm1`...`Erf`, checked and saturating integers, float bits (L-44..L-49) | big integers and decimals (L-50); speed: about 6x the C library on some functions (rule 2b note); VM is float32 in the engine |
+| Mathematics | Tested and functional | `okay.math`: exact basics (0 ulp vs `<cmath>`), transcendentals within 1 ulp (Log10 2), Payne-Hanek reduction, `Expm1`...`Erf`, checked and saturating integers, float bits (L-44..L-49) | decimals (L-50; big integers: `okay.bigint`, 2026-12-12, Tested and functional); speed: about 6x the C library on some functions (rule 2b note); VM is float32 in the engine |
 | Collections | Tested and functional | List, Map, Set, Deque, PriorityQueue, SortedMap/SortedSet, sorting (stable and partial), binary search, query adaptors (L-52..L-60) | hash not randomised (hash flooding); no custom allocators (L-68); no lazy zip/chunks |
 | Strings and text processing | Tested and functional | `string`, `string_view`, search, split, replace, trim, align, case (ASCII), parse and format numbers, hex and percent encoding (L-26..L-41, L-93) | no run-time format strings; Unicode case mapping waits on data tables (rule 19a) |
 | Regular expressions | Tested and functional | `okay.regex`, linear time (L-95) | back-references and look-arounds (impossible in linear time), named groups, flags, Unicode classes |

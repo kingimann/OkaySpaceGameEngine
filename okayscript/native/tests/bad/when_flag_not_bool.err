@@ -1,1 +1,1 @@
-bad/when_flag_not_bool.okay:3:6: error OS2099: `LEVEL` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, `freestanding` or a top-level `const bool` of the program file (a build flag, set with `-D NAME=true`)
+bad/when_flag_not_bool.okay:3:6: error OS2099: `LEVEL` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, `freestanding`, `hosted` or a top-level `const bool` of the program file (a build flag, set with `-D NAME=true`)

@@ -13215,13 +13215,80 @@ operator_compare_shape`, `operator_equals_shape`, `operator_get_shape` (OS2065 o
 **Possible IP conflicts:** none found.
 
 
-## 210. Read-only slices `const T[]`, and the standard library from threads (2026-12-12)
+## 198. Hosted linux-x64 programs (okay.dylib in programs) and okay.crypto (2026-12-12)
 
+The owner, 2026-12-12: "add cryptography, TLS, no response streaming in okay.http, no dylib loading on Linux, and no Unix
+domain sockets", then "cryptography you can use third party to add" / "third party only for crpyto".
+
+**Hosted programs.** A Linux program OkayScript writes is static with no C library (note 8), and glibc's dlopen cannot run
+without glibc started. A linux-x64 program that imports okay.dylib (directly or through okay.crypto) is now *hosted*:
+`Program::hosted`, chosen in `Frontend.cpp` after the imports are loaded (the files are parsed again with the new `when`
+constant `hosted` true). OkayCodegen writes it as a dynamically linked ET_EXEC (`ExecutableOptions::needed`,
+`obj/elf.cpp`): the payload keeps its address, so nothing in the code moves; after the data come the GOT slots
+(`Image::imports`), and after the .eh_frame tail come .interp, .dynstr, .dynsym (undefined global functions), an empty
+SysV hash table, one R_X86_64_GLOB_DAT per slot, .dynamic (DT_NEEDED libc.so.6 and libdl.so.2, DF_BIND_NOW, DF_1_NOW,
+DT_DEBUG) and the program header table (PT_PHDR, PT_INTERP, PT_LOAD, PT_DYNAMIC, PT_GNU_EH_FRAME, PT_GNU_STACK). Every
+name the code calls that the program does not define gets a `jmp [rip+slot]` stub (`x64/linux_elf.cpp`, importStubs).
+The start code calls `__libc_start_main(__okay_cmain, argc, argv, 0, 0, rtld_fini, stack_end)`; `__okay_cmain` saves the
+callee-saved registers, clears rbp (a stack walk ends at main), runs the initializers, main and the finalizers and
+returns main's result to the C library's exit. Written from the System V gABI chapter 5, the x86-64 psABI (3.4.1, 4.4,
+5.2) and the LSB's `__libc_start_main`. Only the standard library's `extern "C"` declarations are the C library's; a
+program's own `extern "C"` stays OS2040.
+
+Threads: the C library owns FS (its thread control block; its functions read the stack guard at fs:0x28), so a hosted
+program's thread pointer (OkayScript's own block, note 30) is GS's base: `__okay_tp_get_gs` reads gs:[0] and
+SetThreadPointer is arch_prctl(ARCH_SET_GS). okay.thread starts threads with pthread_create as in objects (`when (object
+|| hosted)`), the entry takes the block as its first argument, and Join waits on the done word. Not done: a hosted
+thread's own stack-overflow panic (glibc's thread stack has a guard page; an overflow is a plain SIGSEGV), hosted
+linux-arm64 programs (TPIDR_EL0 is glibc's and arm64 has no second user thread register; still OS2040), musl systems.
+Tests: `run/dylib_linux.okay` (libm and libc functions through pointers, a thread calling through one, every error case;
+check_exe --hosted checks PT_INTERP and PT_DYNAMIC); the 403 run programs still pass check_exe's static check.
+
+**okay.crypto** (`okayscript/okay/crypto.okay`): bindings only, never an algorithm of ours (rule 18). libsodium for
+SHA-256/512, BLAKE2b, HMAC-SHA-256/512 (the init/update/final API so a key may have any length), Argon2id strings and keys,
+Ed25519, X25519, XChaCha20-Poly1305 IETF, sodium_memcmp, sodium_memzero; libcrypto (Linux) or bcrypt.dll (Windows) for
+SHA-1 and PBKDF2-HMAC-SHA-256, which libsodium lacks and which the WebSocket handshake and SCRAM-SHA-256 need; the OS for
+random bytes (getrandom, GETRANDOM added to Target.cpp's table; BCryptGenRandom). The function addresses are kept in
+module arrays read and written with atomics inside `unsafe` (two threads may load at once: both store the same values), so
+crypto functions can be called from spawned threads. Tested on linux-x64 with published vectors
+(`run/crypto_vectors.okay`: FIPS 180-4, RFC 4231, 6455, 7693, 7748, 7914, 8032). Windows: written, not run.
+
+**Unix domain sockets** (`okay.net`: ConnectUnix, ListenUnix, RemoveUnixPath, kUnixPathMax). They give the existing
+TcpStream and TcpListener (rule 19d: the stream API is the same; only the address differs): sockaddr_un is written by
+UnixSockaddr (family 1, 108 bytes of path; '@' first means Linux's abstract namespace, whose length counts no ending 0).
+A socket file stays after its listener closes; RemoveUnixPath removes only a socket file (Linux: open(2) refuses one with
+ENXIO). Windows' Socket passes protocol 0 for AF_UNIX. Written from unix(7) and Microsoft's AF_UNIX notes. Test:
+`run/net_unix.okay` (a path and an abstract name, each error); linux-x64 (the ARM64 simulator runs threads in turns).
+
+**Streamed HTTP bodies** (`okay.http`): BodyReader (Open, OpenGet, Stream) with the framing rules of ReadBody, which now
+asks Framing (one place for the Content-Length/chunked/to-the-end decision and the smuggling refusals) and ReadChunkSize
+(one chunk-size parser for both); ReadResponse is ReadResponseHead plus the body. Uploads: WriteRequestHead (the head with
+"Transfer-Encoding: chunked"), WriteChunk, EndChunks; WriteRequest shares RequestHead with it. Test:
+`run/http_stream.okay` (3 MB Content-Length, 300 chunks with extensions and a trailer, to-the-end, an early stop, the
+limit, a stalled server, a chunked upload read by ReadRequest).
+
+**TLS** (`okay.tls`, `okay.https`): OpenSSL's libssl loaded with okay.dylib, the engine client's rules (TLS 1.2+, SNI,
+SSL_VERIFY_PEER, SSL_set1_host or X509_VERIFY_PARAM_set1_ip_asc, the CA store order, a verified peer certificate
+required; nothing turns verification off), plus a server (TLS_server_method, a PEM chain and key, checked to match). The
+session is attached to the TcpStream itself (AttachTls: its session and the address of okay.tls's table of SSL_read,
+SSL_write, SSL_get_error, SSL_pending, SSL_shutdown, SSL_free), so okay.net never imports okay.dylib (a program that uses
+only sockets stays static) and every protocol on a TcpStream gets TLS the same way; the socket is non-blocking under TLS
+and Read/Write wait on WANT_READ/WANT_WRITE within the timeout. An end without close_notify is NetError.Tls (a body cut
+short must not look complete). NetError.Tls carries no text (a payload would make NetError a value that moves, breaking
+every `last = e`); tls.LastError() keeps the reason per thread. okay.https parses https URLs through http.ParseUrl
+(port 443 when none) and uses http.PrepareRequest, Stream and ServeConnection. Windows (SChannel): not done, NotSupported.
+Test: `tests/tls/run_tls.sh` makes a CA, a server certificate for localhost and 127.0.0.1 and an untrusted CA with the
+openssl program, starts `openssl s_server -WWW`, and runs `tls_client_server.okay` (16 lines: an OkayScript HTTPS
+server and client, POST, a 200,000-byte body streamed, a plain client refused, an untrusted CA, a wrong host, an IP
+address, the system store refusing the test CA, chunked over TLS, and openssl's server with a trusted and an untrusted CA).
+
+**Threads in objects**: already done by design note 96 (`interop/threads_obj`, `net_obj`, `panic_thread_obj`, run by
+run_interop.sh); OpenWar's note predates it. Nothing changed for it here.
+## 210. Read-only slices `const T[]`, and the standard library from threads (2026-12-12)
 (Numbers 198 to 209 are left to the sessions working on OkayScript beside this one, so two branches do not take the same
 number.) `LANGUAGE_COMPLETENESS.md` T-68 and Q-39. Found by a real program, OpenWar's threaded server: a spawned thread
 could not parse or print a number, call okay.math, read JSON or look up a name, because each of those reads a module
 array, and the race check (OS2084) refused every module array a thread reaches.
-
 **Existing code (rules 19c, 19d).** Branch `claude/okayscript-const-array-threads` (2f9307958, merged here and
 finished): the race check skips constant arrays (design note 82: nothing changes them after the program starts), the
 read-only tables of okay.core, okay.math, okay.net and okay.text were made `const`, and okay.net's DNS query counter
@@ -13230,12 +13297,10 @@ the helper `Horner(double[] c, ..)` as a slice, and a constant array could not b
 items) — and it had made others that are lent the same way const (ERF_Q, LGAMMA_G1, LGAMMA_G2, LGAMMA_ZG), so `math.Erfc` and `math.LogGamma` no longer
 compiled. The slice type (`SliceOf`), the constant-array checks (`ConstArrayRoot`, `ConstArrayChanged`) and the one place
 check (`Changeable`) are extended, not copied.
-
 **The spelling.** The owner asked for no new syntax where an existing spelling can carry it. `const` already means "only
 read" for declarations and constant arrays; written before a parameter's slice type, `const T[] xs`, it says the
 function only reads the items. Nothing else was added: no new word, no new operator, and `const T[] NAME = [..]` at a
 declaration stays a constant array (only a parameter list reads `const` as part of the type).
-
 **What changed (native).**
 - The parameter reader takes `const` before a slice type (`TypeRef::readOnly`); before any other type it is OS2002 (a
   parameter is already read-only).
@@ -13253,19 +13318,15 @@ declaration stays a constant array (only a parameter list reads `const` as part 
   fast path still reads it through `Data()` in `unsafe`). These were found after the first list (OpenWar's own
   table-free Base64 was the workaround); every module array of `okayscript/okay/` was searched again: the ones left
   are locals and `panicHandlerBits` (`--freestanding` only, written by `SetPanicHandler`).
-
 **What changed (script VM, `okayscript script`).** The file's first scan records each function's plain `T[]`
 parameters (`m_sliceParams`); a constant array given to one is OS2022 with the native words, and a `const T[]`
 parameter given to one is OS2002, both while reading; `const` on a parameter that is no slice is OS2002. A change
 through a slice parameter was already refused while running at the same line (OS2006). Under the engine's rules
 nothing changes.
-
 **Not done.** `const T[]` written as the type of a local, a field or a result, or inside a function type. The VM's
 refusal of every change through a *plain* slice parameter (natively allowed) is a separate gap, not changed here.
-
 **Speed (rule 2b).** No code changes: a read-only slice is the same 16 bytes and the same loads; the math functions are
 the same instructions (the benchmark check, below in the report, runs the compiled programs).
-
 **Tests.** `run/readonly_slice`, `run/thread_stdlib_shared` (four threads: ParseF64 and ParseF64Status (what
 okay.db.postgres reads float8 and numeric with), float printing, okay.math's Log, Exp, Sin, Erfc, LogGamma, Gamma below
 0, Pow, Atan, okay.json Read and Write, base64 EncodeText and DecodeText, Crc32Str, net.Lookup("localhost")),
@@ -13274,7 +13335,6 @@ okay.db.postgres reads float8 and numeric with), float printing, okay.math's Log
 `const_array_slicing` (now the change through the part is refused), `const_array_slice_arg` (new words);
 `both/agree/readonly_slice`; `both/refuse/readonly_slice_write`, `readonly_slice_to_slice`, `const_array_to_slice`,
 `readonly_param_not_slice`.
-
 **Written from, and IP.** Written from our own checker's slice and constant-array rules (design notes 82, 155) and the
 general idea of a read-only view, in our own words. **Possible IP conflicts:** none found.
 

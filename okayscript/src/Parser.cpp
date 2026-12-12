@@ -905,14 +905,16 @@ public:
             return v;
         }
         const Token name = Expect(Tok::Ident, "a build constant");
-        if (name.text == "release" || name.text == "panic_hook" || name.text == "object" || name.text == "freestanding") return false;
+        if (name.text == "release" || name.text == "panic_hook" || name.text == "object" || name.text == "freestanding" ||
+            name.text == "hosted")
+            return false;
         if (name.text == "debug") return true;
         bool flag = false;
         if (BoolFlag(name.text, flag)) return flag;
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch")
             throw ScriptError("error OS2099: `" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, "
-                              "`debug`, `panic_hook`, `object`, `freestanding` or a top-level `const bool` of the program file "
+                              "`debug`, `panic_hook`, `object`, `freestanding`, `hosted` or a top-level `const bool` of the program file "
                               "(a build flag, set with `-D NAME=true`)", name.line, name.column);
         if (!Check(Tok::Eq) && !Check(Tok::Ne))
             throw ScriptError("parse error: expected `==` or `!=` after `" + name.text + "`, got " + GotText(), Peek().line, Peek().column);
@@ -6332,7 +6334,7 @@ std::string ReadBuildFlag(const std::string& text, std::string& name, std::strin
     bool plain = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0]));
     for (char ch : name) plain = plain && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_');
     if (!plain) return "-D needs a constant's name: -D NAME=VALUE";
-    static const char* const builtin[] = {"os", "arch", "release", "debug", "panic_hook", "object", "freestanding"};
+    static const char* const builtin[] = {"os", "arch", "release", "debug", "panic_hook", "object", "freestanding", "hosted"};
     for (const char* b : builtin)
         if (name == b) return "-D " + name + ": `" + name + "` is a build constant the compiler sets";
     return std::string();

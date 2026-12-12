@@ -1,0 +1,853 @@
+module okay.crypto
+import okay.arch.linux_x64 as sys
+import okay.dylib as dylib
+import okay.mem as mem
+import okay.os as os
+
+// okay.crypto (design note 198): cryptography for OkayScript programs, from vetted libraries that are loaded while the
+// program runs. OkayScript never implements a cryptographic algorithm itself (CLAUDE.md rule 18; the owner, 2026-12-12:
+// third-party libraries may be used for cryptography only). Every byte string is a `string_view` in and a `string` out
+// (any bytes, not only text; okay.text's HexEncode and okay.base64 turn them into text).
+//
+//   RandomBytes(n)                      n bytes from the operating system's secure random source (no library needed:
+//                                       Linux getrandom(2), Windows BCryptGenRandom); RandomBelow(n) a uniform number
+//   Sha256, Sha512, Blake2b(data, size, key)                 hashes (libsodium)
+//   HmacSha256(key, data), HmacSha512(key, data)            message authentication codes, any key length (libsodium)
+//   Sha1(data)                          SHA-1, NOT for security: only for protocols that require it (the WebSocket
+//                                       handshake, RFC 6455; old file formats). Collisions can be made (libcrypto)
+//   Pbkdf2Sha256(password, salt, iterations, size)          PBKDF2-HMAC-SHA-256 (RFC 8018), what SCRAM-SHA-256 (RFC
+//                                       7677) logs in with (libcrypto). For storing passwords use PasswordHash
+//   PasswordHash, PasswordVerify, PasswordNeedsRehash        Argon2id password storage strings (libsodium)
+//   DeriveKey(password, salt, size)     Argon2id key from a password and a 16-byte salt (libsodium)
+//   SignKeyPair, SignKeyPairFromSeed, Sign, Verify          Ed25519 signatures (RFC 8032; libsodium)
+//   ExchangeKeyPair, ExchangeKeyPairFromSecret, SharedSecret X25519 key exchange (RFC 7748; libsodium)
+//   NewKey, NewNonce, Encrypt, Decrypt, Seal, Open           XChaCha20-Poly1305 authenticated encryption (libsodium)
+//   Equal(a, b)                         constant-time comparison; Wipe(ref s) zeroes a string's bytes
+//
+// The libraries, found the way okay.dylib.Open finds a library (the loader's search: LD_LIBRARY_PATH and the system's
+// folders on Linux, the program's folder and PATH on Windows), on first use, once per program:
+//   libsodium: Linux libsodium.so.26, .so.23, then libsodium.so; Windows libsodium.dll.
+//   libcrypto (OpenSSL, for Sha1 and Pbkdf2Sha256 on Linux): libcrypto.so.3, then .so.1.1; Windows: bcrypt.dll (the
+//   system's own, Windows 10 and later) instead.
+// When a library is missing, the functions that need it throw CryptoError.Unavailable with the reason; RandomBytes needs
+// none. A linux-x64 program that imports okay.crypto is hosted (it imports okay.dylib, design note 60); linux-arm64
+// programs cannot load libraries yet, so okay.crypto is for objects there.
+// Our own code: the bindings, written from libsodium's documentation (doc.libsodium.org: "Generating random data",
+// "Hashing", "HMAC-SHA-2", "Password hashing", "Public-key signatures", "Point*scalar multiplication", "XChaCha20-
+// Poly1305 construction", "Helpers"), OpenSSL's manual pages SHA1(3) and PKCS5_PBKDF2_HMAC(3), Microsoft's pages of
+// BCryptGenRandom, BCryptOpenAlgorithmProvider, BCryptHash and BCryptDeriveKeyPBKDF2, and the getrandom(2) manual page.
+
+// Why a cryptographic operation did not give a result.
+public enum CryptoError {
+    Unavailable(string why),   // the library it needs could not be loaded (the reason says which and why)
+    BadInput(string why),      // a key, nonce, seed, salt or size of the wrong length, or a value out of range
+    NotAuthentic,              // Decrypt or Open: the message was changed, or the key, nonce or extra data differ
+    Failed(string why)         // the library refused (out of memory for Argon2id, a weak X25519 public key, ...)
+}
+
+// A CryptoError in words.
+public function ErrorText(CryptoError e) -> string_view {
+    match (e) {
+        Unavailable(_) => return "a cryptography library is not installed"
+        BadInput(_) => return "wrong input for this operation"
+        NotAuthentic => return "the message is not authentic"
+        Failed(_) => return "the cryptography library refused"
+    }
+}
+
+// Sizes in bytes (libsodium's constants of the same meaning).
+public const unsigned long kSha256Size = 32
+public const unsigned long kSha512Size = 64
+public const unsigned long kSha1Size = 20
+public const unsigned long kSignPublicSize = 32    // crypto_sign_PUBLICKEYBYTES
+public const unsigned long kSignSecretSize = 64    // crypto_sign_SECRETKEYBYTES (the seed and the public key)
+public const unsigned long kSignatureSize = 64     // crypto_sign_BYTES
+public const unsigned long kSeedSize = 32          // crypto_sign_SEEDBYTES
+public const unsigned long kExchangeSize = 32      // crypto_scalarmult_BYTES and _SCALARBYTES
+public const unsigned long kKeySize = 32           // crypto_aead_xchacha20poly1305_ietf_KEYBYTES
+public const unsigned long kNonceSize = 24         // crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
+public const unsigned long kTagSize = 16           // crypto_aead_xchacha20poly1305_ietf_ABYTES
+public const unsigned long kSaltSize = 16          // crypto_pwhash_SALTBYTES
+const unsigned long kPasswordStringSize = 128      // crypto_pwhash_STRBYTES
+
+// An Ed25519 key pair: `publicKey` (32 bytes) is given to others; `secretKey` (64 bytes) is kept secret.
+public struct SignKeys {
+    public string publicKey
+    public string secretKey
+}
+
+// An X25519 key pair (32 bytes each).
+public struct ExchangeKeys {
+    public string publicKey
+    public string secretKey
+}
+
+// ---- the operating system's random source
+
+// `n` bytes from the operating system's cryptographically secure random source.
+public function RandomBytes(unsigned long n) -> string throws CryptoError {
+    string out = string("")
+    if (n == 0) {
+        return out
+    }
+    unsafe {
+        ptr<unsigned char> p = mem.Alloc(n)
+        bool ok = FillRandom(p, n)
+        if (ok) {
+            out.AppendBytes(p, n)
+        }
+        Zero(p, n)
+        mem.Free(p, n)
+        if (!ok) {
+            throw CryptoError.Failed(string("the system's random source failed"))
+        }
+    }
+    return out
+}
+
+// A uniformly distributed random number in [0, upper) (upper above 0), from the secure source: values from the top of
+// the 64-bit range that would make some results likelier are drawn again.
+public function RandomBelow(unsigned long upper) -> unsigned long throws CryptoError {
+    if (upper == 0) {
+        throw CryptoError.BadInput(string("RandomBelow needs an upper bound above 0"))
+    }
+    unsigned long limit = 18446744073709551615 - (18446744073709551615 % upper + 1) % upper
+    while (true) {
+        unsigned long v = 0
+        unsafe {
+            if (!FillRandom(&v as ptr<unsigned char>, 8)) {
+                throw CryptoError.Failed(string("the system's random source failed"))
+            }
+        }
+        if (v <= limit) {
+            return v % upper
+        }
+    }
+    return 0
+}
+
+unsafe function FillRandom(ptr<unsigned char> p, unsigned long n) -> bool {
+    when os == windows {
+        unsigned long f = 0
+        try {
+            f = try Win("BCryptGenRandom")
+        } catch (CryptoError e) {
+            return false
+        }
+        // BCryptGenRandom(NULL, buffer, size, BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2): STATUS_SUCCESS is 0
+        var gen = (f as ptr<unsigned char>) as extern "C" (unsigned long, ptr<unsigned char>, unsigned int, unsigned int) => int
+        unsigned long done = 0
+        while (done < n) {
+            unsigned long part = if (n - done > 1048576) 1048576 else n - done
+            if (gen(0, p + done, part as unsigned int, 2) != 0) {
+                return false
+            }
+            done = done + part
+        }
+        return true
+    } else {
+        // getrandom(buffer, size, 0): blocks only until the kernel's pool is first ready; may return fewer bytes
+        unsigned long done = 0
+        while (done < n) {
+            long got = sys.Syscall3(sys.GETRANDOM, (p + done) as long, (n - done) as long, 0)
+            if (got == -4) {  // EINTR
+                continue
+            }
+            if (got <= 0) {
+                return false
+            }
+            done = done + (got as unsigned long)
+        }
+        return true
+    }
+}
+
+// ---- the libraries
+
+// The functions this module calls, by their index in the tables below (each library's names in order).
+const int kSodiumInit = 0
+const int kSha256 = 1
+const int kSha512 = 2
+const int kGenericHash = 3
+const int kHmac256State = 4
+const int kHmac256Init = 5
+const int kHmac256Update = 6
+const int kHmac256Final = 7
+const int kHmac512State = 8
+const int kHmac512Init = 9
+const int kHmac512Update = 10
+const int kHmac512Final = 11
+const int kPwStr = 12
+const int kPwVerify = 13
+const int kPwRehash = 14
+const int kPwAlgArgon2id = 15
+const int kPwOpsInteractive = 16
+const int kPwMemInteractive = 17
+const int kPw = 18
+const int kSignSeedKeyPair = 19
+const int kSignDetached = 20
+const int kSignVerify = 21
+const int kScalarMultBase = 22
+const int kScalarMult = 23
+const int kAeadEncrypt = 24
+const int kAeadDecrypt = 25
+const int kMemcmp = 26
+const int kMemzero = 27
+const int kSodiumCount = 28
+
+function SodiumName(int i) -> string_view {
+    match (i) {
+        0 => return "sodium_init"
+        1 => return "crypto_hash_sha256"
+        2 => return "crypto_hash_sha512"
+        3 => return "crypto_generichash"
+        4 => return "crypto_auth_hmacsha256_statebytes"
+        5 => return "crypto_auth_hmacsha256_init"
+        6 => return "crypto_auth_hmacsha256_update"
+        7 => return "crypto_auth_hmacsha256_final"
+        8 => return "crypto_auth_hmacsha512_statebytes"
+        9 => return "crypto_auth_hmacsha512_init"
+        10 => return "crypto_auth_hmacsha512_update"
+        11 => return "crypto_auth_hmacsha512_final"
+        12 => return "crypto_pwhash_str_alg"
+        13 => return "crypto_pwhash_str_verify"
+        14 => return "crypto_pwhash_str_needs_rehash"
+        15 => return "crypto_pwhash_alg_argon2id13"
+        16 => return "crypto_pwhash_opslimit_interactive"
+        17 => return "crypto_pwhash_memlimit_interactive"
+        18 => return "crypto_pwhash"
+        19 => return "crypto_sign_seed_keypair"
+        20 => return "crypto_sign_detached"
+        21 => return "crypto_sign_verify_detached"
+        22 => return "crypto_scalarmult_base"
+        23 => return "crypto_scalarmult"
+        24 => return "crypto_aead_xchacha20poly1305_ietf_encrypt"
+        25 => return "crypto_aead_xchacha20poly1305_ietf_decrypt"
+        26 => return "sodium_memcmp"
+        _ => return "sodium_memzero"
+    }
+}
+
+// State of a library's table (atomic): 0 not tried, 2 ready, 3 failed (the reason kept in the failure text).
+unsigned long sodiumState = 0
+unsigned long[28] sodiumFns
+unsigned long opensslState = 0
+unsigned long[3] opensslFns  // SHA1, PKCS5_PBKDF2_HMAC, EVP_sha256
+
+// The address of libsodium's function `i`, loading the library on first use.
+function Sodium(int i) -> unsigned long throws CryptoError {
+    unsafe {
+        unsigned long state = sys.AtomicLoad(&sodiumState)
+        if (state == 2) {
+            return sys.AtomicLoad(&sodiumFns[i])
+        }
+    }
+    dylib.Library lib = try OpenFirst(SodiumFiles())
+    for (int k = 0; k < kSodiumCount; k++) {
+        unsigned long at = 0
+        try {
+            unsafe {
+                at = (try lib.Symbol(SodiumName(k))) as unsigned long
+            }
+        } catch (dylib.LibraryError e) {
+            string why = string("libsodium has no ")
+            why.Append(SodiumName(k))
+            why.Append(" (version 1.0.15 or later is needed)")
+            throw CryptoError.Unavailable(why)
+        }
+        unsafe {
+            sys.AtomicStore(&sodiumFns[k], at)
+        }
+    }
+    unsafe {
+        var init = (sys.AtomicLoad(&sodiumFns[kSodiumInit]) as ptr<unsigned char>) as extern "C" () => int
+        if (init() < 0) {
+            throw CryptoError.Unavailable(string("libsodium could not start (sodium_init)"))
+        }
+        sys.AtomicStore(&sodiumState, 2)
+        return sys.AtomicLoad(&sodiumFns[i])
+    }
+}
+
+function SodiumFiles() -> List<string_view> {
+    List<string_view> names = List<string_view>()
+    when os == windows {
+        names.Push("libsodium.dll")
+    } else {
+        names.Push("libsodium.so.26")
+        names.Push("libsodium.so.23")
+        names.Push("libsodium.so")
+    }
+    return names
+}
+
+// The first library of `names` that loads; Unavailable naming them all when none does.
+function OpenFirst(List<string_view> names) -> dylib.Library throws CryptoError {
+    foreach (n in names) {
+        try {
+            return try dylib.Open(n)
+        } catch (dylib.LibraryError e) {
+        }
+    }
+    string why = string("none of these libraries could be loaded:")
+    foreach (n in names) {
+        why.Append(" ")
+        why.Append(n)
+    }
+    throw CryptoError.Unavailable(why)
+}
+
+// OpenSSL's libcrypto (Linux) for SHA-1 and PBKDF2; function `i` of opensslFns.
+function OpenSsl(int i) -> unsigned long throws CryptoError {
+    unsafe {
+        if (sys.AtomicLoad(&opensslState) == 2) {
+            return sys.AtomicLoad(&opensslFns[i])
+        }
+    }
+    List<string_view> names = List<string_view>()
+    when os == windows {
+        throw CryptoError.Unavailable(string("Windows uses bcrypt.dll for this"))
+    } else {
+        names.Push("libcrypto.so.3")
+        names.Push("libcrypto.so.1.1")
+        names.Push("libcrypto.so")
+    }
+    dylib.Library lib = try OpenFirst(names)
+    for (int k = 0; k < 3; k++) {
+        string_view name = if (k == 0) "SHA1" else if (k == 1) "PKCS5_PBKDF2_HMAC" else "EVP_sha256"
+        unsigned long at = 0
+        try {
+            unsafe {
+                at = (try lib.Symbol(name)) as unsigned long
+            }
+        } catch (dylib.LibraryError e) {
+            string why = string("OpenSSL's crypto library has no ")
+            why.Append(name)
+            throw CryptoError.Unavailable(why)
+        }
+        unsafe {
+            sys.AtomicStore(&opensslFns[k], at)
+        }
+    }
+    unsafe {
+        sys.AtomicStore(&opensslState, 2)
+        return sys.AtomicLoad(&opensslFns[i])
+    }
+}
+
+// A function of Windows' bcrypt.dll (the system's own cryptography, CNG).
+function Win(string_view name) -> unsigned long throws CryptoError {
+    try {
+        dylib.Library lib = try dylib.Open("bcrypt.dll")
+        unsafe {
+            return (try lib.Symbol(name)) as unsigned long
+        }
+    } catch (dylib.LibraryError e) {
+        string why = string("bcrypt.dll has no ")
+        why.Append(name)
+        throw CryptoError.Unavailable(why)
+    }
+    return 0
+}
+
+unsafe function Zero(ptr<unsigned char> p, unsigned long n) {
+    // through libsodium when it is loaded (sodium_memzero is not optimized away); else a plain loop
+    if (sys.AtomicLoad(&sodiumState) == 2) {
+        var z = (sys.AtomicLoad(&sodiumFns[kMemzero]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, unsigned long) => void
+        z(p, n)
+        return
+    }
+    for (unsigned long i = 0; i < n; i++) {
+        p[i] = 0
+    }
+}
+
+// `n` bytes at `p` as a string, then the bytes zeroed and freed (Alloc'd with `n`).
+unsafe function Take(ptr<unsigned char> p, unsigned long n, unsigned long size) -> string {
+    string out = string("")
+    out.AppendBytes(p, n)
+    Zero(p, size)
+    mem.Free(p, size)
+    return out
+}
+
+function Need(string_view what, string_view v, unsigned long size) throws CryptoError {
+    if (v.Length() != size) {
+        string why = string("")
+        why.Append(what)
+        why.Append(" must be ")
+        why.AppendU64(size)
+        why.Append(" bytes, not ")
+        why.AppendU64(v.Length())
+        throw CryptoError.BadInput(why)
+    }
+}
+
+// ---- hashes and message authentication
+
+// SHA-256 (FIPS 180-4) of `data`: 32 bytes.
+public function Sha256(string_view data) -> string throws CryptoError {
+    unsigned long f = try Sodium(kSha256)
+    unsigned char[32] out
+    unsafe {
+        var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+        h(&out[0], data.Data(), data.Length())
+        return Take2(&out[0], 32)
+    }
+}
+
+// SHA-512 (FIPS 180-4) of `data`: 64 bytes.
+public function Sha512(string_view data) -> string throws CryptoError {
+    unsigned long f = try Sodium(kSha512)
+    unsigned char[64] out
+    unsafe {
+        var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+        h(&out[0], data.Data(), data.Length())
+        return Take2(&out[0], 64)
+    }
+}
+
+// BLAKE2b (RFC 7693) of `data`: `size` bytes (16 to 64, default 32), keyed with `key` (empty, or 16 to 64 bytes).
+public function Blake2b(string_view data, unsigned long size = 32, string_view key = "") -> string throws CryptoError {
+    if (size < 16 || size > 64) {
+        throw CryptoError.BadInput(string("Blake2b's size is 16 to 64 bytes"))
+    }
+    if (key.Length() != 0 && (key.Length() < 16 || key.Length() > 64)) {
+        throw CryptoError.BadInput(string("Blake2b's key is empty or 16 to 64 bytes"))
+    }
+    unsigned long f = try Sodium(kGenericHash)
+    unsigned char[64] out
+    unsafe {
+        var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, unsigned long, ptr<unsigned char>, unsigned long, ptr<unsigned char>, unsigned long) => int
+        h(&out[0], size, data.Data(), data.Length(), if (key.Length() == 0) 0 as ptr<unsigned char> else key.Data(), key.Length())
+        return Take2(&out[0], size)
+    }
+}
+
+// `n` bytes of a local buffer as a string, the buffer zeroed.
+unsafe function Take2(ptr<unsigned char> p, unsigned long n) -> string {
+    string out = string("")
+    out.AppendBytes(p, n)
+    Zero(p, n)
+    return out
+}
+
+// HMAC-SHA-256 (RFC 2104, FIPS 198-1) of `data` with `key` (any length): 32 bytes.
+public function HmacSha256(string_view key, string_view data) -> string throws CryptoError {
+    return try Hmac(key, data, kHmac256State, 32)
+}
+
+// HMAC-SHA-512 of `data` with `key` (any length): 64 bytes.
+public function HmacSha512(string_view key, string_view data) -> string throws CryptoError {
+    return try Hmac(key, data, kHmac512State, 64)
+}
+
+function Hmac(string_view key, string_view data, int first, unsigned long size) -> string throws CryptoError {
+    unsigned long fs = try Sodium(first)
+    unsafe {
+        var stateBytes = (fs as ptr<unsigned char>) as extern "C" () => unsigned long
+        var init = (sys.AtomicLoad(&sodiumFns[first + 1]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+        var update = (sys.AtomicLoad(&sodiumFns[first + 2]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+        var final = (sys.AtomicLoad(&sodiumFns[first + 3]) as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>) => int
+        unsigned long sb = stateBytes() + 64  // room to align the state to 64 bytes
+        ptr<unsigned char> raw = mem.Alloc(sb)
+        ptr<unsigned char> st = ((raw as unsigned long + 63) / 64 * 64) as ptr<unsigned char>
+        unsigned char[64] out
+        init(st, key.Data(), key.Length())
+        update(st, data.Data(), data.Length())
+        final(st, &out[0])
+        Zero(raw, sb)
+        mem.Free(raw, sb)
+        return Take2(&out[0], size)
+    }
+}
+
+// SHA-1 (FIPS 180-4) of `data`: 20 bytes. NOT FOR SECURITY: SHA-1 collisions can be made. Only for protocols that
+// require it (the WebSocket handshake's Sec-WebSocket-Accept, RFC 6455 section 4.2.2) and old formats.
+public function Sha1(string_view data) -> string throws CryptoError {
+    unsigned char[20] out
+    when os == windows {
+        unsafe {
+            try WinHash("SHA1", data, &out[0], 20)
+        }
+    } else {
+        unsigned long f = try OpenSsl(0)
+        unsafe {
+            var h = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, unsigned long, ptr<unsigned char>) => ptr<unsigned char>
+            h(data.Data(), data.Length(), &out[0])
+        }
+    }
+    unsafe {
+        return Take2(&out[0], 20)
+    }
+}
+
+// PBKDF2 with HMAC-SHA-256 (RFC 8018 section 5.2): `size` bytes (1 to 1024) from `password` and `salt` after
+// `iterations` rounds (1 or more). SCRAM-SHA-256's Hi() (RFC 7677, RFC 5802 section 2.2). For storing passwords use
+// PasswordHash (Argon2id) instead.
+public function Pbkdf2Sha256(string_view password, string_view salt, unsigned int iterations, unsigned long size) -> string throws CryptoError {
+    if (iterations == 0 || size == 0 || size > 1024 || password.Length() > 2147483647 || salt.Length() > 2147483647 ||
+        iterations > 2147483647) {
+        throw CryptoError.BadInput(string("Pbkdf2Sha256 needs 1 or more iterations and a size of 1 to 1024 bytes"))
+    }
+    unsafe {
+        ptr<unsigned char> out = mem.Alloc(size)
+        int ok = 0
+        when os == windows {
+            try {
+                ok = try WinPbkdf2(password, salt, iterations, out, size)
+            } catch (CryptoError e) {
+                Zero(out, size)
+                mem.Free(out, size)
+                throw e
+            }
+        } else {
+            unsigned long f = 0
+            unsigned long md = 0
+            try {
+                f = try OpenSsl(1)
+                md = try OpenSsl(2)
+            } catch (CryptoError e) {
+                mem.Free(out, size)
+                throw e
+            }
+            var evp = (md as ptr<unsigned char>) as extern "C" () => ptr<unsigned char>
+            var pb = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, int, ptr<unsigned char>, int, int, ptr<unsigned char>, int, ptr<unsigned char>) => int
+            ok = pb(password.Data(), password.Length() as int, salt.Data(), salt.Length() as int, iterations as int, evp(),
+                    size as int, out)
+        }
+        if (ok != 1) {
+            Zero(out, size)
+            mem.Free(out, size)
+            throw CryptoError.Failed(string("PBKDF2 failed"))
+        }
+        return Take(out, size, size)
+    }
+}
+
+when os == windows {
+    // BCryptOpenAlgorithmProvider(&handle, algorithm (UTF-16), NULL, flags), BCryptHash (Windows 10) or
+    // BCryptDeriveKeyPBKDF2, BCryptCloseAlgorithmProvider; NTSTATUS 0 is success.
+    unsafe function WinOpen(string_view algorithm, unsigned int flags) -> unsigned long throws CryptoError {
+        unsigned long open = try Win("BCryptOpenAlgorithmProvider")
+        unsigned short[16] wide
+        for (unsigned long i = 0; i < algorithm.Length(); i++) {
+            wide[i] = algorithm[i] as unsigned short
+        }
+        wide[algorithm.Length()] = 0
+        unsigned long h = 0
+        var o = (open as ptr<unsigned char>) as extern "C" (ptr<unsigned long>, ptr<unsigned short>, unsigned long, unsigned int) => int
+        if (o(&h, &wide[0], 0, flags) != 0) {
+            throw CryptoError.Unavailable(string("Windows has no such algorithm (BCryptOpenAlgorithmProvider)"))
+        }
+        return h
+    }
+
+    unsafe function WinClose(unsigned long h) {
+        try {
+            unsigned long close = try Win("BCryptCloseAlgorithmProvider")
+            var c = (close as ptr<unsigned char>) as extern "C" (unsigned long, unsigned int) => int
+            c(h, 0)
+        } catch (CryptoError e) {
+        }
+    }
+
+    function WinHash(string_view algorithm, string_view data, ptr<unsigned char> out, unsigned long size) throws CryptoError {
+        unsafe {
+            unsigned long f = try Win("BCryptHash")
+            unsigned long h = try WinOpen(algorithm, 0)
+            var hash = (f as ptr<unsigned char>) as extern "C" (unsigned long, ptr<unsigned char>, unsigned int, ptr<unsigned char>, unsigned int, ptr<unsigned char>, unsigned int) => int
+            int st = hash(h, 0 as ptr<unsigned char>, 0, data.Data(), data.Length() as unsigned int, out, size as unsigned int)
+            WinClose(h)
+            if (st != 0) {
+                throw CryptoError.Failed(string("BCryptHash failed"))
+            }
+        }
+    }
+
+    unsafe function WinPbkdf2(string_view password, string_view salt, unsigned int iterations, ptr<unsigned char> out,
+                              unsigned long size) -> int throws CryptoError {
+        unsigned long f = try Win("BCryptDeriveKeyPBKDF2")
+        unsigned long h = try WinOpen("SHA256", 8)  // BCRYPT_ALG_HANDLE_HMAC_FLAG
+        var derive = (f as ptr<unsigned char>) as extern "C" (unsigned long, ptr<unsigned char>, unsigned int, ptr<unsigned char>, unsigned int, unsigned long, ptr<unsigned char>, unsigned int, unsigned int) => int
+        int st = derive(h, password.Data(), password.Length() as unsigned int, salt.Data(), salt.Length() as unsigned int,
+                        iterations as unsigned long, out, size as unsigned int, 0)
+        WinClose(h)
+        return if (st == 0) 1 else 0
+    }
+}
+
+// ---- passwords
+
+// A password storage string (Argon2id, libsodium's "interactive" cost: 2 passes over 64 MiB), with its own random salt
+// and the cost in it ("$argon2id$v=19$m=65536,t=2,p=1$..."). Keep it; check a password against it with PasswordVerify.
+public function PasswordHash(string_view password) -> string throws CryptoError {
+    unsigned long f = try Sodium(kPwStr)
+    unsafe {
+        var alg = (sys.AtomicLoad(&sodiumFns[kPwAlgArgon2id]) as ptr<unsigned char>) as extern "C" () => int
+        var ops = (sys.AtomicLoad(&sodiumFns[kPwOpsInteractive]) as ptr<unsigned char>) as extern "C" () => unsigned long
+        var memLimit = (sys.AtomicLoad(&sodiumFns[kPwMemInteractive]) as ptr<unsigned char>) as extern "C" () => unsigned long
+        var str = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long, unsigned long, unsigned long, int) => int
+        unsigned char[128] out
+        if (str(&out[0], password.Data(), password.Length(), ops(), memLimit(), alg()) != 0) {
+            throw CryptoError.Failed(string("Argon2id ran out of memory"))
+        }
+        unsigned long n = 0
+        while (n < kPasswordStringSize && out[n] != 0) {
+            n++
+        }
+        return Take2(&out[0], n)
+    }
+}
+
+// Whether `password` is the one `stored` (a PasswordHash string) was made from. False also for a damaged string.
+public function PasswordVerify(string_view stored, string_view password) -> bool throws CryptoError {
+    unsigned long f = try Sodium(kPwVerify)
+    if (stored.Length() >= kPasswordStringSize) {
+        return false
+    }
+    unsafe {
+        unsigned char[128] s
+        for (unsigned long i = 0; i < stored.Length(); i++) {
+            s[i] = stored[i]
+        }
+        s[stored.Length()] = 0
+        var verify = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+        return verify(&s[0], password.Data(), password.Length()) == 0
+    }
+}
+
+// Whether `stored` was made with another cost than PasswordHash uses now (then hash the password again once it was
+// verified). True for a string that is not a valid Argon2id string.
+public function PasswordNeedsRehash(string_view stored) -> bool throws CryptoError {
+    unsigned long f = try Sodium(kPwRehash)
+    if (stored.Length() >= kPasswordStringSize) {
+        return true
+    }
+    unsafe {
+        unsigned char[128] s
+        for (unsigned long i = 0; i < stored.Length(); i++) {
+            s[i] = stored[i]
+        }
+        s[stored.Length()] = 0
+        var ops = (sys.AtomicLoad(&sodiumFns[kPwOpsInteractive]) as ptr<unsigned char>) as extern "C" () => unsigned long
+        var memLimit = (sys.AtomicLoad(&sodiumFns[kPwMemInteractive]) as ptr<unsigned char>) as extern "C" () => unsigned long
+        var rehash = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, unsigned long, unsigned long) => int
+        return rehash(&s[0], ops(), memLimit()) != 0
+    }
+}
+
+// A `size`-byte key (16 to 1024) from `password` and a 16-byte `salt` (RandomBytes(kSaltSize), kept with what the key
+// protects), with Argon2id at the interactive cost. The same password and salt give the same key.
+public function DeriveKey(string_view password, string_view salt, unsigned long size = 32) -> string throws CryptoError {
+    try Need("the salt", salt, kSaltSize)
+    if (size < 16 || size > 1024) {
+        throw CryptoError.BadInput(string("DeriveKey's size is 16 to 1024 bytes"))
+    }
+    unsigned long f = try Sodium(kPw)
+    unsafe {
+        var alg = (sys.AtomicLoad(&sodiumFns[kPwAlgArgon2id]) as ptr<unsigned char>) as extern "C" () => int
+        var ops = (sys.AtomicLoad(&sodiumFns[kPwOpsInteractive]) as ptr<unsigned char>) as extern "C" () => unsigned long
+        var memLimit = (sys.AtomicLoad(&sodiumFns[kPwMemInteractive]) as ptr<unsigned char>) as extern "C" () => unsigned long
+        var pw = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, unsigned long, ptr<unsigned char>, unsigned long, ptr<unsigned char>, unsigned long, unsigned long, int) => int
+        ptr<unsigned char> out = mem.Alloc(size)
+        if (pw(out, size, password.Data(), password.Length(), salt.Data(), ops(), memLimit(), alg()) != 0) {
+            mem.Free(out, size)
+            throw CryptoError.Failed(string("Argon2id ran out of memory"))
+        }
+        return Take(out, size, size)
+    }
+}
+
+// ---- Ed25519 signatures
+
+// A new Ed25519 key pair from the secure random source.
+public function SignKeyPair() -> SignKeys throws CryptoError {
+    string seed = try RandomBytes(kSeedSize)
+    SignKeys k = try SignKeyPairFromSeed(seed)
+    Wipe(ref seed)
+    return k
+}
+
+// The Ed25519 key pair of a 32-byte seed (RFC 8032's secret key): the same seed always gives the same pair.
+public function SignKeyPairFromSeed(string_view seed) -> SignKeys throws CryptoError {
+    try Need("the seed", seed, kSeedSize)
+    unsigned long f = try Sodium(kSignSeedKeyPair)
+    unsafe {
+        unsigned char[32] pk
+        unsigned char[64] sk
+        var kp = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned char>) => int
+        kp(&pk[0], &sk[0], seed.Data())
+        return SignKeys { publicKey = Take2(&pk[0], 32), secretKey = Take2(&sk[0], 64) }
+    }
+}
+
+// The 64-byte Ed25519 signature of `message` with a 64-byte secret key.
+public function Sign(string_view secretKey, string_view message) -> string throws CryptoError {
+    try Need("the secret key", secretKey, kSignSecretSize)
+    unsigned long f = try Sodium(kSignDetached)
+    unsafe {
+        unsigned char[64] sig
+        unsigned long n = 0
+        var sign = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned long>, ptr<unsigned char>, unsigned long, ptr<unsigned char>) => int
+        sign(&sig[0], &n, message.Data(), message.Length(), secretKey.Data())
+        return Take2(&sig[0], 64)
+    }
+}
+
+// Whether `signature` is a valid Ed25519 signature of `message` by the owner of `publicKey`. False for a wrong size.
+public function Verify(string_view publicKey, string_view message, string_view signature) -> bool throws CryptoError {
+    unsigned long f = try Sodium(kSignVerify)
+    if (publicKey.Length() != kSignPublicSize || signature.Length() != kSignatureSize) {
+        return false
+    }
+    unsafe {
+        var verify = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long, ptr<unsigned char>) => int
+        return verify(signature.Data(), message.Data(), message.Length(), publicKey.Data()) == 0
+    }
+}
+
+// ---- X25519 key exchange
+
+// A new X25519 key pair: the secret is 32 random bytes.
+public function ExchangeKeyPair() -> ExchangeKeys throws CryptoError {
+    string secret = try RandomBytes(kExchangeSize)
+    ExchangeKeys k = try ExchangeKeyPairFromSecret(secret)
+    Wipe(ref secret)
+    return k
+}
+
+// The X25519 key pair of a 32-byte secret (RFC 7748 section 6.1: the public key is the secret times the base point).
+public function ExchangeKeyPairFromSecret(string_view secret) -> ExchangeKeys throws CryptoError {
+    try Need("the secret key", secret, kExchangeSize)
+    unsigned long f = try Sodium(kScalarMultBase)
+    unsafe {
+        unsigned char[32] q
+        var base = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>) => int
+        if (base(&q[0], secret.Data()) != 0) {
+            throw CryptoError.Failed(string("X25519 refused the secret key"))
+        }
+        string s = string("")
+        s.AppendBytes(secret.Data(), 32)
+        return ExchangeKeys { publicKey = Take2(&q[0], 32), secretKey = s }
+    }
+}
+
+// The 32-byte X25519 shared secret of my secret key and the other side's public key (both sides get the same). Hash it
+// (with both public keys) before using it as a key. Fails for a public key that gives the all-zero result.
+public function SharedSecret(string_view mySecret, string_view theirPublic) -> string throws CryptoError {
+    try Need("the secret key", mySecret, kExchangeSize)
+    try Need("the public key", theirPublic, kExchangeSize)
+    unsigned long f = try Sodium(kScalarMult)
+    unsafe {
+        unsigned char[32] q
+        var mult = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned char>) => int
+        if (mult(&q[0], mySecret.Data(), theirPublic.Data()) != 0) {
+            Zero(&q[0], 32)
+            throw CryptoError.Failed(string("X25519: the public key is weak (the shared secret would be zero)"))
+        }
+        return Take2(&q[0], 32)
+    }
+}
+
+// ---- XChaCha20-Poly1305 authenticated encryption
+
+// A new random 32-byte key.
+public function NewKey() -> string throws CryptoError {
+    return try RandomBytes(kKeySize)
+}
+
+// A new random 24-byte nonce (random nonces of this size do not repeat in practice).
+public function NewNonce() -> string throws CryptoError {
+    return try RandomBytes(kNonceSize)
+}
+
+// `plain` encrypted and authenticated with a 32-byte key and a 24-byte nonce (never use a nonce twice with one key);
+// `extra` is authenticated but not encrypted (a header, an id). The result is the ciphertext and a 16-byte tag.
+public function Encrypt(string_view key, string_view nonce, string_view plain, string_view extra = "") -> string throws CryptoError {
+    try Need("the key", key, kKeySize)
+    try Need("the nonce", nonce, kNonceSize)
+    unsigned long f = try Sodium(kAeadEncrypt)
+    unsafe {
+        unsigned long size = plain.Length() + kTagSize
+        ptr<unsigned char> out = mem.Alloc(size)
+        unsigned long n = 0
+        var enc = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned long>, ptr<unsigned char>, unsigned long, ptr<unsigned char>, unsigned long, ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned char>) => int
+        enc(out, &n, plain.Data(), plain.Length(), extra.Data(), extra.Length(), 0 as ptr<unsigned char>, nonce.Data(), key.Data())
+        return Take(out, n, size)
+    }
+}
+
+// What Encrypt encrypted, after checking its tag; NotAuthentic when the ciphertext, the extra data, the key or the
+// nonce is not what Encrypt was given.
+public function Decrypt(string_view key, string_view nonce, string_view sealed, string_view extra = "") -> string throws CryptoError {
+    try Need("the key", key, kKeySize)
+    try Need("the nonce", nonce, kNonceSize)
+    if (sealed.Length() < kTagSize) {
+        throw CryptoError.NotAuthentic
+    }
+    unsigned long f = try Sodium(kAeadDecrypt)
+    unsafe {
+        unsigned long size = sealed.Length() - kTagSize + 1
+        ptr<unsigned char> out = mem.Alloc(size)
+        unsigned long n = 0
+        var dec = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned long>, ptr<unsigned char>, ptr<unsigned char>, unsigned long, ptr<unsigned char>, unsigned long, ptr<unsigned char>, ptr<unsigned char>) => int
+        if (dec(out, &n, 0 as ptr<unsigned char>, sealed.Data(), sealed.Length(), extra.Data(), extra.Length(), nonce.Data(), key.Data()) != 0) {
+            Zero(out, size)
+            mem.Free(out, size)
+            throw CryptoError.NotAuthentic
+        }
+        return Take(out, n, size)
+    }
+}
+
+// Encrypt with a new random nonce, which goes first in the result (24 bytes, then the ciphertext and tag).
+public function Seal(string_view key, string_view plain, string_view extra = "") -> string throws CryptoError {
+    string nonce = try NewNonce()
+    string out = nonce.Copy()
+    string body = try Encrypt(key, nonce, plain, extra)
+    out.Append(body)
+    return out
+}
+
+// What Seal sealed (the nonce read from its start); NotAuthentic as Decrypt.
+public function Open(string_view key, string_view sealed, string_view extra = "") -> string throws CryptoError {
+    if (sealed.Length() < kNonceSize + kTagSize) {
+        throw CryptoError.NotAuthentic
+    }
+    string nonce = string("")
+    string body = string("")
+    unsafe {  // bytes, not text: copied, so no UTF-8 check cuts them
+        nonce.AppendBytes(sealed.Data(), kNonceSize)
+        body.AppendBytes(sealed.Data() + kNonceSize, sealed.Length() - kNonceSize)
+    }
+    return try Decrypt(key, nonce, body, extra)
+}
+
+// ---- helpers
+
+// Whether `a` and `b` hold the same bytes, in a time that depends only on their length (for tags, tokens, MACs).
+// Different lengths are false at once (the length is not secret).
+public function Equal(string_view a, string_view b) -> bool throws CryptoError {
+    if (a.Length() != b.Length()) {
+        return false
+    }
+    if (a.Length() == 0) {
+        return true
+    }
+    unsigned long f = try Sodium(kMemcmp)
+    unsafe {
+        var cmp = (f as ptr<unsigned char>) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned long) => int
+        return cmp(a.Data(), b.Data(), a.Length()) == 0
+    }
+}
+
+// Zero the bytes of `s` (a key, a password) and empty it. Copies made before (by Copy, or when the string grew) are not
+// reached: wipe each.
+public function Wipe(ref string s) {
+    unsafe {
+        string_view v = s.AsStr()
+        Zero(v.Data(), v.Length())
+    }
+    s.Clear()
+}

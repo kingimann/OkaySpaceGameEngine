@@ -183,6 +183,7 @@ field sheetColumns: Flipbook Columns | The picture is a grid of animation frames
 field sheetRows: Flipbook Rows | How many frames down the picture's grid; the frames play left to right, top to bottom.
 field sheetCycles: Flipbook Cycles | How many times each particle plays the frames over its life.
 field sheetBlend: Smooth Flipbook | Mix each frame into the next as the particle ages, so the animation does not step.
+field collideSeen: Collide with What the Camera Sees | With Collision on, particles also bounce off any surface the camera saw in the last frame or two (walls, props, characters); off the screen or hidden behind something, they pass through.
 
 part LODGroup = Detail by Distance
 in: Tools & Advanced

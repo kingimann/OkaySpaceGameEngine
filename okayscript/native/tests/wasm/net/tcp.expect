@@ -1,0 +1,5 @@
+echo: HELLO OVER TCP
+echo: SECOND LINE
+closed port: connection refused
+listening
+served: from the test

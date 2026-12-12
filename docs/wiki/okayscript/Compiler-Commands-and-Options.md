@@ -314,7 +314,12 @@ or reads standard input waits without freezing the page: `run()` and `runOkayScr
 and events go on meanwhile, and the page's `stdin` function may answer with a Promise of the bytes. Without JSPI a
 sleep is a busy wait.
 
-Not yet on wasm32: files, sockets and processes (the browser has none: an IoError), structs and arrays
+Sockets: TCP works where the host has it, through `options.net`, an object shaped like Deno's `Deno.connect` and
+`Deno.listen` (under Deno the loader uses Deno itself; a browser has no TCP). `prog.waiting.Name(...)` calls an exported
+function as a Promise that may wait on sockets; such calls and main run one at a time. Experimental, run in tests in
+Chromium only, not yet on Deno.
+
+Not yet on wasm32: files and processes (the browser has none: an IoError), UDP, `net.Poller` and name lookup, structs and arrays
 across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's
 position are printed). Design and status: `docs/design/okayscript_wasm.md`.
 

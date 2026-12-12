@@ -246,7 +246,8 @@ the failed check's position (an object has no trace table) and ends the process 
 - **WebAssembly (`wasm32`): Experimental** (2026-12-12, `docs/design/okayscript_wasm.md`). `okayscript build
   --target wasm32 prog.okay` writes `prog.wasm` and `prog.js`, the loader a page imports (`runOkayScript`,
   `loadOkayScript`). The standard library's system calls are answered by the loader: output, exit and panics, memory,
-  clocks, arguments and environment work; files, processes, sockets and threads do not (an IoError, ENOSYS). The
+  clocks, arguments and environment work; TCP sockets work where the host has them (Deno, or a page's `options.net`;
+  tested in Chromium only); files and processes do not (an IoError, ENOSYS). The
   program's `export "C"` functions can be called from JavaScript and its `extern "C"` functions are JavaScript functions
   the page gives: numbers, bool, char, pointers and text (`string_view`) cross (OS2264 refuses the rest). SIMD vectors use wasm
   SIMD128. Threads run in Web Workers on shared memory (the page must be cross-origin isolated). Not yet: a stack

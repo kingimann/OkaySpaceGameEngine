@@ -4,7 +4,8 @@
 # the pre-installed headless Chromium (browser_run.js) and their output compared with what the native programs print.
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
-# JavaScript interop test (interop/), the okay.web page test (web/) and the calls that wait (wait/).
+# JavaScript interop test (interop/), the okay.web page test (web/), the calls that wait (wait/)
+# and TCP sockets (net/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
 # is the wasm32 answer where the target shows, as build_values prints os and arch), and panic/ of both/ (exit 70, the
 # output without its "  at" lines = .out).
@@ -151,6 +152,16 @@ if [[ -z "$FILTER" || "wait" == *"$FILTER"* ]]; then
     pass=$((pass + 1))
   else
     echo "FAIL wasm wait: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# TCP sockets through the loader's provider (net/): a client, a refused connection, a server, a waiting export
+if [[ -z "$FILTER" || "net" == *"$FILTER"* ]]; then
+  if (cd "$HERE/net" && "$OK" build --target wasm32 tcp.okay -o "$W/tcp.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/tcp.wasm" > /dev/null &&
+     timeout 300 node "$HERE/net/run_net.js" "$W/tcp.js" "$W/tcp.wasm" "$HERE/net/tcp.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm net: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"

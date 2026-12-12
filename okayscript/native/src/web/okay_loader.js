@@ -132,6 +132,280 @@ function webImports(m) {
   };
 }
 
+// ---- TCP sockets, for a host that has them (Deno: Supabase Edge Functions, docs/design/okayscript_wasm.md 7a).
+// `provider` is shaped like Deno's own API (the Deno manual's Deno.connect and Deno.listen): connect({ hostname, port })
+// gives a Promise of a connection, listen({ hostname, port }) a listener; a connection has read(bytes) (a Promise of the
+// count, null at the end), write(bytes) (a Promise of the count), closeWrite(), close(), localAddr and remoteAddr
+// ({ hostname, port }); a listener has accept() (a Promise of a connection), close() and addr. Under Deno the loader
+// uses Deno itself; a test gives its own. The module's socket calls (Linux x86-64 numbers, okay/net/linux.okay) are
+// answered on a table of sockets: writes are queued and sent in order (like the kernel's send buffer), reads come from
+// what arrived, and a call that has to wait gives a Promise (later), which suspends main where JSPI exists (makeSyscall).
+// From the Linux man pages socket(2), connect(2), accept4(2), sendto(2), recvfrom(2), ppoll(2), fcntl(2), getsockopt(2),
+// shutdown(2), and ip(7) for the address layout. Our own code.
+const EINPROGRESS = -115n;
+const ERRNO = { ConnectionRefused: -111n, TimedOut: -110n, ConnectionReset: -104n, ConnectionAborted: -103n,
+                BrokenPipe: -32n, AddrInUse: -98n, AddrNotAvailable: -99n, NotConnected: -107n, PermissionDenied: -13n,
+                NotFound: -113n };  // NotFound: no route to the host (EHOSTUNREACH)
+
+function makeSockets(provider, m) {
+  const sockets = new Map();  // fd -> socket
+  let nextFd = 1000;  // far from standard input, output and error
+  const errnoOf = (err) => ERRNO[err && err.name] || ERRNO[err && err.code] || -104n;
+  const get = (fd) => sockets.get(Number(fd));
+
+  // a socket address (struct sockaddr_in, or sockaddr_in6 when the family is 10) -> { hostname, port }
+  function readAddress(at) {
+    const v = m.view();
+    const family = v.getUint16(m.addr(at), true);
+    const port = v.getUint16(m.addr(at) + 2, false);
+    if (family === 2) return { hostname: Array.from(m.bytesAt(Number(at) + 4, 4)).join("."), port };
+    const words = [];
+    for (let i = 0; i < 8; i++) words.push(v.getUint16(m.addr(at) + 8 + 2 * i, false).toString(16));
+    return { hostname: words.join(":"), port };
+  }
+  // { hostname, port } -> the socket address bytes at `at` (room in *lengthAt, a 32-bit number, which gets the size)
+  function writeAddress(where, at, lengthAt) {
+    if (!at || !where) return;
+    const v = m.view();
+    const room = v.getUint32(m.addr(lengthAt), true);
+    const bytes = new Uint8Array(16);
+    const out = new DataView(bytes.buffer);
+    out.setUint16(0, 2, true);
+    out.setUint16(2, where.port || 0, false);
+    const parts = String(where.hostname || "0.0.0.0").split(".").map(Number);
+    if (parts.length === 4) bytes.set(parts, 4);
+    m.bytesAt(at, Math.min(room, 16)).set(bytes.subarray(0, Math.min(room, 16)));
+    v.setUint32(m.addr(lengthAt), 16, true);
+  }
+
+  function open(family, nonblock) {
+    const fd = nextFd++;
+    sockets.set(fd, { fd, family, nonblock, conn: null, listener: null, connecting: null, bindTo: null, error: 0n,
+                      input: new Uint8Array(0), ended: false, reading: null, writing: Promise.resolve(),
+                      waiting: [], accepting: null });
+    return BigInt(fd);
+  }
+  function take(s, at, n) {  // received bytes into memory
+    const count = Math.min(n, s.input.length);
+    m.bytesAt(at, count).set(s.input.subarray(0, count));
+    s.input = s.input.slice(count);
+    return BigInt(count);
+  }
+  function fill(s) {  // a Promise that settles when more input came, the other end closed or the read failed
+    if (!s.reading) {
+      const buffer = new Uint8Array(65536);
+      s.reading = s.conn.read(buffer).then((n) => {
+        if (n === null) s.ended = true;
+        else {
+          const joined = new Uint8Array(s.input.length + n);
+          joined.set(s.input);
+          joined.set(buffer.subarray(0, n), s.input.length);
+          s.input = joined;
+        }
+      }, (err) => { s.error = errnoOf(err); s.ended = true; }).finally(() => { s.reading = null; });
+    }
+    return s.reading;
+  }
+  function acceptNext(s) {  // a Promise that settles when a connection waits on listener s
+    if (!s.accepting) {
+      s.accepting = s.listener.accept().then((c) => { s.waiting.push(c); },
+                                             (err) => { s.error = errnoOf(err); }).finally(() => { s.accepting = null; });
+    }
+    return s.accepting;
+  }
+  const readable = (s) => s.input.length > 0 || s.ended || s.error !== 0n || s.waiting.length > 0;
+  const writable = (s) => (s.conn !== null && !s.connecting) || s.error !== 0n;
+  function received(s, at, n) {
+    if (s.input.length > 0) return take(s, at, n);
+    if (s.error !== 0n) { const e = s.error; s.error = 0n; return e; }
+    return 0n;  // the end
+  }
+
+  // ppoll's pollfd entries (int fd; short events; short revents): how many are ready, their revents written
+  function pollReady(at, count) {
+    const v = m.view();
+    let ready = 0;
+    for (let i = 0; i < count; i++) {
+      const entry = m.addr(at) + 8 * i;
+      const s = get(v.getInt32(entry, true));
+      const events = v.getInt16(entry + 4, true);
+      let revents = 0;
+      if (s) {
+        if ((events & 1) && readable(s)) revents |= 1;  // POLLIN
+        if ((events & 4) && writable(s)) revents |= 4;  // POLLOUT
+        if (s.error !== 0n) revents |= 8;  // POLLERR
+      }
+      v.setInt16(entry + 6, revents, true);
+      if (revents) ready++;
+    }
+    return ready;
+  }
+  function pollWaits(at, count) {  // what ppoll waits for: the Promises that settle when one of its sockets may be ready
+    const v = m.view();
+    const waits = [];
+    for (let i = 0; i < count; i++) {
+      const entry = m.addr(at) + 8 * i;
+      const s = get(v.getInt32(entry, true));
+      if (!s) continue;
+      const events = v.getInt16(entry + 4, true);
+      if (s.connecting) waits.push(s.connecting);
+      else if ((events & 1) && s.listener) waits.push(acceptNext(s));
+      else if ((events & 1) && s.conn) waits.push(fill(s));
+    }
+    return waits;
+  }
+  function accepted(s, at, lengthAt) {
+    const c = s.waiting.shift();
+    const fd = open(s.family, false);
+    get(fd).conn = c;
+    writeAddress(c.remoteAddr, at, lengthAt);
+    return fd;
+  }
+
+  return {
+    // the call answered now: its result, or undefined when it is not a socket call
+    now(n, a, b, c, d, e, f) {
+      const s = get(a);
+      switch (Number(n)) {
+        case 41:  // socket(family, type | flags, protocol): streams (TCP) only
+          if ((Number(b) & 15) !== 1) return -93n;  // EPROTONOSUPPORT: no UDP here
+          return open(Number(a), (b & 2048n) !== 0n);
+        case 49:  // bind: kept for listen
+          if (!s) return undefined;
+          s.bindTo = readAddress(b);
+          return 0n;
+        case 50:  // listen
+          if (!s) return undefined;
+          try {
+            s.listener = provider.listen({ hostname: s.bindTo ? s.bindTo.hostname : "0.0.0.0", port: s.bindTo ? s.bindTo.port : 0 });
+          } catch (err) {
+            return errnoOf(err);
+          }
+          return 0n;
+        case 42:  // connect: a non-blocking socket starts it and says EINPROGRESS (later waits for it otherwise)
+          if (!s) return undefined;
+          if (s.conn) return -106n;  // EISCONN
+          if (!s.connecting) {
+            const where = readAddress(b);  // now: memory may move before the Promise runs
+            s.connecting = Promise.resolve().then(() => provider.connect(where)).then(
+              (conn) => { s.conn = conn; }, (err) => { s.error = errnoOf(err); }).finally(() => { s.connecting = null; });
+          }
+          return s.nonblock ? EINPROGRESS : -11n;
+        case 288:  // accept4
+          if (!s) return undefined;
+          if (!s.listener) return -22n;  // EINVAL
+          if (s.waiting.length > 0) return accepted(s, b, c);
+          acceptNext(s);
+          return -11n;
+        case 44: {  // sendto: queued in order; a failure is said by the next call
+          if (!s) return undefined;
+          if (!s.conn) return s.error !== 0n ? s.error : -107n;  // ENOTCONN
+          if (s.error !== 0n) { const err = s.error; s.error = 0n; return err; }
+          const bytes = m.bytesAt(b, c).slice();
+          const conn = s.conn;
+          s.writing = s.writing.then(async () => {
+            for (let done = 0; done < bytes.length;) done += await conn.write(bytes.subarray(done));
+          }).catch((err) => { s.error = errnoOf(err); });
+          return BigInt(bytes.length);
+        }
+        case 45:  // recvfrom
+          if (!s) return undefined;
+          if (!s.conn) return s.error !== 0n ? s.error : -107n;
+          if (readable(s)) return received(s, b, Number(c));
+          fill(s);
+          return -11n;  // EAGAIN: later waits when the socket blocks and main can wait
+        case 271: {  // ppoll(fds, count, timeout, mask, size)
+          const ready = pollReady(a, Number(b));
+          if (ready > 0 || pollWaits(a, Number(b)).length === 0) return BigInt(ready);
+          return 0n;  // nothing yet (later waits for it when main can wait)
+        }
+        case 72:  // fcntl: F_GETFL 3, F_SETFL 4 (O_NONBLOCK 2048)
+          if (!s) return undefined;
+          if (b === 3n) return s.nonblock ? 2050n : 2n;
+          if (b === 4n) s.nonblock = (c & 2048n) !== 0n;
+          return 0n;
+        case 54:  // setsockopt: TCP_NODELAY and the like; the host decides
+          return s ? 0n : undefined;
+        case 55: {  // getsockopt: SO_ERROR (level 1, option 4)
+          if (!s) return undefined;
+          const v = m.view();
+          const err = b === 1n && c === 4n ? -Number(s.error) : 0;
+          if (b === 1n && c === 4n) s.error = 0n;
+          v.setInt32(m.addr(d), err, true);
+          v.setUint32(m.addr(e), 4, true);
+          return 0n;
+        }
+        case 51:  // getsockname
+        case 52:  // getpeername
+          if (!s) return undefined;
+          if (s.listener) writeAddress(s.listener.addr, b, c);
+          else if (s.conn) writeAddress(Number(n) === 51 ? s.conn.localAddr : s.conn.remoteAddr, b, c);
+          else return -107n;
+          return 0n;
+        case 48:  // shutdown: writing (1) or both (2) ends this side once the queued writes are sent
+          if (!s) return undefined;
+          if (s.conn && b !== 0n) {
+            const conn = s.conn;
+            s.writing = s.writing.then(() => conn.closeWrite && conn.closeWrite()).catch(() => {});
+          }
+          return 0n;
+        case 3:  // close
+          if (!s) return undefined;
+          sockets.delete(s.fd);
+          if (s.listener) s.listener.close();
+          if (s.conn) {
+            const conn = s.conn;
+            s.writing.then(() => conn.close()).catch(() => {});
+          }
+          return 0n;
+        default:
+          return undefined;
+      }
+    },
+    // the same call when main can wait: a Promise of its result, or null when `now` answers it
+    later(n, a, b, c, d, e, f) {
+      const s = get(a);
+      switch (Number(n)) {
+        case 42:  // connect on a blocking socket: its outcome
+          if (!s || s.nonblock || s.conn) return null;
+          this.now(n, a, b, c, d, e, f);
+          return s.connecting.then(() => {
+            if (s.error !== 0n) { const err = s.error; s.error = 0n; return err; }
+            return 0n;
+          });
+        case 288:  // accept4 on a blocking listener
+          if (!s || s.nonblock || !s.listener || s.waiting.length > 0) return null;
+          return (async () => {
+            while (s.waiting.length === 0 && s.error === 0n) await acceptNext(s);
+            if (s.waiting.length === 0) { const err = s.error; s.error = 0n; return err; }
+            return accepted(s, b, c);
+          })();
+        case 45:  // recvfrom on a blocking socket with nothing yet (MSG_DONTWAIT, 64, never waits)
+          if (!s || s.nonblock || (d & 64n) !== 0n || !s.conn || readable(s)) return null;
+          return (async () => {
+            while (!readable(s)) await fill(s);
+            return received(s, b, Number(c));
+          })();
+        case 44:  // sendto: queued, never waits
+          return null;
+        case 271: {  // ppoll: wait for one of its sockets, or the timeout (none: as long as it takes)
+          if (pollReady(a, Number(b)) > 0) return null;
+          const waits = pollWaits(a, Number(b));
+          if (waits.length === 0) return null;
+          if (c !== 0n) {
+            const v = m.view();
+            const ms = Number(v.getBigInt64(m.addr(c), true)) * 1000 + Number(v.getBigInt64(m.addr(c) + 8, true)) / 1e6;
+            waits.push(new Promise((done) => setTimeout(done, ms)));
+          }
+          return Promise.race(waits).then(() => BigInt(pollReady(a, Number(b))));
+        }
+        default:
+          return null;
+      }
+    },
+  };
+}
+
 // The system calls (Linux x86-64 numbers) a module makes through env.syscall, done for a browser. `host` says where:
 // memory() the module's memory, write(fd, bytes), stdin(n), mapMemory(bytes) -> address or ENOMEM, futex(op, word
 // index, value, timeout ms or -1) for FUTEX_WAIT (op 0) and FUTEX_WAKE (1), sleepMs(ms), exit(code) for exit_group,
@@ -154,7 +428,12 @@ function makeSyscall(host) {
     const v = view();
     return Number(v.getBigInt64(addr(at), true)) * 1000 + Number(v.getBigInt64(addr(at) + 8, true)) / 1e6;
   };
+  const net = host.net ? makeSockets(host.net, { view, addr, bytesAt }) : null;
   function syscall(n, a, b, c, d, e, f) {
+    if (net) {
+      const answer = net.now(n, a, b, c, d, e, f);
+      if (answer !== undefined) return answer;
+    }
     switch (Number(n)) {
       case 0:  // read: standard input only, and only when the page gives one
         if (a === 0n && host.stdin) {
@@ -223,7 +502,11 @@ function makeSyscall(host) {
   // The calls that can wait (OkayCodegen sends them to env.syscall_wait): when the page can suspend the module
   // (JSPI, below), a sleep or a read of standard input gives a Promise and the page goes on meanwhile; null when the
   // call has nothing to wait for and the plain call answers it.
-  syscall.later = function later(n, a, b, c) {
+  syscall.later = function later(n, a, b, c, d, e, f) {
+    if (net) {
+      const waiting = net.later(n, a, b, c, d, e, f);
+      if (waiting) return waiting;
+    }
     switch (Number(n)) {
       case 35: {  // nanosleep: a timer instead of a busy wait
         const ms = timespecMs(a);
@@ -287,10 +570,10 @@ export async function loadOkayScript(source, options = {}) {
   const stdout = lineWriter(options.stdout || ((t) => console.log(t.replace(/\n$/, ""))));
   const stderr = lineWriter(options.stderr || ((t) => console.error(t.replace(/\n$/, ""))));
   const module = await compileSource(source);
-  if (usesThreads(module)) {
-    throw new Error("a program with threads runs in workers: start it with runOkayScript");
-  }
-  let memory = null;
+  // A module built for threads (its code can start one) runs here on one thread: its shared memory is made here, and
+  // starting a thread fails (EAGAIN, as clone(2) says when it cannot), which the program sees as an error. A program
+  // that does start threads runs in workers: runOkayScript (runThreads below).
+  let memory = usesThreads(module) ? sharedMemory(module) : null;
   let heapNext = 0;  // where the next mmap starts: the end of memory when the module starts
 
   const view = () => new DataView(memory.buffer);
@@ -347,6 +630,8 @@ export async function loadOkayScript(source, options = {}) {
       else (fd === 1 ? stdout : stderr).bytes(data);
     },
     stdin: options.stdin,
+    // sockets: options.net (shaped like Deno's API, makeSockets), else Deno's own when the loader runs under Deno
+    net: options.net || (typeof Deno !== "undefined" && typeof Deno.connect === "function" ? Deno : null),
     mapMemory,
     futex: (op) => (op === 0 ? EAGAIN : 0n),  // one thread: a wake finds nobody, a wait would never end
     sleepMs(ms) {  // a page cannot block, so the time passes in a wait loop
@@ -396,12 +681,13 @@ export async function loadOkayScript(source, options = {}) {
   let suspendable = false;
   const env = {
     syscall,
+    ...(memory ? { memory, thread_start: () => -11n } : {}),
     syscall_wait: !canSuspend ? syscall : new WebAssembly.Suspending((n, a, b, c, d, e, f) => {
-      const later = suspendable ? syscall.later(n, a, b, c) : null;
+      const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
       return later || syscall(n, a, b, c, d, e, f);
     }),
     ...webImports({
-      readString: (at, length) => new TextDecoder("utf-8").decode(bytesAt(at, length)),
+      readString: (at, length) => new TextDecoder("utf-8").decode(bytesAt(at, length).slice()),
       bytesAt,
       callHandler,
       currentEvent: () => event,
@@ -410,7 +696,7 @@ export async function loadOkayScript(source, options = {}) {
   // JavaScript functions the program declares with `extern "C"` (by their names); a string_view parameter comes in as
   // an address and a length (the okay.js section says which), given to the function as a JavaScript string
   const boundary = readBoundary(module);
-  const decode = (at, length) => (Number(length) === 0 ? "" : new TextDecoder("utf-8").decode(bytesAt(at, length)));
+  const decode = (at, length) => (Number(length) === 0 ? "" : new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
   for (const [name, fn] of Object.entries(options.imports || {})) {
     const kinds = boundary.imports[name];
     if (!kinds || !kinds.params.includes("s")) {
@@ -440,7 +726,7 @@ export async function loadOkayScript(source, options = {}) {
   const waits = WebAssembly.Module.imports(module).some((i) => i.module === "env" && i.name === "syscall_wait");
   let instance = null;
   instance = await WebAssembly.instantiate(module, { env });
-  memory = instance.exports.memory;
+  if (!memory) memory = instance.exports.memory;
 
   function guard(fn) {
     // a call that ends the program (exit or panic) becomes an OkayExit for the caller to see
@@ -457,19 +743,19 @@ export async function loadOkayScript(source, options = {}) {
     };
   }
 
-  const exports = {};
-  for (const [name, value] of Object.entries(instance.exports)) {
-    if (typeof value !== "function" || name === "_start") continue;
-    const kinds = boundary.exports[name];
-    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) {
-      exports[name] = guard(value);
-      continue;
-    }
-    // a string argument is copied into the program's heap for the call (UTF-8) and freed after it; a string_view result
-    // (an address and a length) is read into a JavaScript string
-    exports[name] = guard((...args) => {
+  // An exported function for JavaScript: a string argument is copied into the program's heap for the call (UTF-8) and
+  // freed after it; a string_view result (an address and a length) is read into a JavaScript string. `value` may give a
+  // Promise (a function made `promising`): the result is read and the copies freed when it settles.
+  function exported(value, kinds) {
+    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) return value;
+    return (...args) => {
       const raw = [];
       const blocks = [];
+      const free = () => {
+        for (const [at, n] of blocks) instance.exports.__okay_free(BigInt(at), BigInt(n));
+      };
+      const finish = (got) => (kinds.result === "s" ? decode(got[0] >>> 0, got[1] >>> 0) : got);
+      let got;
       try {
         for (let i = 0; i < kinds.params.length; i++) {
           if (kinds.params[i] !== "s") {
@@ -486,17 +772,53 @@ export async function loadOkayScript(source, options = {}) {
           bytesAt(at, bytes.length).set(bytes);
           raw.push(at, bytes.length);
         }
-        const got = value(...raw);
-        return kinds.result === "s" ? decode(got[0] >>> 0, got[1] >>> 0) : got;
-      } finally {
-        for (const [at, n] of blocks) instance.exports.__okay_free(BigInt(at), BigInt(n));
+        got = value(...raw);
+      } catch (err) {
+        free();
+        throw err;
       }
+      if (got instanceof Promise) return got.then(finish).finally(free);
+      try {
+        return finish(got);
+      } finally {
+        free();
+      }
+    };
+  }
+  // Calls that may wait (main, and the `waiting` exports below) take turns: they share the module's one stack, so a
+  // second one may start only when the first has ended. `line` is the end of the last one.
+  let line = Promise.resolve();
+  function inTurn(start) {
+    const call = line.then(() => {
+      suspendable = true;
+      return start();
+    }).finally(() => {
+      suspendable = false;
+      stdout.flush();
+      stderr.flush();
     });
+    line = call.catch(() => {});
+    return call;
+  }
+  const exports = {};
+  const waiting = {};
+  for (const [name, value] of Object.entries(instance.exports)) {
+    if (typeof value !== "function" || name === "_start") continue;
+    const kinds = boundary.exports[name];
+    exports[name] = guard(exported(value, kinds));
+    // with JSPI: the same function giving a Promise, able to sleep, read and use sockets while the page goes on
+    if (canSuspend && waits && !name.startsWith("__okay")) {
+      const call = exported(WebAssembly.promising(value), kinds);
+      waiting[name] = (...args) => inTurn(() => call(...args));
+    }
   }
   return {
     instance,
     memory,
     exports,
+    // the exported functions as Promises that may wait (JSPI and a program that has calls that wait; else empty): for
+    // a server (an Edge Function) whose exports read sockets. One runs at a time, and not while main runs.
+    waiting,
     // main: the exit code (0 when main returns normally, 70 after a panic), or null when main called okay.web's Run
     // and the program goes on running for its handlers (options.onExit(code) is called if one of them ends it)
     // With JSPI and a program that sleeps or reads, run() gives a Promise of that and the page goes on while it waits.
@@ -509,20 +831,8 @@ export async function loadOkayScript(source, options = {}) {
         }
         throw err;
       };
-      const flush = () => {
-        stdout.flush();
-        stderr.flush();
-      };
       const args = processArgs();
-      if (canSuspend && waits) {
-        suspendable = true;
-        return WebAssembly.promising(instance.exports._start)(...args)
-          .then(() => 0, ending)
-          .finally(() => {
-            suspendable = false;
-            flush();
-          });
-      }
+      if (canSuspend && waits) return inTurn(() => WebAssembly.promising(instance.exports._start)(...args)).then(() => 0, ending);
       try {
         guard(instance.exports._start)(...args);
         return 0;
@@ -532,7 +842,7 @@ export async function loadOkayScript(source, options = {}) {
     },
     // text in and out of memory (UTF-8) for JavaScript interop
     readString(at, length) {
-      return new TextDecoder("utf-8").decode(bytesAt(at, length));
+      return new TextDecoder("utf-8").decode(bytesAt(at, length).slice());
     },
   };
 }
@@ -559,13 +869,20 @@ function usesThreads(module) {
   return WebAssembly.Module.imports(module).some((i) => i.module === "env" && i.name === "memory");
 }
 
-function runThreads(module, options) {
-  const stdout = lineWriter(options.stdout || ((t) => console.log(t.replace(/\n$/, ""))));
-  const stderr = lineWriter(options.stderr || ((t) => console.error(t.replace(/\n$/, ""))));
+// The shared memory of a module built for threads: the size its okay.threads section says, with the heap's next
+// address (HEAP_WORD) at its end.
+function sharedMemory(module) {
   const custom = WebAssembly.Module.customSections(module, "okay.threads");
   const pages = custom.length ? new DataView(custom[0]).getUint32(0, true) : 1;
   const memory = new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true });
   Atomics.store(new Int32Array(memory.buffer), HEAP_WORD, pages * PAGE);
+  return memory;
+}
+
+function runThreads(module, options) {
+  const stdout = lineWriter(options.stdout || ((t) => console.log(t.replace(/\n$/, ""))));
+  const stderr = lineWriter(options.stderr || ((t) => console.error(t.replace(/\n$/, ""))));
+  const memory = sharedMemory(module);
   const workers = [];
   return new Promise((resolve) => {
     let done = false;

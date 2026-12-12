@@ -20,7 +20,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 586 of the 612 native test programs give the native output; the 26 others are listed with their reason in `tests/wasm/expect_fail.txt` |
 | Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
 | Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
-| Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a timer with JSPI, else a busy wait), standard input given later as a Promise (JSPI), arguments and environment from the page; no files, processes, sockets or threads |
+| Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a timer with JSPI, else a busy wait), standard input given later as a Promise (JSPI), TCP sockets through a Deno-shaped provider (JSPI; section 7a), arguments and environment from the page; no files, processes, sockets or threads |
 | Panics | Tested and functional | Message and the failed check's position; no stack of OkayScript frames yet (no trace table on wasm32; the browser's own trace names the functions from the module's name section) |
 | JavaScript calling OkayScript (`export "C"`) | Tested and functional | Numbers, bool, char, plain enums and pointers, six parameters at most (OS2264 refuses the rest at compile time) |
 | OkayScript calling JavaScript (`extern "C"`) | Tested and functional | The same types; the page gives the functions to the loader (`options.imports`) |
@@ -228,9 +228,30 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
   - wall and monotonic time, which the browser loader already answers.
 - **Async as promises.** Deno's sockets, `fetch` and the database client all answer with promises. OkayScript's
   `async`/`await` needs a way to wait on a JavaScript promise. This is the same piece the browser needs for `fetch`.
-- **Done so far (on top of #1753):** the calls that wait go through `env.syscall_wait`, which suspends main on a
-  Promise where JSPI exists (section 4, tested in Chromium). Deno has JSPI too (it is V8), so the Deno host can answer
-  socket reads and writes with `Deno.connect` promises the same way. Unverified on Deno: Deno is not in this container.
+- **Done so far (on top of #1753):**
+  - The calls that wait go through `env.syscall_wait`, which suspends main on a Promise where JSPI exists (section 4,
+    tested in Chromium).
+  - **TCP sockets** in the loader (`makeSockets`): socket, connect (blocking, and non-blocking with EINPROGRESS for
+    `net.ConnectTimeout`), bind, listen, accept4, sendto, recvfrom, ppoll, fcntl (O_NONBLOCK), getsockopt (SO_ERROR),
+    setsockopt (accepted), getsockname, getpeername, shutdown, close. They go through a provider shaped like Deno's own
+    API (`connect`, `listen`, a connection's `read`, `write`, `closeWrite`, `close`); `options.net` gives one, and under
+    Deno the loader uses `Deno` itself. Writes are queued and sent in order, like a kernel's send buffer (a failure is
+    reported by the next call). No UDP (EPROTONOSUPPORT), no epoll yet (`net.Poller` and the async reactor), and no
+    DNS (`net.Lookup` sends UDP): give an address.
+  - **Exports that wait:** `prog.waiting.Name(...)` calls an exported function through `WebAssembly.promising`, so it
+    may sleep and use sockets; it gives a Promise. Such calls and main take turns (one stack), so a server handles one
+    request at a time per module instance.
+  - **A module built for threads runs on one thread** in `loadOkayScript`: it is given its shared memory, and starting a
+    thread fails with EAGAIN. (`okay.net` reaches the async reactor's thread, so every program that imports it is
+    built for threads.)
+  - Test: `tests/wasm/net/` in Chromium, the provider bridged to real TCP sockets of the test's Node process: a client
+    of an echo server, `net.ConnectTimeout`, a refused connection ("connection refused"), a server's listen and accept,
+    and an exported function that connects and reads.
+  - Unverified on Deno: Deno is not in this container. Deno has JSPI (it is V8, the same engine as Chromium), and its
+    `Deno.connect` and `Deno.listen` are what the provider follows, but this has not been run there.
+- **Left for OpenWar:** TLS (`Deno.connectTls`/`Deno.startTls`; OpenWar's database gateway does its own TLS today, so
+  not needed first), name lookup through `Deno.resolveDns`, an Edge Function entry (Deno.serve calling a `waiting`
+  export per request), and OpenWar's server split so a request runs without its listener and worker threads.
 - **Order (a follow-up PR after #1753):**
   1. random numbers;
   2. `async` as promises (the waiting half is done: `env.syscall_wait`);

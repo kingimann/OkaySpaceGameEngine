@@ -46,5 +46,5 @@ after close: the connection is closed
 clear-text password: 'okay_pw'
 wrong password: cannot connect: 28P01: password authentication failed for user "okay_pw"
 no password: cannot connect: the server asks for a password and none was given
-scram: not supported: the server wants a SCRAM-SHA-256 password, which needs the crypto module (not yet in okay); use trust or password (clear text) authentication for now
+scram: not supported: the server wants a SCRAM-SHA-256 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now
 by address: 'postgres'

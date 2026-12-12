@@ -3612,7 +3612,7 @@ web.Run()
 
 ### okay.web.fetch
 
-File: `okayscript/okay/web/fetch.okay`; `import okay.web.fetch as fetch`. **Experimental** (2026-12-12, branch
+File: `okayscript/okay/web/fetch.okay`; `import okay.web.fetch as fetch`. **Experimental** (2026-12-12,
 merged #1785; stage W10's fetch): okay.http's client in the browser, for `--target wasm32`
 only. `Send` sends an `http.Request` with the browser's `fetch()` and gives the answer as an `http.Response`, the same
 types a server and `http.Send` use. The page cannot wait, so the answer comes to a handler. `q.target` is the address: a

@@ -193,15 +193,17 @@ const long kMaxDepth = 512
 // Settings, before or between calls: SkipSpaceText (Text that is only spaces, tabs and line ends is not given),
 // SkipComments, SkipInstructions (both still checked to be well-formed).
 //
-// Memory: the Pull keeps the bytes it reads in one buffer and drops what it has read at each event and while it reads
-// long text, comments, CDATA sections and attribute values, taking 64 KiB from its Source at a time; the buffer stays
-// near 128 KiB however long the document is. A single name or reference longer than that grows it to fit (there is no
-// fixed limit: the input can make it as large as the name). What an event gives (its text, its attributes) and the
-// names of the open elements are held as well, so a text of 1 GB is 1 GB in memory.
-// Only the document's text is checked to be UTF-8 before it is read when it is given whole (PullOf, Read): then a line
-// that is not UTF-8 is the error even when an error of another kind comes before it. From a Reader or a Source each
-// piece is checked as it comes, so an error before the first line that is not UTF-8 is given as that error, and the
-// events before the line may be given first.
+// Memory: a text given whole is read in place. From a Reader or a Source, the Pull keeps what it took in one buffer,
+// takes 64 KiB at a time and drops what it has read (at each event, and inside long text, comments, CDATA sections,
+// instructions and attribute values), so the buffer stays between 64 and 128 KiB however long the document is
+// (BufferPeak). One name or reference longer than that grows it to fit (there is no fixed limit: it is as large as the
+// name). What an event gives (its text, its attributes) and the names of the open elements are held besides, so one
+// text of 1 GB takes 1 GB.
+// UTF-8: a text given whole (PullOf, Read) is checked before it is read, so a line that is not UTF-8 is the error even
+// when an error of another kind comes before it. Pieces from a Reader or a Source are checked as they come (a
+// character cut between pieces waits for its rest), so an error before that line is given as itself, after the events
+// before it. Written from XML 1.0 (Fifth Edition) sections 2.4 to 2.8, 3.1 and 4.1 for the events, and RFC 3629 for
+// UTF-8. Our own code.
 
 const unsigned long kPiece = 65536
 

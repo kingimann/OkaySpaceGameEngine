@@ -5573,6 +5573,7 @@ private:
         case StmtKind::Assign:
         case StmtKind::IncDec: {
             if (PropertyWrite(s)) return;  // design note 75: a property's `set`
+            if (MapIndexSet(s)) return;    // design note 215: `m[k] = v` adds a missing key, as `m.Set(k, v)`
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             topTarget_ = plain ? &target : nullptr;
@@ -14072,6 +14073,26 @@ private:
     }
     // `s.Append($"..")` as a statement, s a string in a plain place: the pieces are appended to s one by one, the code a
     // person writes by hand (no string in between).
+    // `m[k] = v` on an okay.collections Map (design note 215): `m.Set(k, v)`, which adds the key when it is missing
+    // (it panicked: `At` gives a place only for a key that is there), as the script VM does; one statement, the same
+    // lookup. Only a plain `=`: `m[k] += 1` changes a value that must be there, as before.
+    bool MapIndexSet(Stmt& s) {
+        if (s.kind != StmtKind::Assign || s.op != "=" || !s.target || s.target->kind != ExprKind::Index || !fn) return false;
+        Expr& target = *s.target;
+        std::unique_ptr<Expr> probe = CloneExpr(target.kids[0].get());
+        if (CollectionKind(Check(*probe, nullptr)) != 2) return false;
+        std::vector<std::unique_ptr<Expr>> args;
+        args.push_back(std::move(target.kids[1]));
+        args.push_back(std::move(s.expr));
+        auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, s.line, s.col));
+        ToMethodCall(*call, std::move(target.kids[0]), "Set", std::move(args));
+        s.kind = StmtKind::ExprStmt;
+        s.target.reset();
+        s.op.clear();
+        s.expr = std::move(call);
+        Statement(s);
+        return true;
+    }
     bool InterpAppendStmt(Stmt& s) {
         Expr& c = *s.expr;
         if (c.kind != ExprKind::Call || c.kids.size() != 2 || c.tryKind || c.spawn || c.kids[0]->kind != ExprKind::Field ||

@@ -649,8 +649,7 @@ give the item type too, and a `List<long>` where a `List<int>` is wanted is an e
 List<long>", natively OS2002). Since design note 135 a variable given a new list later (`xs = [1, 2]`), a lambda's
 parameter (`(List<long> ys) =>`) and a static field keep and check their item type as well, and a list with no item
 type yet given to a `List<long>` parameter is copied for the parameter, so the caller's own list keeps no new type.
-Still different there (design note 126.3): `var xs = [1, 2]` is a growable list in the VM and a fixed array natively; `m[k] = v` adds a missing key in the VM
-and panics natively (use `m.Set(k, v)` on both sides). A text literal given to a `Map<string, V>`'s method (`m.Has("a")`, `m.Set("c", 3)`, `m["c"]`) is made into the `string` the map wants on both sides since 2026-12-12 (design note 215); natively a `string_view` variable is still refused there (write `string(k)`, or use a `Map<string_view, V>`).
+Still different there (design note 126.3): `var xs = [1, 2]` is a growable list in the VM and a fixed array natively. `m[k] = v` adds a missing key on both sides: natively it is `m.Set(k, v)` since 2026-12-12 (design note 215; `m[k] += 1` still needs the key). `m.Get(k)` gives the value and panics on a missing key on both sides (ask `m.Has(k)` first; `m.Get(k) ?? d` is refused on both, OS2002). A text literal given to a `Map<string, V>`'s method (`m.Has("a")`, `m.Set("c", 3)`, `m["c"]`) is made into the `string` the map wants on both sides since 2026-12-12 (design note 215); natively a `string_view` variable is still refused there (write `string(k)`, or use a `Map<string_view, V>`).
 
 ## Sorting
 
@@ -816,7 +815,8 @@ slots are in use. A Map owns its keys and values.
 | `function Has(this, K key) -> bool` | is `key` there? | |
 | `function Get(this, K key) -> ref V` | the value, to read | `the Map has no such key` |
 | `function At(ref this, K key) -> ref V` | the value, to change in place | same |
-| `map[key]`, `map[key] = v`, `map[key] += v` | `Get` / `At` through the index operator: **the key must already be there** | same |
+| `map[key]`, `map[key] += v` | `Get` / `At` through the index operator: **the key must already be there** | same |
+| `map[key] = v` | `Set(key, v)`: adds the key when it is missing, changes its value when it is there (since 2026-12-12, design note 215; as `okayscript script`) | |
 | `function Add(ref this, own K key, own V value) -> bool` | sets the key only when it is missing: `true` when added; otherwise nothing changes (the key and value passed are cleaned up) | |
 | `function Contains(this, K key) -> bool` | the same as `Has` | |
 | `Count()` | the number of keys (the same as `Length()`) | |
@@ -825,7 +825,7 @@ slots are in use. A Map owns its keys and values.
 | `function Slots(this) -> unsigned long`, `function Filled(this, unsigned long s) -> bool` | to walk every entry: slots 0 to Slots()-1, the filled ones hold an entry | `index out of bounds` |
 | `function KeyAt(this, unsigned long s) -> ref K`, `function ValueAt(ref this, unsigned long s) -> ref V` | the key and value in a filled slot | `this slot of the Map is empty` |
 
-`map[key] = v` does **not** add a key (it panics when the key is missing); use `Set` to add. A lookup that may miss is
+`map[key] = v` adds a missing key (it is `Set`; before 2026-12-12 it panicked); `map[key] += v` still needs the key. A lookup that may miss is
 `Has` then `Get` (two searches; a single-search lookup is not in the library yet). The slot order is the hash order,
 not the order keys were added: sort the keys yourself when order matters.
 
@@ -869,7 +869,7 @@ false
 
 ```okayscript panic
 Map<string_view, int> m = Map<string_view, int>()
-m["missing"] = 1
+m["missing"] += 1
 ```
 
 ```text

@@ -3787,9 +3787,18 @@ private:
     }
     // a ?? b ?? c groups to the right, below || and above ?:.
     ExprPtr ParseCoalesce() {
+        const Token lAt = Peek();
         ExprPtr l = ParseOr();
         if (Match(Tok::QuestionQuestion)) {
             CountOperator();
+            if (m_scoped) {   // `x ?? y` needs a `T?` on its left, as natively (design note 215: one Map Get on both sides)
+                const KnownTy k = KnownType(l.get());
+                const std::string found = !k.opt.empty() ? std::string() : !k.cls.empty() ? k.cls : !k.en.empty() ? k.en
+                                          : k.wholeLit ? "int" : k.floatLit ? "double" : k.textLit ? "string_view"
+                                          : k.kind && k.kind != KAny && k.kind != KInt && k.kind != KFloat ? KindWord(k.kind) : "";
+                if (!found.empty())
+                    throw ScriptError("error OS2002: `??` needs a `T?` on its left (an Optional), found " + found, lAt.line, lAt.column);
+            }
             l = std::make_unique<CoalesceExpr>(std::move(l), ParseCoalesce());
         }
         return l;
@@ -5701,6 +5710,9 @@ private:
                     if (top != m_resultTypes.end()) { auto f = top->second.find(name); if (f != top->second.end()) return f->second; }
                     return t;
                 }
+                if (name.compare(dot + 1, std::string::npos, "Get") == 0 && name.find('.') == dot)   // `m.Get(k)`: the item
+                    if (const NameInfo* n = SeenInfo(name.substr(0, dot)); n && (n->item.kind || !n->item.cls.empty()))
+                        return n->item;
                 const KnownTy o = DottedType(name.substr(0, dot));
                 if (const KnownTy* r = o.opt.empty() ? MemberOf(m_resultTypes, o.cls, name.substr(dot + 1)) : nullptr) return *r;
                 return t;

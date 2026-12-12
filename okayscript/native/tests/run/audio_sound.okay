@@ -1,0 +1,190 @@
+import okay.audio
+
+// okay.audio (design note: the media modules): a WAV file written byte by byte from the RIFF/WAVE layout read back,
+// written again in every sample format and read back, an extensible file, refused files, and the changes on Sounds
+// (channels, gain, fades, mixing with clipping, linear and cubic resampling). Expected values worked out by hand: the
+// 16-bit samples over 32768, the format sizes from the layout, the cubic weights of Keys's kernel with a = -1/2
+// (w(0.5) = 0.5625, w(1.5) = -0.0625).
+
+function Put(ref string b, unsigned long v, unsigned long n) {
+    unsigned long x = v
+    for i in 0..n {
+        b.PushByte((x & 255) as unsigned char)
+        x = x >> 8
+    }
+}
+
+function Show(audio.Sound s) -> string {
+    string out = string($"{s.channels} ch {s.sampleRate} Hz {s.Frames()} frames:")
+    foreach (v in s.samples.Items()) { out.Append($" {v:.6}") }
+    return out
+}
+
+function TryRead(string_view name, string_view bytes) {
+    try {
+        var s = try audio.ReadWav(bytes)
+        print($"{name}: {Show(s)}")
+    } catch (audio.AudioError e) {
+        print($"{name}: {audio.Describe(e)}")
+    }
+}
+
+// ---- a 4-sample mono 16-bit file: 44 bytes of header and 8 of data
+string wav = string("")
+wav.Append("RIFF")
+Put(ref wav, 44, 4)          // 4 ("WAVE") + 8 + 16 ("fmt ") + 8 + 8 ("data")
+wav.Append("WAVEfmt ")
+Put(ref wav, 16, 4)
+Put(ref wav, 1, 2)           // PCM
+Put(ref wav, 1, 2)           // one channel
+Put(ref wav, 8000, 4)
+Put(ref wav, 16000, 4)       // bytes a second
+Put(ref wav, 2, 2)           // bytes a frame
+Put(ref wav, 16, 2)
+wav.Append("data")
+Put(ref wav, 8, 4)
+Put(ref wav, 0, 2)
+Put(ref wav, 16384, 2)
+Put(ref wav, 32768, 2)       // -32768
+Put(ref wav, 32767, 2)
+print($"file: {wav.Length()} bytes")
+TryRead("pcm16", wav.AsStr())
+
+var s = audio.ReadWav(wav.AsStr()) catch audio.Silence(1, 1, 0)
+print($"seconds {s.Seconds():.4}")
+string again = audio.WriteWav(s)
+print($"written again: {again.Length()} bytes, same bytes: {again.AsStr() == wav.AsStr()}")
+string w8 = audio.WriteWav(s, audio.SampleFormat.Pcm8)
+print($"pcm8 {w8.Length()} bytes, data {w8.AsStr()[44]} {w8.AsStr()[45]} {w8.AsStr()[46]} {w8.AsStr()[47]}")
+TryRead("pcm8", w8.AsStr())
+string w24 = audio.WriteWav(s, audio.SampleFormat.Pcm24)
+print($"pcm24 {w24.Length()} bytes")
+TryRead("pcm24", w24.AsStr())
+string w32 = audio.WriteWav(s, audio.SampleFormat.Pcm32)
+print($"pcm32 {w32.Length()} bytes")
+TryRead("pcm32", w32.AsStr())
+string wf = audio.WriteWav(s, audio.SampleFormat.Float32)
+print($"float32 {wf.Length()} bytes, tag {wf.AsStr()[20]}, fact {wf.Slice(38, 42)}")
+TryRead("float32", wf.AsStr())
+
+// ---- WAVE_FORMAT_EXTENSIBLE: stereo 24-bit PCM, one frame (left 0x400000 = 0.5, right 0xC00000 = -0.5)
+string ext = string("")
+ext.Append("RIFF")
+Put(ref ext, 4 + 8 + 40 + 8 + 6, 4)
+ext.Append("WAVEfmt ")
+Put(ref ext, 40, 4)
+Put(ref ext, 0xFFFE, 2)
+Put(ref ext, 2, 2)
+Put(ref ext, 48000, 4)
+Put(ref ext, 288000, 4)
+Put(ref ext, 6, 2)
+Put(ref ext, 24, 2)
+Put(ref ext, 22, 2)          // cbSize
+Put(ref ext, 24, 2)          // valid bits
+Put(ref ext, 3, 4)           // channel mask: front left and right
+Put(ref ext, 1, 4)           // sub-format GUID 00000001-0000-0010-8000-00AA00389B71
+Put(ref ext, 0, 2)
+Put(ref ext, 0x10, 2)
+ext.PushByte(0x80)
+ext.PushByte(0x00)
+ext.PushByte(0x00)
+ext.PushByte(0xAA)
+ext.PushByte(0x00)
+ext.PushByte(0x38)
+ext.PushByte(0x9B)
+ext.PushByte(0x71)
+ext.Append("data")
+Put(ref ext, 6, 4)
+Put(ref ext, 0x400000, 3)
+Put(ref ext, 0xC00000, 3)
+TryRead("extensible", ext.AsStr())
+
+// ---- refused
+TryRead("empty", "")
+TryRead("cut", wav.Slice(0, 20))
+TryRead("not riff", "RIFX0000WAVEfmt 0000")
+string mp3 = wav.Copy()
+mp3.Clear()
+mp3.Append(wav.Slice(0, 20))
+Put(ref mp3, 0x55, 2)
+mp3.Append(wav.Slice(22, wav.Length()))
+TryRead("format 0x55", mp3.AsStr())
+string nodata = string("")
+nodata.Append(wav.Slice(0, 36))
+TryRead("no data", nodata.AsStr())
+
+// ---- channels
+var st = audio.Silence(100, 2, 2)
+st.samples[0] = 1.0
+st.samples[1] = 0.0
+st.samples[2] = 0.5
+st.samples[3] = -0.5
+print($"mono {Show(audio.ToMono(st))}")
+print($"stereo of mono {Show(audio.ToStereo(audio.ToMono(st)))}")
+print($"stereo of stereo {Show(audio.ToStereo(st))}")
+
+// ---- level
+var lv = audio.Silence(100, 1, 2)
+lv.samples[0] = 0.25
+lv.samples[1] = -0.5
+print($"peak {audio.Peak(lv):.4}")
+float g = audio.Normalize(ref lv)
+print($"normalize gain {g:.4}: {Show(lv)}")
+audio.Gain(ref lv, 0.5)
+print($"gain 0.5: {Show(lv)}")
+var silent = audio.Silence(100, 1, 3)
+print($"normalize silence gain {audio.Normalize(ref silent):.4}")
+var ones = audio.Silence(100, 1, 6)
+for (unsigned long i = 0; i < 6; i++) { ones.samples[i] = 1.0 }
+audio.FadeIn(ref ones, 4)
+print($"fade in 4: {Show(ones)}")
+for (unsigned long i = 0; i < 6; i++) { ones.samples[i] = 1.0 }
+audio.FadeOut(ref ones, 4)
+print($"fade out 4: {Show(ones)}")
+print($"frames for 0.25 s at 100 Hz: {audio.FramesFor(ones, 0.25)}")
+
+// ---- mixing
+var a = audio.Silence(100, 1, 2)
+a.samples[0] = 0.5
+a.samples[1] = 0.5
+var b = audio.Silence(100, 1, 3)
+b.samples[0] = 0.75
+b.samples[1] = -0.25
+b.samples[2] = 0.25
+List<audio.Sound> both = List<audio.Sound>()
+both.Push(a.Copy())
+both.Push(b.Copy())
+float[2] gains = [1.0, 1.0]
+var mixed = audio.Silence(1, 1, 0)
+print($"mix: {audio.Mix(both, gains, ref mixed)} {Show(mixed)}")
+float[1] half = [0.5]
+print($"mix with gain 0.5 on the first: {audio.Mix(both, half, ref mixed)} {Show(mixed)}")
+var other = audio.Silence(200, 1, 1)
+print($"mix 100 Hz into 200 Hz: {audio.MixInto(ref other, a)}")
+var at = audio.Silence(100, 1, 1)
+print($"mix at frame 2: {audio.MixInto(ref at, a, 2.0, 2)} {Show(at)}")
+var loud = audio.Silence(100, 1, 3)
+loud.samples[0] = 1.5
+loud.samples[1] = -2.0
+loud.samples[2] = 0.5
+print($"clip changed {audio.Clip(ref loud)}: {Show(loud)}")
+
+// ---- resampling
+var flat = audio.Silence(8000, 2, 5)
+for (unsigned long i = 0; i < 10; i++) { flat.samples[i] = 0.3 }
+print($"constant up linear {Show(audio.Resample(flat, 12000))}")
+print($"constant up cubic {Show(audio.Resample(flat, 12000, audio.Interpolation.Cubic))}")
+var ramp = audio.Silence(1000, 1, 4)
+for (unsigned long i = 0; i < 4; i++) { ramp.samples[i] = i as float }
+print($"ramp x2 linear {Show(audio.Resample(ramp, 2000))}")
+print($"ramp x2 cubic {Show(audio.Resample(ramp, 2000, audio.Interpolation.Cubic))}")
+print($"ramp /2 linear {Show(audio.Resample(ramp, 500))}")
+var r2 = audio.Resample(ramp, 2000)
+print($"seconds {ramp.Seconds():.4} -> {r2.Seconds():.4}")
+
+// ---- 16-bit samples
+short[3] raw = [-32768 as short, 0 as short, 16384 as short]
+var fs = audio.FromS16(raw, 22050, 1)
+print($"from s16 {Show(fs)}")
+var back = audio.ToS16List(fs)
+print($"to s16 {back[0]} {back[1]} {back[2]}")

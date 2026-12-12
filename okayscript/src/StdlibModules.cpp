@@ -173,6 +173,99 @@ void InstallMath(Interpreter& in) {
     m.Fn("Min", [](Args& a) { return Order(a, 0); }, Arity::Exactly(2));
     m.Fn("Max", [](Args& a) { return Order(a, 1); }, Arity::Exactly(2));
     m.Fn("Clamp", [](Args& a) { return Order(a, 2); }, Arity::Exactly(3));
+    // MinOrFirst / MaxOrFirst: the first argument unless the second is strictly before (after) it, so a NaN first stays
+    // (design note 230)
+    for (const bool max : {false, true}) {
+        m.Fn(max ? "MaxOrFirst" : "MinOrFirst", [max](Args& a) {
+            std::vector<V> two{max ? a[0] : a[1], max ? a[1] : a[0]};   // `x < y`: y replaces the first
+            V lt = V{false};
+            if (a[0].IsString() && a[1].IsString()) lt = V{two[0].AsString() < two[1].AsString()};
+            else if (a[0].RealPtr() || a[1].RealPtr() || a[0].NumberPtr() || a[1].NumberPtr()) lt = V{two[0].AsNumber() < two[1].AsNumber()};
+            else {
+                const IntKind k = KindOf(a[0].IntValuePtr() && a[0].IntValuePtr()->kind != IntKind::Lit ? a[0] : a[1]);
+                const std::int64_t x = IntArg(a, max ? 0 : 1), y = IntArg(a, max ? 1 : 0);
+                lt = V{IsUnsigned(k) ? (U64)x < (U64)y : x < y};
+            }
+            return lt.AsBool() ? a[1] : a[0];
+        }, Arity::Exactly(2));
+    }
+    // The checked and saturating whole-number operations (CheckedAdd .. CheckedDiv give a `T?`, None when the result
+    // does not fit T or the divisor is 0; SaturatingAdd .. SaturatingMul the nearest end instead), with T the type of
+    // the arguments; our own overflow tests (design note 230)
+    enum Op { kAdd, kSub, kMul, kDiv };
+    auto exact = [](Args& a, Op op, IntKind& k, std::int64_t& r) -> bool {   // false when it does not fit
+        k = KindOf(a[0].IntValuePtr() && a[0].IntValuePtr()->kind != IntKind::Lit ? a[0] : a[1]);
+        const detail::IntInfo info = detail::InfoOf(k);
+        const std::int64_t x = IntArg(a, 0), y = IntArg(a, 1);
+        if (!info.isSigned && info.bits == 64) {
+            const U64 ux = (U64)x, uy = (U64)y;
+            switch (op) {
+                case kAdd: r = (std::int64_t)(ux + uy); return ux + uy >= ux;
+                case kSub: r = (std::int64_t)(ux - uy); return ux >= uy;
+                case kMul: r = (std::int64_t)(ux * uy); return ux == 0 || (ux * uy) / ux == uy;
+                case kDiv: if (uy == 0) return false; r = (std::int64_t)(ux / uy); return true;
+            }
+        }
+        if (info.bits == 64) {
+            const std::int64_t lo = INT64_MIN, hi = INT64_MAX;
+            switch (op) {
+                case kAdd: if ((y > 0 && x > hi - y) || (y < 0 && x < lo - y)) return false; r = x + y; return true;
+                case kSub: if ((y < 0 && x > hi + y) || (y > 0 && x < lo + y)) return false; r = x - y; return true;
+                case kMul:
+                    if (x != 0 && y != 0) {
+                        if (x == -1) { if (y == lo) return false; r = -y; return true; }
+                        if (y == -1) { if (x == lo) return false; r = -x; return true; }
+                        const std::int64_t p = (std::int64_t)((U64)x * (U64)y);
+                        if (p / y != x) return false;
+                        r = p;
+                        return true;
+                    }
+                    r = 0;
+                    return true;
+                case kDiv: if (y == 0 || (x == lo && y == -1)) return false; r = x / y; return true;
+            }
+        }
+        // 32 bits or fewer: exact in 64 bits, then the type's range
+        std::int64_t v = 0;
+        switch (op) {
+            case kAdd: v = x + y; break;
+            case kSub: v = x - y; break;
+            case kMul: v = x * y; break;
+            case kDiv: if (y == 0) return false; v = x / y; break;
+        }
+        const std::int64_t lo = info.isSigned ? -(std::int64_t(1) << (info.bits - 1)) : 0;
+        const std::int64_t hi = info.isSigned ? (std::int64_t(1) << (info.bits - 1)) - 1 : (std::int64_t(1) << info.bits) - 1;
+        r = v;
+        return v >= lo && v <= hi;
+    };
+    const std::pair<const char*, Op> kOps[] = {{"Add", kAdd}, {"Sub", kSub}, {"Mul", kMul}, {"Div", kDiv}};
+    for (const auto& o : kOps) {
+        const Op op = o.second;
+        m.Fn(std::string("Checked") + o.first, [exact, op](Args& a) {
+            IntKind k;
+            std::int64_t r = 0;
+            if (!exact(a, op, k, r)) return MakeOptional<V>(nullptr);
+            const V v = Typed(r, k);
+            return MakeOptional<V>(&v);
+        }, Arity::Exactly(2));
+        if (op == kDiv) continue;
+        m.Fn(std::string("Saturating") + o.first, [exact, op](Args& a) {
+            IntKind k;
+            std::int64_t r = 0;
+            if (exact(a, op, k, r)) return Typed(r, k);
+            const detail::IntInfo info = detail::InfoOf(k);
+            const std::int64_t x = IntArg(a, 0), y = IntArg(a, 1);
+            const std::int64_t lo = !info.isSigned ? 0 : info.bits == 64 ? INT64_MIN : -(std::int64_t(1) << (info.bits - 1));
+            const std::int64_t hi = !info.isSigned ? (info.bits == 64 ? -1 : (std::int64_t(1) << info.bits) - 1)
+                                                   : info.bits == 64 ? INT64_MAX : (std::int64_t(1) << (info.bits - 1)) - 1;
+            const bool yNeg = info.isSigned && y < 0, xNeg = info.isSigned && x < 0;
+            bool toMin = false;
+            if (op == kAdd) toMin = yNeg;
+            else if (op == kSub) toMin = !yNeg;
+            else toMin = xNeg != yNeg;
+            return Typed(toMin ? lo : hi, k);
+        }, Arity::Exactly(2));
+    }
 }
 
 // ---- okay.text (the prelude's text tools; also methods of text: s.CountOf(t)) ------------------------------------

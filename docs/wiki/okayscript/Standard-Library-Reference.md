@@ -1497,7 +1497,8 @@ byte 12: a length or count larger than the bytes left
 
 File: `okayscript/okay/math.okay`; `import okay.math`. Floating-point functions written in OkayScript from IEEE 754-2019
 and ISO C Annex F (special values: NaN in gives NaN out, signed zeros kept, the special cases of `Pow` and `Atan2` as
-C defines them). All three targets.
+C defines them). All three targets. In `okayscript script` every function but `Narrow` gives the same answers (design
+notes 178 and 230; `MinOrFirst`, `MaxOrFirst` and the checked and saturating operations since 2026-12-12).
 
 **Names** (round E2, 2026-12-05). Each function has one name for every type it means something for: it is a generic
 function ([Language Reference: constraints](Language-Reference#built-in-constraints)), made for the type of its

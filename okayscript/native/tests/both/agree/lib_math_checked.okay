@@ -1,0 +1,20 @@
+// okay.math's MinOrFirst, MaxOrFirst, Checked* and Saturating* on both sides, at every type's ends (L-45, design note 230)
+import okay.math
+double nan = 0.0 / 0.0
+print(math.MinOrFirst(nan, 1.0), math.MinOrFirst(1.0, nan), math.MaxOrFirst(2, 9), math.MinOrFirst("b", "a"))
+long big = 9223372036854775807
+long small = -9223372036854775807 - 1
+print(math.CheckedAdd(big, 1 as long), math.CheckedAdd(big, -1 as long), math.CheckedSub(small, 1 as long), math.CheckedMul(small, -1 as long))
+print(math.CheckedDiv(small, -1 as long), math.CheckedDiv(7 as long, 0 as long), math.CheckedDiv(-7 as long, 2 as long), math.CheckedMul(3037000500 as long, 3037000500 as long))
+int i = 2147483647
+print(math.CheckedAdd(i, 1), math.SaturatingAdd(i, 1), math.SaturatingSub(-i - 1, 1), math.SaturatingMul(i, -2), math.SaturatingMul(-i, -2))
+unsigned char u = 250 as unsigned char
+unsigned char five = 5 as unsigned char
+unsigned char six = 6 as unsigned char
+print(math.CheckedAdd(u, five), math.CheckedAdd(u, six), math.SaturatingAdd(u, six), math.SaturatingSub(five, six), math.SaturatingMul(u, u))
+unsigned long ub = 18446744073709551615
+unsigned long one = 1
+print(math.CheckedAdd(ub, one), math.SaturatingAdd(ub, one), math.SaturatingSub(one, ub), math.CheckedMul(ub, one), math.SaturatingMul(ub, ub))
+short s = -32768 as short
+short m1 = -1 as short
+print(math.CheckedDiv(s, m1), math.SaturatingMul(s, m1), math.CheckedSub(s, m1))

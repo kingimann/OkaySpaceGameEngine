@@ -13898,3 +13898,24 @@ Found and fixed:
 **Tests.** `both/agree/lib_random_all` (every Rng function after one seed), `array_two_word_types`.
 
 **Written from, and IP.** Our own okay/random.okay and okay/hash.okay. **Possible IP conflicts:** none found.
+
+## 230. okay.math's last functions in scripts; the bit operations row (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-45, L-43 (work order step 9). Every public function of okay.math was looked up in the
+script VM: `MinOrFirst`, `MaxOrFirst`, `CheckedAdd`, `CheckedSub`, `CheckedMul`, `CheckedDiv`, `SaturatingAdd`,
+`SaturatingSub`, `SaturatingMul` were missing; they are in `okayscript script` now, with T the arguments' type: the
+checked ones give a `T?` (None when the result does not fit T, the divisor is 0, or the smallest signed value is
+divided by -1), the saturating ones the nearest end (a sum or difference by the sign of the second argument, a product
+by whether the signs differ, as okay.math). Our own overflow tests: exact for 64 bits without wider numbers (MSVC has no
+128-bit type), 64-bit arithmetic and the type's range for 32 bits or fewer. `MinOrFirst(NaN, 1.0)` keeps the NaN.
+
+L-43: the native language has bit operators and checked shifts and no bit library functions; both sides already agree
+on them (design note 160 and the both/ tests). The engine VM's 32-bit `bit_*`, `shl`, `shr` builtins have no native
+counterpart and stay for older scripts.
+
+**Not done.** `math.Narrow<To>(x)` (NarrowFrom, whose From the compiler adds) is programs only.
+
+**Tests.** `both/agree/lib_math_checked` (every function at the ends of long, int, unsigned char, unsigned long and
+short).
+
+**Written from, and IP.** Our own okay/math.okay. **Possible IP conflicts:** none found.

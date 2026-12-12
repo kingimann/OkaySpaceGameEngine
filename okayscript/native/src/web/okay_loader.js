@@ -533,11 +533,19 @@ function canvasImports({ keep, el, str, giveBytes, m }) {
 // position has those). V8 writes a frame as "    at <name> (wasm://wasm/<id>:wasm-function[<n>]:<offset>)".
 function panicTrace() {
   const out = [];
+  let afterMoved = false;
   for (const line of String(new Error().stack || "").split("\n")) {
     if (!line.includes("wasm-function")) continue;
-    const name = line.trim().replace(/^at /, "").replace(/ \(wasm:.*$/, "");
+    // a loop OkayCodegen moved into a function of its own ("main$loop1", wasm/module.cpp) is its function's frame
+    const name = line.trim().replace(/^at /, "").replace(/ \(wasm:.*$/, "").replace(/\$loop\d+$/, "");
     if (name.startsWith("okay.core.") || name.startsWith("wasm://") || name === "okay_wasm_trace" || name === "_start" ||
         name === "__okay_thread_entry") continue;  // the panic's own machinery and the start code
+    const moved = /\$loop\d+ \(wasm:/.test(line.trim());
+    if (afterMoved && out[out.length - 1] === "  at " + name + "\n") {  // the function the moved loop came from
+      afterMoved = moved;
+      continue;
+    }
+    afterMoved = moved;
     out.push("  at " + name + "\n");
     if (out.length === 20) break;
   }

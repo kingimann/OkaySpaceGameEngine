@@ -63,7 +63,7 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 | Logging | Tested and functional | `okay.log` (levels, UTC times, rotation) (L-102) | structured (key=value / JSON) lines |
 | Testing | Tested and functional (linux-x64) | `okay.test`, `okayscript test` (L-103) | test runner work belongs to `claude/okayscript-workflow` |
 | Random number generation | Tested and functional | `okay.random.Rng` (PCG32), the engine's generator (L-94) | random numbers from the OS for secrets (cryptography lane) |
-| Image manipulation | Tested and functional | `okay.image`: crop, flip, turn, resize, convert, blend; Netpbm, BMP, TGA, PNG read and write (L-119) | GIF, JPEG; colour spaces |
+| Image manipulation | Tested and functional | `okay.image`: crop, flip, turn, resize, convert, blend; Netpbm, BMP, TGA, PNG read and write; GIF (all frames) and JPEG (baseline and progressive) read, on branch `claude/okayscript-stdlib`, not merged (L-119) | GIF and JPEG writing; CMYK, arithmetic and lossless JPEG; colour spaces |
 | Audio manipulation | Tested and functional | `okay.audio` (WAV both ways, mixing, gain, fades, resampling) and `okay.audio.flac` (decoder), both moved from the engine ports (L-120) | Ogg, MP3; FLAC writing; sinc resampling |
 | PDF and document generation | Tested and functional | `okay.pdf`: a PDF 1.7 writer (standard fonts with their real widths from Adobe's Core14 AFM metrics, text measuring and wrapping, paths, images, info, exact xref, FlateDecode streams; L-116) | kerning, embedded fonts |
 | Email protocols | Partially implemented | `okay.mime` (build and parse RFC 5322/MIME messages), `okay.smtp` (RFC 5321 client) and `okay.smtps` (STARTTLS and implicit TLS through okay.tls, tested against real TLS on Linux) (L-117); reading mail on branch `claude/okayscript-stdlib` (not merged): `okay.pop3` (RFC 1939) with `okay.pop3s`, `okay.imap` (RFC 9051, RFC 3501 servers too) with `okay.imaps`, tested against scripted servers and real TLS on Linux | STARTTLS not yet run on real Windows (okay.tls's SChannel); never run against a real mail server; no APOP, IDLE, APPEND, MOVE |
@@ -125,4 +125,18 @@ false dependency), which by itself made the old code much faster: before #1786 t
 | Atanh | 7.0 | 5.8 |
 
 All still correctly rounded on 1,000,000 inputs each (run_math.sh: true-err 0.500, never worse than `<cmath>`).
-Next here: the plain-double approach for the float Erf, Erfc, Gamma and LogGamma, and Asinh's small-argument path.
+Float Erf, Erfc and Gamma (2026-12-12): plain double instead of hi + lo. Erf and Erfc use ErfcCore's fitted h
+polynomials with e^(-x^2) by the double Exp (x^2 is exact for a float x); Gamma (0 < x < 36) shifts to y >= 10 and uses
+Stirling's series with LogGammaBig's coefficients. Same kind of loop, 5,000,000 calls, median of 5 runs on main with
+#1786, results' sums identical; the double Erf and Gamma, whose code did not change, timed in the same runs:
+
+| Function | Before | After |
+|---|---|---|
+| Erf (float) | 27.8 | 22.1 |
+| Erfc (float) | 32.6 | 21.8 |
+| Gamma (float) | 52.1 | 29.1 |
+| Erf (double) | 26.3 | 26.2 |
+| Gamma (double) | 50.8 | 49.8 |
+
+ErfF32, ErfcF32 and GammaF32 correctly rounded on 1,000,000 inputs each. LogGamma float is unchanged: in plain double
+it would lose too much next to its zeros at 1 and 2. Next here: Asinh's small-argument path.

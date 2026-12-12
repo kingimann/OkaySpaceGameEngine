@@ -7,6 +7,8 @@
 #include "wasm/binary.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -366,6 +368,16 @@ private:
     bool refuse(const std::string& why) { return ms_.fail(f_.name + ": " + why + " (wasm32 target)"); }
 
     bool emitInst(const Inst& in);
+    // A compare whose only reader is the branch right after it (a block's last two instructions): left for the branch,
+    // which tests its i32 directly instead of a 64-bit 0 or 1 kept in a local (fusedCompare, condition)
+    const Inst* fused_ = nullptr;
+    std::map<int, int> reads_;  // how many operands read each value, in the whole function
+    static bool isCompare(const Inst& in) {
+        return in.op == Op::Ceq || in.op == Op::Cne || in.op == Op::Clt || in.op == Op::Cle || in.op == Op::Cgt ||
+               in.op == Op::Cge;
+    }
+    void compareI32(const Inst& in);  // a compare's result as an i32 on the stack
+    void condition(const Inst& term);  // a branch's test as an i32 (the fused compare, or the value != 0)
     bool emitCall(const Inst& in);
     bool emitBit(const Inst& in);
     bool emitCvt(const Inst& in);
@@ -989,6 +1001,23 @@ bool FuncWriter::emitCall(const Inst& in) {
         op(kEnd);
         return true;
     }
+    // okay.mem's copies on wasm32 (okay/mem.okay CopyBytes and MoveBytes call it for longer copies): one memory.copy
+    // (Core Specification 2.0, 4.4.7 Memory Instructions: it copies as if through a temporary buffer, so overlapping
+    // ranges are moved correctly), not a loop; no import
+    if (fn == "okay_wasm_memory_copy") {
+        if (in.args.size() < 3) return refuse("okay_wasm_memory_copy takes three values");
+        address(in.args[0]);
+        address(in.args[1]);
+        address(in.args[2]);
+        op(kPrefixFC);
+        uleb(code_, kMemoryCopy);
+        code_.push_back(0x00);
+        code_.push_back(0x00);
+        i64c(0);
+        i64c(0);
+        results();
+        return true;
+    }
     if (fn == "__okay_rewinding") {  // dst = 1 while the module is rewinding
         op(kGlobalGet);
         u(kAsyncStateGlobal);
@@ -1156,6 +1185,45 @@ bool FuncWriter::emitCall(const Inst& in) {
     return true;
 }
 
+void FuncWriter::compareI32(const Inst& in) {
+    if (in.fp) {
+        // IEEE 754 compares: with a NaN only != holds (the same as the x86-64 UCOMIS sequences)
+        const bool s = in.extra == 4;
+        fget(in.a, in.extra);
+        fget(in.b, in.extra);
+        switch (in.op) {
+        case Op::Ceq: op(s ? kF32Eq : kF64Eq); break;
+        case Op::Cne: op(s ? kF32Ne : kF64Ne); break;
+        case Op::Clt: op(s ? kF32Lt : kF64Lt); break;
+        case Op::Cle: op(s ? kF32Le : kF64Le); break;
+        case Op::Cgt: op(s ? kF32Gt : kF64Gt); break;
+        default: op(s ? kF32Ge : kF64Ge); break;
+        }
+        return;
+    }
+    get(in.a);
+    get(in.b);
+    switch (in.op) {
+    case Op::Ceq: op(kI64Eq); break;
+    case Op::Cne: op(kI64Ne); break;
+    case Op::Clt: op(in.uns ? kI64LtU : kI64LtS); break;
+    case Op::Cle: op(in.uns ? kI64LeU : kI64LeS); break;
+    case Op::Cgt: op(in.uns ? kI64GtU : kI64GtS); break;
+    default: op(in.uns ? kI64GeU : kI64GeS); break;
+    }
+}
+
+void FuncWriter::condition(const Inst& term) {
+    if (fused_ && term.a.kind == Operand::Kind::Reg && term.a.reg == fused_->dst) {
+        compareI32(*fused_);
+        fused_ = nullptr;
+        return;
+    }
+    get(term.a);
+    i64c(0);
+    op(kI64Ne);
+}
+
 bool FuncWriter::emitInst(const Inst& in) {
     if (in.op == Op::Vec) return emitVec(in);
     if (in.op == Op::Cvt) return emitCvt(in);
@@ -1180,18 +1248,7 @@ bool FuncWriter::emitInst(const Inst& in) {
     }
     if (in.fp && (in.op == Op::Ceq || in.op == Op::Cne || in.op == Op::Clt || in.op == Op::Cle || in.op == Op::Cgt ||
                   in.op == Op::Cge)) {
-        // IEEE 754 compares: with a NaN only != holds (the same as the x86-64 UCOMIS sequences)
-        const bool s = in.extra == 4;
-        fget(in.a, in.extra);
-        fget(in.b, in.extra);
-        switch (in.op) {
-        case Op::Ceq: op(s ? kF32Eq : kF64Eq); break;
-        case Op::Cne: op(s ? kF32Ne : kF64Ne); break;
-        case Op::Clt: op(s ? kF32Lt : kF64Lt); break;
-        case Op::Cle: op(s ? kF32Le : kF64Le); break;
-        case Op::Cgt: op(s ? kF32Gt : kF64Gt); break;
-        default: op(s ? kF32Ge : kF64Ge); break;
-        }
+        compareI32(in);
         op(kI64ExtendI32U);
         set(in.dst);
         return true;
@@ -1266,16 +1323,7 @@ bool FuncWriter::emitInst(const Inst& in) {
         set(in.dst);
         return true;
     case Op::Ceq: case Op::Cne: case Op::Clt: case Op::Cle: case Op::Cgt: case Op::Cge: {
-        get(in.a);
-        get(in.b);
-        switch (in.op) {
-        case Op::Ceq: op(kI64Eq); break;
-        case Op::Cne: op(kI64Ne); break;
-        case Op::Clt: op(in.uns ? kI64LtU : kI64LtS); break;
-        case Op::Cle: op(in.uns ? kI64LeU : kI64LeS); break;
-        case Op::Cgt: op(in.uns ? kI64GtU : kI64GtS); break;
-        default: op(in.uns ? kI64GeU : kI64GeS); break;
-        }
+        compareI32(in);
         op(kI64ExtendI32U);
         set(in.dst);
         return true;
@@ -1482,7 +1530,10 @@ bool FuncWriter::analyze() {
 // x's instructions up to its block end (returned in `term`, nullptr when it falls into the next block).
 bool FuncWriter::emitBlockBody(int x, const Inst*& term) {
     term = nullptr;
-    for (const Inst& in : f_.blocks[static_cast<std::size_t>(x)].code) {
+    fused_ = nullptr;
+    const std::vector<Inst>& code = f_.blocks[static_cast<std::size_t>(x)].code;
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        const Inst& in = code[i];
         if (terminatesBlock(in.op)) {
             term = &in;
             return true;
@@ -1491,6 +1542,12 @@ bool FuncWriter::emitBlockBody(int x, const Inst*& term) {
             (rows_.empty() || rows_.back().file != in.pos.file || rows_.back().line != in.pos.line ||
              rows_.back().col != in.pos.col))
             rows_.push_back({code_.size(), in.pos.file, in.pos.line, in.pos.col});
+        // the compare the branch after it is the only reader of: the branch tests it directly
+        if (isCompare(in) && i + 1 < code.size() && code[i + 1].op == Op::Br && code[i + 1].a.kind == Operand::Kind::Reg &&
+            code[i + 1].a.reg == in.dst && in.dst >= 0 && reads_[in.dst] == 1) {
+            fused_ = &in;
+            continue;
+        }
         if (!emitInst(in)) return false;
     }
     return true;
@@ -1543,9 +1600,7 @@ bool FuncWriter::nodeWithin(int x, std::vector<int> ys) {
         return doBranch(x, ss[0]);
     case Op::Br:
         if (ss.size() == 1) return doBranch(x, ss[0]);
-        get(term->a);
-        i64c(0);
-        op(kI64Ne);
+        condition(*term);
         op(kIf);
         op(kBlockEmpty);
         ctx_.push_back(Ctx{Ctx::If, -1});
@@ -1642,9 +1697,7 @@ bool FuncWriter::emitDispatch() {
         } else if (term->op == Op::Jmp || ss.size() == 1) {
             go(ss[0], 0);
         } else if (term->op == Op::Br) {
-            get(term->a);
-            i64c(0);
-            op(kI64Ne);
+            condition(*term);
             op(kIf);
             op(kBlockEmpty);
             go(ss[0], 1);
@@ -1858,6 +1911,18 @@ bool FuncWriter::write(Bytes& body) {
             }
         }
     if (f_.varIntNamed >= 0) return refuse("a variadic function");
+    reads_.clear();
+    for (const Block& b : f_.blocks)
+        for (const Inst& in : b.code) {
+            auto r = [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg) ++reads_[o.reg];
+            };
+            r(in.a);
+            if (in.op != Op::Call) r(in.b);
+            for (const Operand& o : in.args) r(o);
+            for (const Operand& o : in.fpArgs) r(o);
+            for (const Operand& o : in.memArgs) r(o);
+        }
     frameSize_ = (cursor + 15) / 16 * 16;
     unwinds_ = ms_.unwinds.count(f_.name) > 0;
     classify();
@@ -2045,7 +2110,580 @@ Function unwindable(const Function& f, const std::function<bool(const Inst&)>& w
 
 }  // namespace
 
-std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const WasmOptions& options) {
+// ---- Loops moved out of the functions that run once
+//
+// V8 runs a WebAssembly function first in quick baseline code and uses its optimizing compiler for the function's
+// next call; a loop that is running keeps the code it started with (V8 has no on-stack replacement for WebAssembly).
+// So the loops of `main`, which is called once, never ran optimized: matmul_bench took 3 times as long as with V8's
+// optimizing compiler forced (tests/wasm/measure.sh). Here each outermost loop of the entry function, and of a
+// function it calls once outside its loops (and so on), becomes a function of its own that runs the loop for a while
+// (kLoopTurns turns of any loop in it, checked at the outer loop's back edge) and returns: called again, it runs
+// optimized once V8 has compiled it. Every value the loop names goes through a frame area of the caller: stored before
+// the call, read by the loop's function at its entry, written back at each way out, read back by the caller. The
+// result says which way out was taken (or "not done yet"). Loops with SIMD vectors stay where they are.
+namespace {
+constexpr std::int64_t kLoopTurns = 50000;
+// OKAY_WASM_LOOP_TURNS (tests only): a smaller number, so that every moved loop gives control back again and again
+// (`OKAY_WASM_LOOP_TURNS=3 run_wasm.sh` checks that the values survive it)
+std::int64_t loopTurns() {
+    const char* t = std::getenv("OKAY_WASM_LOOP_TURNS");
+    const long long n = t ? std::atoll(t) : 0;
+    return n > 0 ? n : kLoopTurns;
+}
+
+struct Graph {
+    std::map<std::string, int> id;
+    std::vector<std::vector<int>> succ;
+    std::vector<int> idom;  // -1: unreachable
+    std::vector<int> rpo;
+};
+
+bool lastIsTerminator(const Block& b) { return !b.code.empty() && terminatesBlock(b.code.back().op); }
+
+// The blocks' edges (a block whose code does not end with a jump, branch, switch or return falls into the next one;
+// code after an earlier one never runs) and the dominator tree (Cooper, Harvey and Kennedy, "A Simple, Fast Dominance
+// Algorithm", 2001).
+bool buildGraph(const Function& f, Graph& g) {
+    const int n = static_cast<int>(f.blocks.size());
+    for (int i = 0; i < n; ++i) g.id[f.blocks[static_cast<std::size_t>(i)].name] = i;
+    g.succ.assign(static_cast<std::size_t>(n), {});
+    for (int i = 0; i < n; ++i) {
+        const Block& b = f.blocks[static_cast<std::size_t>(i)];
+        const Inst* term = nullptr;
+        for (const Inst& in : b.code)
+            if (terminatesBlock(in.op)) {
+                term = &in;
+                break;
+            }
+        if (term && term != &b.code.back()) return false;  // dead code after the end: left alone
+        if (!term) {
+            if (i + 1 < n) g.succ[static_cast<std::size_t>(i)].push_back(i + 1);
+            continue;
+        }
+        bool ok = true;
+        forEachSuccessor(*term, [&](const std::string& l) {
+            auto it = g.id.find(l);
+            if (it == g.id.end()) ok = false;
+            else g.succ[static_cast<std::size_t>(i)].push_back(it->second);
+        });
+        if (!ok) return false;
+    }
+    std::vector<char> seen(static_cast<std::size_t>(n), 0);
+    std::vector<int> post;
+    std::vector<std::pair<int, std::size_t>> stack;
+    if (n > 0) {
+        stack.push_back({0, 0});
+        seen[0] = 1;
+    }
+    while (!stack.empty()) {
+        auto& top = stack.back();
+        const auto& ss = g.succ[static_cast<std::size_t>(top.first)];
+        if (top.second < ss.size()) {
+            const int y = ss[top.second++];
+            if (!seen[static_cast<std::size_t>(y)]) {
+                seen[static_cast<std::size_t>(y)] = 1;
+                stack.push_back({y, 0});
+            }
+        } else {
+            post.push_back(top.first);
+            stack.pop_back();
+        }
+    }
+    g.rpo.assign(post.rbegin(), post.rend());
+    std::vector<int> order(static_cast<std::size_t>(n), -1);
+    for (std::size_t k = 0; k < g.rpo.size(); ++k) order[static_cast<std::size_t>(g.rpo[k])] = static_cast<int>(k);
+    std::vector<std::vector<int>> pred(static_cast<std::size_t>(n));
+    for (int x : g.rpo)
+        for (int y : g.succ[static_cast<std::size_t>(x)]) pred[static_cast<std::size_t>(y)].push_back(x);
+    g.idom.assign(static_cast<std::size_t>(n), -1);
+    if (n == 0) return true;
+    g.idom[0] = 0;
+    auto meet = [&](int a, int b) {
+        while (a != b) {
+            while (order[static_cast<std::size_t>(a)] > order[static_cast<std::size_t>(b)]) a = g.idom[static_cast<std::size_t>(a)];
+            while (order[static_cast<std::size_t>(b)] > order[static_cast<std::size_t>(a)]) b = g.idom[static_cast<std::size_t>(b)];
+        }
+        return a;
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t k = 1; k < g.rpo.size(); ++k) {
+            const int x = g.rpo[k];
+            int d = -1;
+            for (int p : pred[static_cast<std::size_t>(x)])
+                if (g.idom[static_cast<std::size_t>(p)] >= 0) d = d < 0 ? p : meet(p, d);
+            if (d != g.idom[static_cast<std::size_t>(x)]) {
+                g.idom[static_cast<std::size_t>(x)] = d;
+                changed = true;
+            }
+        }
+    }
+    return true;
+}
+
+bool dominates(const Graph& g, int a, int b) {
+    if (g.idom[static_cast<std::size_t>(b)] < 0) return false;
+    while (true) {
+        if (a == b) return true;
+        const int up = g.idom[static_cast<std::size_t>(b)];
+        if (up == b) return false;
+        b = up;
+    }
+}
+
+// The natural loops, merged by header: header -> its blocks (Aho, Lam, Sethi and Ullman, "Compilers", 9.6.6).
+std::map<int, std::set<int>> naturalLoops(const Graph& g) {
+    std::map<int, std::set<int>> loops;
+    const int n = static_cast<int>(g.succ.size());
+    std::vector<std::vector<int>> pred(static_cast<std::size_t>(n));
+    for (int x = 0; x < n; ++x)
+        if (g.idom[static_cast<std::size_t>(x)] >= 0)
+            for (int y : g.succ[static_cast<std::size_t>(x)]) pred[static_cast<std::size_t>(y)].push_back(x);
+    for (int u = 0; u < n; ++u) {
+        if (g.idom[static_cast<std::size_t>(u)] < 0) continue;
+        for (int h : g.succ[static_cast<std::size_t>(u)]) {
+            if (!dominates(g, h, u)) continue;
+            std::set<int>& body = loops[h];
+            body.insert(h);
+            std::vector<int> work;
+            if (body.insert(u).second) work.push_back(u);
+            while (!work.empty()) {
+                const int x = work.back();
+                work.pop_back();
+                for (int p : pred[static_cast<std::size_t>(x)])
+                    if (body.insert(p).second) work.push_back(p);
+            }
+        }
+    }
+    return loops;
+}
+
+// The outermost loops: those whose header is in no other loop.
+std::vector<int> outerLoops(const std::map<int, std::set<int>>& loops) {
+    std::vector<int> out;
+    for (const auto& kv : loops) {
+        bool inner = false;
+        for (const auto& other : loops)
+            if (other.first != kv.first && other.second.count(kv.first)) inner = true;
+        if (!inner) out.push_back(kv.first);
+    }
+    return out;
+}
+
+template <class F>
+void forEachReg(Inst& in, F&& f) {
+    if (in.dst >= 0) f(in.dst);
+    auto op = [&](Operand& o) {
+        if (o.kind == Operand::Kind::Reg) f(o.reg);
+    };
+    op(in.a);
+    op(in.b);
+    for (Operand& o : in.args) op(o);
+    for (Operand& o : in.fpArgs) op(o);
+    for (Operand& o : in.memArgs) op(o);
+}
+
+// The values each instruction reads and writes (a call's second result in `b` is written).
+template <class U, class D>
+void usesAndDefs(const Inst& in, U&& use, D&& def) {
+    auto op = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) use(o.reg);
+    };
+    op(in.a);
+    if (in.op == Inst::Op::Call) {
+        if (in.b.kind == Operand::Kind::Reg) def(in.b.reg);
+    } else {
+        op(in.b);
+    }
+    for (const Operand& o : in.args) op(o);
+    for (const Operand& o : in.fpArgs) op(o);
+    for (const Operand& o : in.memArgs) op(o);
+    if (in.dst >= 0) def(in.dst);
+}
+
+// The values live at the start of each block (backward dataflow over the graph's edges).
+std::vector<std::set<int>> liveIn(const Function& f, const Graph& g) {
+    const std::size_t n = f.blocks.size();
+    std::vector<std::set<int>> use(n), def(n), in(n);
+    for (std::size_t k = 0; k < n; ++k)
+        for (const Inst& i : f.blocks[k].code)
+            usesAndDefs(
+                i, [&](int r) { if (!def[k].count(r)) use[k].insert(r); }, [&](int r) { def[k].insert(r); });
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t k = n; k-- > 0;) {
+            std::set<int> live = use[k];
+            for (int y : g.succ[k])
+                for (int r : in[static_cast<std::size_t>(y)])
+                    if (!def[k].count(r)) live.insert(r);
+            if (live.size() != in[k].size()) {
+                in[k] = live;
+                changed = true;
+            }
+        }
+    }
+    return in;
+}
+
+Inst instOf(Inst::Op o) {
+    Inst in;
+    in.op = o;
+    return in;
+}
+
+// One loop of `f` (header h, its blocks `body`) moved into a function named `name`; false (and `f` unchanged) when it
+// cannot be.
+bool outlineLoop(Function& f, const Graph& g, int h, const std::set<int>& body, const std::string& name, Function& out) {
+    using Op = Inst::Op;
+    // the call of a loop moved already, which runs again until it is done: not a loop to move
+    const std::string& hn = f.blocks[static_cast<std::size_t>(h)].name;
+    if (hn.size() > 5 && hn.compare(hn.size() - 5, 5, ".call") == 0) return false;
+    std::map<int, int> defs;
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            if (in.dst >= 0) ++defs[in.dst];
+    std::set<int> regs;
+    std::vector<Inst> hoisted;  // the frame addresses the loop uses (the caller's frame), taken before it
+    for (int k : body) {
+        Block& b = f.blocks[static_cast<std::size_t>(k)];
+        for (Inst& in : b.code) {
+            if (in.op == Op::Vec || in.op == Op::Lea) return false;
+            if ((in.op == Op::Local || in.op == Op::LeaFrame) && defs[in.dst] != 1) return false;
+            if (in.op == Op::Call && in.func == "__okay_unwind_check") return false;
+            forEachReg(in, [&](int& r) { regs.insert(r); });
+        }
+    }
+    if (f.varIntNamed >= 0) return false;
+    // what goes in (live at the header) and what comes back (live at the header, after a way out, or returned)
+    const std::vector<std::set<int>> live = liveIn(f, g);
+    std::set<int> inSet, outSet;
+    for (int r : live[static_cast<std::size_t>(h)])
+        if (regs.count(r)) inSet.insert(r);
+    // the frame addresses the loop takes are taken once before it (the caller's frame) and given to it
+    for (int k : body)
+        for (const Inst& in : f.blocks[static_cast<std::size_t>(k)].code)
+            if (in.op == Op::Local || in.op == Op::LeaFrame) inSet.insert(in.dst);
+    outSet = inSet;
+    for (int k : body)
+        for (int y : g.succ[static_cast<std::size_t>(k)])
+            if (!body.count(y))
+                for (int r : live[static_cast<std::size_t>(y)])
+                    if (regs.count(r)) outSet.insert(r);
+    for (int k : body) {
+        const Block& b = f.blocks[static_cast<std::size_t>(k)];
+        if (!b.code.empty() && b.code.back().op == Op::Ret)
+            usesAndDefs(b.code.back(), [&](int r) { outSet.insert(r); }, [](int) {});
+    }
+    // the frame area holds every value that goes in or comes back, each at its own place
+    std::set<int> both = inSet;
+    both.insert(outSet.begin(), outSet.end());
+    const std::vector<int> vals(both.begin(), both.end());
+    const int shift = 4;  // callee vregs: 0 the frame area's address, 1 the turn count, 2 scratch, 3 the way out
+    const int area = static_cast<int>(vals.size()) * 8;
+    int nextReg = 0;
+    for (const Block& b : f.blocks)
+        for (Inst in : b.code) forEachReg(in, [&](int& r) { nextReg = std::max(nextReg, r + 1); });
+    nextReg = std::max(nextReg, f.params);
+    for (int r : f.fpParams) nextReg = std::max(nextReg, r + 1);
+    const int spill = nextReg, code = nextReg + 1, tmp = nextReg + 2;
+
+    // the ways out: a block outside the loop (by name), or a return (its instruction)
+    std::vector<std::string> exitTo;
+    std::vector<Inst> exitRet;
+    std::vector<char> exitIsRet;
+    auto exitIndex = [&](const std::string& to) {
+        for (std::size_t i = 0; i < exitTo.size(); ++i)
+            if (!exitIsRet[i] && exitTo[i] == to) return static_cast<int>(i);
+        exitTo.push_back(to);
+        exitRet.push_back(Inst());
+        exitIsRet.push_back(0);
+        return static_cast<int>(exitTo.size() - 1);
+    };
+
+    Function c;
+    c.name = name;
+    c.params = 1;
+    c.localSym = true;
+    c.hiddenSym = f.hiddenSym;
+    c.plainLoads = f.plainLoads;
+    c.debugName = f.debugName;
+    c.debugFile = f.debugFile;
+    c.debugLine = f.debugLine;
+    auto R = [&](int r) { return r + shift; };
+    auto saveAll = [&](Block& b, int base, const std::set<int>& which) {  // values to the frame area (base: its address)
+        for (std::size_t i = 0; i < vals.size(); ++i) {
+            if (!which.count(vals[i])) continue;
+            Inst add = instOf(Op::Add);
+            add.dst = base == 0 ? 2 : tmp;
+            add.a = Operand::vreg(base);
+            add.b = Operand::number(static_cast<std::int64_t>(i) * 8);
+            Inst st = instOf(Op::Store);
+            st.a = Operand::vreg(add.dst);
+            st.b = Operand::vreg(base == 0 ? R(vals[i]) : vals[i]);
+            st.extra = 8;
+            b.code.push_back(add);
+            b.code.push_back(st);
+        }
+    };
+    auto loadAll = [&](Block& b, int base, const std::set<int>& which) {
+        for (std::size_t i = 0; i < vals.size(); ++i) {
+            if (!which.count(vals[i])) continue;
+            Inst add = instOf(Op::Add);
+            add.dst = base == 0 ? 2 : tmp;
+            add.a = Operand::vreg(base);
+            add.b = Operand::number(static_cast<std::int64_t>(i) * 8);
+            Inst ld = instOf(Op::Load);
+            ld.dst = base == 0 ? R(vals[i]) : vals[i];
+            ld.a = Operand::vreg(add.dst);
+            ld.extra = 8;
+            b.code.push_back(add);
+            b.code.push_back(ld);
+        }
+    };
+    const std::string hName = f.blocks[static_cast<std::size_t>(h)].name;
+    Block entry;
+    entry.name = "outline.entry";
+    loadAll(entry, 0, inSet);
+    {
+        Inst z = instOf(Op::Mov);
+        z.dst = 1;
+        z.a = Operand::number(0);
+        entry.code.push_back(z);
+        Inst j = instOf(Op::Jmp);
+        j.label = hName;
+        entry.code.push_back(j);
+    }
+    c.blocks.push_back(entry);
+    std::vector<Block> extra;
+    int backs = 0;
+    for (int k : g.rpo) {
+        if (!body.count(k)) continue;
+        Block b = f.blocks[static_cast<std::size_t>(k)];
+        for (Inst& in : b.code) forEachReg(in, [&](int& r) { r = R(r); });
+        b.code.erase(std::remove_if(b.code.begin(), b.code.end(),
+                                    [](const Inst& in) { return in.op == Op::Local || in.op == Op::LeaFrame; }),
+                     b.code.end());
+        const bool ends = lastIsTerminator(b);
+        if (!ends) {  // falls into the next block of the original order
+            const int next = k + 1;
+            if (next >= static_cast<int>(f.blocks.size())) return false;
+            Inst j = instOf(Op::Jmp);
+            j.label = f.blocks[static_cast<std::size_t>(next)].name;
+            b.code.push_back(j);
+        }
+        Inst& term = b.code.back();
+        if (term.op == Op::Ret) {
+            const int idx = static_cast<int>(exitTo.size());
+            Inst original = f.blocks[static_cast<std::size_t>(k)].code.back();
+            exitTo.push_back("");
+            exitRet.push_back(original);
+            exitIsRet.push_back(1);
+            term = Inst();
+            term.op = Op::Jmp;
+            term.label = "outline.exit." + std::to_string(idx);
+        } else {
+            forEachSuccessor(term, [&](std::string& l) {
+                const int t = g.id.at(l);
+                if (!body.count(t)) {
+                    l = "outline.exit." + std::to_string(exitIndex(l));
+                } else if (dominates(g, t, k)) {  // a back edge: one more turn
+                    Block e;
+                    e.name = "outline.back." + std::to_string(backs++);
+                    Inst add = instOf(Op::Add);
+                    add.dst = 1;
+                    add.a = Operand::vreg(1);
+                    add.b = Operand::number(1);
+                    e.code.push_back(add);
+                    if (t == h) {  // the outer loop: give control back after kLoopTurns turns
+                        Inst lt = instOf(Op::Clt);
+                        lt.dst = 2;
+                        lt.a = Operand::vreg(1);
+                        lt.b = Operand::number(loopTurns());
+                        Inst br = instOf(Op::Br);
+                        br.a = Operand::vreg(2);
+                        br.label = l;
+                        br.label2 = "outline.again";
+                        e.code.push_back(lt);
+                        e.code.push_back(br);
+                    } else {
+                        Inst j = instOf(Op::Jmp);
+                        j.label = l;
+                        e.code.push_back(j);
+                    }
+                    l = e.name;
+                    extra.push_back(e);
+                }
+            });
+        }
+        c.blocks.push_back(b);
+    }
+    for (Block& e : extra) c.blocks.push_back(e);
+    // each way out says its number and goes to the one saving of the values
+    const int againIndex = static_cast<int>(exitTo.size());
+    auto wayOut = [&](const std::string& blockName, int k) {
+        Block e;
+        e.name = blockName;
+        Inst mv = instOf(Op::Mov);
+        mv.dst = 3;
+        mv.a = Operand::number(k);
+        e.code.push_back(mv);
+        Inst j = instOf(Op::Jmp);
+        j.label = "outline.save";
+        e.code.push_back(j);
+        c.blocks.push_back(e);
+    };
+    for (std::size_t i = 0; i < exitTo.size(); ++i) wayOut("outline.exit." + std::to_string(i), static_cast<int>(i));
+    wayOut("outline.again", againIndex);
+    {
+        Block e;
+        e.name = "outline.save";
+        saveAll(e, 0, outSet);
+        Inst r = instOf(Op::Ret);
+        r.a = Operand::vreg(3);
+        r.extra = 8;
+        e.code.push_back(r);
+        c.blocks.push_back(e);
+    }
+    // the caller: the loop's blocks go; at the header's place the frame addresses, the values to the area, the call,
+    // the values back, and the way out
+    Block head;
+    head.name = hName;
+    for (int k : body)
+        for (const Inst& in : f.blocks[static_cast<std::size_t>(k)].code)
+            if (in.op == Op::Local || in.op == Op::LeaFrame) head.code.push_back(in);
+    {
+        Inst l = instOf(Op::Local);
+        l.dst = spill;
+        l.a = Operand::number(area > 0 ? area : 8);
+        head.code.push_back(l);
+    }
+    saveAll(head, spill, inSet);
+    {
+        Inst j = instOf(Op::Jmp);
+        j.label = hName + ".call";
+        head.code.push_back(j);
+    }
+    Block call;
+    call.name = hName + ".call";
+    {
+        Inst cl = instOf(Op::Call);
+        cl.func = name;
+        cl.dst = code;
+        cl.extra = 8;
+        cl.args.push_back(Operand::vreg(spill));
+        cl.pos = f.blocks[static_cast<std::size_t>(h)].code.empty() ? SrcPos{} : f.blocks[static_cast<std::size_t>(h)].code[0].pos;
+        call.code.push_back(cl);
+    }
+    loadAll(call, spill, outSet);
+    {
+        Inst sw = instOf(Op::Switch);
+        sw.a = Operand::vreg(code);
+        for (std::size_t i = 0; i < exitTo.size(); ++i)
+            sw.labels.push_back(exitIsRet[i] ? hName + ".ret." + std::to_string(i) : exitTo[i]);
+        sw.labels.push_back(call.name);
+        sw.label = call.name;
+        call.code.push_back(sw);
+    }
+    std::vector<Block> blocks;
+    for (int k = 0; k < static_cast<int>(f.blocks.size()); ++k) {
+        if (k == h) {
+            blocks.push_back(head);
+            blocks.push_back(call);
+            for (std::size_t i = 0; i < exitTo.size(); ++i) {
+                if (!exitIsRet[i]) continue;
+                Block r;
+                r.name = hName + ".ret." + std::to_string(i);
+                r.code.push_back(exitRet[i]);
+                blocks.push_back(r);
+            }
+            continue;
+        }
+        if (body.count(k)) continue;
+        if (g.idom[static_cast<std::size_t>(k)] < 0) continue;  // never runs (it may jump into the moved loop)
+        Block b = f.blocks[static_cast<std::size_t>(k)];
+        // a block that fell into a moved one now jumps to it
+        if (!lastIsTerminator(b) && k + 1 < static_cast<int>(f.blocks.size()) && body.count(k + 1)) {
+            Inst j = instOf(Op::Jmp);
+            j.label = f.blocks[static_cast<std::size_t>(k + 1)].name;
+            b.code.push_back(j);
+        }
+        blocks.push_back(b);
+    }
+    // a block before the header that fell into it still does (the header's place is kept)
+    f.blocks = blocks;
+    out = c;
+    return true;
+}
+
+// The functions whose loops move: the entry, and each function called only once, from one of these, outside its loops,
+// whose address is never taken.
+Module outlineOnceLoops(const Module& m, const std::string& entry) {
+    if (entry.empty()) return m;
+    Module r = m;
+    std::map<std::string, int> calls;
+    std::set<std::string> taken;
+    for (const Function& f : r.funcs)
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code) {
+                if (in.op == Inst::Op::Call && !in.func.empty()) ++calls[in.func];
+                if (in.op == Inst::Op::LeaSym) taken.insert(in.func);
+            }
+    for (const Global& gl : r.globals) {
+        if (!gl.reloc.empty()) taken.insert(gl.reloc);
+        for (const auto& rl : gl.relocs) taken.insert(rl.second);
+    }
+    std::map<std::string, std::size_t> index;
+    for (std::size_t i = 0; i < r.funcs.size(); ++i) index[r.funcs[i].name] = i;
+    std::vector<std::string> work{entry};
+    std::set<std::string> done;
+    std::vector<Function> added;
+    while (!work.empty()) {
+        const std::string name = work.back();
+        work.pop_back();
+        if (!done.insert(name).second || !index.count(name)) continue;
+        Function& f = r.funcs[index[name]];
+        Graph g;
+        if (!buildGraph(f, g)) continue;
+        const std::map<int, std::set<int>> loops = naturalLoops(g);
+        std::set<int> inLoop;
+        for (const auto& kv : loops) inLoop.insert(kv.second.begin(), kv.second.end());
+        // the functions this one calls once, outside its loops
+        for (int k = 0; k < static_cast<int>(f.blocks.size()); ++k) {
+            if (inLoop.count(k) || g.idom[static_cast<std::size_t>(k)] < 0) continue;
+            for (const Inst& in : f.blocks[static_cast<std::size_t>(k)].code)
+                if (in.op == Inst::Op::Call && !in.func.empty() && calls[in.func] == 1 && !taken.count(in.func))
+                    work.push_back(in.func);
+        }
+        // its outer loops, one at a time (each move changes the block list, so the graph is made again)
+        int n = 0;
+        for (int tries = 0; tries < 64; ++tries) {
+            Graph gg;
+            if (!buildGraph(f, gg)) break;
+            const std::map<int, std::set<int>> ls = naturalLoops(gg);
+            bool moved = false;
+            for (int h : outerLoops(ls)) {
+                Function c;
+                const std::string cname = f.name + "$loop" + std::to_string(n);
+                Function copy = f;
+                if (outlineLoop(copy, gg, h, ls.at(h), cname, c)) {
+                    f = copy;
+                    added.push_back(c);
+                    ++n;
+                    moved = true;
+                    break;
+                }
+            }
+            if (!moved) break;
+        }
+    }
+    for (Function& c : added) r.funcs.push_back(c);
+    return r;
+}
+}  // namespace
+
+std::vector<unsigned char> wasmModule(const Module& input, std::string& error, const WasmOptions& options) {
+    const Module moved = outlineOnceLoops(input, options.entry);
+    const Module& m = moved;
     ModuleState ms;
     ms.wantLines = options.lines != nullptr;
     // imports: the system call first, then JavaScript's functions

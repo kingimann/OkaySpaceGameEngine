@@ -320,7 +320,7 @@ section: In progress (other session) — **db**.
 | Logging | Tested and functional | section 5 | |
 | Testing | Tested and functional | `okay/test.okay`, `okayscript test`: `tests/testcmd/run_testcmd.sh` (failing tests and panics are its negative cases) | |
 | Random number generation | Tested and functional | `tests/run/random_basic.okay`; `tests/panic/random_pick_empty` | not for cryptography |
-| Image manipulation | Not implemented (for programs) | engine readers are C++ | own |
+| Image manipulation | Tested and functional | `okay.image` (L-119): crop, flips, turns, resizing, channels, blending; Netpbm, BMP, TGA and PNG read and write; GIF (all frames) and JPEG (baseline and progressive) read on branch `claude/okayscript-stdlib`, not merged (`tests/run/image_*.okay`) | no GIF or JPEG writing; no CMYK, arithmetic or lossless JPEG; no colour spaces |
 | Audio manipulation | Not implemented (for programs) | | own |
 | PDF and document generation | Not implemented | - | own |
 | Email protocols | Partially implemented | `okay.mime`, `okay.smtp`/`okay.smtps` (sending); `okay.pop3`/`okay.pop3s` and `okay.imap`/`okay.imaps` (reading; branch `claude/okayscript-stdlib`, not merged); scripted-server and real-TLS tests on Linux (L-117) | never run against a real mail server; Windows TLS not run; no APOP, IDLE, APPEND, MOVE |

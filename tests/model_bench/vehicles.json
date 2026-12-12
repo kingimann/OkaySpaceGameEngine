@@ -2007,6 +2007,12 @@
      "args": {
       "object": "BenchBus"
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchBus"
+     }
     }
    ],
    "size": {

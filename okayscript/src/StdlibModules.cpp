@@ -5,11 +5,9 @@
 // maps each name to it (BasicRuntime::library). A library object (a Rng, a DateTime, a Logger, a Set) is a map with
 // "__lib": its type's native name, and its methods are the natives "<type>.<Method>" (BasicRuntime::LibraryMethod).
 //
-// The maths are the C++ standard library's <cmath> (the VM's C++ helpers), not a second copy of okay.math: the exact
-// functions (Sqrt, Floor, Fma, Ldexp, ...) give the same bits as okay.math; the others are worked out in long double
-// (64 bits of significand on x86, 113 on ARM64) and rounded once to double, which is the correctly rounded answer
-// except next to a halfway point, as okay.math's are (within 0.54 ulp): the two agree on nearly every input, and are
-// never more than 1 ulp apart. The generator is PCG32 with the native library's seeding, streams and ranges (okayscript/okay/random.okay, from
+// The maths: the exact functions (Sqrt, Floor, Fma, Ldexp, ...) are the C++ standard library's <cmath>, which gives the
+// same bits as okay.math (IEEE 754 rounds them correctly); the others are okay.math's own compiled code (design note
+// 235: src/MathKernels.okay), so a script gives the bits a program gives. The generator is PCG32 with the native library's seeding, streams and ranges (okayscript/okay/random.okay, from
 // O'Neill's PCG paper), so a seed gives the same numbers on both sides; the calendar is okay.time's (days from the
 // civil date by the 400-year cycle). Written for this project from the native library's documented rules; no code of
 // another project.
@@ -90,35 +88,51 @@ void InstallMath(Interpreter& in) {
     m.Const("E", V::MakeReal(2.718281828459045, RealKind::F64));
     m.Const("INF", V::MakeReal(HUGE_VAL, RealKind::F64));
     m.Const("NAN", V::MakeReal(std::nan(""), RealKind::F64));
-    // One-argument functions of a float or double: a float is worked out in double and rounded once.
+    // The exact ones (IEEE 754 rounds them correctly, so the C library and okay.math give the same bits): <cmath>.
     struct Unary { const char* name; double (*f)(double); };
     static const Unary unary[] = {
         {"Sqrt", [](double x) { return std::sqrt(x); }},   {"Floor", [](double x) { return std::floor(x); }},
         {"Ceil", [](double x) { return std::ceil(x); }},   {"Trunc", [](double x) { return std::trunc(x); }},
         {"Round", [](double x) { return std::round(x); }}, {"RoundEven", [](double x) { return std::nearbyint(x); }},
-        {"Exp", [](double x) { return (double)std::exp((long double)x); }},     {"Exp2", [](double x) { return (double)std::exp2((long double)x); }},
-        {"Log", [](double x) { return (double)std::log((long double)x); }},     {"Log2", [](double x) { return (double)std::log2((long double)x); }},
-        {"Log10", [](double x) { return (double)std::log10((long double)x); }}, {"Sin", [](double x) { return (double)std::sin((long double)x); }},
-        {"Cos", [](double x) { return (double)std::cos((long double)x); }},     {"Tan", [](double x) { return (double)std::tan((long double)x); }},
-        {"Asin", [](double x) { return (double)std::asin((long double)x); }},   {"Acos", [](double x) { return (double)std::acos((long double)x); }},
-        {"Atan", [](double x) { return (double)std::atan((long double)x); }},   {"Sinh", [](double x) { return (double)std::sinh((long double)x); }},
-        {"Cosh", [](double x) { return (double)std::cosh((long double)x); }},   {"Tanh", [](double x) { return (double)std::tanh((long double)x); }},
-        {"Asinh", [](double x) { return (double)std::asinh((long double)x); }}, {"Acosh", [](double x) { return (double)std::acosh((long double)x); }},
-        {"Atanh", [](double x) { return (double)std::atanh((long double)x); }}, {"Cbrt", [](double x) { return (double)std::cbrt((long double)x); }},
-        {"Expm1", [](double x) { return (double)std::expm1((long double)x); }}, {"Log1p", [](double x) { return (double)std::log1p((long double)x); }},
-        {"Erf", [](double x) { return (double)std::erf((long double)x); }},     {"Erfc", [](double x) { return (double)std::erfc((long double)x); }},
-        {"Gamma", [](double x) { return (double)std::tgamma((long double)x); }}, {"LogGamma", [](double x) { return (double)std::lgamma((long double)x); }},
     };
     for (const Unary& u : unary) {
         double (*f)(double) = u.f;
         m.Fn(u.name, [f](Args& a) { bool f32 = false; const double x = FloatArg(a, 0, f32); return Real(f(x), f32); },
              Arity::Exactly(1));
     }
+    // The others: okay.math's own compiled code (design note 235), so a script gives a program's bits (a float in
+    // okay.math's float algorithm, not the double one rounded); a build without it stops with a message.
+    static const char* const unaryNames[] = {
+#define OKAYSCRIPT_NAME(N) #N,
+        OKAYSCRIPT_MATH_KERNELS_1(OKAYSCRIPT_NAME)
+    };
+    static const char* const binaryNames[] = {OKAYSCRIPT_MATH_KERNELS_2(OKAYSCRIPT_NAME)};
+#undef OKAYSCRIPT_NAME
+    auto kernels = [](Args& a) -> const MathKernelTable& {
+        const MathKernelTable* t = LinkedMathKernels();
+        if (!t)
+            a.Fail("okay.math's compiled code is not linked into this okayscript (a bootstrap build, made to compile it): "
+                   "build okayscript with okayscript/native/build.sh or CMake");
+        return *t;
+    };
+    for (std::size_t i = 0; i < sizeof unaryNames / sizeof unaryNames[0]; ++i) {
+        m.Fn(unaryNames[i], [i, kernels](Args& a) {
+            bool f32 = false;
+            const double x = FloatArg(a, 0, f32);
+            const MathKernelTable& t = kernels(a);
+            return f32 ? Real((double)t.f1[i]((float)x), true) : Real(t.d1[i](x), false);
+        }, Arity::Exactly(1));
+    }
+    for (std::size_t i = 0; i < sizeof binaryNames / sizeof binaryNames[0]; ++i) {
+        m.Fn(binaryNames[i], [i, kernels](Args& a) {
+            bool f1 = false, f2 = false;
+            const double x = FloatArg(a, 0, f1), y = FloatArg(a, 1, f2);
+            const MathKernelTable& t = kernels(a);
+            return f1 && f2 ? Real((double)t.f2[i]((float)x, (float)y), true) : Real(t.d2[i](x, y), false);
+        }, Arity::Exactly(2));
+    }
     struct Binary { const char* name; double (*f)(double, double); };
     static const Binary binary[] = {
-        {"Pow", [](double x, double y) { return (double)std::pow((long double)x, (long double)y); }},
-        {"Atan2", [](double y, double x) { return (double)std::atan2((long double)y, (long double)x); }},
-        {"Hypot", [](double x, double y) { return (double)std::hypot((long double)x, (long double)y); }},
         {"Fmod", [](double x, double y) { return std::fmod(x, y); }},
         {"CopySign", [](double x, double y) { return std::copysign(x, y); }},
     };

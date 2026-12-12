@@ -162,3 +162,32 @@ function(okay_okayscript_system target)
     add_dependencies(${target} okayscript_native_compiler)
     target_compile_definitions(${target} PUBLIC OKAY_OKAYSCRIPT_${OKS_NAME}=1)
 endfunction()
+
+# okay.math's own code in the script VM (design note 235 of docs/scripting/okayscript_systems_design.md): the native
+# compiler built above writes okayscript/src/MathKernels.okay (export "C" functions that call okay.math) as an object
+# for the build's target, and okayscript_lang links it, so `okayscript script` gives a program's bits for math.Sin and
+# the rest. Where OkayScript cannot write objects (OKAY_OKAYSCRIPT_TARGET is empty), okayscript_lang is built without it
+# (OKAYSCRIPT_NO_MATH_KERNELS): those functions then stop a script with a message, never give the C library's answer.
+function(okay_okayscript_math_kernels lib)
+    if(NOT OKAY_OKAYSCRIPT_TARGET)
+        target_compile_definitions(${lib} PRIVATE OKAYSCRIPT_NO_MATH_KERNELS)
+        message(STATUS "okay.math in scripts: not linked (${OKAY_OKAYSCRIPT_WHY_NOT}); math.Sin and the like stop a script")
+        return()
+    endif()
+    set(obj "${CMAKE_BINARY_DIR}/okayscript-objects/okayscript_math_kernels.o")
+    add_custom_command(
+        OUTPUT "${obj}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/okayscript-objects"
+        COMMAND "${OKAY_OKAYSCRIPT_COMPILER}" build --release --target ${OKAY_OKAYSCRIPT_TARGET} --emit obj
+                "${CMAKE_SOURCE_DIR}/okayscript/src/MathKernels.okay" -o "${obj}"
+        DEPENDS okayscript_native_compiler ${OKAY_OKAYSCRIPT_COMPILER_INPUTS} "${CMAKE_SOURCE_DIR}/okayscript/src/MathKernels.okay"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "OkayScript: okay.math for the script VM"
+        VERBATIM)
+    # okayscript_lang is made in another folder (okayscript/), where this folder's rule for the object is not seen: a
+    # target here makes it, and every program that links okayscript_lang links the object (by its path)
+    add_custom_target(okayscript_math_kernels DEPENDS "${obj}")
+    add_dependencies(${lib} okayscript_math_kernels)
+    target_link_libraries(${lib} INTERFACE "${obj}")
+endfunction()
+okay_okayscript_math_kernels(okayscript_lang)

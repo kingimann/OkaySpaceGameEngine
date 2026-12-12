@@ -1,5 +1,6 @@
 module mixer_math
 import okay.math
+import okay.audio
 
 // The audio mixer's arithmetic (engine/include/okay/Audio/MixerMath.hpp, which engine/src/Audio/AudioMixer.cpp calls:
 // distance fade, pan gains, motion velocity, the music duck, stepping through a clip at another rate with linear
@@ -87,15 +88,12 @@ public function DuckStep(float duckGain, float target, float attack, float relea
 // The two channels of interleaved samples at a fractional frame position, linearly interpolated (mono: the same on
 // both). `frames` is at least 1.
 public function FrameAt(float[] s, int channels, double pos, unsigned long frames, ref float l, ref float r) {
-    unsigned long i = pos as unsigned long
-    unsigned long ia = if (i < frames) i else frames - 1
-    unsigned long ib = if (i + 1 < frames) i + 1 else ia
-    float t = if (i + 1 >= frames) 0.0 else (pos - (i as double)) as float
+    // okay.audio's SampleAt is the one copy of this interpolation (the same float operations as the C++).
     if (channels >= 2) {
-        l = s[2 * ia] + (s[2 * ib] - s[2 * ia]) * t
-        r = s[2 * ia + 1] + (s[2 * ib + 1] - s[2 * ia + 1]) * t
+        l = audio.SampleAt(s, 2, frames, pos, 0)
+        r = audio.SampleAt(s, 2, frames, pos, 1)
     } else {
-        float v = s[ia] + (s[ib] - s[ia]) * t
+        float v = audio.SampleAt(s, 1, frames, pos, 0)
         l = v
         r = v
     }

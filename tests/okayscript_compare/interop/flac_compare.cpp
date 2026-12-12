@@ -1,5 +1,6 @@
 // The engine's FLAC decoder (engine/src/Audio/FlacDecoder.cpp: DecodeFlac and FlacStream) against its OkayScript port
-// (okayscript/engine/audio/flac.okay through flac_c.okay, compiled with `okayscript build --emit obj` and linked here).
+// (okayscript/okay/audio/flac.okay, moved there from okayscript/engine/audio/flac.okay, through flac_c.okay, compiled
+// with `okayscript build --emit obj` and linked here).
 // The streams are made up here by a small encoder written from the FLAC format specification (RFC 9639): the fLaC
 // marker, STREAMINFO and other metadata blocks (an ID3v2 tag in front now and then), frame headers with every block
 // size code (the eight 256 * 2^n sizes, the four 576 * 2^n ones, 192, and sizes in 8 or 16 extra bits), every sample

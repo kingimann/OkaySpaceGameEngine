@@ -11,7 +11,7 @@ async function main() {
   const [loader, wasm] = process.argv.slice(2);
   const { browser, page, origin } = await programPage(loader, wasm);
   const got = await page.evaluate(async (origin) => {
-    if (typeof WebAssembly.Suspending !== "function") return null;
+    if (typeof WebAssembly.Suspending !== "function" && !window.okayNoJspi) return null;
     const { serveOkayScript } = await import("/okay_loader.js");
     let out = "";
     const handle = await serveOkayScript("/prog.wasm", {

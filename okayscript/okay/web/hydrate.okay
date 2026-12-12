@@ -1,0 +1,78 @@
+module okay.web.hydrate
+import okay.json
+import okay.web as web
+
+// okay.web.hydrate: the browser's half of hydration (docs/design/okayscript_web.md, stage W12). A page made on the
+// server with okay.html marks each component's root (Page.Mark: data-okay-component and data-okay-key) and puts the
+// state the page was made from in a script element as JSON (Page.State, ScriptSafeJson). A program built for wasm32
+// reads that state, finds each component's root by its marks and attaches its handlers to the elements that are already
+// there: nothing is made again, so what the person sees does not flicker and the server's HTML stays the page.
+//
+//   Board state = hydrate.State<Board>("okay-state") catch Board()
+//   foreach (c in state.counters) {
+//       web.Element root = hydrate.Root("counter", c.key.AsStr())
+//       web.Find(hydrate.Inside("counter", c.key.AsStr(), ".count").AsStr()).On("click", own () => { ... })
+//       hydrate.Done(root)
+//   }
+//   web.Run()
+//
+// For wasm32 only (it imports okay.web). Our own code, on okay.web and okay.json, written from the WHATWG DOM standard
+// (selectors through querySelector) and CSS Selectors Level 4 (attribute selectors; CSS Syntax Level 3 for escaping a
+// string in one).
+
+// The state block `id` (Page.State) read into a T. ReadError when the block is not there or is not a T's JSON.
+public function State<T>(string_view id) -> T throws json.ReadError {
+    web.Element block = web.ById(id)
+    if (!block.Exists()) {
+        throw json.ReadError.Invalid(0, 0, string(""), "the page has no state block with this id")
+    }
+    string text = block.Text()
+    return try json.Read<T>(text.AsStr())
+}
+
+// The selector of the root of component `component` with key `key`:
+// [data-okay-component="component"][data-okay-key="key"], with '"' and '\' in them escaped.
+public function Selector(string_view component, string_view key) -> string {
+    string out = string("[data-okay-component=\"")
+    AppendCssString(ref out, component)
+    out.Append("\"][data-okay-key=\"")
+    AppendCssString(ref out, key)
+    out.Append("\"]")
+    return out
+}
+
+// The selector of the elements that match `inner` inside that component's root (a descendant selector).
+public function Inside(string_view component, string_view key, string_view inner) -> string {
+    string out = Selector(component, key)
+    out.Append(" ")
+    out.Append(inner)
+    return out
+}
+
+// The root of component `component` with key `key` (Exists() is false when the page has none).
+public function Root(string_view component, string_view key) -> web.Element {
+    string s = Selector(component, key)
+    return web.Find(s.AsStr())
+}
+
+// `root` marked as hydrated (data-okay-hydrated="yes"), so styles and tests can tell a live component from the
+// server's HTML alone.
+public function Done(web.Element root) {
+    root.SetAttribute("data-okay-hydrated", "yes")
+}
+
+// `s` as the inside of a double-quoted CSS string: '"' and '\' escaped with '\', a line break as "\a " (CSS Syntax
+// Level 3, the serialisation of a string).
+function AppendCssString(ref string out, string_view s) {
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 34 || c == 92) {
+            out.PushByte(92)
+            out.PushByte(c)
+        } else if (c == 10) {
+            out.Append("\\a ")
+        } else {
+            out.PushByte(c)
+        }
+    }
+}

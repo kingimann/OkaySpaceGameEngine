@@ -5,25 +5,14 @@
 //   node run_web.js <loader.js> <counter.wasm> <counter.expect>
 // Our own code.
 const fs = require("fs");
-const { programPage } = require("../browser_page.js");
+const { programPage, startAndCheck } = require("../browser_page.js");
 
 async function main() {
   const [loader, wasm, expect] = process.argv.slice(2);
   const consoleLines = [];
   const { browser, page } = await programPage(loader, wasm, "<body></body>",
                                               (p) => p.on("console", (msg) => consoleLines.push(msg.text())));
-  const started = await page.evaluate(async () => {
-    const { loadOkayScript } = await import("/okay_loader.js");
-    let out = "";
-    const prog = await loadOkayScript("/prog.wasm", { output: (fd, bytes) => { out += new TextDecoder().decode(bytes); } });
-    const code = prog.run();
-    window.okayOut = () => out;
-    return { code, out };
-  });
-  const problems = [];
-  const want = fs.readFileSync(expect, "utf8");
-  if (started.code !== null) problems.push("run() gave " + started.code + ", not null (web.Run keeps it running)");
-  if (started.out !== want) problems.push("main printed:\n" + started.out);
+  const problems = await startAndCheck(page, expect);
   for (let i = 0; i < 3; i++) await page.click("#count");
   await page.fill("#name", "Ada");
   await page.waitForFunction(() => document.body.dataset.timer === "fired" && document.body.dataset.frames === "yes",
@@ -42,7 +31,7 @@ async function main() {
   check("heading", seen.heading, "Hello, Ada");
   check("title", seen.title, "Counter");
   check("storage", seen.stored, "3");
-  check("output after main", seen.out, want);
+  check("output after main", seen.out, fs.readFileSync(expect, "utf8"));
   check("console", consoleLines.includes("counter ready"), true);
   await browser.close();
   if (problems.length) {

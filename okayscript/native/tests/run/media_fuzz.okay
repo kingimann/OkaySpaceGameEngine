@@ -1,0 +1,74 @@
+module media_fuzz
+import okay.image
+import okay.audio
+
+// okay.image and okay.audio take untrusted files: 1000 damaged copies (bytes changed at random, some cut short) of
+// files they wrote themselves are each read or refused with an error, and none makes a reader panic or read outside
+// its bytes (a bounds check would panic). The counts printed are only the number of rounds.
+
+unsigned long state = 88172645463325252
+function Next() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+function Mutate(string_view src) -> string {
+    string out = string("")
+    unsigned long n = src.length
+    unsigned long cut = if (Next() % 4 == 0) Next() % (n + 1) else n
+    for (unsigned long i = 0; i < cut; i++) {
+        unsigned char b = src[i]
+        if (Next() % 16 == 0) { b = (Next() & 255) as unsigned char }
+        out.PushByte(b)
+    }
+    return out
+}
+
+function main() {
+    var img = image.Blank(5, 3)
+    for (int y = 0; y < 3; y++) { for (int x = 0; x < 5; x++) { img.Set(x, y, image.Rgba(x * 40, y * 80, 7, 100 + x)) } }
+    List<string> seeds = List<string>()
+    seeds.Push(image.WriteBmp(img))
+    seeds.Push(image.WriteBmp(image.Convert(img, 3)))
+    seeds.Push(image.WriteTga(img, true))
+    seeds.Push(image.WriteTga(image.Convert(img, 1), true))
+    seeds.Push(image.WriteTga(image.Convert(img, 3)))
+    seeds.Push(image.WriteNetpbm(img))
+    seeds.Push(image.WriteNetpbm(image.Convert(img, 3)))
+    seeds.Push(string("P3 2 2 255 1 2 3 4 5 6 7 8 9 10 11 12"))
+    seeds.Push(string("P1 3 2 1 0 1 0 1 0"))
+    long ok = 0
+    long bad = 0
+    for (long round = 0; round < 1000; round++) {
+        string m = Mutate(seeds.Get((Next() % seeds.Length()) as unsigned long).AsStr())
+        try {
+            var r = try image.Read(m.AsStr())
+            ok++
+        } catch (image.ImageError e) {
+            bad++
+        }
+    }
+    print($"images: {ok + bad} damaged files read or refused, none panicked")
+    var s = audio.Silence(8000, 2, 5)
+    for (unsigned long i = 0; i < 10; i++) { s.samples[i] = (i as float) / 10.0 }
+    List<string> ws = List<string>()
+    ws.Push(audio.WriteWav(s))
+    ws.Push(audio.WriteWav(s, audio.SampleFormat.Pcm8))
+    ws.Push(audio.WriteWav(s, audio.SampleFormat.Pcm24))
+    ws.Push(audio.WriteWav(s, audio.SampleFormat.Float32))
+    ok = 0
+    bad = 0
+    for (long round = 0; round < 1000; round++) {
+        string m = Mutate(ws.Get((Next() % ws.Length()) as unsigned long).AsStr())
+        try {
+            var r = try audio.ReadWav(m.AsStr())
+            ok++
+        } catch (audio.AudioError e) {
+            bad++
+        }
+    }
+    print($"wav: {ok + bad} damaged files read or refused, none panicked")
+
+}

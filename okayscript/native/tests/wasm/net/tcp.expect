@@ -1,0 +1,8 @@
+echo: HELLO OVER TCP
+echo: SECOND LINE
+echo.test: 127.0.0.1 and 1 more
+echo: BY NAME
+nobody.test: name not found
+closed port: connection refused
+listening
+served: from the test

@@ -84,7 +84,7 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 
 | Capability | Status | Evidence | Note |
 |---|---|---|---|
-| WebAssembly compilation | Tested and functional (Chromium only) | `okayscript build --target wasm32` (`tools/okaycodegen/wasm/`, our own validator `check_wasm`); `tests/wasm/run_wasm.sh`: 642 of 674 native test programs give the native output in headless Chromium; negative `tests/bad/web_on_linux.okay` | P-9; **wasm** (`docs/design/okayscript_wasm.md`); no files or processes in a page, not yet Firefox/Safari |
+| WebAssembly compilation | Tested and functional (Chromium only) | `okayscript build --target wasm32` (`tools/okaycodegen/wasm/`, our own validator `check_wasm`); `tests/wasm/run_wasm.sh`: 666 of 700 native test programs give the native output in headless Chromium; negative `tests/bad/web_on_linux.okay` | P-9; **wasm** (`docs/design/okayscript_wasm.md`); no files or processes in a page, not yet Firefox/Safari |
 | JavaScript interoperability | Tested and functional (numbers, bool, char, enums, pointers, strings) | `export "C"`/`extern "C"` as the module's exports and imports; `tests/wasm/interop/` (108 checks); negative `tests/bad/wasm_boundary_struct.okay`, `tests/bad/wasm_extern_string_result.okay` (OS2264) | **wasm**; structs and arrays across the boundary not yet |
 | Browser API bindings | Partially implemented | `okay/web.okay` (events, timers, frame calls, title, console, storage), the loader's `okay_web_*` imports; `tests/wasm/web/counter.okay` | **wasm**; no fetch, canvas or WebSockets yet |
 | DOM manipulation | Tested and functional (Chromium only) | `okay.web` `Element` (find, make, text, attributes, styles, classes, values, append, remove, focus, events); `tests/wasm/web/run_web.js` and the reference app `examples/okayscript_web/todo` (`run_todo.js`); negative `tests/bad/web_on_linux.okay` (OS2265) | **wasm** |
@@ -311,7 +311,8 @@ section: In progress (other session) — **db**.
 | Other formats (INI, TOML, Base64, binary records) | Tested and functional | `tests/run/ini_basic.okay`, `toml_write.okay`, `base64_crc32.okay`, `binary_fields.okay`; `tests/bad/toml_write_without_try.okay` | |
 | Compression | Partially implemented | `engine:core/inflate.okay`, `deflate.okay`, `brotli.okay` (engine modules, compared with C++ in `tests/okayscript_compare/`) | not in `okay.*`; a package (phase 1) can share them |
 | Archives | Not implemented | - | own ZIP and TAR readers |
-| Cryptography (vetted implementations) | Not implemented | - | **systems** (libsodium) |
+| Cryptography (vetted implementations) | Partially implemented | `okay/crypto.okay` (#1757: libsodium and OpenSSL loaded at run time; `tests/run/crypto_vectors.okay` passes on linux-x64); wasm32: SHA-1/256/512, HMAC, PBKDF2 and secure random through Web Crypto, the same bytes as linux-x64 (`tests/wasm/crypto/`, Chromium only) | Windows unverified; the wasm32 gaps are the next row |
+| Password hashing and other libsodium-only cryptography on wasm32 (Argon2id, BLAKE2b, Ed25519, X25519, XChaCha20-Poly1305) | Not implemented | `okay/crypto.okay` throws `CryptoError.Unavailable` on wasm32 | libsodium only; no wasm32 build of it for now (coordinator, 2026-12-12); PBKDF2-SHA256 works for password storage |
 | Unicode | Partially implemented | UTF-8 decode and checks (`tests/run/str_utf8_decode.okay`, `utf8_broken.okay`) | no normalization, case folding or properties tables (rule 19a) |
 | Localization | Not implemented | - | |
 | Configuration | Tested and functional | INI, TOML, command line (section 5) | |

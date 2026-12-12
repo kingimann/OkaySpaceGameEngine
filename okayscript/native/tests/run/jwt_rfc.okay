@@ -1,0 +1,83 @@
+// okay.jwt against RFC 7519 section 3.1 and RFC 7515 appendix A.1 (the same example token): the header, the claims
+// and the signature bytes, and the signing input's bytes. Every expected number below is copied from the RFCs' JSON
+// array notation (RFC 7515 A.1.1: UTF8(JWS Protected Header), the JWS Payload, the JWS Signing Input and the JWS
+// Signature octets). The example is MACed with HS256; okay.crypto (HMAC-SHA-256) is not in the library yet, so the
+// signature is NOT checked here: a stand-in check that compares with the RFC's 32 signature bytes shows only that
+// Verify hands the right bytes to its check function. Then decoding and encoding with a stand-in signer, which is
+// not secure and is never meant to be.
+import okay.base64
+import okay.jwt
+
+const string_view kToken = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+
+const unsigned char[] kSigningInput = [101, 121, 74, 48, 101, 88, 65, 105, 79, 105, 74, 75, 86, 49, 81,
+    105, 76, 65, 48, 75, 73, 67, 74, 104, 98, 71, 99, 105, 79, 105, 74,
+    73, 85, 122, 73, 49, 78, 105, 74, 57, 46, 101, 121, 74, 112, 99, 51,
+    77, 105, 79, 105, 74, 113, 98, 50, 85, 105, 76, 65, 48, 75, 73, 67,
+    74, 108, 101, 72, 65, 105, 79, 106, 69, 122, 77, 68, 65, 52, 77, 84,
+    107, 122, 79, 68, 65, 115, 68, 81, 111, 103, 73, 109, 104, 48, 100,
+    72, 65, 54, 76, 121, 57, 108, 101, 71, 70, 116, 99, 71, 120, 108, 76,
+    109, 78, 118, 98, 83, 57, 112, 99, 49, 57, 121, 98, 50, 57, 48, 73,
+    106, 112, 48, 99, 110, 86, 108, 102, 81]
+
+const unsigned char[] kSignature = [116, 24, 223, 180, 151, 153, 224, 37, 79, 250, 96, 125, 216, 173,
+    187, 186, 22, 212, 37, 77, 105, 214, 191, 240, 91, 88, 5, 88, 83,
+    132, 141, 121]
+
+const unsigned char[] kHeader = [123, 34, 116, 121, 112, 34, 58, 34, 74, 87, 84, 34, 44, 13, 10, 32,
+    34, 97, 108, 103, 34, 58, 34, 72, 83, 50, 53, 54, 34, 125]
+
+function Bytes(unsigned char[] b) -> string {
+    string s = string("")
+    foreach (c in b) {
+        s.PushByte(c)
+    }
+    return s
+}
+
+function main() {
+    var inputArray = kSigningInput
+    var signatureArray = kSignature
+    var headerArray = kHeader
+    string wantInput = Bytes(inputArray[..])
+    string want = Bytes(signatureArray[..])
+    string wantHeader = Bytes(headerArray[..])
+    try {
+        jwt.Token t = try jwt.Decode(kToken)
+        print($"alg {t.Algorithm()} typ {t.HeaderText("typ") ?? "none"} kid {t.HeaderText("kid") ?? "none"}")
+        print($"header json {t.header.ToJson().AsStr()}")
+        print($"claims json {t.claims.ToJson().AsStr()}")
+        print($"iss {t.Issuer() ?? "none"} sub {t.Subject() ?? "none"} exp {t.Expires() ?? -1} nbf {t.NotBefore() ?? -1}")
+        print($"is_root {t.claims["http://example.com/is_root"].AsBool()}")
+        print($"signing input: {t.signingInput.Length()} bytes, RFC 7515 A.1.1's octets: {t.signingInput.AsStr() == wantInput.AsStr()}")
+        print($"signature: {t.signature.Length()} bytes, RFC 7515 A.1.1's octets: {t.signature.AsStr() == want.AsStr()}")
+
+        // The header's own bytes, through the base64url part of the token (CRLF and the leading space kept).
+        string headerBytes = string("")
+        print($"header octets: {base64.DecodeText("eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9", ref headerBytes, base64.URL, false) && headerBytes.AsStr() == wantHeader.AsStr()}")
+
+        // Verify hands the signing input and signature to the check; HS256 itself is not computed (no okay.crypto).
+        try jwt.Verify(t, "HS256", (string_view input, string_view sig) => input == wantInput.AsStr() && sig == want.AsStr())
+        print("stand-in check: given the RFC's bytes")
+        try {
+            try jwt.Verify(t, "HS256", (string_view input, string_view sig) => false)
+        } catch (jwt.JwtError e) {
+            print($"check says no: {jwt.Describe(e).AsStr()}")
+        }
+        try {
+            try jwt.Verify(t, "RS256", (string_view input, string_view sig) => true)
+        } catch (jwt.JwtError e) {
+            print($"expected RS256: {jwt.Describe(e).AsStr()}")
+        }
+        // exp 1300819380 (2011-03-22T18:43:00Z)
+        try jwt.Validate(t, jwt.Checks(1300819379))
+        print("valid one second before exp")
+        try {
+            try jwt.Validate(t, jwt.Checks(1300819380))
+        } catch (jwt.JwtError e) {
+            print($"at exp: {jwt.Describe(e).AsStr()}")
+        }
+    } catch (jwt.JwtError e) {
+        print($"unexpected: {jwt.Describe(e).AsStr()}")
+    }
+}

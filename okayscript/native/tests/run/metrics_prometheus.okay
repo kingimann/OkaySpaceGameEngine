@@ -1,0 +1,126 @@
+module metrics_prometheus
+import okay.metrics
+import okay.thread
+import okay.math
+
+// okay.metrics (2026-12-12): the Prometheus text exposition format 0.0.4, exact; histogram buckets (a value equal to a
+// bound is in that bound's bucket; buckets are written cumulative, then +Inf = count, _sum and _count); escaping of
+// help text (\\ and \n) and label values (\\, \" and \n); +Inf, -Inf and NaN; refused names and bounds; 4 threads
+// adding to one counter, gauge and histogram at once give exact totals; health checks and their JSON. Expected text
+// written out by hand from the format's description.
+function Register(ref metrics.Registry reg) throws metrics.MetricError {
+    var up = try reg.Gauge("up", "1 when the server is up.")
+    up.Set(1.0)
+    var reqs = try reg.CounterFamily("http_requests_total", "Requests by method and code.", ["method", "code"])
+    reqs.With(["GET", "200"]).Add(41)
+    reqs.With(["GET", "200"]).Inc()                       // the same sample: 42
+    reqs.With(["POST", "500"]).Inc()
+    reqs.With(["GET", "a\"b\\c\nd"]).Inc()                // escaped in the label value
+    var lat = try reg.Histogram("latency_seconds", "Help with a back\\slash\nand a new line.", [0.25, 0.5, 1.0])
+    lat.Observe(0.25)                                     // equal to a bound: in le="0.25"
+    lat.Observe(0.5)                                      // in le="0.5"
+    lat.Observe(0.75)                                     // in le="1.0"
+    lat.Observe(2.0)                                      // only in +Inf
+    var odd = try reg.GaugeFamily("odd_values", "Special values.", ["kind"])
+    odd.With(["inf"]).Set(math.INF)
+    odd.With(["minus_inf"]).Set(-math.INF)
+    odd.With(["nan"]).Set(0.0 / 0.0)
+    odd.With(["small"]).Set(-0.125)
+    var paths = try reg.HistogramFamily("path_seconds", "One sample.", ["path"], [1.0])
+    paths.With(["/"]).Observe(1.0)
+    var _quiet = try reg.CounterFamily("quiet_total", "A family with no samples yet.", ["x"])
+}
+
+function Refused(ref metrics.Registry reg) {
+    try {
+        var a = try reg.Counter("9bad", "x")
+        a.Inc()
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    try {
+        var a = try reg.Counter("up", "again")
+        a.Inc()
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    try {
+        var a = try reg.CounterFamily("c_total", "x", ["__reserved"])
+        print(a.With(["v"]).Value())
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    try {
+        var a = try reg.HistogramFamily("h_seconds", "x", ["le"], [1.0])
+        print(a.With(["v"]).Count())
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    try {
+        var a = try reg.Histogram("h2_seconds", "x", [1.0, 1.0])
+        print(a.Count())
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    try {
+        var a = try reg.Histogram("h3_seconds", "x", [1.0, math.INF])
+        print(a.Count())
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    try {
+        var a = try reg.Gauge("with:colon_ok", "colons are allowed in metric names")
+        a.Set(2.5)
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+}
+
+function main() {
+    var reg = metrics.Registry()
+    try {
+        try Register(ref reg)
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    Refused(ref reg)
+    print(reg.Text().AsStr())
+
+    // 4 threads at once: exact totals
+    var busy = metrics.Registry()
+    try {
+        var hits = try busy.Counter("hits_total", "x")
+        var level = try busy.Gauge("level", "x")
+        var sizes = try busy.Histogram("sizes", "x", [10.0, 100.0])
+        thread.Each(4, 4, (first, end) => {
+            for k in 0..100000 {
+                hits.Inc()
+            }
+            for k in 0..1000 {
+                level.Add(0.5)
+                sizes.Observe((k % 200) as double)  // 0..199: 11 at or below 10, 90 more to 100, 99 above, each 5 times
+            }
+        })
+        print(hits.Value())                               // 400000
+        print(level.Value())                              // 2000
+        print(sizes.Count())                              // 4000
+        print(sizes.Sum())                                // 4 * 5 * (0 + .. + 199) = 398000
+        print(busy.Text().AsStr())
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+
+    // health checks
+    var health = metrics.Health()
+    long connections = 3
+    health.Add("database", own () => metrics.Ok("3 connections"))
+    health.Add("disk", own () => if (connections > 2) metrics.Ok() else metrics.Fail("full"))
+    var r = health.Run()
+    print(r.HttpStatus())                                 // 200
+    print(r.Json())
+    health.Add("queue", own () => metrics.Fail("1500 jobs \"waiting\"\nover 1000"))
+    r = health.Run()
+    print(r.HttpStatus())                                 // 503
+    print(r.Json())
+    print(health.Length())                                // 3
+}

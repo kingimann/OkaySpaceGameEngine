@@ -1,0 +1,28 @@
+// Tuples (T-26, design note 217) on both sides: `(T, U)` values and results, `var (a, b) = ..` (`_` skips), `==`, order,
+// printing, a tuple as a Map key and a List of tuples sorted.
+function DivMod(long a, long b) -> (long, long) {
+    return (a / b, a % b)
+}
+var (q, r) = DivMod(17, 5)
+print(q)
+print(r)
+(int, bool) p = (3, true)
+print(p)
+print(p == (3, true))
+print((1, 2) < (1, 3))
+var named = (string("ann"), 31)
+var (who, _) = named
+print(who)
+Map<(int, int), string_view> grid = Map<(int, int), string_view>()
+grid.Set((1, 2), "rook")
+grid.Set((0, 0), "king")
+print(grid[(1, 2)])
+List<(string_view, long)> scores = List<(string_view, long)>()
+scores.Push(("b", 2))
+scores.Push(("a", 9))
+scores.Sort()
+print(scores)
+var (x, y, z) = (1.5, 'c', "s")
+print(x)
+print(y)
+print(z)

@@ -174,6 +174,33 @@ if [[ -z "$FILTER" || "notes" == *"$FILTER"* ]]; then
     echo "FAIL wasm notes: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
+# W13's exit check (notes/run_packaged.js): the Notes front end as a packaged site of plain files (the page made ahead
+# by `notes page`, then `--site <folder> --package`: hashed names, gzip copies), served by `okayscript serve --api` and
+# by a plain static file server with /api passed to the back end, and used in headless Chromium
+if [[ -z "$FILTER" || "notes_packaged" == *"$FILTER"* ]]; then
+  NOTES="$(cd "$HERE/../../../../examples/okayscript_web/notes" && pwd)"
+  rm -rf "$W/notes_pkg"; mkdir -p "$W/notes_pkg"
+  cp "$NOTES/site/style.css" "$W/notes_pkg/"
+  if (cd "$NOTES" && "$OK" build server.okay -o "$W/notes_server" > "$W/build.txt" 2>&1 &&
+      "$W/notes_server" page "$W/notes_pkg/index.html" &&
+      "$OK" build --target wasm32 --no-threads client.okay --site "$W/notes_pkg" --package > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/notes_pkg/app.wasm" > /dev/null &&
+     timeout 600 node "$HERE/notes/run_packaged.js" "$OK" "$NOTES" "$W/notes_server" "$W/notes_pkg"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm notes_packaged: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# the front end's hot reload (hotreload/, W13): `okayscript serve --app` builds it into the site and builds it again when
+# a .okay file it uses changes; the open page reloads (and does not for a file it does not use)
+if [[ -z "$FILTER" || "hotreload" == *"$FILTER"* ]]; then
+  rm -rf "$W/hotreload"; mkdir -p "$W/hotreload"
+  if timeout 400 node "$HERE/hotreload/run_hotreload.js" "$OK" "$W/hotreload"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm hotreload"; fail=$((fail + 1))
+  fi
+fi
 # the reference web application (examples/okayscript_web/todo) with its own page
 TODO="$(cd "$HERE/../../../../examples/okayscript_web/todo" && pwd)"
 page_test todo web/todo "$TODO" todo.okay todo "$HERE/web/run_todo.js" "$TODO/index.html"

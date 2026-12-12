@@ -59,6 +59,7 @@ files (run on linux-x64, the linux-arm64 simulator and the windows-x64 stand-ins
 | `okay.http.session` | sessions in memory with idle and absolute timeouts and a bounded table, the session cookie | RFC 6265; the OWASP session management advice | `http_auth_session` |
 | `okay.http.websocket` | the handshake checked and answered, frames encoded and decoded (masking, lengths in their shortest form, reserved bits, control frames), fragmented messages joined, pings answered, close codes checked and echoed, UTF-8 checked, size limits, a server `Socket` over an `http.Connection` | RFC 6455 1.3, 4, 5, 7, 11.7; RFC 4648 | `http_websocket` |
 | `okay.http.sse` and `http.Connection.StartStream`, `WriteChunk`, `EndStream` | a response sent in pieces as they are made (chunked coding on HTTP/1.1, to the end of the connection on HTTP/1.0, the head only for HEAD) and Server-Sent Events on top (events with id, name, retry and multi-line data, keep-alive comments, Last-Event-ID) | RFC 9112 7.1, 6.3; WHATWG HTML 9.2 | `http_stream` |
+| `router.ServeThreads`, `router.Site`, `http.NextRequest`, `http.Answer` | a threaded server: worker threads take accepted connections from a queue, each with its own Router; the site (a `shareable class`) holds the shared state and may answer a request on the connection itself (`Direct`: SSE, WebSocket); `http.ServeConnection` is now made of `NextRequest` and `Answer` too | RFC 9112 9.3 (persistence) | `http_threads` (linux-x64 and the Windows stand-ins; not on the arm64 simulator, which runs threads in turns) |
 | `okay.json.typescript` | TypeScript declarations of the JSON okay.json writes for OkayScript types (the shared contract, section 3) | okay.json's own mapping; the TypeScript handbook's type syntax | `json_typescript` |
 
 Changes to existing modules: `text.PercentDecode` gained `keepBad` (WHATWG's lenient decoding), in the native library and
@@ -105,7 +106,7 @@ Stages in order; each names what it needs and what proves it. "Owner" is the ses
 | Stage | What | Needs | Proved by |
 |---|---|---|---|
 | W1 | Back-end libraries (section 2), the Notes application | okay.http | tests above, Notes demo (done 2026-12-12, this branch) |
-| W2 | Server streaming: chunked responses written as they are made, Server-Sent Events (server push) (done 2026-12-12); a threaded server (`ServeThreads`: one connection per worker thread, shared state behind `sync`) | W1; thread-safe stdlib tables (`claude/okayscript-const-array-threads`) | tests with a client reading events as they come; many clients at once |
+| W2 | Server streaming: chunked responses written as they are made, Server-Sent Events (server push), a threaded server (all done 2026-12-12) (`ServeThreads`: one connection per worker thread, shared state behind `sync`) | W1; thread-safe stdlib tables (`claude/okayscript-const-array-threads`) | tests with a client reading events as they come; many clients at once |
 | W3 | WebSocket complete: SHA-1 from the crypto module in `AcceptValue`, a `websocket.Client` with masking keys from the secure random source; wss/https from the TLS branch | the crypto module, TLS | a browser (headless Chromium in CI) connects to an OkayScript WebSocket server |
 | W4 | HTML generation and server-side rendering: an `okay.html` module (escaping by context: text, attribute, URL; elements built as values, never by string joining), templates as OkayScript functions | W1 | escaping tests from the HTML standard's serialisation rules; Notes rendered on the server without JavaScript |
 | W5 | Forms and validation on the server: rules declared on the message structs (`@check(...)` attributes read with okay.meta), one validator used by the API and (later) the wasm front end; multipart/form-data uploads (RFC 7578) and downloads with Content-Disposition (RFC 6266) | W1, W4 | tests; an upload in the Notes app |
@@ -139,7 +140,7 @@ builds values, not strings, so the same code renders on the server and drives th
 | Forms and validation | Partially implemented | form and query parsing tested; validation rules by hand in the Notes app; no multipart |
 | Browser storage | Not implemented | W10 |
 | HTTP client | Tested and functional | `okay.http` (http only; https and streaming are another branch's) |
-| HTTP server | Tested and functional | `okay.http` + router, files, limits; one connection at a time (`Serve`) or threads by hand; no https |
+| HTTP server | Tested and functional | `okay.http` + router, files, limits; `router.ServeThreads` (worker threads, shared state in a shareable class; test `http_threads`, 400 runs with no failure); no https |
 | HTTPS server | Not implemented | waits on the TLS branch |
 | REST APIs | Tested and functional | router + JSON helpers; Notes app (in-memory store) |
 | WebSockets | Partially implemented | server framing, handshake checks and socket tested; the accept value's SHA-1 waits on the crypto module; no client, no wss |

@@ -694,7 +694,8 @@ void RegisterParticleSystem() {
      .AddFloat("bounce", &PS::bounce).Range(0, 1, 0.01)
      .AddFloat("collisionFriction", &PS::collisionFriction).Range(0, 1, 0.01)
      .AddFloat("collisionLifeLoss", &PS::collisionLifeLoss).Range(0, 1, 0.01)
-     .AddBool("collideTerrain", &PS::collideTerrain).Tooltip("With collision on, also bounce off every Terrain in the scene (hills and slopes)");
+     .AddBool("collideTerrain", &PS::collideTerrain).Tooltip("With collision on, also bounce off every Terrain in the scene (hills and slopes)")
+     .AddBool("collideSeen", &PS::collideSeen).Tooltip("With collision on, also bounce off whatever the camera sees (walls, props, characters); only where the camera saw it, a frame or two late");
     b.Commit();
 }
 

@@ -5243,11 +5243,11 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                             }
                         }
                     }
-                } else if (field == "particlesterrain") {
+                } else if (field == "particlesterrain" || field == "particlesseen") {   // (round 16: collideSeen)
                     auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
                     if (!ps) ps = go->AddComponent<ParticleSystem>();
                     int on = 0; in >> on;
-                    ps->collideTerrain = (on != 0);
+                    (field == "particlesterrain" ? ps->collideTerrain : ps->collideSeen) = (on != 0);
                 } else if (field == "particleslight") {
                     auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
                     if (!ps) ps = go->AddComponent<ParticleSystem>();

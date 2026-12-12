@@ -57,12 +57,12 @@ the branch: `okay.http`'s web modules ([Standard Library Reference](Standard-Lib
 query and form parsing, cookies, a router with middleware and JSON answers, rate limits, static files, Bearer and Basic
 credentials, sessions in memory, the WebSocket protocol (server side; the accept value's SHA-1 waits on the cryptography
 module), and `okay.json.typescript` (TypeScript declarations of OkayScript message types, so a TypeScript front end
-shares the back end's types); the Notes reference application (`examples/okayscript_web/notes/`); responses sent in pieces (`Connection.StartStream`, `WriteChunk`, `EndStream`, chunked coding) and Server-Sent Events (`okay.http.sse`); a threaded server (`router.ServeThreads`, worker threads with shared state in a `shareable class`); HTML pages built as values and escaped (`okay.html`), used by the Notes application's server-made list page; a development server whose pages reload themselves when a file changes (`okay.http.dev`). **Does OkayScript run
+shares the back end's types); the Notes reference application (`examples/okayscript_web/notes/`); responses sent in pieces (`Connection.StartStream`, `WriteChunk`, `EndStream`, chunked coding) and Server-Sent Events (`okay.http.sse`); a threaded server (`router.ServeThreads`, worker threads with shared state in a `shareable class`); HTML pages built as values and escaped (`okay.html`), used by the Notes application's server-made list page; a development server whose pages reload themselves when a file changes (`okay.http.dev`); file uploads and download names (`okay.http.multipart`). **Does OkayScript run
 in a browser today? Partly:** game scripts run inside the engine's WebAssembly web player (the VM compiled with
 Emscripten); compiled OkayScript has no WebAssembly target and no access to the page, so front ends are TypeScript, HTML
 and CSS for now. **Planned**, in this order (stages W3 to W13 of the design record): the WebSocket accept value and client once SHA-1 and secure random bytes come from the
 cryptography module, and https/wss from its TLS; templates and components for server-side rendering on top of `okay.html`; form validation
-rules on message structs, multipart uploads and downloads; the dev server restarting an OkayScript back end and an `okayscript serve` command; a WebAssembly
+rules on message structs; the dev server restarting an OkayScript back end and an `okayscript serve` command; a WebAssembly
 target in OkayCodegen (`okayscript build --target wasm`, another session); the browser's OS layer and async on its event
 loop; JavaScript interop (values, object handles, promises as tasks); browser APIs (fetch, WebSocket, storage, timers,
 canvas, WebGL); DOM bindings generated from the WHATWG WebIDL under our own names; reactive UI, components and

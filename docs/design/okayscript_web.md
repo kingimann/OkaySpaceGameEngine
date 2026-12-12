@@ -62,6 +62,7 @@ files (run on linux-x64, the linux-arm64 simulator and the windows-x64 stand-ins
 | `router.ServeThreads`, `router.Site`, `http.NextRequest`, `http.Answer` | a threaded server: worker threads take accepted connections from a queue, each with its own Router; the site (a `shareable class`) holds the shared state and may answer a request on the connection itself (`Direct`: SSE, WebSocket); `http.ServeConnection` is now made of `NextRequest` and `Answer` too | RFC 9112 9.3 (persistence) | `http_threads` (linux-x64 and the Windows stand-ins; not on the arm64 simulator, which runs threads in turns) |
 | `okay.html` | HTML pages as values: elements, text and attributes escaped as WHATWG HTML 13.3 serialises them, element and attribute names checked, event handlers and script URLs refused, void and raw text elements handled | WHATWG HTML 13.1.2, 13.3; WHATWG URL 4.4 | `html_page` |
 | `okay.http.dev` | a development server: a folder served without caching, a reload script added to HTML pages, a Server-Sent Events stream on `/__reload` that says `reload` when a file changed | WHATWG HTML 9.2, 13.3 | `http_dev` (linux-x64, Windows stand-ins) |
+| `okay.http.multipart` | uploads (multipart/form-data) read into parts with limits; Content-Disposition for downloads | RFC 7578, RFC 2046 5.1.1, RFC 6266, RFC 8187 | `http_multipart` |
 | `okay.json.typescript` | TypeScript declarations of the JSON okay.json writes for OkayScript types (the shared contract, section 3) | okay.json's own mapping; the TypeScript handbook's type syntax | `json_typescript` |
 
 Changes to existing modules: `text.PercentDecode` gained `keepBad` (WHATWG's lenient decoding), in the native library and
@@ -140,7 +141,7 @@ builds values, not strings, so the same code renders on the server and drives th
 | Client-side routing | Not implemented | W12 |
 | Server-side routing | Tested and functional | `okay.http.router` (linux-x64 tested here; arm64 simulator and Windows stand-ins by run_tests.sh) |
 | Server-side rendering | Partially implemented | the Notes application's `/list` page is made on the server with `okay.html` (checked by its demo); no components or hydration yet |
-| Forms and validation | Partially implemented | form and query parsing tested; validation rules by hand in the Notes app; no multipart |
+| Forms and validation | Partially implemented | form, query and multipart parsing tested; validation rules by hand in the Notes app (no declared rules yet) |
 | Browser storage | Not implemented | W10 |
 | HTTP client | Tested and functional | `okay.http` (http only; https and streaming are another branch's) |
 | HTTP server | Tested and functional | `okay.http` + router, files, limits; `router.ServeThreads` (worker threads, shared state in a shareable class; test `http_threads`, 400 runs with no failure); no https |
@@ -149,7 +150,7 @@ builds values, not strings, so the same code renders on the server and drives th
 | WebSockets | Partially implemented | server framing, handshake checks and socket tested; the accept value's SHA-1 waits on the crypto module; no client, no wss |
 | Sessions and cookies | Partially implemented | cookies tested; session store tested with ids the program supplies (secure random ids wait on the crypto module) |
 | Authentication and authorization | Partially implemented | Bearer/Basic parsing, 401 challenges, middleware checks tested; no password hashing (crypto module) |
-| File uploads and downloads | Partially implemented | downloads of static files (with 304) tested; no multipart uploads, no Content-Disposition helper |
+| File uploads and downloads | Tested and functional | uploads: `okay.http.multipart` (test `http_multipart`); downloads: `okay.http.files` (304, ETag) and `multipart.Attachment` for Content-Disposition; bodies are held whole in memory (up to `maxBody`), not streamed to disk |
 | Middleware | Tested and functional | `Router.Before` and `Router.After` |
 | Rate limiting | Tested and functional | `okay.http.limit` |
 | Server-sent events and response streaming | Tested and functional | `http.Connection.StartStream`/`WriteChunk`/`EndStream` (chunked, HTTP/1.0 to the end of the connection, HEAD) and `okay.http.sse`; test `http_stream` on linux-x64, the arm64 simulator and the Windows stand-ins |

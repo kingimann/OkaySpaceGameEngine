@@ -13846,3 +13846,15 @@ whose Compare looks at one field of two).
 
 **Written from, and IP.** Our own okay/collections.okay (SortItems, a textbook introsort). **Possible IP conflicts:**
 none found.
+
+## 227. The two gaps left by design note 225: a `string` field or parameter sliced, an enum value without a name (2026-12-12)
+
+- **`p.name[a..b]` and `s[a..b]` of a `string` parameter** are OS2012 in `okayscript script` as natively: the reader
+  marks a field declared `string` (KnownTy.owned) and a parameter declared `string` (kOwnedText), as design note 225
+  did for locals.
+- **`Graze(double)`**, an enum case value with a type and no name, is OS1002 ("expected a name for the case's value")
+  on both sides; the reader's enum scan took it.
+
+**Tests.** `both/refuse/text_slice_of_string_field`, `text_slice_of_string_param`, `enum_case_value_without_name`.
+
+**Written from, and IP.** The native parser's and checker's rules. **Possible IP conflicts:** none found.

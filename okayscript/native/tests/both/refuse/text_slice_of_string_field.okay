@@ -1,0 +1,8 @@
+// A slice of a `string` field is OS2012 on both sides (design note 227).
+struct P {
+    public string name
+    public string_view tag
+}
+P p = P { name = string("hello"), tag = "hey" }
+print(p.tag[0..2])
+print(p.name[0..2])

@@ -38,6 +38,7 @@ class ParserImpl {
         bool floatLit = false;    // a literal with a fraction or an exponent (a double that fits a float too)
         bool textLit = false;     // a text literal: natively a string_view
         std::string en;           // a case of this enum of the file (design note 193)
+        bool owned = false;       // a field declared `string` (not a string_view; design note 227)
     };
 public:
     explicit ParserImpl(std::vector<Token> toks) : m_toks(std::move(toks)) {
@@ -224,6 +225,7 @@ public:
             else f.kind = (unsigned char)(flags & 0x0F);
             const std::size_t typeTok = run[run.size() - 2];
             if (SkipTypeSuffix(typeTok + 1) == typeTok + 1 && m_userClasses.count(m_toks[typeTok].text)) f.cls = m_toks[typeTok].text;
+            f.owned = m_toks[typeTok].text == "string" && SkipTypeSuffix(typeTok + 1) == typeTok + 1;
             m_fieldTypes[owner].emplace(m_toks[run.back()].text, f);
         }
         m_pos = keepPos;
@@ -536,6 +538,11 @@ public:
                         if (t == Tok::LParen || t == Tok::Lt) ++depth;
                         else if ((t == Tok::RParen || t == Tok::Gt) && depth > 0) --depth;
                         else if ((t == Tok::Comma || t == Tok::RParen) && depth == 0) {
+                            // `Graze(double)`: natively each value has a type and a name (OS1002, design note 227)
+                            if (m_scoped && k > from && (k - from < 2 || m_toks[k - 1].type != Tok::Ident) && !m_aliasError)
+                                m_aliasError = std::make_unique<ScriptError>(
+                                    "error OS1002: expected a name for the case's value, found '" + std::string(t == Tok::Comma ? "," : ")") + "'",
+                                    m_toks[k].line, m_toks[k].column);
                             if (k > from) c.types.push_back(Spell(from, k - from >= 2 ? k - 1 : k));
                             from = k + 1;
                             if (t == Tok::RParen) break;
@@ -1871,8 +1878,10 @@ private:
                         if (m_scoped) throw ScriptError("error OS2004: parameter `" + p + "` is already defined", pAt.line, pAt.column);
                         throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                     }
-                DeclareName(p, pAt.line, pAt.column, true, (refView ? kRefViewParam : 0) | (readOnlySlice ? kReadOnlySlice : 0),
-                            pk, optType, ClassAt(typeAt));
+                const bool ownedParam = m_toks[typeAt].type == Tok::Ident && m_toks[typeAt].text == "string" &&
+                                        m_toks[typeAt + 1].type == Tok::Ident;   // `string s` (design note 227)
+                DeclareName(p, pAt.line, pAt.column, true, (refView ? kRefViewParam : 0) | (readOnlySlice ? kReadOnlySlice : 0) |
+                            (ownedParam ? kOwnedText : 0), pk, optType, ClassAt(typeAt));
                 SetItemType(p, ItemTypeAt(typeAt));
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
@@ -4372,9 +4381,10 @@ private:
         const KnownTy k = KnownType(of.get());
         const auto* var = dynamic_cast<const VarExpr*>(of.get());
         int nameFlags = 0;
-        if (var && !var->dotted && SeenLine(var->n, nullptr, &nameFlags) && (nameFlags & kOwnedText))
+        const std::string shown = var ? var->n : std::string("x");
+        if (k.owned || (var && !var->dotted && SeenLine(var->n, nullptr, &nameFlags) && (nameFlags & kOwnedText)))
             throw ScriptError("error OS2012: `[a..b]` needs an array, a slice or a string_view, found string (take "
-                              "`" + var->n + ".AsStr()[a..b]` or `" + var->n + ".Slice(a, b)`)", at.line, at.column);
+                              "`" + shown + ".AsStr()[a..b]` or `" + shown + ".Slice(a, b)`)", at.line, at.column);
         const bool items = var && !var->dotted && ItemsOfVar(var->n).first != KAny;
         if (k.kind != KString && (k.kind != 0 || !k.cls.empty() || !k.opt.empty() || items))
             throw ScriptError("a slice `x[a..b]` of an array or a List is not in the script VM yet (programs only); a slice "

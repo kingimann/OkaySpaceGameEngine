@@ -233,7 +233,7 @@ word of the language, gives `program`). The program's `main` is always the symbo
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
 simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
-586 of the 612 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
+591 of the 620 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
 per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |

@@ -1,0 +1,83 @@
+## okay.db.redis (Redis)
+
+File: `okayscript/okay/db/redis.okay`. **Implemented** (linux-x64, windows-x64 with stand-ins, linux-arm64 in the
+simulator; tested against a fake server in the test program and a real Redis 7.0 server; not run on real Windows).
+Redis is not an SQL database, so this is not a `db.Driver`: it is its own `redis.Client` in the okay.db family. Its
+failures are `db.DbError`: an error reply is `db.DbError.Query(kind, message)` with the error's first word as the kind
+(`"ERR"`, `"WRONGTYPE"`, `"NOAUTH"`, `"WRONGPASS"`, `"EXECABORT"`), a broken reply `Protocol`, a socket failure `Io`,
+a failed connection `Connect`, and any call after the connection was lost `Closed`.
+
+Commands are sent as RESP arrays of bulk strings: each argument goes with its byte count, so a key or value with
+spaces, line breaks, zero bytes or a whole command inside stays one argument (it is never put into command text).
+Replies are read by `redis.Reader`, which takes bytes as they come (split anywhere) and gives each reply once all of
+it has come. Our own code, written from the Redis serialization protocol specification (RESP2 and RESP3) and the
+command pages on redis.io.
+
+| Name | What it does |
+|---|---|
+| `Reply` | one reply: `Simple`, `Error(code, message)`, `Integer`, `Bulk`, `Null` (RESP2's null bulk string and null array, RESP3's null), `Array`, and RESP3's `Map` (keys and values one after the other), `Set`, `Double`, `Boolean`, `BigNumber` (its digits), `Verbatim(format, text)`, `Push`. RESP3 attributes are read and dropped; streamed strings and aggregates are read whole |
+| `Show(r)`, `AppendShown` | the reply as text for logs and tests: `+OK`, `-ERR msg`, `:12`, `"bytes"` (escaped), `(nil)`, `[..]`, `{k: v}`, `~[..]`, `,1.5`, `#t`, `(123`, `=txt:".."`, `>[..]` |
+| `TextOf(r)`, `IsNullReply(r)`, `ThrowIfError(r)` | the text of a string reply (None otherwise); whether it is null; an error reply thrown as `db.DbError.Query` |
+| `AppendCommand(ref out, string_view[] args)`, `AppendCommandList(ref out, List<string>)` | a command's bytes |
+| `Reader` | `Feed(bytes)`, `Next() -> Reply? throws db.DbError` (None until a whole reply has come), `Buffered()`, `InReply()`. Limits: a bulk string up to 512 MB, nesting up to 256 levels |
+| `Connect(host, port, timeoutMs) -> Client` | a connection; `timeoutMs` also bounds every read and write (`SetTimeout` changes it). `Over(own net.TcpStream)` wraps one already open |
+| `Client.Call(string_view[] args)`, `Command(List<string>)` | any command; its reply (an error reply throws) |
+| typed calls | `Ping`, `Get` (None when missing), `Set(key, value, expireSeconds = 0)`, `Del`, `Exists`, `Incr`, `IncrBy`, `Expire`, `Ttl`, `HSet`, `HGet`, `HGetAll -> List<Field>`, `LPush`, `RPush`, `LPop`, `RPop`, `LRange`, `SAdd`, `SMembers`, `SIsMember`, `Publish`, `Select`, `Auth(password)`, `AuthUser(user, password)`, `Hello(version)` (3 switches the connection to RESP3) |
+| `Pipeline` + `Client.Run(ref p)` | `p.Add([...])` queues commands; `Run` sends them in one write and gives every reply in order (an error reply stays in the list) |
+| `Multi`, `Exec -> List<Reply>?`, `Discard`, `Watch(keys)`, `Unwatch` | transactions: inside one, `Call` gives `+QUEUED`; `Exec` gives None when a watched key changed |
+| `Subscribe`, `PSubscribe`, `Unsubscribe`, `PUnsubscribe`, `UnsubscribeAll`, `PUnsubscribeAll`, `Subscriptions()` | pub/sub, waiting for the server's confirmations |
+| `NextMessage(ms) -> Message?` | the next `message`/`pmessage`/`smessage` (`kind`, `pattern`, `channel`, `payload`), or None after `ms` milliseconds; a RESP3 push that comes before a command's reply is kept for it |
+
+AUTH sends the password as it is, as the protocol does; TLS is not there yet (it waits for the crypto module).
+
+```okayscript run
+import okay.db
+import okay.db.redis as redis
+
+string cmd = string("")
+redis.AppendCommand(ref cmd, ["SET", "name", "a b\r\nc"])
+print(redis.Show(redis.Reply.Bulk(cmd.Copy())))
+
+redis.Reader r = redis.Reader()
+r.Feed("*2\r\n$5\r\nhel")
+redis.Reply? first = r.Next() catch Optional<redis.Reply>.None
+print(first is None)
+r.Feed("lo\r\n:42\r\n")
+try {
+    redis.Reply? got = try r.Next()
+    match (got) {
+        Has(v) => print(redis.Show(v))
+        None => print("not yet")
+    }
+} catch (db.DbError e) {
+    print(db.Describe(e))
+}
+```
+
+```output
+"*3\r\n$3\r\nSET\r\n$4\r\nname\r\n$6\r\na b\r\nc\r\n"
+true
+["hello", :42]
+```
+
+With a server (not run by the wiki check):
+
+```text
+import okay.db
+import okay.db.redis as redis
+
+function main() {
+    try {
+        redis.Client c = try redis.Connect("127.0.0.1", 6379, 2000)
+        try c.Set("visits", "0")
+        print(try c.Incr("visits"))
+        redis.Pipeline p = redis.Pipeline()
+        p.Add(["INCR", "visits"])
+        p.Add(["GET", "visits"])
+        List<redis.Reply> replies = try c.Run(ref p)
+        print(redis.Show(replies.Get(1)))
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+}
+```

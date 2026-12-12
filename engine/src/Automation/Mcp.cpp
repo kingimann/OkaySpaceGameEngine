@@ -191,6 +191,7 @@ const ResourceDef kResources[] = {
     {"okay://project/files", "project-files", "Project files", "Every asset of the open project with its type (asset.list).", "application/json", "asset.list"},
     {"okay://console/log", "console-log", "Console log", "The newest lines of the engine log: errors, warnings and script prints (log.read).", "application/json", "log.read"},
     {"okay://commands", "command-reference", "Command reference", "Every automation command with its parameters and what it returns, as Markdown.", "text/markdown", ""},
+    {"okay://model/guide", "modeling-guide", "Modeling guide", "How to model here in few calls: directions and units, faces and pick rules, and the build, inspect, fix, change order (model.guide).", "application/json", "model.guide"},
 };
 
 struct PromptArg { const char* name; const char* description; bool required; };
@@ -214,6 +215,16 @@ const std::vector<PromptDef>& Prompts() {
          "Play-test the open OkaySpace scene: {goal}\n\nStart Play (play_start), drive it with play_step (keys, frames), read the state with "
          "object_inspect, physics_bodies and log_read, take a viewport_screenshot where it helps, then play_stop. Report what worked, what did "
          "not, and any errors from the log."},
+        {"modeling", "Make a model", "Make a 3D model in few calls: build it from a recipe, inspect it, fix what is safe, change single features, inspect again.",
+         {{"what", "What to make, with its real size if known (a dining chair 0.9 m high ...).", true}},
+         "Make this model in the open OkaySpace scene: {what}\n\n"
+         "Work in few calls with short answers (read okay://model/guide once if unsure). 1. Build it in one call: model_recipe_make with a part "
+         "graph (each part: name, shape, size in metres, at from the model's foot, color; +y up, +z forward), or model_template_make / "
+         "model_character_make when a template or body plan fits. 2. model_inspect with as (the real thing's kind) and the budget: it answers the "
+         "score and the three worst problems with where and the fix. 3. model_fix for the safe fixes (one undo step). 4. Change what is still "
+         "wrong one feature at a time (model_recipe_edit, model_part_edit), never rebuilding the whole model, and model_inspect again. "
+         "5. model_views with sides front and cells 24 only when the numbers do not tell you enough. Stop when model_inspect has no broken or "
+         "off problems, and say the final score and what is left."},
         {"tidy_hierarchy", "Tidy the hierarchy", "Group and rename the open scene's objects so the Hierarchy reads well.", {},
          "Tidy the open OkaySpace scene's Hierarchy: read it (scene_hierarchy), group related objects under clearly named empty parents "
          "(object_create kind empty, object_reparent keepWorld true), give unclear names plain ones (object_rename), and change nothing else. "

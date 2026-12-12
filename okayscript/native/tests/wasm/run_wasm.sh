@@ -5,7 +5,7 @@
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
 # JavaScript interop test (interop/), the okay.web page test (web/), the calls that wait (wait/)
-# TCP sockets (net/) and a server run as an Edge Function (edge/).
+# TCP sockets (net/), a server run as an Edge Function (edge/) and secure random bytes (random/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
 # is the wasm32 answer where the target shows, as build_values prints os and arch), and panic/ of both/ (exit 70, the
 # output without its "  at" lines = .out).
@@ -172,6 +172,17 @@ if [[ -z "$FILTER" || "edge" == *"$FILTER"* ]]; then
     pass=$((pass + 1))
   else
     echo "FAIL wasm edge: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# the platform's secure random source (random/): getrandom answered by crypto.getRandomValues
+if [[ -z "$FILTER" || "random" == *"$FILTER"* ]]; then
+  if (cd "$HERE/random" && "$OK" build --target wasm32 random.okay -o "$W/random.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/random.wasm" > /dev/null &&
+     timeout 300 node "$HERE/browser_run.js" "$W/random.js" "$W/random.wasm" &&
+     cmp -s "$W/random.wasm.out" "$HERE/random/random.expect" && [[ "$(cat "$W/random.wasm.code")" == 0 ]]; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm random: $(head -c 300 "$W/build.txt") $(head -c 300 "$W/random.wasm.out" 2>/dev/null)"; fail=$((fail + 1))
   fi
 fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"

@@ -5,7 +5,8 @@
 // which the standard library reports as an IoError.
 // Our own code, written from the WebAssembly JavaScript Interface specification (WebAssembly.instantiate, Memory.grow,
 // BigInt for i64), the Linux man pages of the calls below (write(2), writev(2), mmap(2), clock_gettime(2),
-// nanosleep(2), exit_group(2)) and the W3C High Resolution Time specification (performance.now, timeOrigin).
+// nanosleep(2), exit_group(2), getrandom(2)), the W3C High Resolution Time specification (performance.now, timeOrigin)
+// and the W3C Web Cryptography API (crypto.getRandomValues).
 //
 // Use from a page (an ES module):
 //   import { runOkayScript } from "./prog.js";
@@ -484,6 +485,13 @@ function makeSyscall(host) {
       case 35:  // nanosleep(request, remaining)
         host.sleepMs(timespecMs(a));
         return 0n;
+      case 318: {  // getrandom(buffer, length, flags): the platform's secure random source (Web Crypto's
+        // getRandomValues, at most 65536 bytes a call; a memory that is shared is filled through a copy)
+        const length = Math.min(Number(b), 65536);
+        const random = crypto.getRandomValues(new Uint8Array(length));
+        bytesAt(a, length).set(random);
+        return BigInt(length);
+      }
       case 79: {  // getcwd(buffer, size): "/"
         if (b < 2n) return -34n;  // ERANGE
         bytesAt(a, 2).set([47, 0]);

@@ -262,7 +262,7 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
   (`Deno.connectTls`/`Deno.startTls`; OpenWar's database gateway does its own TLS today, so not needed first), name
   lookup through `Deno.resolveDns` (or give the database's address), and a first run on Deno itself.
 - **Order (a follow-up PR after #1753):**
-  1. random numbers;
+  1. random numbers (done: getrandom through `crypto.getRandomValues`);
   2. `async` as promises (the waiting half is done: `env.syscall_wait`);
   3. `fetch`;
   4. TCP and TLS through the Deno host;
@@ -270,7 +270,11 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
 
 ## 8. What is next (in order)
 
-1. Random numbers from `crypto.getRandomValues` (a GETRANDOM system call in the one table, also for Linux and Windows).
+1. Random numbers: done in the loader. getrandom(2) (number 318, added to the one table exactly as the
+   `claude/okayscript-systems` branch adds it for `okay.crypto.RandomBytes`) is answered by `crypto.getRandomValues`;
+   test `tests/wasm/random/`. Next: `okay.crypto`'s hashes, HMAC and PBKDF2 through Web Crypto (`crypto.subtle`, a
+   Promise, so through JSPI) once that branch is merged, for PostgreSQL's SCRAM-SHA-256 login from an Edge Function;
+   TLS through `Deno.connectTls`/`Deno.startTls` for `okay.tls`.
 2. Arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
 3. Events with their details, fetch and WebSockets (after async as promises), drawing (canvas), and a reference
    website and web application (mandate section 16).

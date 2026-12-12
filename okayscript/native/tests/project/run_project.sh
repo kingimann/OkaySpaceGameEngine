@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Projects, templates, benchmarks and packages (src/Project.cpp, src/Test.cpp's bench mode, okay.bench;
+# Projects, templates, benchmarks, packages and the REPL (src/Project.cpp, src/Test.cpp's bench mode, okay.bench;
 # docs/design/okayscript_workflow.md):
 #   bash tests/project/run_project.sh <okayscript>
 #  1. `new`: --list; every template is made, its tests pass and it builds; cli and website run; the server answers
@@ -12,6 +12,7 @@
 #     and the lock keeps it until --update; a dependency of a dependency; requirements no version meets; an archive
 #     that changed since the lock (refused); an archive dependency; `add` leaving okayscript.toml unchanged when the
 #     dependency is bad; an archive naming a file outside its folder (refused).
+#  5. `repl`: a session's values, definitions, a mistake it goes on after, exit(n); :reset and :quit.
 # Prints "projects: N passed, M failed" and exits 1 on a failure. Our own code.
 set -uo pipefail
 OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
@@ -253,6 +254,16 @@ here=app3
 run "an archive naming ../ is refused" 2 "outside its folder" "$OK" add evil --archive ../evil.tar
 here=.
 [[ -e "$tmp/outside.txt" || -e "$tmp/app3/.okayscript/outside.txt" ]] && bad "the ../ file was written"
+
+# 5. repl: values printed, definitions kept, a mistake reported and the session going on, a block over lines, exit(n)
+got="$(printf 'var x = 6 * 7\nx + 1\n"hi"\nfunction Twice(int n) -> int {\n    return n * 2\n}\nTwice(x)\nnope\nprint("still here")\nexit(3)\nprint("not reached")\n' | "$OK" repl 2>&1)"
+rc=$?
+want="$(printf '43\n"hi"\n84\nerror: unknown name `nope`: nothing called that is declared here (declare it first, such as `var nope = 0`)\nstill here')"
+[[ "$rc" == 3 && "$got" == "$want" ]] && ok || bad "repl: a session (exit code $rc)" "$got"
+got="$(printf ':reset\nimport okay.math\nmath.Sqrt(16.0)\n:quit\n1\n' | "$OK" repl 2>&1)"
+[[ "$got" == "4.0" ]] && ok || bad "repl: import, :reset, :quit" "$got"
+here=.
+run "repl: a file is refused" 64 "takes no file" "$OK" script --repl x.okay
 
 echo "projects: $pass passed, $fail failed"
 [[ $fail == 0 ]]

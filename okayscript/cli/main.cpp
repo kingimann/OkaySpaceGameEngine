@@ -9,6 +9,8 @@
 //   okayscript --disasm file          list the instructions of a source or bytecode file
 //   okayscript migrate <project folder> [--apply] [--check] [--diff] ...   upgrade a project's OkayScript to today's syntax
 //                                     (a dry-run report unless --apply; a backup first; okayscript/src/Migrate.cpp)
+//   okayscript --repl [limits]        an interactive prompt: each line (or block) runs as it is typed, and an
+//                                     expression's value is printed; the globals and functions stay (RunRepl below)
 //   okayscript --version | --help
 // Limits, before the file: --max-instructions N, --max-memory N (bytes; K, M or G after the number), --max-depth N.
 // --debug before the file: a debugger prompt on stderr, commands read from stdin (`help` lists them); it stops at the
@@ -35,6 +37,11 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 // ---- The memory meter for --max-memory: every allocation of this program, counted ----
 // Each block gets a 16-byte header holding its size, so a free knows what to take off. Written for this program.
@@ -88,6 +95,7 @@ void Usage(std::ostream& o) {
          "       okayscript --compile <file.okay> [-o <file.okbc>]\n"
          "       okayscript --verify <file.okbc>\n"
          "       okayscript --disasm <file.okay|file.okbc>\n"
+         "       okayscript --repl [limits]   an interactive prompt (:help lists its commands)\n"
          "       okayscript migrate <project folder> [--apply] [--check] [--diff]   (okayscript migrate --help)\n"
          "       okayscript --version\n"
          "Runs the program's top level, then main() if it is defined.\n"
@@ -196,23 +204,31 @@ void DebugPrompt(okayscript::LineDebugger& dbg, okayscript::Runtime& rt, const c
 }
 
 /// `file` is where the program came from (imports are found next to it); `shown` names it in error messages.
-int RunProgram(const std::string& source, const std::string& file, const std::string& shown,
-               const std::vector<std::string>& extra, const Options& opt) {
-    okayscript::Interpreter in;
+// The interpreter as the command line runs programs: the standard and system libraries, file imports, the typed
+// number model, the limits asked for, and the program's arguments.
+void SetUp(okayscript::Interpreter& in, const std::vector<std::string>& extra, const std::string& shown, const Options& opt,
+           okayscript::Value& args) {
     okayscript::InstallStandardLibrary(in);
     okayscript::InstallSystemLibrary(in);   // files, sleep and env: the CLI's only (Stdlib.hpp)
     in.SetModuleLoader(LoadModule);
     in.GetLimits().maxLoopIterations = 0;   // a program may loop as long as it likes; recursion stays capped
     in.GetLimits().unknownNamesAreErrors = true;   // a name nothing declared is an error, as natively (OS2001)
     in.GetLimits().nativeNumbers = true;   // the typed number model: the native compiler's numbers (LANGUAGE_COMPLETENESS U-1)
-    okayscript::detail::TypedNumbersScope typed(true);   // also for the tasks RunTasks runs after Run
     if (opt.maxInstructions > 0) in.GetLimits().maxInstructions = opt.maxInstructions;
     if (opt.maxMemory > 0) { in.GetLimits().maxMemoryBytes = opt.maxMemory; in.GetLimits().memoryMeter = HeapInUse; }
     if (opt.maxDepth > 0) in.GetLimits().maxCallDepth = opt.maxDepth;
-    okayscript::Value args = okayscript::Value::MakeArray();
+    args = okayscript::Value::MakeArray();
     for (const std::string& a : extra) args.AsArray()->push_back(okayscript::Value{a});
     in.SetGlobal("args", args);
     in.SetGlobal("__program", okayscript::Value{shown});   // os.Args()[0] (StdlibSystem.cpp)
+}
+
+int RunProgram(const std::string& source, const std::string& file, const std::string& shown,
+               const std::vector<std::string>& extra, const Options& opt) {
+    okayscript::Interpreter in;
+    okayscript::Value args;
+    SetUp(in, extra, shown, opt, args);
+    okayscript::detail::TypedNumbersScope typed(true);   // also for the tasks RunTasks runs after Run
     okayscript::LineDebugger dbg;
     if (opt.debug) {
         dbg.onStop = [&dbg](okayscript::Runtime& rt, const char* why, int line, const std::string& msg) {
@@ -263,6 +279,106 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
         std::cout.flush();
         std::cerr << shown << ": " << e.what() << "\n";
         return 1;
+    }
+    std::cout.flush();
+    return 0;
+}
+
+// ---- --repl: the interactive prompt ----
+// How far a piece of code is from complete: the brackets ( [ { still open, outside strings and // comments. A line that
+// leaves one open is continued on the next.
+int OpenBrackets(const std::string& code) {
+    int depth = 0;
+    char quote = 0;
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        const char c = code[i];
+        if (quote) {
+            if (c == '\\') ++i;
+            else if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') quote = c;
+        else if (c == '/' && i + 1 < code.size() && code[i + 1] == '/') {
+            while (i < code.size() && code[i] != '\n') ++i;
+        } else if (c == '(' || c == '[' || c == '{') ++depth;
+        else if (c == ')' || c == ']' || c == '}') --depth;
+    }
+    return depth;
+}
+
+// Reads code from standard input and runs each complete piece in one interpreter, so variables, functions and imports
+// stay from one piece to the next. A piece that is an expression has its value printed (text in quotes). A mistake
+// prints its message and the prompt comes back. The prompts ("> ", and "... " while brackets are open) are written
+// only when standard input is a terminal. Exit code: 0 at the end of the input or :quit, or exit(n)'s n.
+int RunRepl(const Options& opt) {
+    okayscript::Interpreter in;
+    okayscript::Value args;
+    SetUp(in, {}, "repl", opt, args);
+    okayscript::detail::TypedNumbersScope typed(true);
+#ifdef _WIN32
+    const bool terminal = _isatty(_fileno(stdin)) != 0;
+#else
+    const bool terminal = isatty(0) != 0;
+#endif
+    if (terminal)
+        std::cout << "OkayScript " << kVersion << " (the script VM). :help for commands, :quit or end of input to leave.\n";
+    std::string code, line;
+    int piece = 0;
+    while (true) {
+        if (terminal) std::cout << (code.empty() ? "> " : "... ") << std::flush;
+        if (!std::getline(std::cin, line)) break;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (code.empty()) {
+            const std::string t = line.substr(0, line.find_last_not_of(" \t") + 1);
+            if (t == ":quit" || t == ":q") break;
+            if (t == ":help") {
+                std::cout << "Type OkayScript; a line with an open bracket continues on the next. An expression's value is\n"
+                             "printed. Variables, functions and imports stay until :reset.\n"
+                             "  :reset  start again with nothing defined\n  :quit   leave (so does the end of the input)\n";
+                continue;
+            }
+            if (t == ":reset") {
+                return RunRepl(opt);
+            }
+            if (t.empty()) continue;
+        }
+        code += line + "\n";
+        if (OpenBrackets(code) > 0) continue;
+        const std::string name = "repl" + std::to_string(++piece);
+        try {
+            bool value = false;
+            try {
+                // an expression: its value kept in a variable of the session's own, then printed
+                in.Run("var __repl_value = (" + code + ")", name);
+                value = true;
+            } catch (const okayscript::SyntaxError&) {
+                in.Run(code, name);   // not an expression: a statement, a declaration, a function...
+            }
+            in.RunTasks(true);
+            if (value) {
+                okayscript::Value v = in.GetGlobal("__repl_value");
+                // A call that gives nothing leaves the VM's old untyped 0, which no value of the typed number model is.
+                if (!v.NumberPtr()) std::cout << (v.IsString() ? "\"" + in.Rt().Text(v) + "\"" : in.Rt().Text(v)) << "\n";
+            }
+        } catch (const okayscript::ExitRequest& e) {
+            std::cout.flush();
+            return e.code;
+        } catch (const okayscript::PanicError& e) {
+            std::cout.flush();
+            std::cerr << "panic: " << e.what() << "\n";
+        } catch (const okayscript::ScriptError& e) {
+            // the line within the piece when it has more than one; no column (an expression ran inside a wrapper)
+            std::cout.flush();
+            std::cerr << "error";
+            if (e.line > 0 && code.find('\n') + 1 < code.size()) std::cerr << " (line " << e.line << ")";
+            std::cerr << ": " << e.what() << "\n";
+        } catch (const std::bad_alloc&) {
+            std::cerr << "out of memory\n";
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << "\n";
+        }
+        std::cout.flush();
+        code.clear();
     }
     std::cout.flush();
     return 0;
@@ -446,6 +562,11 @@ int main(int argc, char** argv) {
         else if (flag == "--max-memory") opt.maxMemory = (std::size_t)n;
         else opt.maxDepth = (int)n;
         at += 2;
+    }
+    if (at < argsIn.size() && argsIn[at] == "--repl") {
+        if (at + 1 != argsIn.size()) { std::cerr << "okayscript: --repl takes no file (only limits before it)\n"; return kUsage; }
+        if (opt.debug) { std::cerr << "okayscript: --debug is for a file\n"; return kUsage; }
+        return RunRepl(opt);
     }
     if (at >= argsIn.size()) { Usage(std::cerr); return kUsage; }
     const std::string arg = argsIn[at];

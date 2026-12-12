@@ -142,6 +142,7 @@ int Help(bool asked) {
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
          "  lsp                  the language server for editors\n"
+         "  repl                 an interactive prompt on the script VM: each line runs as it is typed (:help)\n"
          "  fmt    <files|folder> format OkayScript files in place, one standard layout ([--check] changes nothing)\n"
          "  profile <file.okay>  compile, run and sample it: the busiest functions and lines (Linux x86-64; [args...])\n"
          "  debug  <file.okay>   build with debug information, no optimization, and open it in a debugger: gdb on Linux,\n"
@@ -812,6 +813,15 @@ int main(int argc, char** argv) {
     if (argc == 1) return okayscript::native::Help(false);
     if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))
         return okayscript::native::Help(true);
+    // `okayscript repl [limits]`: the VM's interactive prompt (okayscript/cli/main.cpp, RunRepl)
+    if (std::strcmp(argv[1], "repl") == 0) {
+        std::vector<char*> words{argv[0]};
+        for (int i = 2; i < argc; ++i) words.push_back(argv[i]);
+        std::string flag = "--repl";
+        words.push_back(&flag[0]);
+        words.push_back(nullptr);
+        return okayscript_vm_main(static_cast<int>(words.size()) - 1, words.data());
+    }
     // `okayscript script ...`: the VM command line gets everything after `script`, unchanged (its own argv[0] first)
     if (std::strcmp(argv[1], "script") == 0) {
         argv[1] = argv[0];

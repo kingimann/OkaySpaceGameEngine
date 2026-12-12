@@ -1,6 +1,8 @@
 module time_zone
 import okay.time
 import okay.zone
+import okay.fs
+import okay.os
 
 // design note 120: okay.zone without the operating system's files (so it runs the same on every target): a TZif
 // version 1 and version 2 file built here byte by byte by RFC 8536's layout (section 3: the header, the data block, the
@@ -10,6 +12,11 @@ import okay.zone
 // the 10th) at 02:00 EST = 07:00 UTC and ends on the first Sunday of November (the 3rd) at 02:00 EDT = 06:00 UTC;
 // CET-1CEST,M3.5.0,M10.5.0/3 starts on the last Sunday of March (the 31st) at 02:00 CET = 01:00 UTC and ends on the
 // last Sunday of October (the 27th) at 03:00 CEST = 01:00 UTC.
+// The last part loads zones the way programs do: the file built here, written to OKAY_TEST_DIR and found through TZDIR,
+// the TZ variable's forms, and names refused. Windows has no zone files, so there Load and ":name" are NotSupported
+// (time_zone.out.windows-x64). Then the machine's own /usr/share/zoneinfo, when it has one, against offsets every tz
+// release agrees on; a machine without it skips that check, and the line printed is the same either way (0 mismatches),
+// so the expected output does not depend on the machine.
 
 function D(long y, int m, int d, int h = 0, int mi = 0, int s = 0) -> time.DateTime {
     return time.DateTime { year = y, month = m, day = d, hour = h, minute = mi, second = s }
@@ -132,6 +139,135 @@ function Rule(string_view text) {
     } catch (zone.ZoneError e) {
         print($"rule {text}: {zone.Describe(e)}")
     }
+}
+
+function LoadShow(string_view name) {
+    try {
+        zone.Zone z = try zone.Load(name)
+        print($"Load {name}: {z.Name()}")
+        Show(z, D(2024, 7, 1, 12))
+    } catch (zone.ZoneError e) {
+        print($"Load {name}: {zone.Describe(e)}")
+    }
+}
+
+function SetTz(string_view tz) {
+    try {
+        try os.SetEnv("TZ", tz)
+    } catch (os.IoError e) {
+        print($"SetEnv: {os.ErrorText(e)}")
+    }
+}
+
+function LocalShow(string_view tz) {
+    SetTz(tz)
+    try {
+        zone.Zone z = try zone.Local()
+        print($"TZ={tz}: {z.Name()}")
+        Show(z, D(2024, 7, 1, 12))
+    } catch (zone.ZoneError e) {
+        print($"TZ={tz}: {zone.Describe(e)}")
+    }
+}
+
+// One known offset of a real zone file: `bad` counts the mismatches (a missing or unsupported zone is not one).
+function Real(string_view name, time.DateTime utc, int seconds, string_view abbreviation, bool daylight, ref int bad) {
+    try {
+        zone.Zone z = try zone.Load(name)
+        zone.Offset o = z.OffsetAt(utc.UnixSeconds())
+        if (o.seconds != seconds || o.abbreviation.AsStr() != abbreviation || o.daylight != daylight) {
+            print($"mismatch: {name} at {utc.Iso()}: {o.seconds} {o.abbreviation} {o.daylight}")
+            bad++
+        }
+    } catch (zone.ZoneError e) {
+        match (e) {
+            NotSupported(reason) => {}
+            _ => {
+                print($"mismatch: {name}: {zone.Describe(e)}")
+                bad++
+            }
+        }
+    }
+}
+
+function FromSystem() {
+    string dir = string()
+    if (!os.Env("OKAY_TEST_DIR", ref dir)) {
+        print("no OKAY_TEST_DIR")
+        return
+    }
+    string folder = fs.Join(dir.AsStr(), "Test")
+    string file = fs.Join(folder.AsStr(), "Zone")
+    string bad = fs.Join(folder.AsStr(), "Bad")
+    try {
+        try fs.MakeDirs(folder.AsStr())
+        try fs.WriteAll(file.AsStr(), File(50, "CET-1CEST,M3.5.0,M10.5.0/3").AsStr())
+        try fs.WriteAll(bad.AsStr(), "TZif2 not really")
+        try os.SetEnv("TZDIR", dir.AsStr())
+    } catch (os.IoError e) {
+        print($"set-up: {os.ErrorText(e)}")
+        return
+    }
+    LoadShow("Test/Zone")
+    LoadShow("Test/Missing")
+    LoadShow("Test")
+    LoadShow("Test/Bad")
+    LoadShow("../Test/Zone")
+    LoadShow("/etc/localtime")
+    LoadShow("Test//Zone")
+    LoadShow("Test/Zone ")
+    LoadShow("")
+    LocalShow(":Test/Zone")
+    LocalShow("EST5EDT,M3.2.0,M11.1.0")
+    LocalShow("")
+    LocalShow("Test/Zone")
+    LocalShow("EST5EDT")                     // not a full rule, and no file of that name in TZDIR
+    LocalShow("5 bad")
+    string absolute = string(":")
+    absolute.Append(file.AsStr())
+    SetTz(absolute.AsStr())
+    try {
+        zone.Zone z = try zone.Local()
+        print($"TZ=:<the test folder>/Test/Zone: {z.OffsetAt(D(2024, 7, 1).UnixSeconds()).abbreviation}")
+    } catch (zone.ZoneError e) {
+        print($"TZ=:<the test folder>/Test/Zone: {zone.Describe(e)}")
+    }
+
+    // the machine's own files, when it has them
+    try {
+        try os.UnsetEnv("TZDIR")
+        try os.UnsetEnv("TZ")
+    } catch (os.IoError e) {
+        print($"UnsetEnv: {os.ErrorText(e)}")
+    }
+    int mismatches = 0
+    if (fs.IsDir("/usr/share/zoneinfo")) {
+        Real("America/New_York", D(2024, 7, 1, 12), -14400, "EDT", true, ref mismatches)
+        Real("America/New_York", D(2024, 1, 15, 12), -18000, "EST", false, ref mismatches)
+        Real("America/New_York", D(2100, 7, 1), -14400, "EDT", true, ref mismatches)     // after the table: the footer
+        Real("America/New_York", D(1800, 1, 1), -17762, "LMT", false, ref mismatches)    // before the first transition
+        Real("Europe/Berlin", D(2024, 7, 1, 12), 7200, "CEST", true, ref mismatches)
+        Real("Europe/Berlin", D(2024, 1, 15, 12), 3600, "CET", false, ref mismatches)
+        Real("Europe/Berlin", D(2024, 3, 31, 0, 59, 59), 3600, "CET", false, ref mismatches)
+        Real("Europe/Berlin", D(2024, 3, 31, 1), 7200, "CEST", true, ref mismatches)
+        Real("UTC", D(2024, 7, 1), 0, "UTC", false, ref mismatches)
+        try {
+            zone.Zone ny = try zone.Load("America/New_York")
+            time.DateTime a = time.DateTime()
+            time.DateTime b = time.DateTime()
+            if (ny.ToUtc(D(2024, 3, 10, 2, 30)) != D(2024, 3, 10, 7, 30) ||
+                ny.Resolve(D(2024, 11, 3, 1, 30), ref a, ref b) != 2 || a != D(2024, 11, 3, 5, 30)) {
+                print("mismatch: America/New_York local to UTC")
+                mismatches++
+            }
+        } catch (zone.ZoneError e) {
+            match (e) {
+                NotSupported(reason) => {}
+                _ => mismatches++
+            }
+        }
+    }
+    print($"real zone files: {mismatches} mismatches")
 }
 
 function main() {
@@ -264,4 +400,7 @@ function main() {
     Rule("<+0>0")
     Rule("<+03-3")
     Rule("EST5EDT4,M3.2.0/2:00:00,M11.1.0/2:00")
+
+    // ---- from the operating system
+    FromSystem()
 }

@@ -94,3 +94,25 @@ rule EST5EDT,M3.2.0,M11.1.0x: bad TZ rule: text after the rule
 rule <+0>0: bad TZ rule: no standard time name (3 or more letters, or <...>)
 rule <+03-3: bad TZ rule: no standard time name (3 or more letters, or <...>)
 rule EST5EDT4,M3.2.0/2:00:00,M11.1.0/2:00: read
+Load Test/Zone: Test/Zone
+  2024-07-01T12:00:00Z -> 2024-07-01T14:00:00+02:00 CEST true
+Load Test/Missing: no such time zone
+Load Test: no such time zone
+Load Test/Bad: damaged zone file: too short for a header
+Load ../Test/Zone: not a time zone name
+Load /etc/localtime: not a time zone name
+Load Test//Zone: not a time zone name
+Load Test/Zone : not a time zone name
+Load : not a time zone name
+TZ=:Test/Zone: Test/Zone
+  2024-07-01T12:00:00Z -> 2024-07-01T14:00:00+02:00 CEST true
+TZ=EST5EDT,M3.2.0,M11.1.0: EST5EDT,M3.2.0,M11.1.0
+  2024-07-01T12:00:00Z -> 2024-07-01T08:00:00-04:00 EDT true
+TZ=: UTC
+  2024-07-01T12:00:00Z -> 2024-07-01T12:00:00+00:00 UTC false
+TZ=Test/Zone: Test/Zone
+  2024-07-01T12:00:00Z -> 2024-07-01T14:00:00+02:00 CEST true
+TZ=EST5EDT: no such time zone
+TZ=5 bad: bad TZ rule: no standard time name (3 or more letters, or <...>)
+TZ=:<the test folder>/Test/Zone: CEST
+real zone files: 0 mismatches

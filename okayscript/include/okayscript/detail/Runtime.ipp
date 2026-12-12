@@ -1076,7 +1076,7 @@ template <class V> bool BasicRuntime<V>::SortObjects(const V& v, const std::stri
     auto items = v.AsArray();
     if (m != "Sort" || !a.empty() || !items || items->empty() || classes.empty() || !detail::TypedNumbersOn()) return false;
     for (const V& x : *items) if (!detail::IsClassInstance(x)) return false;
-    std::stable_sort(items->begin(), items->end(), [this](const V& x, const V& y) {
+    detail::IntroSort(*items, [this](const V& x, const V& y) {   // as natively: SortItems (design note 226)
         V less;
         return ClassOperator(Tok::Lt, x, y, less) && less.AsBool();
     });

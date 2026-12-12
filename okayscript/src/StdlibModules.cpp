@@ -1148,7 +1148,7 @@ void SiftDown(ValueList& xs, std::size_t at, std::size_t n, const Before& before
 }
 void PartialSort(ValueList& xs, std::size_t k, const Before& before) {
     const std::size_t n = xs.size();
-    if (k >= n) { std::sort(xs.begin(), xs.end(), [&](const V& x, const V& y) { return before(x, y); }); return; }
+    if (k >= n) { detail::IntroSort(xs, before); return; }   // as natively: SortItems (design note 226)
     if (k == 0) return;
     for (std::size_t start = k / 2; start > 0;) SiftDown(xs, --start, k, before);
     for (std::size_t i = k; i < n; ++i)
@@ -1188,6 +1188,26 @@ void InstallMoreCollections(Interpreter& in) {
     auto def = [&in](const std::string& name, NativeFn fn, Arity arity) { in.Define(name, std::move(fn), arity); };
     def("okay.collections.List.PartialSort", [](Args& a) {
         PartialSort(*a.List(0), (std::size_t)IntArg(a, 1), Before{a, nullptr});
+        return V{};
+    }, Arity::Exactly(2));
+    // SortBy (introsort, as natively), StableSort and StableSortBy (equal items keep their order, so any stable sort
+    // gives the native merge sort's result; design note 226)
+    def("okay.collections.List.SortBy", [](Args& a) {
+        const V fn = a[1];
+        detail::IntroSort(*a.List(0), Before{a, &fn});
+        return V{};
+    }, Arity::Exactly(2));
+    def("okay.collections.List.StableSort", [](Args& a) {
+        auto& xs = *a.List(0);
+        const Before before{a, nullptr};
+        std::stable_sort(xs.begin(), xs.end(), [&](const V& x, const V& y) { return before(x, y); });
+        return V{};
+    }, Arity::Exactly(1));
+    def("okay.collections.List.StableSortBy", [](Args& a) {
+        const V fn = a[1];
+        auto& xs = *a.List(0);
+        const Before before{a, &fn};
+        std::stable_sort(xs.begin(), xs.end(), [&](const V& x, const V& y) { return before(x, y); });
         return V{};
     }, Arity::Exactly(2));
     def("okay.collections.List.PartialSortBy", [](Args& a) {

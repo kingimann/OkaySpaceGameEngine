@@ -696,7 +696,9 @@ cy
 ann
 ```
 
-**Stable sort and binary search** (design note 118, **Implemented** on all three targets). `StableSort()` and
+**Stable sort and binary search** (design note 118, **Implemented** on all three targets; in `okayscript script`
+`StableSort`, `StableSortBy` and `SortBy` since 2026-12-12, and `Sort`, `SortBy` and `PartialSort` leave equal items in
+the same places as compiled programs, design note 226). `StableSort()` and
 `StableSortBy(before)` keep items that compare equal in the order they had (a merge sort with a buffer of n items, O(n log
 n) for every input; items are moved, never copied). On a slice sorted ascending by `<`, `LowerBound(a, v)` is the first
 index whose item is not below `v`, `UpperBound(a, v)` the first above it, and `BinarySearch(a, v)` the first index of an

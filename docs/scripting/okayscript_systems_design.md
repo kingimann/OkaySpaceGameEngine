@@ -13828,3 +13828,21 @@ okay/collections.okay. **Possible IP conflicts:** none found.
 takes an enum case value without a name (`Graze(double)`), which natively is OS1002.
 
 **Written from, and IP.** Our own okay/core.okay and the native checker's rules. **Possible IP conflicts:** none found.
+
+## 226. Sorting: the native introsort's order of equal items, StableSort and SortBy in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-55 (work order step 9). Natively `Sort`, `SortBy` and `PartialSort` of everything are
+okay.collections' introsort, which is not stable: items equal by the order end in places the algorithm decides.
+`okayscript script` sorted with the C++ library (std::sort, std::stable_sort), so equal items could end elsewhere, and
+it had no `SortBy`, `StableSort` or `StableSortBy` on a List.
+
+**What changed.** `detail::IntroSort` (Support.hpp) takes the native steps exactly (median of three to the front,
+Hoare's split, insertion sort of 16 or fewer, heapsort past 2 * log2(n) levels), and is what `SortBy`, `PartialSort`
+of everything and `Sort` of a List of structs use. `StableSort` and `StableSortBy` are a stable sort: with equal items
+kept in order there is one answer, so any stable sort gives the native merge sort's.
+
+**Tests.** `both/agree/lib_sorting_ties` (200 numbers by a key with many ties, PartialSortBy of everything, a struct
+whose Compare looks at one field of two).
+
+**Written from, and IP.** Our own okay/collections.okay (SortItems, a textbook introsort). **Possible IP conflicts:**
+none found.

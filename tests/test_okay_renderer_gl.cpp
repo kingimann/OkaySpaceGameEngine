@@ -5962,7 +5962,7 @@ int main() {
             // the next about as much as without anti-aliasing (68 against 71 here), not 1.5 times as much (110 before the jitter was undone).
             auto camAt = [&](int f, Vec3& e3) {
                 const float a = 0.09f * (float)f;
-                e3 = Vec3{4.0f * std::sin(a), 0.0f, 4.0f * std::cos(a)};
+                e3 = Vec3{4.0f * std::sin(a), 0.3f, 4.0f * std::cos(a)};   // (bisect F4: the camera 0.3 m up, not at y 0)
                 return Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e3, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             };
             auto run = [&](AntiAliasing mode) {

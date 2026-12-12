@@ -1,0 +1,172 @@
+module process_settings
+import okay.os
+import okay.fs
+import okay.process
+
+// okay.process StartWith and Stop (2026-12-12) on every target: the program starts itself again (os.Args()[0]) as a
+// child in one of two roles. "show": for each of its other arguments, the last part of its current folder ("#folder"),
+// every variable it has and how many ("#count"), or the variable of that name ("-" when it does not have it). "sleep": sleeps
+// 20 seconds (it is stopped or killed long before). The parent starts it in a folder under $OKAY_TEST_DIR, with
+// variables set, removed, and from an empty environment, reads what it prints, and checks the errors: a missing
+// folder, a file as the folder, a name that cannot be a variable's. Then Stop gives exit code 143 (Linux: SIGTERM,
+// 128 + 15; Windows: ended at once with that code) and Kill 137 (128 + 9). Expected values worked out by hand.
+
+function Show(List<string> args) {
+    for (unsigned long i = 2; i < args.Length(); i++) {
+        string_view name = args.Get(i).AsStr()
+        if (name == "#folder") {
+            string here = os.CurrentDir() catch string("?")
+            string_view h = here.AsStr()
+            unsigned long from = 0
+            for (unsigned long k = 0; k < h.length; k++) {
+                if (h[k] == 47 || h[k] == 92) {  // '/' or '\'
+                    from = k + 1
+                }
+            }
+            print($"folder {h[from..h.length]}")
+            continue
+        }
+        if (name == "#count") {
+            List<string> all = os.EnvList()
+            all.Sort()                    // Windows keeps its block sorted by name; Linux in the order given
+            print($"count {all.Length()}")
+            foreach (v in all) {
+                print($"  {v.AsStr()}")
+            }
+            continue
+        }
+        string value = string("")
+        if (os.Env(name, ref value)) {
+            print($"{name}={value.AsStr()}")
+        } else {
+            print($"{name} -")
+        }
+    }
+    os.Exit(0)
+}
+
+// Start the child with `settings`, its output piped; print what it printed and its exit code.
+function Run(string_view self, List<string> args, process.StartSettings settings) throws os.IoError {
+    process.Process p = try process.StartWith(self, args, process.kOutput, settings)
+    string out = string("")
+    while (try p.Read(ref out, 4096) > 0) {
+    }
+    long code = try p.Wait()
+    os.Write(1, out.AsStr())
+    print($"exit {code}")
+}
+
+// Run, with its error printed in words.
+function Attempt(string_view self, List<string> args, process.StartSettings settings) {
+    try {
+        try Run(self, args, settings)
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+}
+
+// Stop or Kill, with its error printed in words.
+function Signal(process.Process p, bool stop) {
+    try {
+        if (stop) {
+            try p.Stop()
+        } else {
+            try p.Kill()
+        }
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+}
+
+function Names(string_view role, List<string_view> names) -> List<string> {
+    List<string> a = List<string>()
+    a.Push(string(role))
+    foreach (n in names) {
+        a.Push(string(n))
+    }
+    return a
+}
+
+function main() {
+    List<string> args = os.Args()
+    if (args.Length() >= 2 && args.Get(1).AsStr() == "show") {
+        Show(args)
+    }
+    if (args.Length() >= 2 && args.Get(1).AsStr() == "sleep") {
+        os.SleepMs(20000)
+        os.Exit(9)
+    }
+    string_view self = args.Get(0).AsStr()
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        print("OKAY_TEST_DIR is not set")
+        return
+    }
+    string sub = fs.Join(base.AsStr(), "child_home")
+    string file = fs.Join(base.AsStr(), "a_file")
+    try {
+        try fs.MakeDir(sub.AsStr())
+        try fs.WriteAll(file.AsStr(), "x")
+        try os.SetEnv("OKAY_KEEP", "kept")
+        try os.SetEnv("OKAY_GONE", "here")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+
+    // 1. plain Start: this program's environment, with the SetEnv changes
+    {
+        process.Process p = process.Start(self, Names("show", ["OKAY_KEEP", "OKAY_GONE"]), process.kOutput) catch process.Process()
+        string out = string("")
+        while ((p.Read(ref out, 4096) catch 0) > 0) {
+        }
+        os.Write(1, out.AsStr())
+        print($"exit {p.Wait() catch -1}")
+    }
+    // 2. a folder, one variable set, one changed, one removed
+    process.StartSettings s = process.StartSettings()
+    s.InFolder(sub.AsStr())
+    s.SetVar("OKAY_A", "one")
+    s.SetVar("OKAY_KEEP", "changed")
+    s.RemoveVar("OKAY_GONE")
+    s.RemoveVar("OKAY_NEVER_SET")
+    Attempt(self, Names("show", ["#folder", "OKAY_A", "OKAY_KEEP", "OKAY_GONE"]), s)
+    // 3. an empty environment with two variables set (set, changed again, in order), and one set then removed
+    process.StartSettings e = process.StartSettings()
+    e.EmptyEnvironment()
+    e.SetVar("ONLY", "1")
+    e.SetVar("ALSO", "2")
+    e.SetVar("ONLY", "3")
+    e.SetVar("lower", "5")                    // Windows' block: ALSO, lower, ONLY (names sorted without case)
+    e.SetVar("TEMPORARY", "4")
+    e.RemoveVar("TEMPORARY")
+    List<string> env = e.Environment() catch List<string>()
+    print(env.Length())                       // 3
+    foreach (v in env) {
+        print(v.AsStr())                      // ONLY=3, ALSO=2, lower=5 (in the order they were first set)
+    }
+    Attempt(self, Names("show", ["#count"]), e)
+    // 4. the errors
+    process.StartSettings missing = process.StartSettings()
+    string nowhere = fs.Join(base.AsStr(), "no_such_folder")
+    missing.InFolder(nowhere.AsStr())
+    Attempt(self, Names("show", []), missing)  // no such file or folder
+    process.StartSettings notFolder = process.StartSettings()
+    notFolder.InFolder(file.AsStr())
+    Attempt(self, Names("show", []), notFolder)  // not a folder
+    process.StartSettings badName = process.StartSettings()
+    badName.SetVar("A=B", "x")
+    Attempt(self, Names("show", []), badName)  // invalid argument
+    process.StartSettings emptyName = process.StartSettings()
+    emptyName.RemoveVar("")
+    Attempt(self, Names("show", []), emptyName)  // invalid argument
+    // 5. Stop and Kill
+    process.Process stopped = process.Start(self, Names("sleep", []), 0) catch process.Process()
+    Signal(stopped, true)
+    print(stopped.Wait() catch -1)            // 143
+    Signal(stopped, true)     // it has ended: not an error
+    process.Process killed = process.Start(self, Names("sleep", []), 0) catch process.Process()
+    Signal(killed, false)
+    print(killed.Wait() catch -1)             // 137
+    process.Process never = process.Process()
+    Signal(never, true)                // not an open file: never started
+}

@@ -478,7 +478,7 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 - `ScreenQuad` class, line 98: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
 - `SkyPass` class, line 116
 - `ParticleFrameLight` struct, line 192: The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
-- `ParticleFramePass` class, line 227: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+- `ParticleFramePass` class, line 243: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
@@ -540,9 +540,9 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 
 - `RayInstanceFlag` enum, line 45: Instance flags (record 3's z of an instance): which rays see it.
 - `RayMaterial` struct, line 53: How a reflected ray shades an instance it hits: its colour, and optionally its base-colour picture's tile in the
-- `RayHit` struct, line 61
-- `RayScene` class, line 72: The frame's ray-traceable scene. Each frame: Begin, Add every instance, Commit; then upload Data() (or only the
-- `ConeSample` function, line 209: The ray-traced effects' world-space unit directions of a cone around 'axis' (unit) of half angle 'halfAngle'
+- `RayHit` struct, line 70
+- `RayScene` class, line 81: The frame's ray-traceable scene. Each frame: Begin, Add every instance, Commit; then upload Data() (or only the
+- `ConeSample` function, line 219: The ray-traced effects' world-space unit directions of a cone around 'axis' (unit) of half angle 'halfAngle'
 
 ## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
 

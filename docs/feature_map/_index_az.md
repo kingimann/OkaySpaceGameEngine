@@ -5513,6 +5513,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - rotation snap (44.1)
 - roughness (26.4)
 - round (11.6)
+- Round 16: terrain layers in the rays, particles lit per pixel and colliding, hair in traced frames, several waters, glow lamps with a size (38.13.43)
 - Round 3 commands (41.15.12)
 - rounded corners (12.2)
 - rounding (40.2)

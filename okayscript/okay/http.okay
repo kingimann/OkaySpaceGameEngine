@@ -1324,6 +1324,13 @@ public function Over(own net.TcpStream stream) -> Connection {
 // (connecting to each address of the host, each read and write) gives up after `ms` milliseconds (less than 0: no
 // limit). Redirects are not followed.
 public function Send(string_view url, own Request r, long ms = 10000) -> Response throws HttpError {
+    when os == web {
+        try ParseUrl(url)  // the same URLs as on every other target
+        Response fetched = Response()
+        if (try SendByHost(url, ref r, ms, ref fetched)) {
+            return fetched
+        }
+    }
     Connection c = try SendHead(url, ref r, ms)
     Response resp = try c.ReadResponse(r.method.AsStr())
     c.Close()
@@ -1489,6 +1496,113 @@ function SendHead(string_view url, ref Request r, long ms) -> Connection throws 
     c.SetTimeout(ms)
     try c.WriteRequest(ref r)
     return c
+}
+
+// wasm32 in a browser, which has no sockets: the page's fetch (WHATWG Fetch Standard) sends the request while the module
+// waits (the loader's okay_web_fetch_wait; docs/design/okayscript_wasm.md 7b). It is the loader's one fetch path, which
+// okay.web.fetch's Send (the callback form, for handlers, which cannot wait) uses too: the request as eight words (the
+// address and length of the method, the URL, the "name: value" field lines and the body), the answer read with
+// okay_web_answer_status, _part and _take (AnswerFromHost). The loader answers -38 when the host has sockets (Deno: Send
+// then talks HTTP/1.1 itself, as on every other target) or main cannot wait, so `fetched` is not set and this gives
+// false; -110 after `ms` milliseconds. What fetch does by itself differs from the socket path: it follows redirects,
+// the browser adds Host, Connection and Content-Length (and refuses to send them), a page sees only the fields CORS lets
+// it see, and the answer is the browser's (HTTP/2 included). okay.https uses it too.
+when os == web {
+    extern "C" {
+        function okay_web_fetch_wait(ptr<unsigned long> request, long ms) -> int
+        function okay_web_answer_status() -> int
+        function okay_web_answer_part(int part) -> long
+        function okay_web_answer_take(ptr<unsigned char> to)
+    }
+}
+
+// `r` sent to `url` by the host (above); false when the host does not send requests (then the caller connects itself).
+public function SendByHost(string_view url, ref Request r, long ms, ref Response fetched) -> bool throws HttpError {
+    when os == web {
+        string fields = string("")
+        for (unsigned long i = 0; i < r.headers.Count(); i++) {
+            fields.Append(r.headers.Name(i))
+            fields.Append(": ")
+            fields.Append(r.headers.Value(i))
+            fields.Append("\n")
+        }
+        int status = 0
+        unsafe {
+            string_view method = r.method.AsStr()
+            string_view lines = fields.AsStr()
+            string_view body = r.body.AsStr()
+            unsigned long[8] words = [method.Data() as unsigned long, method.Length(), url.Data() as unsigned long,
+                                      url.Length(), lines.Data() as unsigned long, lines.Length(),
+                                      body.Data() as unsigned long, body.Length()]
+            status = okay_web_fetch_wait(&words[0], ms)
+        }
+        if (status == -38) {
+            return false
+        }
+        if (status == -110) {
+            throw HttpError.Net(net.NetError.TimedOut)
+        }
+        if (status <= 0) {
+            throw HttpError.Net(net.NetError.Refused)  // fetch tells a page no more (a CORS refusal looks the same)
+        }
+        fetched = AnswerFromHost()
+        return true
+    } else {
+        return false
+    }
+}
+
+// wasm32: the answer the host's fetch gave (the one a waiting SendByHost got, or the one an okay.web.fetch handler is
+// running for), as a Response; status 0 when none came, the browser's message then in `reason`.
+public function AnswerFromHost() -> Response {
+    Response r = Response()
+    when os == web {
+        unsafe {
+            r.status = okay_web_answer_status()
+        }
+        if (r.status < 0) {
+            r.status = 0
+        }
+        r.reason = AnswerPart(0)
+        string fields = AnswerPart(1)
+        string_view f = fields.AsStr()
+        unsigned long start = 0
+        for (unsigned long i = 0; i <= f.length; i++) {
+            if (i == f.length || f[i] == 10) {
+                string_view line = f.ByteRange(start, i)
+                unsigned long colon = 0
+                while (colon < line.length && line[colon] != 58) {
+                    colon++
+                }
+                if (colon > 0 && colon < line.length) {
+                    unsigned long v = colon + 1
+                    while (v < line.length && line[v] == 32) {
+                        v++
+                    }
+                    r.headers.Add(line.ByteRange(0, colon), line.ByteRange(v, line.length))
+                }
+                start = i + 1
+            }
+        }
+        r.body = AnswerPart(2)
+    }
+    return r
+}
+
+// One part of the host's answer (0 the reason, 1 the field lines, 2 the body), "" when there is none.
+function AnswerPart(int part) -> string {
+    string out = string("")
+    when os == web {
+        unsafe {
+            long n = okay_web_answer_part(part)
+            if (n > 0) {
+                out.Reserve(n as unsigned long)
+                okay_web_answer_take(out.AsStr().Data())
+                out.AppendBytes(out.AsStr().Data(), n as unsigned long)  // the bytes are in place: this counts them
+            }
+        }
+    }
+    return out
 }
 
 // `r` made ready to go to `u` on a connection of its own, as Send does: u's target, a Host field (when it has none),

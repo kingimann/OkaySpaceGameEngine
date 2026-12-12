@@ -1,0 +1,5 @@
+get: 200 hello from the page's server
+post: 201 POST seven payload é (x-echo back)
+missing: 404 
+https: 200 from another origin
+closed port: network: connection refused

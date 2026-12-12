@@ -4,6 +4,7 @@
 crc_bench 153826226 -
 derive_bench 186142967 -
 dispatch_bench 76905184 -
+float_bench 138001451 -
 json_bench 307652026 -
 json_typed_bench 232656940 -
 lexer_bench 62103927 -

@@ -444,7 +444,17 @@ public struct Zone {
     // into `at`; false when there is none (a fixed offset, or daylight time all year after the last transition).
     public function NextChange(this, long after, ref long at) -> bool {
         unsigned long n = times.Length()
-        for (unsigned long k = 0; k < n; k++) {
+        unsigned long lo = 0       // the first transition after `after`: times[lo - 1] <= after < times[hi]
+        unsigned long hi = n
+        while (lo < hi) {
+            unsigned long mid = lo + (hi - lo) / 2
+            if (times.Get(mid) <= after) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        for (unsigned long k = lo; k < n; k++) {
             long t = times.Get(k)
             if (t > after && OffsetAt(t) != OffsetAt(t - 1)) {
                 at = t

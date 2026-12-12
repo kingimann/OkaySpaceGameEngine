@@ -5961,7 +5961,7 @@ int main() {
             // must not shake by its jitter. Each frame's error against its own 16-sample reference changes from one frame to
             // the next about as much as without anti-aliasing (68 against 71 here), not 1.5 times as much (110 before the jitter was undone).
             auto camAt = [&](int f, Vec3& e3) {
-                const float a = 0.09f * (float)f;
+                const float a = 0.0f * (float)f;   // (bisect F3: the camera does not turn)
                 e3 = Vec3{4.0f * std::sin(a), 0.0f, 4.0f * std::cos(a)};
                 return Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e3, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             };

@@ -2934,10 +2934,14 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
         if (shots) PictureShot(r, s, Mat4::Perspective(50.0f, 1.6f, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0}), eye, 640, 400,
                                black, 2, shots, "okr_r16_puff_spot_shadow.png");
     }
-    // 3. Under a full cloud cover the sun on a puff is dimmed by the clouds' shadow (as on the ground). The clouds' shadow at one
-    //    place moves with their state from run to run (one puff was in a gap once in five runs), so seven puffs 4 m apart
+    // 3. Under a full cloud cover the sun on a puff is dimmed by the clouds' shadow (as on the ground). Seven puffs 4 m apart
     //    along x: none may get brighter, and the most shaded one must lose a clear share of its light.
+    //    The sky's clock is pinned (as the physical sky's step does): unpinned, the clouds drift with the wind for as long as the
+    //    test has run before this step, and the shadow map's square here is 8 km over 128 texels, so all seven puffs read the
+    //    same one or two texels of it; in a gap there every puff kept exactly 1.00 of its light (WARP, run 48899896587).
     {
+        const double clockWas = fs->Screen().sky.clockSeconds;
+        fs->Screen().sky.clockSeconds = 0.0;   // pinned: the same clouds on every run and every backend
         fs->Screen().sky.atmosphere = true; fs->Screen().sky.clouds = true;
         const Vec3 e3{0.0f, 1.0f, 16.0f};
         const Mat4 v3 = Mat4::Perspective(90.0f, (float)W / H, 0.05f, 200.0f) * Mat4::LookAt(e3, at, Vec3{0, 1, 0});
@@ -2984,6 +2988,7 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
         CHECK(st.clouds && st.particlesCloudShadowed >= 1);
         CHECK(most < 0.85 && least < 1.02);
         fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false;
+        fs->Screen().sky.clockSeconds = clockWas;
     }
     // 4. Sparks falling onto a slab the camera sees (no Terrain, the plane far below): with "Collide with What the Camera
     //    Sees" they come to rest on it, without it they fall through to the plane.

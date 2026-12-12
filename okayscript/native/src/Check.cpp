@@ -12963,19 +12963,12 @@ private:
     // between the steps and nothing is called through a function value, so a query costs what that loop costs; nothing
     // is allocated until a step that makes a List, a Map or a string (ToList, Sorted, Unique, Grouped, Joined). The
     // names are our own (owner default 4 of the expressiveness plan).
-    static bool QueryViewOp(const std::string& n) {
-        return n == "Keep" || n == "Convert" || n == "Indexed" || n == "First" || n == "After" || n == "Reversed" ||
-               n == "Paired";
-    }
+    static bool QueryViewOp(const std::string& n) { return okayscript::QueryViewStep(n); }  // one list with the VM
     // Design note 126: `Count` and `Find`, the names the script VM and the roadmap use, are CountOf and FindFirst.
     static std::string QueryOpName(const std::string& n) {
         return n == "Count" ? "CountOf" : n == "Find" ? "FindFirst" : n;
     }
-    static bool QueryResultOp(const std::string& n) {
-        return n == "Count" || n == "Find" || n == "Total" || n == "Combine" || n == "CountOf" || n == "Any" || n == "All" || n == "FindFirst" ||
-               n == "IndexOf" || n == "Smallest" || n == "Largest" || n == "SmallestBy" || n == "LargestBy" ||
-               n == "ToList" || n == "Sorted" || n == "SortedBy" || n == "Unique" || n == "Grouped" || n == "Joined";
-    }
+    static bool QueryResultOp(const std::string& n) { return okayscript::QueryResultStep(n); }
     struct QStep {
         std::string op;       // the step (QueryOpName: CountOf for `Count`)
         std::string written;  // the name as written

@@ -1,0 +1,64 @@
+// Typed errors (L-101, design note 234): a case that takes another error (`Low(from Small s)`), thrown from a clause,
+// one clause per type, an error one `catch` does not take going on to the `try` around it, and `try F()` passing an
+// error on as the `from` case.
+enum Small {
+    Gone,
+    Thin(int n),
+}
+enum Other {
+    Odd(long v),
+}
+enum Wrapped {
+    Low(from Small s),
+    Plain,
+}
+function Pick(int k) -> long throws Small {
+    if (k == 0) {
+        throw Small.Gone
+    }
+    if (k == 1) {
+        throw Small.Thin(k * 10)
+    }
+    return k
+}
+function Run(int k) -> long throws Wrapped {
+    try {
+        return try Pick(k)
+    } catch (Small e) {
+        throw Wrapped.Low(e)
+    }
+}
+function Passed(int k) -> long throws Wrapped {
+    return try Pick(k)
+}
+function Odd(long v) -> long throws Other {
+    if (v % 2 == 1) {
+        throw Other.Odd(v)
+    }
+    return v
+}
+for (int k = 0; k < 5; k++) {
+    try {
+        long r = -1
+        try {
+            r = try Run(k)
+        } catch (Wrapped w) {
+            match (w) {
+                Low(s) => print($"low {s}")
+                Plain => print("plain")
+            }
+        }
+        if (r >= 0) {
+            print(try Odd(r))
+        }
+    } catch (Other o) {
+        print($"outer {o}")
+    }
+}
+for (int k = 0; k < 3; k++) {
+    try {
+        print(try Passed(k))
+    } catch (Wrapped w) {
+        print($"passed {w}")
+    }
+}

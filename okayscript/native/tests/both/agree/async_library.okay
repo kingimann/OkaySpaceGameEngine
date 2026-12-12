@@ -1,0 +1,56 @@
+// okay.async in scripts (L-77, design note 233): Delay, Offload, Done, Wait, `await F() catch v`, `try await`, the
+// order tasks run in, and an import before a type declaration.
+import okay.async
+enum Fault {
+    Lost(long id),
+    Late,
+}
+async function Fetch(long id, long ms) -> long throws Fault {
+    if (id < 0) {
+        throw Fault.Lost(id)
+    }
+    await async.Delay(ms)
+    if (ms > 50) {
+        throw Fault.Late
+    }
+    print($"fetched {id}")
+    return id * 10
+}
+async function OrZero(long id) -> long {
+    long v = await Fetch(id, 1) catch 0
+    return v
+}
+async function Sum(long a, long b) -> long throws Fault {
+    var ta = Fetch(a, 40)
+    var tb = Fetch(b, 1)
+    long x = try await ta
+    long y = try await tb
+    return x + y
+}
+async function Moved() -> long {
+    await async.Offload()
+    return 7
+}
+async function Guarded(long id, long ms) -> long {
+    try {
+        return try await Fetch(id, ms)
+    } catch (Fault f) {
+        print(f)
+        return -1
+    }
+}
+print(OrZero(3).Wait())
+print(OrZero(-3).Wait())
+print(try Sum(1, 2).Wait())
+print(Moved().Wait())
+print(Guarded(4, 2).Wait())
+print(Guarded(5, 60).Wait())
+print(Guarded(-6, 1).Wait())
+var slow = async.Delay(20)
+print(slow.Done())
+print(Moved().Wait())
+try {
+    print(try Sum(1, -2).Wait())
+} catch (Fault f) {
+    print($"caught {f}")
+}

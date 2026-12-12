@@ -1289,6 +1289,12 @@ thrown in a task is thrown again by `await` (so `try`/`catch` around it works); 
 program when its tasks are run, so it is never lost. A task that is never awaited still runs: the tasks go on when the
 top level ends, and the `okayscript` command waits for every task and delay before it exits.
 
+Since 2026-12-12 (design note 233) `okayscript script` also has `import okay.async` with `async.Delay(ms)` and
+`async.Offload()` (a task that ends at once: a script has one thread, so there is no pool to move to), `t.Wait()` and
+`t.Done()` as natively, and `await F(x) catch v` gives v when the awaited task fails. Not in scripts: okay.async's
+file tasks (ReadFile, WriteFile, AppendFile), okay.sync, and the refusal of `await` at the top level (OS2202 natively;
+scripts and the engine use it).
+
 ```okayscript vm
 async function Step(name, n) {
     for (var i = 0; i < n; i++) {

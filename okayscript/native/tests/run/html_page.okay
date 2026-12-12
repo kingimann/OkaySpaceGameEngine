@@ -72,6 +72,39 @@ function main() {
     print(page.Insert(br, list, ul))                            // under a void element: refused
     print(page.Insert(main, list, 99))                          // no such node
     print($"refused {page.refused}")
+
+    // CSS as values
+    html.Style sheet = html.Style()
+    long body2 = sheet.Rule("body > main, .note[data-done=\"yes\"]")
+    sheet.Set(body2, "color", "#223344")
+    sheet.Set(body2, "font-family", "\"Noto Sans\", sans-serif")
+    sheet.Set(body2, "--gap", "4px")
+    sheet.Set(body2, "background", "url(/img/paper.png) repeat")
+    sheet.Set(body2, "margin", "0 auto !important")
+    print(sheet.Render())
+    print(sheet.Rule("a{}b") < 0)                               // refused: braces
+    print(sheet.Rule("</style><script>") < 0)
+    print(sheet.Set(body2, "color", "red; background: blue"))   // a second declaration smuggled in
+    print(sheet.Set(body2, "width", "expression(alert(1))"))
+    print(sheet.Set(body2, "background", "url(javascript:alert(1))"))
+    print(sheet.Set(body2, "background", "url(\"data:image/svg+xml,<svg>\")"))
+    print(sheet.Set(body2, "behavior", "url(x.htc)"))
+    print(sheet.Set(body2, "content", "\"unclosed"))
+    print(sheet.Set(body2, "color", "red !important !important"))
+    print($"style refused {sheet.refused}")
+    html.Page styled = html.Page()
+    long head2 = styled.Add(styled.Root(), "head")
+    styled.AddStyle(head2, sheet)
+    long body3 = styled.Add(styled.Root(), "body")
+    long card = styled.Add(body3, "div")
+    styled.SetStyle(card, "padding", "2px")
+    styled.SetStyle(card, "border", "1px solid \"x\"")
+    print(styled.SetStyle(card, "color", "red;x:y"))
+    // the server's half of hydration: a component marked, its state as JSON that cannot end the script element
+    styled.Mark(card, "note-card", "7")
+    styled.State(body3, "okay-state", "{\"title\":\"</script><b>&\u{2028}\",\"n\":1}")
+    print(styled.Render())
+    print($"page refused {styled.refused}")
 }
 
 // A template: one note as a list item with a link.

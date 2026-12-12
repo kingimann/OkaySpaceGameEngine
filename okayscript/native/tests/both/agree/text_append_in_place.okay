@@ -1,0 +1,30 @@
+// `s.Append(x)` on a local string adds to it in place in a script (design note 241): the same text as natively,
+// including an append of a copy of the text to itself and appends inside a loop and a nested block.
+function Build(long n) -> string {
+    string s = string("<")
+    for (long i = 0; i < n; i++) {
+        s.Append("ab")
+        s.AppendI64(i)
+        if (i % 2 == 0) {
+            s.PushByte(46)
+        }
+    }
+    s.Append(">")
+    return s
+}
+
+function Doubled() -> string {
+    string t = string("xy")
+    string u = t.Copy()
+    t.Append(u.AsStr())
+    t.AppendI64(t.Length() as long)
+    t.AppendHex(255, 4, true)
+    return t
+}
+
+string a = Build(5)
+print(a.AsStr())
+string d = Doubled()
+print(d.AsStr())
+string big = Build(3000)
+print(big.Length())

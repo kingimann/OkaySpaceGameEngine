@@ -1,0 +1,10 @@
+// A local holding a lambda that borrows names cannot be subscribed: the event keeps it longer (OS2064, design note 241).
+class Door {
+    public event Opened(int n)
+}
+function Wire(Door d) {
+    long total = 0
+    var h = (int n) => { total += n }
+    d.Opened += h
+}
+Wire(Door())

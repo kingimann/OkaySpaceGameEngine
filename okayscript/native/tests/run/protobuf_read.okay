@@ -1,0 +1,305 @@
+module protobuf_read
+import okay.protobuf
+import okay.random
+import okay.text
+
+// okay.protobuf: reading. The Encoding page's examples read back (08 96 01 is field 1 varint 150; 12 07 "testing";
+// 1a 03 08 96 01 an embedded message; 32 06 03 8e 02 9e a7 05 the packed 3, 270, 86942, which an unpacked run of three
+// records gives too, as the page says a reader must take both). Unknown fields, groups (skipped whole) and the last
+// field number. Every error, with the byte offset worked out by hand from the bytes: 08 96 ends inside the varint that
+// starts at 1; eleven-byte and too-big varints; a LEN of 7 with 2 bytes left (the length is at 1); wire types 6 and 7
+// (0e, 0f: the tag at 0); field 0 (00) and field 2^29 (tag 2^32 = 80 80 80 80 10); fixed values cut short (the value
+// at 1); an end group with no start (0c), with another number than its start (0b 08 01 14: the 14 at 3), a group that
+// never ends (0b 08 01: offset 3, the end), groups 65 deep (the 65th start, at 64); a sub-message's error keeps the
+// outer offsets (1a 02 08 96: the inner varint at 3); a value read as the wrong type (the tag's offset); a packed
+// fixed32 of 3 bytes. Then 2000 random records (okay.random.Rng seed 1234) of every type, with boundary values mixed
+// in, written and read back: the count of differences must be 0.
+
+function Bytes(string_view hex) -> string {
+    string out = string()
+    if (!text.HexDecode(hex, ref out)) {
+        panic("bad hex in the test")
+    }
+    return out
+}
+
+function Try(string_view name, string_view hex) {
+    string b = Bytes(hex)
+    try {
+        string d = try protobuf.Dump(b.AsStr())
+        print($"{name}:")
+        print(d.AsStr())
+    } catch (protobuf.ReadError e) {
+        print($"{name}: {protobuf.Describe(e)}")
+    }
+}
+
+function Kind(protobuf.ReadError e) -> string_view {
+    match (e) {
+        Invalid(offset, kind) => return protobuf.KindText(kind)
+    }
+}
+
+function ReadExamples() throws protobuf.ReadError {
+    string b = Bytes("089601120774657374696e671a03089601")
+    var r = protobuf.Reader(b.AsStr())
+    while (try r.Next()) {
+        match (r.Number()) {
+            1 => print("1 =", try r.ReadUInt64())
+            2 => print("2 =", try r.ReadBytes())
+            3 => {
+                var sub = try r.ReadMessage()
+                while (try sub.Next()) {
+                    print("3.", sub.Number(), "=", try sub.ReadInt32(), "at", sub.Offset())
+                }
+            }
+            _ => print("unknown", r.Number())
+        }
+    }
+    print("at end:", r.AtEnd())
+
+    // packed, then the same values unpacked: both read the same
+    string p = Bytes("3206038e029ea705300330 8e02309ea705".Replace(" ", "").AsStr())
+    var pr = protobuf.Reader(p.AsStr())
+    List<unsigned long> vals = List<unsigned long>()
+    while (try pr.Next()) {
+        try pr.ReadPackedVarints(ref vals)
+    }
+    print(vals)
+    List<unsigned int> u32 = List<unsigned int>()
+    var pr2 = protobuf.Reader(p.AsStr())
+    while (try pr2.Next()) {
+        try pr2.ReadPackedUInt32(ref u32)
+    }
+    print(u32)
+
+    // unread and unknown fields are skipped; a group is skipped whole
+    string g = Bytes("0b0801120161 0c 1005 1d01000000 21 0200000000000000 f8ffffff0f2a".Replace(" ", "").AsStr())
+    var gr = protobuf.Reader(g.AsStr())
+    while (try gr.Next()) {
+        print("field", gr.Number(), "wire", gr.Wire() as unsigned int, "at", gr.Offset())
+    }
+
+    // reading each type back
+    var w = protobuf.Writer()
+    w.Int32(1, -5)
+    w.SInt32(2, -5)
+    w.Double(3, -2.5)
+    w.Float(4, 0.5)
+    w.SFixed32(5, -7)
+    w.SFixed64(6, -8)
+    w.Bool(7, true)
+    w.Enum(8, -3)
+    unsigned int[3] f32 = [1, 2, 3]
+    w.PackedFixed32(9, f32)
+    unsigned long[2] f64 = [4, 5]
+    w.PackedFixed64(10, f64)
+    w.Int64(11, 5000000000)
+    w.UInt64(12, 5000000000)  // read as uint32: the low 32 bits, 705032704
+    var rr = protobuf.Reader(w.AsStr())
+    while (try rr.Next()) {
+        match (rr.Number()) {
+            1 => print(try rr.ReadInt32())
+            2 => print(try rr.ReadSInt32())
+            3 => print(try rr.ReadDouble())
+            4 => print(try rr.ReadFloat())
+            5 => print(try rr.ReadSFixed32())
+            6 => print(try rr.ReadSFixed64())
+            7 => print(try rr.ReadBool())
+            8 => print(try rr.ReadEnum())
+            9 => {
+                List<unsigned int> xs = List<unsigned int>()
+                try rr.ReadPackedFixed32(ref xs)
+                print(xs)
+            }
+            10 => {
+                List<unsigned long> xs = List<unsigned long>()
+                try rr.ReadPackedFixed64(ref xs)
+                print(xs)
+            }
+            11 => print(try rr.ReadInt64())
+            12 => print(try rr.ReadUInt32())
+            _ => print("?")
+        }
+    }
+}
+
+function WrongType() {
+    string b = Bytes("089601")
+    var r = protobuf.Reader(b.AsStr())
+    try {
+        r.Next() catch return
+        double d = try r.ReadDouble()
+        print(d)
+    } catch (protobuf.ReadError e) {
+        print($"double from a varint: {protobuf.Describe(e)}")
+    }
+    try {
+        string_view v = try r.ReadBytes()
+        print(v)
+    } catch (protobuf.ReadError e) {
+        print($"bytes from a varint: {protobuf.Describe(e)}")
+    }
+    string c = Bytes("0a03010203")
+    var rc = protobuf.Reader(c.AsStr())
+    try {
+        rc.Next() catch return
+        List<unsigned int> xs = List<unsigned int>()
+        try rc.ReadPackedFixed32(ref xs)
+        print(xs)
+    } catch (protobuf.ReadError e) {
+        print($"packed fixed32 of 3 bytes: {protobuf.Describe(e)}")
+    }
+    string s = Bytes("1a020896")
+    var rs = protobuf.Reader(s.AsStr())
+    try {
+        rs.Next() catch return
+        var sub = try rs.ReadMessage()
+        while (try sub.Next()) {
+            print(sub.Number())
+        }
+    } catch (protobuf.ReadError e) {
+        print($"inside a sub-message: {protobuf.Describe(e)}")
+    }
+}
+
+// ---- random round trips
+
+function RandomValue(ref random.Rng rng) -> unsigned long {
+    unsigned int pick = rng.Below(8)
+    if (pick == 0) {
+        return 0
+    }
+    if (pick == 1) {
+        return 18446744073709551615
+    }
+    if (pick == 2) {
+        return rng.NextUInt64() >> (rng.Below(64) as unsigned long)  // every size of varint
+    }
+    return rng.NextUInt64()
+}
+
+function RoundTrips() -> long throws protobuf.ReadError {
+    var rng = random.Rng(1234)
+    var w = protobuf.Writer()
+    List<unsigned int> kinds = List<unsigned int>()
+    List<unsigned int> fields = List<unsigned int>()
+    List<unsigned long> values = List<unsigned long>()
+    for i in 0..(2000 as unsigned long) {
+        unsigned int kind = rng.Below(12)
+        unsigned int field = 1 + rng.Below(if (rng.Bool()) 15 else protobuf.MAX_FIELD)
+        unsigned long v = RandomValue(ref rng)
+        kinds.Push(kind)
+        fields.Push(field)
+        values.Push(v)
+        switch (kind) {
+            case 0: w.UInt64(field, v)
+            case 1: w.Int64(field, v as long)
+            case 2: w.Int32(field, (v as unsigned int) as int)
+            case 3: w.SInt64(field, v as long)
+            case 4: w.SInt32(field, (v as unsigned int) as int)
+            case 5: w.Fixed32(field, v as unsigned int)
+            case 6: w.Fixed64(field, v)
+            case 7: w.Double(field, (v as long) as double)
+            case 8: w.Bool(field, (v & 1) == 1)
+            case 9: {
+                string s = string()
+                for k in 0..(v % 300) {
+                    s.PushByte(((k * 7) +% v) as unsigned char)
+                }
+                w.Bytes(field, s.AsStr())
+            }
+            case 10: w.UInt32(field, v as unsigned int)
+            default: {
+                w.BeginMessage(field)
+                w.SInt64(1, v as long)
+                w.EndMessage()
+            }
+        }
+    }
+    long bad = 0
+    var r = protobuf.Reader(w.AsStr())
+    unsigned long i = 0
+    while (try r.Next()) {
+        unsigned int kind = kinds[i]
+        unsigned long v = values[i]
+        bool same = r.Number() == fields[i]
+        switch (kind) {
+            case 0: same = same && (try r.ReadUInt64()) == v
+            case 1: same = same && (try r.ReadInt64()) == v as long
+            case 2: same = same && (try r.ReadInt32()) == (v as unsigned int) as int
+            case 3: same = same && (try r.ReadSInt64()) == v as long
+            case 4: same = same && (try r.ReadSInt32()) == (v as unsigned int) as int
+            case 5: same = same && (try r.ReadFixed32()) == v as unsigned int
+            case 6: same = same && (try r.ReadFixed64()) == v
+            case 7: same = same && (try r.ReadDouble()) == (v as long) as double
+            case 8: same = same && (try r.ReadBool()) == ((v & 1) == 1)
+            case 9: {
+                string_view s = try r.ReadBytes()
+                bool ok = s.length == v % 300
+                for k in 0..s.length {
+                    ok = ok && s[k] == ((k * 7) +% v) as unsigned char
+                }
+                same = same && ok
+            }
+            case 10: same = same && (try r.ReadUInt32()) == v as unsigned int
+            default: {
+                var sub = try r.ReadMessage()
+                bool got = try sub.Next()
+                same = same && got && sub.Number() == 1 && (try sub.ReadSInt64()) == v as long && !(try sub.Next())
+            }
+        }
+        if (!same) {
+            bad++
+        }
+        i++
+    }
+    print("records read back:", i, "of", kinds.Length(), "bytes:", w.Length())
+    return bad
+}
+
+function main() {
+    Try("150", "089601")
+    Try("testing", "120774657374696e67")
+    Try("embedded", "1a03089601")
+    Try("packed", "3206038e029ea705")
+    Try("largest field", "f8ffffff0f01")
+    Try("empty message", "")
+    try {
+        try ReadExamples()
+    } catch (protobuf.ReadError e) {
+        print($"examples failed: {protobuf.Describe(e)}")
+    }
+    // errors
+    Try("truncated varint", "0896")
+    Try("truncated tag", "80")
+    Try("11-byte varint", "08ffffffffffffffffffff01")
+    Try("varint over 64 bits", "08ffffffffffffffffff02")
+    Try("10-byte max is fine", "08ffffffffffffffffff01")
+    Try("length past end", "12077465")
+    Try("length varint past end", "1280")
+    Try("wire type 6", "0e01")
+    Try("wire type 7", "0f01")
+    Try("field 0", "0001")
+    Try("field 2^29", "808080801001")
+    Try("fixed32 cut", "0d0102")
+    Try("fixed64 cut", "0901020304050607")
+    Try("end group alone", "0c")
+    Try("end group other field", "0b080114")
+    Try("group never ends", "0b0801")
+    Try("group with a bad inside", "0b0e")
+    Try("group with a long LEN", "0b1205")
+    Try("group with a cut fixed", "0b0d01")
+    string deep = string()
+    for i in 0..(65 as unsigned long) {
+        deep.Append("0b")
+    }
+    Try("groups 65 deep", deep.AsStr())
+    WrongType()
+    try {
+        long bad = try RoundTrips()
+        print("differences:", bad)
+    } catch (protobuf.ReadError e) {
+        print($"round trips failed: {protobuf.Describe(e)}")
+    }
+}

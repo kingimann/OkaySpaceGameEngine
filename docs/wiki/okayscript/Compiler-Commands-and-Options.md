@@ -1,7 +1,9 @@
 # Compiler Commands and Options
 
 This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`,
-`fmt`, `test`, `doc`, `profile`, `debug` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
+`fmt`, `test`, `bench`, `doc`, `profile`, `debug` and `lsp`, the script VM's `script`, `repl` and their options
+(`--compile`, the limits). Projects (`okayscript.toml`, `new`, `add`, `fetch`, `pack`, `publish`) are on
+[Projects and Packages](Projects-and-Packages). It gives the exit codes, the
 one environment variable, the default output names, and how the VS Code extension calls the compiler. Every option
 below was run with the compiler built from this repository on 2026-12-04; outputs shown are copied from those runs.
 
@@ -26,6 +28,7 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [okayscript fmt](#okayscript-fmt)
 - [okayscript test](#okayscript-test)
 - [okayscript doc](#okayscript-doc)
+- [okayscript bench and okayscript repl](#okayscript-bench-and-okayscript-repl)
 - [Debugging with gdb](#debugging-with-gdb)
 - [Debugging on Windows: the PDB](#debugging-on-windows-the-pdb)
 - [okayscript debug](#okayscript-debug)
@@ -867,8 +870,10 @@ These match the VM command line's codes (64, 66, 73 are the BSD `sysexits` numbe
 
 ## Imports and where files are found
 
-`import a.b` looks for `a/b.okay`, in this order: beside the importing file, then beside the program file, then in the
-standard library built into the compiler (for `okay.*` names). Both `/` and `\` work in paths on Windows. An import
+`import a.b` looks for `a/b.okay`, in this order: beside the importing file, then beside the program file, then (in a
+project) in the project's `src/` folder and in the package named `a` ([Projects and
+Packages](Projects-and-Packages#where-imports-are-found-in-a-project)), then in the standard library built into the
+compiler (for `okay.*` names). Both `/` and `\` work in paths on Windows. An import
 cycle is OS2028, a missing module OS2027 ("looked for a/b.okay beside this file"), a file whose `module` line does
 not match its import name OS2029. `okay.os.layer` is special: the target picks its file (`okay/os/linux.okay` or
 `okay/os/windows.okay`).
@@ -902,9 +907,11 @@ function main() {
 | `TEMP` | `okayscript run` on Windows | where the temporary `.exe` is written (else the current folder) |
 | `OKAYSCRIPT_DEBUGGER` | `okayscript debug` | the debugger to start (a full path; `--debugger` wins over it). Without it: gdb on `PATH` (Linux); WinDbg, Visual Studio, then the Windows SDK's windbg and cdb (Windows) |
 | `PATH`, `LOCALAPPDATA`, `ProgramFiles(x86)` | `okayscript debug` | where it looks for gdb (Linux), and for WinDbg, `vswhere` and the Windows SDK debuggers (Windows) |
+| `OKAYSCRIPT_PATH` | `okayscript build`, `run`, `check`, `test`, `doc` and `script` | the library search path: folders separated by `:` (`;` on Windows), searched for imports after the program's own folders; `name=folder` gives the package `name` ([Projects and Packages](Projects-and-Packages#libraries-outside-the-programs-folder-okayscript_path-and-library_paths)) |
+| `OKAYSCRIPT_REGISTRY` | `okayscript fetch`, `add`, `publish`, and the project commands | the registry folder when `okayscript.toml` names none ([Projects and Packages](Projects-and-Packages#okayscript-pack-and-publish-registries)) |
 | `OKAYCODEGEN_TIME` | `okayscript build`, `run` | set (to anything): print each compile phase's time and the peak memory so far on standard error (`time: check 0.046 s (peak 37 MB)`, ...), and the inlining budget (`inline: module 7274 instructions, budget 40000, used 15233`). For finding where a slow build goes; design note 115 |
 
-The compiler reads no other variables (`debug` reads the three above to find a debugger; `OKAYCODEGEN_TIME` only adds the report). A compiled program reads only what its own code asks for (`os.Env`). The test
+The compiler reads no other variables (`OKAYSCRIPT_PATH` for imports, `OKAYSCRIPT_REGISTRY` only for packages; `debug` reads the three above to find a debugger; `OKAYCODEGEN_TIME` only adds the report). A compiled program reads only what its own code asks for (`os.Env`). The test
 scripts use their own: `OKAY_TEST_DIR` (an empty folder per test program), `TARGETS`/`OKAYSCRIPT_TARGET` (which
 targets the suite runs), `OKAY_ARM64_STEPS=1` (the simulator prints its step count), `OKAYSCRIPT` (the compiler
 `scripts/wiki_examples.py` uses).
@@ -1118,6 +1125,21 @@ example.) Not done yet: the methods an `extend` block adds, links between pages.
 | 2 | a file has a mistake (the other files are still done) |
 | 64 | usage: no file, an unknown option |
 | 66 / 73 | a file cannot be read / a page cannot be written |
+
+## okayscript bench and okayscript repl
+
+**Status: Implemented** (`bench`) and **Experimental** (`repl`), 2026-12-12; Linux x86-64 tested by
+`tests/project/run_project.sh`, Windows unverified.
+
+```text
+okayscript bench [file.okay | folder]... [--filter text] [--time ms] [--runs n] [--debug]
+okayscript repl [--max-instructions N] [--max-memory N] [--max-depth N]
+```
+
+`bench` runs the `@bench` functions of module files that import okay.bench, as `test` runs tests (the same runner):
+each in its own process, as a release build, timed over enough calls to fill `--time`, `--runs` times; it reports the
+median time per call. `repl` is an interactive prompt on the script VM. Both are described, with examples, on
+[Projects and Packages](Projects-and-Packages#okayscript-bench-benchmarks).
 
 ## Debugging with gdb
 

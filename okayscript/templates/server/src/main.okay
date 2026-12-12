@@ -1,0 +1,71 @@
+// A TCP server: `okayscript run` listens on 127.0.0.1:7070; `okayscript run -- <port> [--count n] [--public]`.
+// --count n stops after n connections (0: never); --public listens on every network interface, not only this machine.
+// Each connection sends one request line and gets one reply line (src/protocol.okay).
+import okay.os
+import okay.net
+import okay.text
+import protocol
+
+function ServeOne(ref net.TcpStream client) throws net.NetError {
+    client.SetTimeout(5000)
+    string request = string("")
+    while (!text.Contains(request.AsStr(), "\n") && request.Length() < 4096) {
+        if (try client.Read(ref request, 512) == 0) {
+            break
+        }
+    }
+    string reply = protocol.Reply(request.AsStr())
+    try client.Write(reply.AsStr())
+}
+
+function Serve(unsigned short port, long count, bool everywhere) throws net.NetError {
+    net.Address at = net.Loopback4(port)
+    if (everywhere) {
+        at = net.Any4(port)
+    }
+    net.TcpListener listener = try net.Listen(at)
+    net.Address bound = try listener.LocalAddress()
+    print($"listening on {bound.Text()}")
+    long served = 0
+    while (count == 0 || served < count) {
+        net.TcpStream client = try listener.Accept()
+        try {
+            try ServeOne(ref client)
+        } catch (net.NetError e) {
+            print($"a connection failed: {net.ErrorText(e)}")
+        }
+        try {
+            try client.Close()
+        } catch (net.NetError e) {
+            print($"a connection did not close cleanly: {net.ErrorText(e)}")
+        }
+        served += 1
+    }
+}
+
+function main() {
+    List<string> args = os.Args()
+    long port = 7070
+    long count = 0
+    bool everywhere = false
+    unsigned long i = 1
+    while (i < args.Length()) {
+        string_view a = args[i].AsStr()
+        if (a == "--count" && i + 1 < args.Length()) {
+            i += 1
+            text.ParseI64(args[i].AsStr(), ref count)
+        } else if (a == "--public") {
+            everywhere = true
+        } else if (!text.ParseI64(a, ref port) || port < 0 || port > 65535) {
+            print($"not a port: {a}")
+            os.Exit(64)
+        }
+        i += 1
+    }
+    try {
+        try Serve(port as unsigned short, count, everywhere)
+    } catch (net.NetError e) {
+        print($"the server stopped: {net.ErrorText(e)}")
+        os.Exit(1)
+    }
+}

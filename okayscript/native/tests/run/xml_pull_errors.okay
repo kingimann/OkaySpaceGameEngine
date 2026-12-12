@@ -1,0 +1,115 @@
+module xml_pull_errors
+import okay.os
+import okay.xml
+
+// okay.xml (2026-12-12): every document the tree reader refuses is refused by the pull reader with the same error,
+// line and column, since Read is built on the Pull's events. Each line is the tree reader's message, then "same" when
+// the Pull (over the whole text, and over a Source that hands it over 3 bytes at a time) gave exactly that, or what it
+// gave. The messages and places were worked out by hand from XML 1.0 (Fifth Edition): those of run/xml_basic, then the
+// cases it does not have (start tags, attribute values, comments, processing instructions, references and end tags
+// that stop early or go wrong, the XML declaration's mistakes, lines that are not UTF-8, which Read reports first even
+// after an error of another kind, and nesting deeper than 512). One line differs on purpose: "<a></b>" and then a line
+// that is not UTF-8, handed over in pieces, is the end tag's error, found before the piece with the bad line was read
+// (a whole text is checked first, as Read does).
+
+struct Pieces : xml.Source {
+    internal string_view data
+    internal unsigned long at
+    public function More(ref this, ref string out, unsigned long most) -> unsigned long throws os.IoError {
+        unsigned long n = data.length - at
+        if (n > 3) {
+            n = 3
+        }
+        out.Append(ByteRange(data, at, at + n))
+        at = at + n
+        return n
+    }
+}
+
+function Drain(ref xml.Pull r) -> string {
+    try {
+        while (try r.Next() != xml.Event.EndDocument) {
+        }
+        return string("ok")
+    } catch (xml.ReadError e) {
+        return xml.Describe(e)
+    }
+    return string()
+}
+
+function Try(string_view text) {
+    string tree = string()
+    try {
+        xml.Document d = try xml.Read(text)
+        tree.Append($"ok ({d.Count()} nodes)")
+    } catch (xml.ReadError e) {
+        tree.Append(xml.Describe(e))
+    }
+    var whole = xml.PullOf(text)
+    string one = Drain(ref whole)
+    var parts = xml.PullSource(Pieces { data = text, at = 0 })
+    string three = Drain(ref parts)
+    if (StartsWith(tree.AsStr(), "ok")) {
+        tree.Clear()
+        tree.Append("ok")
+    }
+    if (one.AsStr() == tree.AsStr() && three.AsStr() == tree.AsStr()) {
+        print($"{tree} | same")
+    } else {
+        print($"{tree} | pull: {one} | pieces: {three}")
+    }
+}
+
+function main() {
+    // run/xml_basic's
+    Try("")
+    Try("  just text")
+    Try("<a>")
+    Try("<a></b>")
+    Try("<a><b></a>")
+    Try("<a x=\"1\" x=\"2\"/>")
+    Try("<a x=1/>")
+    Try("<a x=\"1\"y=\"2\"/>")
+    Try("<a x=\"<\"/>")
+    Try("<a>&nbsp;</a>")
+    Try("<a>&#0;</a>")
+    Try("<a>&#xD800;</a>")
+    Try("<a>&#65</a>")
+    Try("<a>]]></a>")
+    Try("<a><!-- a -- b --></a>")
+    Try("<a/><b/>")
+    Try("<a/>text")
+    Try("<!DOCTYPE a><a/>")
+    Try("<a><?xml version=\"1.0\"?></a>")
+    Try("<?xml version=\"2.0\"?><a/>")
+    Try("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a/>")
+    Try(" <?xml version=\"1.0\"?><a/>")
+    Try("<1a/>")
+    Try("<a>\n\u{1}</a>")
+    Try("<a>\n<![CDATA[open</a>")
+    Try("<a><!ENTITY x \"y\"></a>")
+    Try("<a\n  b=\"1\"\n  b=\"2\"/>")
+    // more
+    Try("<a x=\"1\" ")
+    Try("<a x=\"1")
+    Try("<a x>")
+    Try("<!-- x")
+    Try("<?pi x")
+    Try("<?pi!?>")
+    Try("<a>&amp</a>")
+    Try("<a>&#;</a>")
+    Try("<a></a x>")
+    Try("<?xml version=\"1.0\" standalone=\"maybe\"?><a/>")
+    Try("<?xml version=\"1.0\"?")
+    Try("<?xml encoding=\"UTF-8\"?><a/>")
+    Try("<?xml version=\"1.0\" encoding=\"UTF-8><a/>")
+    Try("<a>\n\xFF</a>")
+    Try("<a></b>\n\xC3")
+    Try("\xEF\xBB<a/>")
+    Try("<a>\r\n\r\n\xE2\x82</a>")
+    Try("<a>x</a>\n<!-- \xC0\xAF -->")
+    Try(Repeat("<a>", 513))
+    string deep = Repeat("<a>", 512)
+    deep.Append(Repeat("</a>", 512))
+    Try(deep)
+}

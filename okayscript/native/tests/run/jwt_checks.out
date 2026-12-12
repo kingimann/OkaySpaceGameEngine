@@ -1,0 +1,64 @@
+-- malformed
+empty: malformed token: no '.' (a token has three parts: header.payload.signature)
+one part: malformed token: no '.' (a token has three parts: header.payload.signature)
+two parts: malformed token: two parts (a token has three: header.payload.signature)
+four parts: malformed token: more than three parts
+five parts (JWE): malformed token: five parts: an encrypted token (JWE) is not read
+empty header: malformed token: the header is empty
+padding in header: malformed token: the header is not base64url (RFC 4648 section 5, no padding)
+standard alphabet '+': malformed token: the signature is not base64url (RFC 4648 section 5, no padding)
+space in payload: malformed token: the payload is not base64url (RFC 4648 section 5, no padding)
+one char left over: malformed token: the signature is not base64url (RFC 4648 section 5, no padding)
+unused bits set: malformed token: the payload is not base64url (RFC 4648 section 5, no padding)
+header not JSON: bad header: not JSON: line 1, column 2: expected a key in quotes
+header an array: bad header: a JSON list, not an object
+no alg: bad header: no "alg"
+alg a number: bad header: "alg" is not a string
+crit: bad header: "crit" names extensions this reader does not know (RFC 7515 section 4.1.11)
+duplicate key: bad header: not JSON: line 1, column 16: this key is already in the object (keys must be different)
+claims a string: bad claims: a JSON string, not an object
+claims cut off: bad claims: not JSON: line 1, column 6: expected a value, found the end of the text
+bad UTF-8: bad claims: not JSON: line 1, column 7: the text is not valid UTF-8
+iss a number: bad claims: "iss" must be a string
+exp a string: bad claims: "exp" must be a number (NumericDate)
+aud an object: bad claims: "aud" must be a string or an array of strings
+aud with a number: bad claims: "aud" must be a string or an array of strings
+empty signature: decoded, alg HS256
+unicode claim: decoded, alg HS256
+-- exp and nbf
+now 999: valid
+now 1000: the token has expired (exp)
+now 1009 leeway 10: valid
+now 1010 leeway 10: the token has expired (exp)
+now 900: valid
+now 899: the token is not valid yet (nbf)
+now 890 leeway 10: valid
+now 889 leeway 10: the token is not valid yet (nbf)
+exp 1000.5 now 1000: valid
+exp 1000.5 now 1001: the token has expired (exp)
+no exp: the claim exp is missing
+no exp, not needed: valid
+seconds: exp 1000 iat -1 nbf 12
+-- iss and aud
+iss right: valid
+iss wrong: unexpected issuer (iss)
+iss missing: the claim iss is missing
+aud string: valid
+aud string wrong: the token is not for this audience (aud)
+aud array: valid
+aud array wrong: the token is not for this audience (aud)
+aud missing: the claim aud is missing
+audiences 2: web api; has api true, has ap false
+-- alg none
+verify: unsigned token (alg none) refused
+verify asking for none: unsigned token (alg none) refused
+accepted on purpose: sub me
+accept a signed one: unexpected algorithm HS256
+none with a signature: malformed token: an unsigned token (alg none) with a signature
+encode none: unsigned token (alg none) refused
+unsigned on purpose: eyJhbGciOiJub25lIn0.eyJzdWIiOiJtZSJ9.
+-- encode then decode (stand-in signer, not secure)
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTEiLCJhdWQiOlsiYSIsImIiXSwiZXhwIjoyMDAwLCJyb2xlIjoiYWRtaW4iLCJuIjoxLjV9.AQL-_w
+back: typ JWT sub user-1 role admin n 1.5 exp 2000
+claims a list: bad claims: the claims must be an object
+exp a string: bad claims: "exp" must be a number (NumericDate)

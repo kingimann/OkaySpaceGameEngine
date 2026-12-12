@@ -1,0 +1,481 @@
+module okay.decimal
+import okay.math
+import okay.text as chars
+import okay.bigint
+
+// Exact decimal numbers for money and anything else counted in fixed steps (the economy needs of
+// docs/design/okayscript_openwar_needs.md; general purpose): a Decimal is units * 10^-scale, with the units in a long
+// and the scale from 0 to 18 digits after the point. 0.1 + 0.2 is exactly 0.3. Every operation is checked: a result
+// that does not fit a long is DecimalError.Overflow, never a wrapped value, in every build. The rounding directions
+// are the five of IEEE 754-2008, section 4.3 (roundTiesToEven, roundTiesToAway, roundTowardZero,
+// roundTowardNegative, roundTowardPositive), applied to decimal digits, plus rounding away from zero (Up); the rest is
+// plain decimal arithmetic: a product's exact scale is the sum of the scales, a quotient is worked out to the scale
+// asked for and rounded once, from its exact remainder. Allocation splits an amount with no unit lost by the
+// largest-remainder method (each part gets the whole units of its exact share, and the units left over go one each to
+// the parts with the largest remainders, the earlier part first on a tie). A product or quotient whose middle steps
+// pass a long is worked out with okay.bigint and is still exact. Our own design and code.
+
+// The most digits after the point (10^18 is the largest power of ten a long holds).
+public const int MAX_SCALE = 18
+
+const long[19] POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000,
+    100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000,
+    100000000000000000, 1000000000000000000]
+
+// How a result between two steps of the scale is rounded.
+public enum Rounding {
+    HalfEven,   // to the nearer step; a tie to the even one (banker's rounding; IEEE 754 roundTiesToEven)
+    HalfUp,     // to the nearer step; a tie away from zero (IEEE 754 roundTiesToAway)
+    Down,       // toward zero: the extra digits are cut off (roundTowardZero)
+    Floor,      // toward minus infinity (roundTowardNegative)
+    Ceiling,    // toward plus infinity (roundTowardPositive)
+    Up          // away from zero
+}
+
+// What the checked operations and Parse throw.
+public enum DecimalError {
+    Overflow,                              // the result's units do not fit a long
+    DivideByZero,
+    BadScale(int scale),                   // a scale outside 0 to MAX_SCALE
+    BadShares,                             // Allocate: no parts, a negative ratio, or ratios adding up to zero
+    Invalid(long at, string_view reason)   // Parse: the byte offset (from 0) and what was wrong there
+}
+
+// A sentence for the error.
+public function Describe(DecimalError e) -> string {
+    string out = string("")
+    match (e) {
+        Overflow => out.Append("the result does not fit")
+        DivideByZero => out.Append("division by zero")
+        BadScale(s) => out.Append($"scale {s} is outside 0 to 18")
+        BadShares => out.Append("no parts, a negative ratio, or ratios adding up to zero")
+        Invalid(at, reason) => out.Append($"at byte {at}: {reason}")
+    }
+    return out
+}
+
+public struct Decimal : Equality, Hashing, Ordered, Text {
+    internal long units
+    internal int scale
+
+    public function Units(this) -> long {
+        return units
+    }
+    public function Scale(this) -> int {
+        return scale
+    }
+    public function Sign(this) -> int {
+        return if (units < 0) -1 else if (units > 0) 1 else 0
+    }
+    public function IsZero(this) -> bool {
+        return units == 0
+    }
+
+    // ---- order and equality by value, across scales: 1.5 == 1.50
+    public function Compare(this, Decimal other) -> int {
+        if (scale == other.scale) {
+            return if (units < other.units) -1 else if (units > other.units) 1 else 0
+        }
+        if (scale < other.scale) {
+            return CompareScaled(units, other.scale - scale, other.units)
+        }
+        return -CompareScaled(other.units, scale - other.scale, units)
+    }
+    public function Equals(this, Decimal other) -> bool {
+        return Compare(other) == 0
+    }
+    // Equal values hash alike: the hash of the value with its trailing zeros after the point taken off.
+    public function Hash(this) -> unsigned long {
+        long u = units
+        int s = scale
+        while (s > 0 && u % 10 == 0) {
+            u = u / 10
+            s--
+        }
+        return u.Hash() *% 31 +% s.Hash()
+    }
+
+    // ---- exact sums: the result has the larger of the two scales
+    public function Add(this, Decimal other) -> Decimal throws DecimalError {
+        int s = if (scale > other.scale) scale else other.scale
+        long a = try Widen(units, s - scale)
+        long b = try Widen(other.units, s - other.scale)
+        long? sum = math.CheckedAdd(a, b)
+        if (sum is None) {
+            throw DecimalError.Overflow
+        }
+        return Decimal { units = sum ?? 0, scale = s }
+    }
+    public function Sub(this, Decimal other) -> Decimal throws DecimalError {
+        int s = if (scale > other.scale) scale else other.scale
+        long a = try Widen(units, s - scale)
+        long b = try Widen(other.units, s - other.scale)
+        long? diff = math.CheckedSub(a, b)
+        if (diff is None) {
+            throw DecimalError.Overflow
+        }
+        return Decimal { units = diff ?? 0, scale = s }
+    }
+    public function Negate(this) -> Decimal throws DecimalError {
+        if (units == math.MinValue<long>()) {
+            throw DecimalError.Overflow
+        }
+        return Decimal { units = -units, scale = scale }
+    }
+    public function Abs(this) -> Decimal throws DecimalError {
+        if (units < 0) {
+            return try Negate()
+        }
+        return this
+    }
+
+    // ---- products and quotients, rounded once to `resultScale` digits after the point
+    public function Mul(this, Decimal other, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError {
+        try CheckScale(resultScale)
+        long u = try ScaledQuotient(units, other.units, 1, resultScale - scale - other.scale, mode)
+        return Decimal { units = u, scale = resultScale }
+    }
+    public function Div(this, Decimal other, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError {
+        try CheckScale(resultScale)
+        if (other.units == 0) {
+            throw DecimalError.DivideByZero
+        }
+        long u = try ScaledQuotient(units, 1, other.units, resultScale + other.scale - scale, mode)
+        return Decimal { units = u, scale = resultScale }
+    }
+    // percent% of this: this * percent / 100 (PercentOf(15) of 80.00 is 12.00).
+    public function PercentOf(this, Decimal percent, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError {
+        try CheckScale(resultScale)
+        long u = try ScaledQuotient(units, percent.units, 1, resultScale - scale - percent.scale - 2, mode)
+        return Decimal { units = u, scale = resultScale }
+    }
+    // The same value with `newScale` digits after the point: exact when it has more digits (or Overflow), rounded
+    // when it has fewer.
+    public function Rescale(this, int newScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError {
+        try CheckScale(newScale)
+        long u = try ScaledQuotient(units, 1, 1, newScale - scale, mode)
+        return Decimal { units = u, scale = newScale }
+    }
+
+    // ---- splitting with nothing lost: the parts add up to exactly this, all at this scale
+    // `parts` parts as equal as they can be: the first ones get one unit more (100.00 in 3 is 33.34, 33.33, 33.33).
+    public function Allocate(this, long parts) -> List<Decimal> throws DecimalError {
+        if (parts < 1) {
+            throw DecimalError.BadShares
+        }
+        unsigned long whole = Magnitude(units)
+        unsigned long n = parts as unsigned long
+        unsigned long each = whole / n
+        unsigned long left = whole % n
+        List<Decimal> out = List<Decimal>()
+        out.Reserve(n)
+        for (unsigned long i = 0; i < n; i++) {
+            unsigned long m = if (i < left) each + 1 else each
+            out.Push(Decimal { units = WithSign(m, units < 0), scale = scale })
+        }
+        return out
+    }
+    // One part per ratio, each as near its exact share (this * ratio / sum of ratios) as whole units allow, by the
+    // largest-remainder method. Ratios are whole numbers, not negative, adding up to more than zero.
+    public function AllocateByRatios(this, long[] ratios) -> List<Decimal> throws DecimalError {
+        if (ratios.length == 0) {
+            throw DecimalError.BadShares
+        }
+        unsigned long total = 0
+        foreach (r in ratios) {
+            if (r < 0) {
+                throw DecimalError.BadShares
+            }
+            total = total + (r as unsigned long)   // at most 2^63 - 1 each: a sum past 2^64 panics as an overflow
+        }
+        if (total == 0) {
+            throw DecimalError.BadShares
+        }
+        unsigned long whole = Magnitude(units)
+        List<unsigned long> base = List<unsigned long>()
+        List<Leftover> order = List<Leftover>()
+        base.Reserve(ratios.length)
+        order.Reserve(ratios.length)
+        unsigned long given = 0
+        for (unsigned long i = 0; i < ratios.length; i++) {
+            unsigned long q = 0
+            unsigned long rem = 0
+            MulDivMod(whole, ratios[i] as unsigned long, total, ref q, ref rem)
+            base.Push(q)
+            given = given + q
+            order.Push(Leftover { rem = rem, index = i })
+        }
+        order.Sort()   // largest remainder first, the earlier part first on a tie
+        unsigned long left = whole - given   // fewer than the number of parts
+        for (unsigned long k = 0; k < left; k++) {
+            base.At(order.Get(k).index) += 1
+        }
+        List<Decimal> out = List<Decimal>()
+        out.Reserve(ratios.length)
+        foreach (m in base) {
+            out.Push(Decimal { units = WithSign(m, units < 0), scale = scale })
+        }
+        return out
+    }
+
+    // ---- to other forms
+    // Whole cents: the value rounded to 2 digits after the point, as a count of hundredths.
+    public function ToCents(this, Rounding mode = Rounding.HalfEven) -> long throws DecimalError {
+        return try ScaledQuotient(units, 1, 1, 2 - scale, mode)
+    }
+    // The digits with exactly `scale` of them after the point ("-12.50", "7", "0.005").
+    public function ToText(this) -> string {
+        string out = string("")
+        AppendText(ref out)
+        return out
+    }
+    public function AppendText(this, ref string out) {
+        unsigned long m = Magnitude(units)
+        if (units < 0) {
+            out.Append("-")
+        }
+        if (scale == 0) {
+            out.Append($"{m}")
+            return
+        }
+        unsigned long p = POW10[scale] as unsigned long
+        out.Append($"{m / p}.")
+        unsigned long frac = m % p
+        // the fraction's digits, zeros first to make `scale` of them
+        unsigned long digits = 1
+        unsigned long t = frac
+        while (t >= 10) {
+            t = t / 10
+            digits++
+        }
+        for (unsigned long k = digits; k < (scale as unsigned long); k++) {
+            out.Append("0")
+        }
+        out.Append($"{frac}")
+    }
+}
+
+// ---- making one
+// units * 10^-scale.
+public function FromUnits(long units, int scale) -> Decimal throws DecimalError {
+    try CheckScale(scale)
+    return Decimal { units = units, scale = scale }
+}
+public function FromLong(long v) -> Decimal {
+    return Decimal { units = v, scale = 0 }
+}
+// A count of hundredths: FromCents(1999) is 19.99.
+public function FromCents(long cents) -> Decimal {
+    return Decimal { units = cents, scale = 2 }
+}
+// Decimal text: an optional '+' or '-', one or more digits, then optionally '.' and one to 18 digits; the scale is the
+// number of digits after the point ("1.50" has scale 2). No exponent, no spaces, no digit separators. Invalid for any
+// other text, Overflow when the digits do not fit a long.
+public function Parse(string_view text) -> Decimal throws DecimalError {
+    unsigned long i = 0
+    bool neg = false
+    if (i < text.length && (text[i] == '-' || text[i] == '+')) {
+        neg = text[i] == '-'
+        i++
+    }
+    unsigned long limit = if (neg) 9223372036854775808 else 9223372036854775807
+    unsigned long m = 0
+    bool over = false
+    unsigned long intStart = i
+    while (i < text.length && text[i] != '.') {
+        int d = chars.DigitOf((text[i] as unsigned int) as char)
+        if (d < 0) {
+            throw DecimalError.Invalid(i as long, "not a decimal digit")
+        }
+        AddDigit(ref m, d, limit, ref over)
+        i++
+    }
+    if (i == intStart) {
+        throw DecimalError.Invalid(i as long, "no digits before the point")
+    }
+    int s = 0
+    if (i < text.length) {
+        i++   // the point
+        unsigned long fracStart = i
+        while (i < text.length) {
+            int d = chars.DigitOf((text[i] as unsigned int) as char)
+            if (d < 0) {
+                throw DecimalError.Invalid(i as long, "not a decimal digit")
+            }
+            if (s == MAX_SCALE) {
+                throw DecimalError.Invalid(i as long, "more than 18 digits after the point")
+            }
+            AddDigit(ref m, d, limit, ref over)
+            s++
+            i++
+        }
+        if (i == fracStart) {
+            throw DecimalError.Invalid(i as long, "no digits after the point")
+        }
+    }
+    if (over) {
+        throw DecimalError.Overflow
+    }
+    return Decimal { units = WithSign(m, neg), scale = s }
+}
+
+// ---- inside
+
+// Allocation's order: the larger remainder first, then the lower index.
+struct Leftover : Ordered {
+    internal unsigned long rem
+    internal unsigned long index
+    public function Compare(this, Leftover o) -> int {
+        if (rem != o.rem) {
+            return if (rem > o.rem) -1 else 1
+        }
+        return if (index < o.index) -1 else if (index > o.index) 1 else 0
+    }
+}
+
+function CheckScale(int s) throws DecimalError {
+    if (s < 0 || s > MAX_SCALE) {
+        throw DecimalError.BadScale(s)
+    }
+}
+
+// |v| as an unsigned long (2^63 for the smallest long).
+function Magnitude(long v) -> unsigned long {
+    return if (v < 0) 0 as unsigned long -% (v as unsigned long) else v as unsigned long
+}
+
+// m with a sign, for m that fits (at most 2^63 when negative).
+function WithSign(unsigned long m, bool neg) -> long {
+    return if (neg) (0 as unsigned long -% m) as long else m as long
+}
+
+// m = m * 10 + d; `over` once it passes `limit` (the digits are still read, to report a bad one first).
+function AddDigit(ref unsigned long m, int d, unsigned long limit, ref bool over) {
+    if (over) {
+        return
+    }
+    unsigned long dd = d as unsigned long
+    if (m > (limit - dd) / 10) {
+        over = true
+        return
+    }
+    m = m * 10 + dd
+}
+
+// v * 10^k (k >= 0), or Overflow.
+function Widen(long v, int k) -> long throws DecimalError {
+    if (k == 0) {
+        return v
+    }
+    long? w = math.CheckedMul(v, POW10[k])
+    if (w is None) {
+        throw DecimalError.Overflow
+    }
+    return w ?? 0
+}
+
+// a * 10^k compared with b (k > 0): when the product does not fit a long it is beyond every long, so its sign decides.
+function CompareScaled(long a, int k, long b) -> int {
+    long? w = math.CheckedMul(a, POW10[k])
+    if (w is None) {
+        return if (a < 0) -1 else 1
+    }
+    long x = w ?? 0
+    return if (x < b) -1 else if (x > b) 1 else 0
+}
+
+// Whether a quotient q that is not exact moves one step away from zero. neg: the exact value is below zero; half:
+// -1, 0 or 1 as the remainder's size is below, at or above half the divisor's; qOdd: the cut-off quotient is odd.
+function AwayFromZero(Rounding mode, bool neg, int half, bool qOdd) -> bool {
+    match (mode) {
+        HalfEven => return half > 0 || (half == 0 && qOdd)
+        HalfUp => return half >= 0
+        Down => return false
+        Floor => return neg
+        Ceiling => return !neg
+        Up => return true
+    }
+}
+
+// a * b * 10^exp10 / d (d not zero), rounded by `mode`, or Overflow when it does not fit a long. In long arithmetic
+// when every step fits, else exactly with okay.bigint.
+function ScaledQuotient(long a, long b, long d, int exp10, Rounding mode) -> long throws DecimalError {
+    long? n = math.CheckedMul(a, b)
+    long dd = d
+    bool fits = n is Has(_)
+    long nn = n ?? 0
+    if (fits && exp10 > 0) {
+        if (exp10 > MAX_SCALE) {
+            fits = false
+        } else {
+            long? w = math.CheckedMul(nn, POW10[exp10])
+            fits = w is Has(_)
+            nn = w ?? 0
+        }
+    } else if (fits && exp10 < 0) {
+        if (-exp10 > MAX_SCALE) {
+            fits = false
+        } else {
+            long? w = math.CheckedMul(dd, POW10[-exp10])
+            fits = w is Has(_)
+            dd = w ?? 0
+        }
+    }
+    if (fits && !(nn == math.MinValue<long>() && dd == -1)) {
+        long q = nn / dd
+        long r = nn % dd
+        if (r == 0) {
+            return q
+        }
+        unsigned long rm = Magnitude(r)
+        unsigned long rest = Magnitude(dd) - rm
+        int half = if (rm < rest) -1 else if (rm > rest) 1 else 0
+        bool neg = (nn < 0) != (dd < 0)
+        if (AwayFromZero(mode, neg, half, (q & 1) != 0)) {
+            q = if (neg) q - 1 else q + 1
+        }
+        return q
+    }
+    return try BigScaledQuotient(a, b, d, exp10, mode)
+}
+
+// ScaledQuotient with big integers for the middle steps.
+function BigScaledQuotient(long a, long b, long d, int exp10, Rounding mode) -> long throws DecimalError {
+    bigint.BigInt ten = bigint.FromLong(10)
+    bigint.BigInt num = bigint.FromLong(a) * bigint.FromLong(b)
+    bigint.BigInt den = bigint.FromLong(d)
+    if (exp10 > 0) {
+        num = num * ten.Pow(exp10 as unsigned long)
+    } else if (exp10 < 0) {
+        den = den * ten.Pow((-exp10) as unsigned long)
+    }
+    var (q, r) = num.DivMod(den)
+    bigint.BigInt result = q.Copy()
+    if (!r.IsZero()) {
+        bigint.BigInt rm = r.Abs()
+        int half = rm.Compare(den.Abs() - rm)
+        bool neg = num.IsNegative() != den.IsNegative()
+        if (AwayFromZero(mode, neg, half, q.IsOdd())) {
+            bigint.BigInt step = bigint.FromLong(if (neg) -1 else 1)
+            result = q + step
+        }
+    }
+    long? v = result.ToLong()
+    if (v is None) {
+        throw DecimalError.Overflow
+    }
+    return v ?? 0
+}
+
+// q = a * b / c and rem = a * b % c (c not zero, q fits), in unsigned long arithmetic when a * b fits, else with okay.bigint.
+function MulDivMod(unsigned long a, unsigned long b, unsigned long c, ref unsigned long q, ref unsigned long rem) {
+    unsigned long? p = math.CheckedMul(a, b)
+    if (p is Has(prod)) {
+        q = prod / c
+        rem = prod % c
+        return
+    }
+    var (bq, br) = (bigint.FromULong(a) * bigint.FromULong(b)).DivMod(bigint.FromULong(c))
+    q = bq.ToULong() ?? 0
+    rem = br.ToULong() ?? 0
+}

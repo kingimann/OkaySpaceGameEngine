@@ -1,0 +1,114 @@
+// okay.geometry, part 3: clipping to the box [0,0,10,10]: rings and polygons by Sutherland & Hodgman (1974), lines by
+// Liang & Barsky (1984), with and without a buffer. Expected output worked out by hand, edge by edge in the order
+// x >= 0, x <= 10, y >= 0, y <= 10 (each pass starts from the ring's last point):
+//   triangle A (2,2) B (15,2) C (2,15): x <= 10 cuts A-B at (10,2) and B-C at t = 5/13, (10, 2 + 5) = (10,7):
+//     [A, (10,2), (10,7), C]; y <= 10 (from C, outside) cuts C-A at (2,10), keeps A, (10,2), (10,7), cuts (10,7)-C at
+//     t = 3/8, (10 - 3, 10) = (7,10): [(2,10), A, (10,2), (10,7), (7,10)], area 64 - 4.5 = 59.5.
+//   with buffer 2 (box [-2,-2,12,12]): (12,2), B-C at t = 3/13: (12,5); C-A at (2,12); (12,5)-C at t = 0.7: (5,12).
+//   upside-down U (2,2) (4,2) (4,12) (6,12) (6,2) (8,2) (8,14) (2,14), area 72 - 20 = 52: only y <= 10 cuts:
+//     from (2,14) out: (2,10), (2,2), (4,2), (4,10); (4,12) (6,12) out; (6,10), (6,2), (8,2), (8,10); (8,14) (2,14) out.
+//     One ring [(2,10) (2,2) (4,2) (4,10) (6,10) (6,2) (8,2) (8,10)]: two legs of area 16 joined along y = 10 by the
+//     zero-width edges (4,10)-(6,10) and (8,10)-(2,10), which run over each other (so the ring self-intersects).
+//   the square [-5,15]^2 around the box gives the box: [(0,10) (0,0) (10,0) (10,10)].
+//   line (-5,5) (5,5) (5,15) (8,15) (8,5) (12,5) (12,2) (6,2): enters at (0,5), leaves the top at (5,10); (5,15)-(8,15)
+//     is outside; comes back at (8,10) down to (8,5), leaves at (10,5); (12,5)-(12,2) outside; comes back at (10,2)
+//     to (6,2): pieces [(0,5) (5,5) (5,10)], [(8,10) (8,5) (10,5)], [(10,2) (6,2)].
+//   line (-5,5) (5,15) touches the box only at the corner (0,10): t0 = t1 = 0.5, one point: no piece.
+import okay.geometry as g
+
+function Pts(double[] xy) -> List<g.Point> {
+    List<g.Point> r = List<g.Point>()
+    unsigned long i = 0
+    while (i + 1 < xy.length) {
+        r.Push(g.Point(xy[i], xy[i + 1]))
+        i += 2
+    }
+    return r
+}
+
+function Show(List<g.Point> pts) -> string {
+    string out = string("[")
+    for i in 0..pts.Length() {
+        if (i > 0) {
+            out.Append(" ")
+        }
+        out.Append($"({pts[i].x:.6}, {pts[i].y:.6})")
+    }
+    out.Append("]")
+    return out
+}
+
+function ShowRing(string_view name, List<g.Point> r) {
+    if (r.Length() == 0) {
+        print($"{name}: nothing")
+        return
+    }
+    print($"{name}: {Show(r)} area {g.SignedArea(r.Items()):.6} closed {r[0] == r[r.Length() - 1]}")
+}
+
+function ShowPieces(string_view name, List<List<g.Point>> pieces) {
+    print($"{name}: {pieces.Length()} pieces")
+    foreach (p in pieces) {
+        print($"  {Show(p)}")
+    }
+}
+
+g.Box box = g.Box(0.0, 0.0, 10.0, 10.0)
+double[6] tri = [2.0, 2.0, 15.0, 2.0, 2.0, 15.0]
+ShowRing("triangle", g.ClipRing(Pts(tri).Items(), box))
+ShowRing("triangle, buffer 2", g.ClipRing(Pts(tri).Items(), box, 2.0))
+double[16] u = [2.0, 2.0, 4.0, 2.0, 4.0, 12.0, 6.0, 12.0, 6.0, 2.0, 8.0, 2.0, 8.0, 14.0, 2.0, 14.0]
+print($"U before: area {g.SignedArea(Pts(u).Items())}")
+var cu = g.ClipRing(Pts(u).Items(), box)
+ShowRing("U", cu)
+print($"U clipped self-intersects: {g.RingSelfIntersects(cu.Items())}")
+double[8] around = [-5.0, -5.0, 15.0, -5.0, 15.0, 15.0, -5.0, 15.0]
+ShowRing("around", g.ClipRing(Pts(around).Items(), box))
+double[8] inside = [1.0, 1.0, 3.0, 1.0, 3.0, 3.0, 1.0, 3.0]
+ShowRing("inside", g.ClipRing(Pts(inside).Items(), box))
+double[8] outside = [11.0, 11.0, 13.0, 11.0, 13.0, 13.0, 11.0, 13.0]
+ShowRing("outside", g.ClipRing(Pts(outside).Items(), box))
+ShowRing("outside, buffer 1", g.ClipRing(Pts(outside).Items(), box, 1.0))
+double[8] edge = [10.0, 2.0, 12.0, 2.0, 12.0, 4.0, 10.0, 4.0]
+ShowRing("touching the edge (zero area left)", g.ClipRing(Pts(edge).Items(), box))
+ShowRing("empty ring", g.ClipRing(List<g.Point>().Items(), box))
+ShowRing("empty box", g.ClipRing(Pts(inside).Items(), g.EmptyBox()))
+
+// polygon with holes: the square [-5,15]^2 with the holes [8,12]^2 (clipped to [8,10]^2, clockwise kept) and
+// [11,12]x[1,2] (outside the box: dropped)
+var poly = g.PolygonOf(Pts(around))
+double[8] h1 = [8.0, 8.0, 8.0, 12.0, 12.0, 12.0, 12.0, 8.0]
+double[8] h2 = [11.0, 1.0, 11.0, 2.0, 12.0, 2.0, 12.0, 1.0]
+poly.holes.Push(Pts(h1))
+poly.holes.Push(Pts(h2))
+var cp = g.ClipPolygon(poly, box)
+if (cp is Has(p)) {
+    ShowRing("polygon exterior", p.exterior)
+    print($"polygon holes: {p.holes.Length()}")
+    ShowRing("polygon hole", p.holes[0])
+    print($"polygon area {g.PolygonArea(p)}")
+}
+print($"polygon outside: {g.ClipPolygon(g.PolygonOf(Pts(outside)), box) is None}")
+
+// lines
+double[16] wander = [-5.0, 5.0, 5.0, 5.0, 5.0, 15.0, 8.0, 15.0, 8.0, 5.0, 12.0, 5.0, 12.0, 2.0, 6.0, 2.0]
+ShowPieces("wandering line", g.ClipLine(Pts(wander).Items(), box))
+ShowPieces("wandering line, buffer 3", g.ClipLine(Pts(wander).Items(), box, 3.0))
+double[4] corner = [-5.0, 5.0, 5.0, 15.0]
+ShowPieces("corner touch", g.ClipLine(Pts(corner).Items(), box))
+double[4] onEdge = [0.0, 0.0, 10.0, 0.0]
+ShowPieces("on the edge", g.ClipLine(Pts(onEdge).Items(), box))
+double[6] within = [1.0, 1.0, 2.0, 2.0, 3.0, 1.0]
+ShowPieces("inside", g.ClipLine(Pts(within).Items(), box))
+double[4] away = [11.0, 0.0, 11.0, 10.0]
+ShowPieces("outside", g.ClipLine(Pts(away).Items(), box))
+double[4] through = [-10.0, -10.0, 20.0, 20.0]
+ShowPieces("diagonal through", g.ClipLine(Pts(through).Items(), box))
+double[8] repeat = [1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 2.0, 1.0]
+ShowPieces("repeated points", g.ClipLine(Pts(repeat).Items(), box))
+double[2] single = [1.0, 1.0]
+ShowPieces("one point", g.ClipLine(Pts(single).Items(), box))
+double[6] nanLine = [1.0, 1.0, 0.0, 0.0, 3.0, 3.0]
+var nl = Pts(nanLine)
+nl.At(1).x = 0.0 / 0.0
+ShowPieces("NaN point (segments with it are dropped)", g.ClipLine(nl.Items(), box))

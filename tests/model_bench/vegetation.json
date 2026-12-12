@@ -94,7 +94,12 @@
      "args": {
       "template": "tree",
       "name": "BenchPine",
-      "start": "pine"
+      "start": "pine",
+      "values": {
+       "height": 18,
+       "trunkRadius": 0.3,
+       "crownSize": 3.0
+      }
      }
     },
     {

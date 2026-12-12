@@ -1,4 +1,5 @@
-// `okayscript test` (Test.hpp, design note 114). Our own code, written from our own design and the POSIX and
+// `okayscript test` and `okayscript bench` (Test.hpp, design note 114, docs/design/okayscript_workflow.md). Our own
+// code, written from our own design and the POSIX and
 // Microsoft C runtime documentation of fork/execv/waitpid/dup2 and _dup/_dup2/_spawnv.
 #include "Test.hpp"
 
@@ -7,6 +8,7 @@
 #include "Frontend.hpp"
 #include "ModuleParser.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -34,24 +36,41 @@ struct TestFunc {
     int col = 0;
 };
 
-// The name the file imports okay.test by ("" when it does not import it).
-std::string TestAlias(const ModuleFile& m) {
+// What the command looks for: tests (okay.test, `@test`) or benchmarks (okay.bench, `@bench`).
+struct Mode {
+    bool bench = false;
+    const char* module() const { return bench ? "okay.bench" : "okay.test"; }
+    const char* word() const { return bench ? "bench" : "test"; }
+};
+
+// The name the file imports the mode's module by ("" when it does not import it).
+std::string ModuleAlias(const ModuleFile& m, const Mode& mode) {
     for (const ImportDecl& im : m.imports)
-        if (im.path == "okay.test") return im.alias.empty() ? std::string("test") : im.alias;
+        if (im.path == mode.module()) return im.alias.empty() ? std::string(mode.word()) : im.alias;
     return std::string();
 }
 
-bool IsTestAttr(const Attributes& attrs, const std::string& alias) {
+bool IsMarked(const Attributes& attrs, const std::string& alias, const Mode& mode) {
     for (const auto& a : attrs)
-        if (a->name == "test" || a->name == alias + ".test") return true;
+        if (a->name == mode.word() || a->name == alias + "." + mode.word()) return true;
     return false;
 }
 
 // The added `main`: one `if` per test, after the file's last line, so every line and column of the file stays its own.
-std::string MainText(const std::string& alias, const std::vector<TestFunc>& tests) {
+// A benchmark's `if` calls it the number of times the second argument says, between okay.bench's Start and Stop.
+std::string MainText(const std::string& alias, const std::vector<TestFunc>& tests, const Mode& mode) {
     std::string s = "\nfunction main() {\n";
-    for (const TestFunc& t : tests)
-        s += "    if (" + alias + ".RunnerPicked(\"" + t.name + "\")) {\n        " + t.name + "()\n    }\n";
+    for (const TestFunc& t : tests) {
+        s += "    if (" + alias + ".RunnerPicked(\"" + t.name + "\")) {\n";
+        if (mode.bench)
+            s += "        long okayBenchCalls = " + alias + ".Count()\n        long okayBenchStart = " + alias +
+                 ".Start()\n        long okayBenchDone = 0\n        while (okayBenchDone < okayBenchCalls) {\n            " +
+                 t.name + "()\n            okayBenchDone += 1\n        }\n        " + alias +
+                 ".Stop(okayBenchStart, okayBenchCalls)\n";
+        else
+            s += "        " + t.name + "()\n";
+        s += "    }\n";
+    }
     return s + "}\n";
 }
 
@@ -74,7 +93,8 @@ std::string TempPath(const char* what, const char* ext) {
 // Runs `exe` with one argument, its standard output and error going to the files `out` and `err`: the C runtime's
 // descriptors 1 and 2 are pointed at them while _spawnv starts the program (it gives the child its standard handles
 // from them), then put back.
-int RunCaptured(const std::string& exe, const std::string& arg, const std::string& out, const std::string& err) {
+int RunCaptured(const std::string& exe, const std::vector<std::string>& argList, const std::string& out,
+                const std::string& err) {
     std::cout.flush();
     std::cerr.flush();
     std::fflush(stdout);
@@ -90,8 +110,10 @@ int RunCaptured(const std::string& exe, const std::string& arg, const std::strin
     _dup2(o, 1);
     _dup2(e, 2);
     std::string quotedExe = "\"" + exe + "\"";
-    const char* args[] = {quotedExe.c_str(), arg.c_str(), nullptr};
-    intptr_t rc = _spawnv(_P_WAIT, exe.c_str(), args);
+    std::vector<const char*> args{quotedExe.c_str()};
+    for (const std::string& a : argList) args.push_back(a.c_str());  // names and numbers: no spaces to quote
+    args.push_back(nullptr);
+    intptr_t rc = _spawnv(_P_WAIT, exe.c_str(), args.data());
     _dup2(saved1, 1);
     _dup2(saved2, 2);
     _close(saved1);
@@ -110,9 +132,15 @@ std::string TempPath(const char* what, const char* ext) {
     return fd >= 0 ? pattern : std::string();
 }
 
-int RunCaptured(const std::string& exe, const std::string& arg, const std::string& out, const std::string& err) {
+int RunCaptured(const std::string& exe, const std::vector<std::string>& argList, const std::string& out,
+                const std::string& err) {
     std::cout.flush();
     std::cerr.flush();
+    std::vector<std::string> copies{exe};
+    for (const std::string& a : argList) copies.push_back(a);
+    std::vector<char*> args;
+    for (std::string& a : copies) args.push_back(&a[0]);
+    args.push_back(nullptr);
     pid_t pid = fork();
     if (pid == 0) {
         int o = open(out.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -120,9 +148,7 @@ int RunCaptured(const std::string& exe, const std::string& arg, const std::strin
         if (o < 0 || e < 0 || dup2(o, 1) < 0 || dup2(e, 2) < 0) _exit(127);
         close(o);
         close(e);
-        std::string a0 = exe, a1 = arg;
-        char* args[] = {&a0[0], &a1[0], nullptr};
-        execv(exe.c_str(), args);
+        execv(exe.c_str(), args.data());
         _exit(127);
     }
     if (pid < 0) return -1;
@@ -170,37 +196,96 @@ void ShowOutput(const std::string& text) {
     while (std::getline(lines, line)) std::cout << "        | " << line << "\n";
 }
 
+
+// The time one benchmark run reports on its standard output ("bench-ns <elapsed> <calls>"), or -1 when it has none.
+long long BenchElapsed(const std::string& out) {
+    std::istringstream lines(out);
+    std::string line;
+    long long got = -1;
+    while (std::getline(lines, line))
+        if (line.compare(0, 9, "bench-ns ") == 0) got = std::atoll(line.c_str() + 9);
+    return got;
+}
+
+// A time in nanoseconds as people read it: "812 ns", "3.41 us", "12.0 ms", "1.25 s" (three significant digits).
+std::string ShowTime(double ns) {
+    const char* unit = "ns";
+    double v = ns;
+    if (v >= 1e9) {
+        v /= 1e9;
+        unit = "s";
+    } else if (v >= 1e6) {
+        v /= 1e6;
+        unit = "ms";
+    } else if (v >= 1e3) {
+        v /= 1e3;
+        unit = "us";
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof buf, v >= 100 ? "%.0f %s" : v >= 10 ? "%.1f %s" : "%.2f %s", v, unit);
+    return buf;
+}
 }  // namespace
 
 int TestCommand(int argc, char** argv, const TestBuild& build) {
+    Mode mode;
+    mode.bench = std::string(argv[1]) == "bench";
     std::vector<std::string> inputs;
     std::string filter;
-    bool release = false;
+    bool release = mode.bench;  // a benchmark measures the release build unless --debug says otherwise
+    long long timeNs = 200000000LL;
+    int runs = 5;
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
-        if (a == "--filter") {
+        if (a == "--filter" || (mode.bench && (a == "--time" || a == "--runs"))) {
             if (i + 1 >= argc) {
-                std::cerr << "okayscript: --filter needs a text (okayscript test --help)\n";
+                std::cerr << "okayscript: " << a << " needs a value (okayscript " << mode.word() << " --help)\n";
                 return 64;
             }
-            filter = argv[++i];
-        } else if (a == "--release") {
+            const std::string v = argv[++i];
+            if (a == "--filter") {
+                filter = v;
+                continue;
+            }
+            const long long n = std::atoll(v.c_str());
+            if (n < 1 || v.find_first_not_of("0123456789") != std::string::npos || (a == "--runs" && n > 1000)) {
+                std::cerr << "okayscript: " << a << " needs a whole number above 0" << (a == "--runs" ? " (at most 1000)" : "")
+                          << "\n";
+                return 64;
+            }
+            if (a == "--time") timeNs = n * 1000000LL;
+            else runs = static_cast<int>(n);
+        } else if (a == "--release" && !mode.bench) {
             release = true;
+        } else if (a == "--debug" && mode.bench) {
+            release = false;
         } else if (a == "--help" || a == "-h") {
-            std::cout << "usage: okayscript test [file.okay | folder]... [--filter text] [--release]\n"
-                         "  runs the @test functions of module files that import okay.test (no file: the current folder)\n"
-                         "  --filter text   only the tests whose name contains the text\n"
-                         "  --release       build the tests as `okayscript build --release` does\n"
-                         "  exit code: 0 every test passed, 1 a test failed, 2 a test file has a mistake\n";
+            if (mode.bench)
+                std::cout << "usage: okayscript bench [file.okay | folder]... [--filter text] [--time ms] [--runs n] [--debug]\n"
+                             "  runs the @bench functions of module files that import okay.bench (no file: the current\n"
+                             "  folder; in a project, its src and bench folders)\n"
+                             "  --filter text   only the benchmarks whose name contains the text\n"
+                             "  --time ms       how long each run lasts (default 200)\n"
+                             "  --runs n        runs per benchmark; the median is reported (default 5)\n"
+                             "  --debug         measure the debug build (default: the release build)\n"
+                             "  exit code: 0 every benchmark ran, 1 one failed, 2 a file has a mistake\n";
+            else
+                std::cout << "usage: okayscript test [file.okay | folder]... [--filter text] [--release]\n"
+                             "  runs the @test functions of module files that import okay.test (no file: the current folder;\n"
+                             "  in a project, its src and tests folders)\n"
+                             "  --filter text   only the tests whose name contains the text\n"
+                             "  --release       build the tests as `okayscript build --release` does\n"
+                             "  exit code: 0 every test passed, 1 a test failed, 2 a test file has a mistake\n";
             return 0;
         } else if (!a.empty() && a[0] == '-') {
-            std::cerr << "okayscript: unknown option " << a << " (okayscript test --help)\n";
+            std::cerr << "okayscript: unknown option " << a << " (okayscript " << mode.word() << " --help)\n";
             return 64;
         } else {
             inputs.push_back(a);
         }
     }
     if (inputs.empty()) inputs.push_back(".");
+    const std::string what = mode.bench ? "benchmark" : "test";
     int passed = 0, failed = 0, broken = 0, rc = 0;
     for (const std::string& path : OkayFilesOf(inputs)) {
         std::string source;
@@ -209,7 +294,7 @@ int TestCommand(int argc, char** argv, const TestBuild& build) {
             rc = 66;
             continue;
         }
-        if (source.find("okay.test") == std::string::npos) continue;  // no import of okay.test: no tests
+        if (source.find(mode.module()) == std::string::npos) continue;  // no import of the module: nothing to run
         ModuleFile m;
         try {
             m = ParseModule(source, path, BuildConstants(), FileRole::Program);
@@ -218,15 +303,15 @@ int TestCommand(int argc, char** argv, const TestBuild& build) {
             ++broken;
             continue;
         }
-        const std::string alias = TestAlias(m);
+        const std::string alias = ModuleAlias(m, mode);
         if (alias.empty()) continue;
         std::vector<TestFunc> tests;
         bool bad = false;
         for (const FuncDecl& f : m.funcs) {
-            if (!IsTestAttr(f.attrs, alias)) continue;
+            if (!IsMarked(f.attrs, alias, mode)) continue;
             if (!f.params.empty() || f.result || f.errorType || !f.typeParams.empty() || f.isAsync) {
-                std::cerr << path << ":" << f.line << ":" << f.col << ": a test function takes no parameters and gives no "
-                          << "result: `@test function " << f.name << "()`\n";
+                std::cerr << path << ":" << f.line << ":" << f.col << ": a " << what << " function takes no parameters and "
+                          << "gives no result: `@" << mode.word() << " function " << f.name << "()`\n";
                 bad = true;
                 continue;
             }
@@ -234,12 +319,12 @@ int TestCommand(int argc, char** argv, const TestBuild& build) {
         }
         for (const FuncDecl& f : m.funcs)
             if (f.name == "main" && !f.generated) {
-                std::cerr << path << ":" << f.line << ":" << f.col << ": a test file has no `main` of its own (`okayscript "
-                          << "test` adds the one that runs the tests)\n";
+                std::cerr << path << ":" << f.line << ":" << f.col << ": a " << what << " file has no `main` of its own "
+                          << "(`okayscript " << mode.word() << "` adds the one that runs the " << what << "s)\n";
                 bad = true;
             }
         if (m.isProgram && !bad) {
-            std::cerr << path << ": tests go in a module file (one that starts with a `module` line)\n";
+            std::cerr << path << ": " << what << "s go in a module file (one that starts with a `module` line)\n";
             bad = true;
         }
         if (bad) {
@@ -249,7 +334,7 @@ int TestCommand(int argc, char** argv, const TestBuild& build) {
         if (tests.empty()) continue;
         std::string text = source;
         if (!text.empty() && text.back() != '\n') text += "\n";
-        text += MainText(alias, tests);
+        text += MainText(alias, tests, mode);
         std::vector<unsigned char> exe;
         if (build.compile(path, text, release, exe) != 0) {
             ++broken;
@@ -266,10 +351,51 @@ int TestCommand(int argc, char** argv, const TestBuild& build) {
         }
         std::cout << path << "\n";
         for (const TestFunc& t : tests) {
-            const int code = RunCaptured(exePath, t.name, outPath, errPath);
+            // One run: its exit code, and for a benchmark its time for `calls` calls in `ns`.
+            long long ns = -1;
+            auto runOnce = [&](long long calls) {
+                std::vector<std::string> args{t.name};
+                if (mode.bench) args.push_back(std::to_string(calls));
+                const int code = RunCaptured(exePath, args, outPath, errPath);
+                if (code == 0 && mode.bench) {
+                    ns = BenchElapsed(ReadText(outPath));
+                    if (ns < 0) return 1;  // no report: Stop was never reached
+                }
+                return code;
+            };
+            int code = runOnce(1);
+            std::vector<double> perCall;
+            long long calls = 1;
+            if (code == 0 && mode.bench) {
+                // Grow the count until a run takes a tenth of the time asked for, then scale it to the whole time.
+                const long long tenth = std::max<long long>(timeNs / 10, 1);
+                while (code == 0 && ns < tenth && calls < 1000000000LL) {
+                    const long long grow = ns <= 0 ? 100 : std::min<long long>(100, std::max<long long>(2, tenth / ns + 1));
+                    calls = std::min<long long>(calls * grow, 1000000000LL);
+                    code = runOnce(calls);
+                }
+                if (code == 0 && ns > 0)
+                    calls = std::max<long long>(1, std::min<long long>(1000000000LL,
+                                                                        static_cast<long long>(static_cast<double>(calls) *
+                                                                                               static_cast<double>(timeNs) /
+                                                                                               static_cast<double>(ns))));
+                for (int r = 0; code == 0 && r < runs; ++r) {
+                    code = runOnce(calls);
+                    if (code == 0) perCall.push_back(static_cast<double>(ns) / static_cast<double>(calls));
+                }
+            }
             if (code == 0) {
                 ++passed;
-                std::cout << "  pass  " << t.name << "\n";
+                if (!mode.bench) {
+                    std::cout << "  pass  " << t.name << "\n";
+                    continue;
+                }
+                std::sort(perCall.begin(), perCall.end());
+                const std::size_t n = perCall.size();
+                const double median = n % 2 ? perCall[n / 2] : (perCall[n / 2 - 1] + perCall[n / 2]) / 2.0;
+                std::cout << "  bench  " << t.name << "  " << ShowTime(median) << " per call  (median of " << n
+                          << (n == 1 ? " run" : " runs") << " of " << calls << (calls == 1 ? " call" : " calls")
+                          << "; fastest " << ShowTime(perCall.front()) << ")\n";
                 continue;
             }
             ++failed;
@@ -283,7 +409,11 @@ int TestCommand(int argc, char** argv, const TestBuild& build) {
         std::remove(errPath.c_str());
     }
     const int total = passed + failed;
-    if (total == 0 && broken == 0) std::cout << "no tests found" << (filter.empty() ? "" : " (with that filter)") << "\n";
+    if (total == 0 && broken == 0) std::cout << "no " << what << "s found" << (filter.empty() ? "" : " (with that filter)") << "\n";
+    else if (mode.bench)
+        std::cout << total << (total == 1 ? " benchmark: " : " benchmarks: ") << passed << " ran, " << failed << " failed"
+                  << (broken ? ", " + std::to_string(broken) + (broken == 1 ? " file" : " files") + " with a mistake" : "")
+                  << "\n";
     else
         std::cout << total << (total == 1 ? " test: " : " tests: ") << passed << " passed, " << failed << " failed"
                   << (broken ? ", " + std::to_string(broken) + (broken == 1 ? " file" : " files") + " with a mistake" : "")

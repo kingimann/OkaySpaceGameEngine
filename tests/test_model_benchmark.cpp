@@ -253,7 +253,8 @@ Vec3 Down(float len, float outDeg, float side) {
 /// The human body plan from proportions: `height` (m), `heads` (body height in head heights: an adult about 7.5, a
 /// six-year-old about 5.75), `shoulders` / `hips` / `waist` breadths and `depth` (chest, front to back), `belly`
 /// (extra depth at the waist), `limbs` (thickness factor), `arms` (degrees out from the body), `stoop` (degrees the
-/// upper body leans forward), `crotch` (inside-leg height as a share of the height, about 0.47).
+/// upper body leans forward), `crotch` (inside-leg height as a share of the height, about 0.47), `reach` (shoulder joint
+/// to fingertip in metres; by default 3.5 heads, an adult's proportion, which is far too long for a young child).
 void HumanPlan(RefBuilder& r, const Value& p) {
     const float H = (float)Num(p.Get("height"), 1.75), n = (float)Num(p.Get("heads"), 7.5), h = H / n;
     const float sw = (float)Num(p.Get("shoulders"), 0.44), hw = (float)Num(p.Get("hips"), 0.35), ww = (float)Num(p.Get("waist"), 0.30);
@@ -270,10 +271,12 @@ void HumanPlan(RefBuilder& r, const Value& p) {
     r.Rod({-sw * 0.5f + 0.22f * h, yShoulder - 0.12f * h, fwd(yShoulder)}, {sw * 0.5f - 0.22f * h, yShoulder - 0.12f * h, fwd(yShoulder)}, 0.24f * h * lf, 0.24f * h * lf);
     r.Ball({0, yWaist + 0.5f * h, fwd(yWaist + 0.5f * h) + belly * 0.5f}, {ww * 0.5f, 0.8f * h, cd * 0.45f + belly * 0.5f});
     r.Ball({0, crotch + 0.45f * h, 0}, {hw * 0.5f, 0.6f * h, cd * 0.48f});
-    // Arms (upper arm 1.5 heads, forearm 1.25, hand 0.75), hanging `arms` degrees out from the body.
+    // Arms (upper arm 1.5 heads, forearm 1.25, hand 0.75, or `reach` shared in the same parts), hanging `arms` degrees
+    // out from the body.
+    const float reach = (float)Num(p.Get("reach"), 3.5 * h), unit = reach / 3.5f;
     for (float side : {-1.0f, 1.0f}) {
         const Vec3 sh{side * (sw * 0.5f - 0.2f * h), yShoulder - 0.2f * h, fwd(yShoulder)};
-        const Vec3 el = sh + Down(1.5f * h, arm, side), wr = el + Down(1.25f * h, arm, side), tip = wr + Down(0.75f * h, arm, side);
+        const Vec3 el = sh + Down(1.5f * unit, arm, side), wr = el + Down(1.25f * unit, arm, side), tip = wr + Down(0.75f * unit, arm, side);
         r.Rod(sh, el, 0.22f * h * lf, 0.17f * h * lf);
         r.Rod(el, wr, 0.17f * h * lf, 0.12f * h * lf);
         r.Rod(wr, tip, 0.13f * h * lf, 0.09f * h * lf);
@@ -685,7 +688,13 @@ struct Scorer {
             const Result r = Run("model.rig.test", Value::Obj().Set("object", Value::Str(g->Guid())));
             if (!r.ok) { ran = false; continue; }
             tested += (int)Num(r.data.Get("tested"));
-            if (const Value* js = r.data.Get("joints")) for (const Value& j : js->array) if (j.Get("passed") && j.Get("passed")->boolean) ++passed;
+            if (const Value* js = r.data.Get("joints"))
+                for (const Value& j : js->array) {
+                    if (j.Get("passed") && j.Get("passed")->boolean) ++passed;
+                    else if (std::getenv("OKAY_BENCH_WHERE"))   // which joints lose their shape, and by how much
+                        std::printf("    joint %s: volume %.1f%%, %d crossing faces (other way %.1f%%)\n", Str(j.Get("bone")).c_str(), Num(j.Get("volumeChange")) * 100.0,
+                                    (int)Num(j.Get("newCrossings")), j.Get("otherWay") ? Num(j.Get("otherWay")->Get("volumeChange")) * 100.0 : 0.0);
+                }
             crossings += (int)Num(r.data.Get("newCrossings"));
             worst = std::max(worst, Num(r.data.Get("worstVolumeChange")));
         }
@@ -786,6 +795,10 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
         for (const Value& st : steps->array) {
             const Result r = sc.Run(Str(st.Get("command")), st.Get("args") ? *st.Get("args") : Value::Obj());
             if (!r.ok) { card.built = false; card.buildError = Str(st.Get("command")) + ": " + r.error.message; break; }
+            // OKAY_BENCH_WHERE=1 also says what a recipe's model.fix would not change, and why.
+            if (std::getenv("OKAY_BENCH_WHERE") && Str(st.Get("command")) == "model.fix" && r.data.Get("notDone"))
+                for (const Value& v : r.data.Get("notDone")->array)
+                    std::printf("    fix not done: %s %s: %s\n", Str(v.Get("fix")).c_str(), Str(v.Get("where")).c_str(), Str(v.Get("why")).c_str());
         }
     GameObject* root = card.built ? RootOf(d, object) : nullptr;
     if (card.built && !root) { card.built = false; card.buildError = "no object called " + object; }

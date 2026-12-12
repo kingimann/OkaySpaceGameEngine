@@ -1,0 +1,300 @@
+module osm_stream
+import okay.osm
+import okay.protobuf
+import okay.checksum
+import okay.fs as fs
+import okay.os as os
+import okay.text
+
+// okay.osm: a file of many blocks, streamed from disk, and compressed blocks through a Decompressor.
+// 1. osm.Writer with 7 elements a block writes 1000 nodes, 200 ways and 50 relations (their values made from their
+//    index by the formulas in Node/Way/Relation below), saving and clearing its bytes every 100 elements, to a file in
+//    OKAY_TEST_DIR; osm.Open reads it back block by block, and every element is compared with the one made again from
+//    its index: 0 differences. 1250 elements, 7 a block: 179 blocks (1250 / 7 = 178.6), each at a new BlobOffset.
+// 2. The same elements in a file of 12000 nodes (two blocks of 8000 and 4000), with each block put into a zlib stream
+//    of stored deflate blocks (RFC 1950 header 78 01: CM 8, CINFO 7, FCHECK so that 0x7801 % 31 = 0; RFC 1951 stored
+//    blocks of at most 65535 bytes, each a byte 00 or 01 (BFINAL), LEN and its ones' complement NLEN little-endian, and
+//    the bytes; then the Adler-32 of the data, big-endian, from okay.checksum). A test stand-in Decompressor (Stored,
+//    below: it takes only stored blocks; it is NOT an inflater and is not in the library) un-wraps them; read back
+//    through FromBytesWith: 0 differences. Then the same stream with its Adler-32 changed (the Decompressor refuses
+//    it), with a raw_size one too big (the size differs), and with no Decompressor (the documented error).
+
+function Node(long i, ref string name) -> (long, long, long) {
+    name.Clear()
+    name.Append($"n{i}")
+    long id = i * 3 - 100
+    long lat = ((i * 7919) % 180000 - 90000) * 1000000   // a whole number of 100 nanodegrees, -90 to 90 degrees
+    long lon = ((i * 104729) % 360000 - 180000) * 1000000
+    return (id, lat, lon)
+}
+
+function Way(long i, ref List<long> refs) -> long {
+    refs.Clear()
+    for k in 0..((i % 5) as unsigned long) {
+        refs.Push((i + k as long) * 3 - 100)
+    }
+    return 1000000 + i
+}
+
+function Relation(long i, ref List<osm.Member> members) -> long {
+    members.Clear()
+    members.Push(osm.Member { type = osm.MemberType.Node, id = i, role = "a" })
+    members.Push(osm.Member { type = osm.MemberType.Way, id = 1000000 + i, role = "b" })
+    members.Push(osm.Member { type = osm.MemberType.Relation, id = 2000000 + i - 1, role = "" })
+    return 2000000 + i
+}
+
+// Writes `nodes` nodes, `ways` ways, `rels` relations, handing the bytes to `out` as it goes.
+function Write(ref osm.Writer w, long nodes, long ways, long rels, ref string out) {
+    w.WriteHeader("osm_stream")
+    string name = string()
+    List<long> refs = List<long>()
+    List<osm.Member> members = List<osm.Member>()
+    long count = 0
+    for i in 0..nodes {
+        var (id, lat, lon) = Node(i, ref name)
+        osm.Tag[1] t = [osm.Tag { key = "name", value = name.AsStr() }]
+        w.AddNode(id, lat, lon, t)
+        count++
+        if (count % 100 == 0) {
+            out.Append(w.AsStr())
+            w.Clear()
+        }
+    }
+    List<osm.Tag> none = List<osm.Tag>()
+    for i in 0..ways {
+        long id = Way(i, ref refs)
+        w.AddWay(id, refs.Items(), none.Items())
+    }
+    for i in 0..rels {
+        long id = Relation(i, ref members)
+        osm.Tag[1] t = [osm.Tag { key = "type", value = "route" }]
+        w.AddRelation(id, members.Items(), t)
+    }
+    w.Flush()
+    out.Append(w.AsStr())
+    w.Clear()
+}
+
+// Reads every element and compares it with the one made from its index: the number of differences.
+function Check(ref osm.Reader r, long nodes, long ways, long rels, ref long blocks) -> long throws osm.Error {
+    long bad = 0
+    long seen = 0
+    unsigned long lastBlob = 0
+    string name = string()
+    List<long> refs = List<long>()
+    List<osm.Member> members = List<osm.Member>()
+    while (try r.Next()) {
+        if (r.BlobOffset() != lastBlob) {
+            blocks++
+            lastBlob = r.BlobOffset()
+        }
+        long i = seen
+        seen++
+        ref osm.Element e = r.element
+        if (i < nodes) {
+            var (id, lat, lon) = Node(i, ref name)
+            if (e.kind != osm.Kind.Node || e.id != id || e.latNano != lat || e.lonNano != lon ||
+                e.tags.Length() != 1 || e.tags[0].key != "name" || e.tags[0].value != name.AsStr()) {
+                bad++
+            }
+        } else if (i < nodes + ways) {
+            long id = Way(i - nodes, ref refs)
+            if (e.kind != osm.Kind.Way || e.id != id || e.tags.Length() != 0 || e.refs.Length() != refs.Length()) {
+                bad++
+            } else {
+                for k in 0..refs.Length() {
+                    if (e.refs[k] != refs[k]) {
+                        bad++
+                    }
+                }
+            }
+        } else {
+            long id = Relation(i - nodes - ways, ref members)
+            if (e.kind != osm.Kind.Relation || e.id != id || e.members.Length() != 3 || e.tags.Length() != 1) {
+                bad++
+            } else {
+                for k in 0..members.Length() {
+                    if (e.members[k].type != members[k].type || e.members[k].id != members[k].id ||
+                        e.members[k].role != members[k].role) {
+                        bad++
+                    }
+                }
+            }
+        }
+    }
+    if (seen != nodes + ways + rels) {
+        print($"read {seen} elements, not {nodes + ways + rels}")
+        bad++
+    }
+    return bad
+}
+
+// ---- the test stand-in for a zlib decompressor: stored blocks only (RFC 1950 / 1951). Not an inflater.
+
+function Big32(ref string out, unsigned int v) {
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+// `data` as a zlib stream of stored blocks (with `adler` added to its Adler-32, to spoil it).
+function StoredZlib(string_view data, unsigned int adler) -> string {
+    string out = string()
+    out.PushByte(0x78)
+    out.PushByte(0x01)
+    unsigned long at = 0
+    while (true) {
+        unsigned long n = data.length - at
+        if (n > 65535) {
+            n = 65535
+        }
+        bool last = at + n == data.length
+        out.PushByte(if (last) 1 else 0)
+        out.PushByte((n & 255) as unsigned char)
+        out.PushByte((n >> 8) as unsigned char)
+        out.PushByte(((n ^ 65535) & 255) as unsigned char)
+        out.PushByte(((n ^ 65535) >> 8) as unsigned char)
+        out.Append(text.ByteRange(data, at, at + n))
+        at += n
+        if (last) {
+            break
+        }
+    }
+    Big32(ref out, checksum.Adler32Str(data) +% adler)
+    return out
+}
+
+struct Stored : osm.Decompressor {
+    public long calls
+    public function Zlib(this, string_view z, unsigned long rawSize, ref string out) -> bool {
+        if (z.length < 6 || z[0] != 0x78 || z[1] != 0x01) {
+            return false
+        }
+        unsigned long start = out.Length()
+        unsigned long at = 2
+        while (true) {
+            if (at + 5 > z.length || z[at] > 1) {
+                return false   // not a stored block: this stand-in takes nothing else
+            }
+            bool last = z[at] == 1
+            unsigned long n = (z[at + 1] as unsigned long) | ((z[at + 2] as unsigned long) << 8)
+            unsigned long nn = (z[at + 3] as unsigned long) | ((z[at + 4] as unsigned long) << 8)
+            at += 5
+            if ((n ^ 65535) != nn || at + n > z.length) {
+                return false
+            }
+            out.Append(text.ByteRange(z, at, at + n))
+            at += n
+            if (last) {
+                break
+            }
+        }
+        if (at + 4 != z.length) {
+            return false
+        }
+        unsigned int want = ((z[at] as unsigned int) << 24) | ((z[at + 1] as unsigned int) << 16) |
+            ((z[at + 2] as unsigned int) << 8) | (z[at + 3] as unsigned int)
+        return checksum.Adler32Str(text.ByteRange(out.AsStr(), start, out.Length())) == want
+    }
+}
+
+// The raw file's blocks again, each as zlib data (adler: added to every Adler-32; extra: added to every raw_size).
+// largest: the size of the largest block.
+function Compressed(string_view rawFile, unsigned int adler, unsigned long extra,
+                    ref unsigned long largest) -> string throws protobuf.ReadError {
+    string out = string()
+    unsigned long at = 0
+    while (at < rawFile.length) {
+        unsigned long hlen = ((rawFile[at] as unsigned long) << 24) | ((rawFile[at + 1] as unsigned long) << 16) |
+            ((rawFile[at + 2] as unsigned long) << 8) | (rawFile[at + 3] as unsigned long)
+        at += 4
+        protobuf.Reader h = protobuf.Reader(text.ByteRange(rawFile, at, at + hlen))
+        string type = string()
+        unsigned long size = 0
+        while (try h.Next()) {
+            if (h.Number() == 1) {
+                type.Append(try h.ReadBytes())
+            } else if (h.Number() == 3) {
+                size = (try h.ReadInt32()) as unsigned long
+            }
+        }
+        at += hlen
+        protobuf.Reader b = protobuf.Reader(text.ByteRange(rawFile, at, at + size))
+        while (try b.Next()) {
+            if (b.Number() == 1) {
+                string_view data = try b.ReadBytes()
+                if (data.length > largest) {
+                    largest = data.length
+                }
+                string z = StoredZlib(data, adler)
+                osm.AppendZlibBlob(ref out, type.AsStr(), z.AsStr(), data.length + extra)
+            }
+        }
+        at += size
+    }
+    return out
+}
+
+function main() {
+    // 1. many blocks, from a file
+    string dir = string()
+    if (!os.Env("OKAY_TEST_DIR", ref dir)) {
+        dir.Append(".")
+    }
+    string path = fs.Join(dir.AsStr(), "osm_stream.osm.pbf")
+    {
+        var w = osm.Writer(100, 0, 0, 7)
+        string bytes = string()
+        Write(ref w, 1000, 200, 50, ref bytes)
+        try {
+            try fs.WriteAll(path.AsStr(), bytes.AsStr())
+        } catch (os.IoError e) {
+            print("could not write the test file")
+        }
+    }
+    try {
+        osm.Reader r = try osm.Open(path.AsStr())
+        print($"program {r.header.writingProgram}")
+        long blocks = 0
+        long bad = try Check(ref r, 1000, 200, 50, ref blocks)
+        print($"from the file: {bad} differences, {blocks} blocks")
+    } catch (osm.Error e) {
+        print(osm.Describe(e))
+    }
+    try { try fs.Remove(path.AsStr()) } catch (os.IoError e) { }
+
+    // 2. compressed blocks
+    string raw = string()
+    var w2 = osm.Writer()
+    Write(ref w2, 12000, 0, 0, ref raw)
+    unsigned long largest = 0
+    string z = Compressed(raw.AsStr(), 0, 0, ref largest) catch string()
+    print($"the largest block is more than one stored block (65535 bytes): {largest > 65535}")
+    try {
+        osm.Reader r = try osm.FromBytesWith(z.AsStr(), Stored { calls = 0 })
+        long blocks = 0
+        long bad = try Check(ref r, 12000, 0, 0, ref blocks)
+        print($"zlib: {bad} differences, {blocks} blocks, {z.Length() > raw.Length()}")
+    } catch (osm.Error e) {
+        print(osm.Describe(e))
+    }
+    string badAdler = Compressed(raw.AsStr(), 1, 0, ref largest) catch string()
+    string badSize = Compressed(raw.AsStr(), 0, 1, ref largest) catch string()
+    foreach (bytes in [badAdler.AsStr(), badSize.AsStr()]) {
+        try {
+            osm.Reader r = try osm.FromBytesWith(bytes, Stored { calls = 0 })
+            while (try r.Next()) {}
+            print("read without an error")
+        } catch (osm.Error e) {
+            print(osm.Describe(e))
+        }
+    }
+    try {
+        osm.Reader r = try osm.FromBytes(z.AsStr())
+        print("read without an error")
+    } catch (osm.Error e) {
+        print(osm.Describe(e))
+    }
+}

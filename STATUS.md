@@ -9,8 +9,7 @@ A PR that changes a line here updates that line in the same PR; only the session
 
 ## Waiting on you (the owner)
 
-We cannot check the GitHub variables or Supabase from here, so items 1 to 3 are "not done as far as we know". Tell us
-when one is done and we take it off.
+We cannot check the GitHub variables or Supabase from here, so items 1 to 3 are "not done as far as we know". Tell us when one is done and we take it off.
 
 1. **Update signing key** (makes the launcher, and the OkaySpace app's update check and content, refuse a fake list). On your PC: `python3 scripts/sign_index.py
    genkey`. Put the public key in the repository variable `OKAY_UPDATE_TRUSTED_KEYS` (GitHub > Settings > Secrets and

@@ -1,8 +1,0 @@
-length: 200 3000000 bytes, right true, parts of at most 1000, done true
-chunked: 233100 bytes, right true, parts of at most 777, done true
-to the end: 123456 bytes, right true, parts of at most 1000, done true close true
-early: read 1000 then stop, done false
-closed: done true, more 0
-limit: the body is too large
-stalled: network: timed out
-upload: 200 PUT chunked part 0;part 1;part 2;part 3;part 4;

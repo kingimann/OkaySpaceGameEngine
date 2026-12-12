@@ -1324,6 +1324,13 @@ public function Over(own net.TcpStream stream) -> Connection {
 // (connecting to each address of the host, each read and write) gives up after `ms` milliseconds (less than 0: no
 // limit). Redirects are not followed.
 public function Send(string_view url, own Request r, long ms = 10000) -> Response throws HttpError {
+    when os == web {
+        try ParseUrl(url)  // the same URLs as on every other target
+        Response fetched = Response()
+        if (try SendByHost(url, ref r, ms, ref fetched)) {
+            return fetched
+        }
+    }
     Connection c = try SendHead(url, ref r, ms)
     Response resp = try c.ReadResponse(r.method.AsStr())
     c.Close()
@@ -1489,6 +1496,89 @@ function SendHead(string_view url, ref Request r, long ms) -> Connection throws 
     c.SetTimeout(ms)
     try c.WriteRequest(ref r)
     return c
+}
+
+// wasm32 in a browser, which has no sockets: the page's fetch (WHATWG Fetch Standard) sends the request while the module
+// waits (the loader's okay_http_fetch_wait; docs/design/okayscript_wasm.md 7b). The request goes to the loader as one
+// text: the method, a line feed, the URL, a line feed, a "name: value" line for each field, an empty line, the body.
+// The answer comes back the same way: the status, a line feed, the fields, an empty line, the body. The loader answers
+// -38 when the host has sockets (Deno: Send then talks HTTP/1.1 itself, as on every other target) or cannot wait, so
+// `fetched` is not set and this gives false. What fetch does by itself differs from the socket path: it follows
+// redirects, the browser adds Host, Connection and Content-Length (and refuses to send them), a page sees only the
+// fields CORS lets it see, and the answer is the browser's (HTTP/2 included). okay.https uses it too.
+when os == web {
+    extern "C" function okay_http_fetch_wait(ptr<unsigned char> request, unsigned long length, long ms) -> long
+    extern "C" function okay_http_fetch_take(ptr<unsigned char> into)
+}
+
+// `r` sent to `url` by the host (above); false when the host does not send requests (then the caller connects itself).
+public function SendByHost(string_view url, ref Request r, long ms, ref Response fetched) -> bool throws HttpError {
+    when os == web {
+        string ask = string(r.method.AsStr())
+        ask.Append("\n")
+        ask.Append(url)
+        ask.Append("\n")
+        for (unsigned long i = 0; i < r.headers.names.Length(); i++) {
+            ask.Append(r.headers.names[i].AsStr())
+            ask.Append(": ")
+            ask.Append(r.headers.values[i].AsStr())
+            ask.Append("\n")
+        }
+        ask.Append("\n")
+        ask.Append(r.body.AsStr())
+        long n = 0
+        string text = string("")
+        unsafe {
+            n = okay_http_fetch_wait(ask.AsStr().Data(), ask.Length(), ms)
+            if (n > 0) {
+                text.Reserve(n as unsigned long)
+                okay_http_fetch_take(text.AsStr().Data())
+                text.AppendBytes(text.AsStr().Data(), n as unsigned long)  // the bytes are in place: this counts them
+            }
+        }
+        if (n == -38) {
+            return false
+        }
+        if (n == -110) {
+            throw HttpError.Net(net.NetError.TimedOut)
+        }
+        if (n == -22) {
+            throw HttpError.BadUrl("the browser refused the request (a field it does not allow, or a body on GET)")
+        }
+        if (n <= 0) {
+            throw HttpError.Net(net.NetError.Refused)  // fetch tells a page no more (a CORS refusal looks the same)
+        }
+        string_view all = text.AsStr()
+        long line = all.Find("\n")
+        long head = all.Find("\n\n")
+        if (line < 0 || head < line) {
+            throw HttpError.BadMessage("the host's answer has no status line")
+        }
+        Response resp = Response()
+        resp.status = 0
+        foreach (c in all.ByteRange(0, line as unsigned long)) {
+            resp.status = resp.status * 10 + ((c as unsigned int - 48) as int)
+        }
+        unsigned long at = (line as unsigned long) + 1
+        while (at < head as unsigned long) {
+            string_view rest = all.ByteRange(at, head as unsigned long)
+            long end = rest.Find("\n")
+            string_view field = if (end < 0) rest else rest.ByteRange(0, end as unsigned long)
+            long colon = field.Find(": ")
+            if (colon > 0) {
+                resp.headers.Add(field.ByteRange(0, colon as unsigned long), field.ByteRange((colon as unsigned long) + 2, field.length))
+            }
+            at = at + field.length + 1
+        }
+        string_view body = all.ByteRange((head as unsigned long) + 2, all.length)
+        unsafe {
+            resp.body.AppendBytes(body.Data(), body.length)
+        }
+        fetched = resp
+        return true
+    } else {
+        return false
+    }
 }
 
 // `r` made ready to go to `u` on a connection of its own, as Send does: u's target, a Host field (when it has none),

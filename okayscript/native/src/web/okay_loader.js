@@ -43,6 +43,11 @@ function readBoundary(module) {
   return out;
 }
 
+// A slice of numbers at the boundary (Driver.cpp WasmKind): its letter's typed array. Its length is in elements.
+const SLICES = { b: Int8Array, B: Uint8Array, h: Int16Array, H: Uint16Array, w: Int32Array, W: Uint32Array,
+                 l: BigInt64Array, L: BigUint64Array, F: Float32Array, D: Float64Array };
+const copies = (params) => /[sbBhHwWlLFD]/.test(params);  // parameters that cross as an address and a length
+
 // What okay.web's Run throws to leave main and keep the program running for its handlers.
 export class OkayRunning extends Error {
   constructor() {
@@ -749,6 +754,49 @@ export async function loadOkayScript(source, options = {}) {
       return BigInt(found.length);
     });
   };
+  // okay.http's Send on wasm32 in a browser (okay/http.okay SendByHost; docs/design/okayscript_wasm.md 7b): the host's
+  // fetch (WHATWG Fetch Standard) while main waits. The request is one text: method, URL, "name: value" lines, an empty
+  // line, the body (lines end with a line feed); the answer, taken by okay_http_fetch_take, is the status, the fields,
+  // an empty line and the body. -38 (ENOSYS) when the host has sockets (Deno: okay.http talks HTTP/1.1 itself), has no
+  // fetch or main cannot wait; -110 (ETIMEDOUT) after `ms` milliseconds (less than 0: no limit); -22 (EINVAL) when
+  // fetch refuses the request itself (a forbidden method, a body on GET); -1 when it fails (the network, or CORS).
+  let fetched = new Uint8Array(0);
+  const httpFetch = (at, length, ms) => {
+    if (!suspendable || net || typeof fetch !== "function") return -38n;
+    const all = bytesAt(at, length).slice();
+    const text = new TextDecoder("utf-8");
+    const lineEnd = (from) => { const i = all.indexOf(10, from); return i < 0 ? all.length : i; };
+    const m = lineEnd(0);
+    const u = lineEnd(m + 1);
+    const init = { method: text.decode(all.subarray(0, m)), headers: new Headers(), redirect: "follow" };
+    let at2 = u + 1;
+    let asked;
+    try {
+      while (at2 < all.length && all[at2] !== 10) {
+        const end = lineEnd(at2);
+        const field = text.decode(all.subarray(at2, end));
+        const colon = field.indexOf(": ");
+        if (colon > 0) init.headers.append(field.slice(0, colon), field.slice(colon + 2));
+        at2 = end + 1;
+      }
+      const body = all.subarray(Math.min(at2 + 1, all.length));
+      if (body.length > 0) init.body = body;
+      if (ms >= 0n && typeof AbortSignal !== "undefined" && AbortSignal.timeout) init.signal = AbortSignal.timeout(Number(ms));
+      asked = new Request(text.decode(all.subarray(m + 1, u)), init);
+    } catch (err) {
+      return -22n;
+    }
+    return fetch(asked).then(async (resp) => {
+      let headText = resp.status + "\n";
+      resp.headers.forEach((value, name) => { headText += name + ": " + value + "\n"; });
+      const head = new TextEncoder().encode(headText + "\n");
+      const body = new Uint8Array(await resp.arrayBuffer());
+      fetched = new Uint8Array(head.length + body.length);
+      fetched.set(head);
+      fetched.set(body, head.length);
+      return BigInt(fetched.length);
+    }, (err) => (err && (err.name === "TimeoutError" || err.name === "AbortError") ? -110n : -1n));
+  };
   // okay.crypto on wasm32 (okay/crypto.okay, Web; the import okay_crypto_wait): the host's Web Crypto (W3C Web Cryptography API: digest, importKey,
   // sign, deriveBits) while main waits. `op` is the kind (1 SHA-1, 2 SHA-256, 3 SHA-512 of a; 4 and 5 HMAC-SHA-256 and
   // -512 with key a of b; 6 PBKDF2-HMAC-SHA-256 of password a and salt b) + 16 * the result's size + 16384 * the
@@ -827,7 +875,7 @@ export async function loadOkayScript(source, options = {}) {
     }
     return result;
   }
-  // the four imports that wait: with JSPI suspending, without it (unwinds) driven as above, else answered at once
+  // the imports that wait: with JSPI suspending, without it (unwinds) driven as above, else answered at once
   const waiter = (start, zero) => (unwinds ? waitImport(start, zero) : canSuspend ? new WebAssembly.Suspending(start) : start);
   const syscallWait = (n, a, b, c, d, e, f) => {
     const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
@@ -842,6 +890,11 @@ export async function loadOkayScript(source, options = {}) {
     ...(memory ? { memory, thread_start: () => -11n } : {}),
     syscall_wait: unwinds || canSuspend ? waiter(syscallWait, 0n) : syscall,
     okay_net_lookup_wait: waiter(lookup, 0n),
+    okay_http_fetch_wait: waiter(httpFetch, 0n),
+    okay_http_fetch_take: (at) => {
+      bytesAt(at, fetched.length).set(fetched);
+      fetched = new Uint8Array(0);
+    },
     okay_crypto_wait: waiter(cryptoCall, 0),
     // okay.tls's StartClient on wasm32 (okay/tls.okay): the host's TLS on the loader's socket (makeSockets.startTls)
     okay_tls_start_wait: waiter(tlsStart, 0n),
@@ -867,15 +920,23 @@ export async function loadOkayScript(source, options = {}) {
   const decode = (at, length) => (Number(length) === 0 ? "" : new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
   for (const [name, fn] of Object.entries(options.imports || {})) {
     const kinds = boundary.imports[name];
-    if (!kinds || !kinds.params.includes("s")) {
+    if (!kinds || !copies(kinds.params)) {
       env[name] = fn;
       continue;
     }
     env[name] = (...raw) => {
       const args = [];
       for (let i = 0, r = 0; i < kinds.params.length; i++) {
-        if (kinds.params[i] === "s") {
+        const k = kinds.params[i];
+        if (k === "s") {
           args.push(decode(raw[r], raw[r + 1]));
+          r += 2;
+        } else if (SLICES[k]) {
+          // a slice: a typed array over the program's memory for the call (what the function writes, the program sees),
+          // or a copy when its address does not suit the element size
+          const T = SLICES[k];
+          const at = addr(raw[r]), n = Number(raw[r + 1]);
+          args.push(at % T.BYTES_PER_ELEMENT === 0 ? new T(memory.buffer, at, n) : new T(memory.buffer.slice(at, at + n * T.BYTES_PER_ELEMENT)));
           r += 2;
         } else {
           args.push(raw[r++]);
@@ -922,17 +983,37 @@ export async function loadOkayScript(source, options = {}) {
   // freed after it; a string_view result (an address and a length) is read into a JavaScript string. `value` may give a
   // Promise (a function made `promising`): the result is read and the copies freed when it settles.
   function exported(value, kinds, run = null) {
-    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) return run ? (...a) => run(() => value(...a)) : value;
+    if (!kinds || (!copies(kinds.params) && kinds.result !== "s")) return run ? (...a) => run(() => value(...a)) : value;
     return (...args) => {
       const raw = [];
       const blocks = [];
+      const back = [];  // typed arrays given for slices: the program's changes are copied back into them
       const free = () => {
+        for (const [arr, at] of back) {
+          new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).set(bytesAt(at, arr.byteLength));
+        }
         for (const [at, n] of blocks) instance.exports.__okay_free(BigInt(at), BigInt(n));
       };
       const finish = (got) => (kinds.result === "s" ? decode(got[0] >>> 0, got[1] >>> 0) : got);
       let got;
       try {
         for (let i = 0; i < kinds.params.length; i++) {
+          const T = SLICES[kinds.params[i]];
+          if (T) {  // a slice of numbers: the typed array (or array) copied into the heap, its element count
+            const given = args[i] ?? [];
+            const arr = given instanceof T ? given
+              : T.from(given, (x) => (T === BigInt64Array || T === BigUint64Array ? BigInt(x) : x));
+            if (arr.length === 0) {
+              raw.push(0, 0);
+              continue;
+            }
+            const at = Number(instance.exports.__okay_alloc(BigInt(arr.byteLength))[0]);
+            blocks.push([at, arr.byteLength]);
+            bytesAt(at, arr.byteLength).set(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength));
+            if (given instanceof T) back.push([given, at]);
+            raw.push(at, arr.length);
+            continue;
+          }
           if (kinds.params[i] !== "s") {
             raw.push(args[i]);
             continue;

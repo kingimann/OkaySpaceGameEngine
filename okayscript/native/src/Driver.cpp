@@ -273,6 +273,18 @@ char WasmKind(const Type* t) {
     case Type::Kind::Void: return 'v';
     case Type::Kind::Float: return t->size == 4 ? 'f' : 'd';
     case Type::Kind::Str: return 's';  // a string_view: its address and length, a JavaScript string to the page
+    case Type::Kind::Slice: {  // a slice of numbers: its address and length, a typed array to the page; the letter says
+        // the element (b/B 8-bit signed/unsigned, h/H 16, w/W 32, l/L 64, F float, D double; a char is a byte)
+        const Type* e = t->elem;
+        if (e->kind == Type::Kind::Float) return e->size == 4 ? 'F' : 'D';
+        const bool sig = e->kind == Type::Kind::Int && e->isSigned;
+        switch (e->size) {
+        case 1: return sig ? 'b' : 'B';
+        case 2: return sig ? 'h' : 'H';
+        case 4: return sig ? 'w' : 'W';
+        default: return sig ? 'l' : 'L';
+        }
+    }
     case Type::Kind::Int: case Type::Kind::Enum:
         if (t->size == 8) return 'I';
         return t->isSigned ? 'i' : 'u';
@@ -446,7 +458,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             for (const WasmBoundary& b : WasmExports(*p)) {
                 roots.insert(b.symbol);
                 // a string_view from JavaScript is copied into the heap by the loader (the module exports these)
-                if (b.params.find('s') != std::string::npos) roots.insert({"okay.mem.Alloc", "okay.mem.Free"});
+                if (b.params.find_first_of("sbBhHwWlLFD") != std::string::npos) roots.insert({"okay.mem.Alloc", "okay.mem.Free"});
             }
         PruneExecutable(m, roots);
     }

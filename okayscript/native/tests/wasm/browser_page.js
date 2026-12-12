@@ -2,6 +2,7 @@
 // test gives are served from a made-up localhost origin by the script itself (nothing goes to the network), with the
 // cross-origin isolation headers shared memory needs (localhost is a secure context, which isolation also needs).
 //   const { browser, page, origin } = await openPage({ "/index.html": ["text/html", text or Buffer], ... });
+// An entry may also be a function of the request (Playwright's Request) giving [contentType, body, status, headers].
 // Every other path answers 404. The page is opened at origin + "/index.html". Our own code.
 const { chromium } = require("playwright");
 
@@ -23,19 +24,21 @@ async function openPage(files, prepare = () => {}) {
   }
   await prepare(page);
   await page.route(ORIGIN + "/**", (route) => {
-    const file = files[new URL(route.request().url()).pathname];
-    const [contentType, body] = file || ["text/plain", ""];
-    return route.fulfill({ status: file ? 200 : 404, contentType, body: typeof body === "function" ? body() : body,
-                           headers: ISOLATED });
+    const entry = files[new URL(route.request().url()).pathname];
+    const file = typeof entry === "function" ? entry(route.request()) : entry;  // a function answers from the request
+    const [contentType, body, status = 200, headers = {}] = file || ["text/plain", ""];
+    return route.fulfill({ status: file ? status : 404, contentType, body: typeof body === "function" ? body() : body,
+                           headers: { ...ISOLATED, ...headers } });
   });
   await page.goto(ORIGIN + "/index.html");
   return { browser, page, origin: ORIGIN };
 }
 
 // A page with one program: index.html (`body` inside), the loader as /okay_loader.js and the module as /prog.wasm.
-function programPage(loader, wasm, body = "", prepare = () => {}) {
+function programPage(loader, wasm, body = "", prepare = () => {}, more = {}) {
   const fs = require("fs");
   return openPage({
+    ...more,
     "/index.html": ["text/html", "<!doctype html><title>t</title>" + body],
     "/okay_loader.js": ["text/javascript", fs.readFileSync(loader)],
     "/prog.wasm": ["application/wasm", fs.readFileSync(wasm)],

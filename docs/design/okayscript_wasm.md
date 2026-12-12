@@ -25,14 +25,16 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | JavaScript calling OkayScript (`export "C"`) | Tested and functional | Numbers, bool, char, plain enums and pointers, six parameters at most (OS2264 refuses the rest at compile time) |
 | OkayScript calling JavaScript (`extern "C"`) | Tested and functional | The same types; the page gives the functions to the loader (`options.imports`) |
 | Strings across the boundary (`string_view`) | Tested and functional | Section 5: a JavaScript string in both directions for exports, and into JavaScript functions; the interop test checks UTF-8 text, empty text and a callback |
-| Arrays and structs across the boundary | Not implemented | Today a `ptr<T>` and a length |
+| Slices of numbers across the boundary (`int[]`, `double[]` ...) | Tested and functional | Section 5: a typed array or a plain array into an export (copied into the heap, a typed array gets the changes back), a typed array over the memory into a JavaScript function; the interop test checks `int[]`, `double[]` changed in place, `const unsigned char[]` and a JavaScript function filling a slice |
+| Structs across the boundary | Not implemented | Today a `ptr<T>` and the reading done on the JavaScript side |
 | async/await as JavaScript promises | Not implemented | |
 | Threads (okay.thread, okay.sync, okay.async's workers) | Tested and functional | Section 4a: Web Workers on one shared memory, wasm atomics, futex waits through `Atomics.wait`; every thread and async test program that needs no files or sockets gives the native output. The page must be cross-origin isolated |
 | SIMD vectors (`f32x4`, `i8x16` ...) | Tested and functional | wasm SIMD128; what it lacks (8-bit multiply, 64-bit minimum, maximum and unsigned compares, 64-bit conversions) is done lane by lane, as on x86-64 for what SSE2 lacks; the four SIMD test programs and `raster_bench` give the native output |
 | Random numbers from the browser (`crypto.getRandomValues`) | Not implemented | okay.random needs a seed from the program today, as on native |
 | The page: DOM elements, events, timers, frame calls (`okay.web`) | Tested and functional | Section 5a; one page test in headless Chromium (clicks, typing, a timer, frame calls, classes, the title) |
 | Browser storage (`localStorage` through `okay.web`) | Tested and functional | Text under a key; the page test reads it back |
-| fetch, WebSockets, IndexedDB | Not implemented | fetch needs async mapped to promises first |
+| HTTP requests from a page (`fetch`) | Tested and functional | Section 7b: okay.http's and okay.https's Send, Get and Post through the page's fetch while main waits (JSPI or `--no-jspi`); `tests/wasm/fetch/` (GET, POST with a field and a body, a 404, another origin through CORS, a closed port), in Chromium with and without JSPI |
+| WebSockets, IndexedDB | Not implemented | |
 | A reference web application (mandate section 16) | Tested and functional | `examples/okayscript_web/todo/`: a to-do list (add, done, delete, filters, kept across reloads), all OkayScript; its test clicks and types through it in headless Chromium. Client side only: no server part yet (a full-stack one needs fetch) |
 | Tree shaking | Partially implemented | Unreached functions are dropped (the native executable's pruning, with the exports as roots); unreached data is not yet |
 | Size and speed measured | Tested and functional | Section 7: modules about 60% of the native size; about 1.2x to 5x the native time, 1.8x in the middle |
@@ -112,15 +114,17 @@ technique of Alon Zakai's "Asyncify" ("Pause and Resume WebAssembly with Binarye
 code on OkayCodegen's IR (no Binaryen).
 
 - **Which functions:** those that can reach a call that waits (a system call that can wait, a JavaScript import named
-  `..._wait`, one of these functions, or a call through a function value once a function in the table is one), found
-  by a fixed point over the call graph. Only these change; the rest are built as before.
+  `..._wait`, one of these functions, or a call through a function value that can reach one: a function of the table
+  that takes no more integer registers than the call gives (a plain function made a value is called with the
+  closure's environment as one more, which it does not read) and the same float registers), found by a fixed point over the call graph. Only these change; the rest are built as before.
 - **The rewrite** (`unwindable` in `wasm/module.cpp`): after each call that can wait, an unwind check; the rest of the
   block in a block of its own; per such call a resume block (the call again, its check, then on); and a new entry
   that, while rewinding, switches on the saved call number to the resume block. The structurer handles the new edges
   (a graph made irreducible runs through the dispatch loop).
 - **Unwinding:** the module's global `__okay_async_state` is 0 running, 1 unwinding, 2 rewinding. A check that finds 1
   puts the call's number in a local and branches out of a block around the body to the function's one save: every
-  value (each keeps its own wasm local in these functions), the frame base and saved stack pointer, then the call's
+  wasm local of the values (shared between values whose lives do not overlap, as in every function: what is live at
+  the stop is in its own local then, and the waiting call's arguments live on to its resume block), the frame base and saved stack pointer, then the call's
   number, pushed onto the unwind buffer (`[kUnwindCur]` and `[kUnwindEnd]`, i32s at 992 and 996; a full buffer is a
   trap); then it returns. The stack pointer is left as it is, so the frames' memory stays.
 - **Rewinding:** a function entered while the state is 2 pops its frame instead of running its prologue, and the entry
@@ -130,9 +134,13 @@ code on OkayCodegen's IR (no Binaryen).
   again and again: after each return with state 1 it awaits the Promise, sets 2 and calls the same function again.
   `_start` skips the initializers when rewinding; an export's string arguments are copied in once and freed at the
   very end. The buffer is 1 MiB, taken from the loader's memory at load.
-- **Cost:** OpenWar's server: 1.13 MB instead of 0.69 MB (about 1.6 times; the published technique reports similar), the
-  waiting functions keep every value in its own local, and each call that can wait has a check after it.
-- **Tests:** `run_wasm.sh` `nojspi` builds wait, net, edge, tls and crypto with `--no-threads --no-jspi` and runs them on
+- **Cost:** first OpenWar's server was 1.13 MB instead of 0.69 MB (about 1.6 times), with every value in its own local
+  in the waiting functions, every function value counted as waiting once one in the table was, and the buffer's
+  address read again for each value saved. With locals shared, calls through function values matched by their
+  registers, and the frame's address kept in a local (2026-12-12), the Notes example's server is 718 KB instead of
+  626 KB with JSPI (was 855 KB: the extra size down from 229 KB to 92 KB, 1.15 times instead of 1.37). What is left is
+  mostly the resume block and the check of each call that can wait. OpenWar's server not measured again here.
+- **Tests:** `run_wasm.sh` `nojspi` builds wait, net, edge, tls, fetch and crypto with `--no-threads --no-jspi` and runs them on
   pages whose WebAssembly.Suspending and promising are removed (`OKAY_TEST_NO_JSPI`, `browser_page.js`): all pass.
   By hand: OpenWar's real server, built this way, on such a page, against a throwaway local PostgreSQL 16 with
   SCRAM-SHA-256: /healthz 200, and 200 again after the database restarted. `run_wasm.sh` `node` also runs the wait and
@@ -182,8 +190,12 @@ address and length (System V puts the two in two integer registers, so the IR ha
 lists each boundary function's kinds in its `okay.js` custom section, and the loader turns the pair into a JavaScript
 string for a JavaScript function, copies a JavaScript string into the program's heap (the exported `okay.mem.Alloc`
 and `Free`, as `__okay_alloc`/`__okay_free`) for an export's call and frees it after, and reads an export's
-`string_view` result. A JavaScript function may not give back a `string_view` (nothing would own its bytes). A
-struct, array, `string` or class object is refused at compile time (OS2264), as are more than six parameters and C's
+`string_view` result. A JavaScript function may not give back a `string_view` (nothing would own its bytes). A slice of
+numbers crosses the same way, as its address and item count, with the element's letter in the custom section (b/B, h/H,
+w/W, l/L for 8, 16, 32 and 64-bit signed and unsigned, F and D for float and double): the loader copies a typed array or
+plain array into the heap for an export's call and copies the program's changes back into a typed array after it; a
+JavaScript function gets a typed array view over the memory (a copy when the address is not aligned for the element). A
+struct, a slice of anything else, a slice result, `string` or class object is refused at compile time (OS2264), as are more than six parameters and C's
 `...`. The back end makes the JavaScript-facing function for each and moves the values
 to and from the IR's form. Tested by `tests/wasm/interop/` (calls both ways, 32- and 64-bit numbers, floats, bool, a
 callback from an export into JavaScript).
@@ -336,6 +348,20 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
   4. TCP and TLS through the Deno host;
   5. an Edge Function entry (request in, response out), tested under Deno.
 
+## 7b. HTTP from a page (fetch)
+
+A page has no sockets, so okay.http's `Send` (and `Get`, `Post`, and okay.https's three) asks the host first
+(`http.SendByHost`): the import `okay_http_fetch_wait` gets the request as one text (method, URL, `name: value` lines, an
+empty line, the body), runs the page's `fetch` (WHATWG Fetch Standard) while main waits, and `okay_http_fetch_take`
+gives the answer the same way (status, fields, an empty line, the body). The loader answers -38 when the host has
+sockets (Deno, `options.net`): there okay.http speaks HTTP/1.1 itself, so a server's tested behaviour does not change.
+Other answers: -110 after the time limit (`AbortSignal.timeout`), -22 when fetch refuses the request itself (a field the
+browser forbids is dropped by it, not refused), -1 when it fails (the network, or another origin that does not allow
+the page: fetch tells a page nothing more, so both are `Net(Refused)`). What fetch does by itself and a socket does not:
+redirects are followed, `Host`, `Connection` and `Content-Length` are the browser's, certificates are the browser's
+(`tls.ClientConfig` does not reach it), and a cross-origin answer shows only the fields CORS exposes. The streamed
+calls (`Open`, `OpenGet`) are not through fetch yet. Tested by `tests/wasm/fetch/` in Chromium, with and without JSPI.
+
 ## 8. What is next (in order)
 
 1. Random numbers: done in the loader. getrandom(2) (number 318, added to the one table exactly as the
@@ -343,8 +369,8 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
    test `tests/wasm/random/`. Next: `okay.crypto`'s hashes, HMAC and PBKDF2 through Web Crypto (`crypto.subtle`, a
    Promise, so through JSPI) once that branch is merged, for PostgreSQL's SCRAM-SHA-256 login from an Edge Function;
    TLS through `Deno.connectTls`/`Deno.startTls` for `okay.tls`.
-2. Arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
-3. Events with their details, fetch and WebSockets (after async as promises), drawing (canvas), and a reference
+2. Structs across the JavaScript boundary (slices of numbers are done: section 5), then async/await as promises.
+3. Events with their details, WebSockets (fetch is done: section 7b), drawing (canvas), and a reference
    website and web application (mandate section 16).
 4. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose
    target is known, tree shaking of data.

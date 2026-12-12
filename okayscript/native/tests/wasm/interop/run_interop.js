@@ -23,6 +23,7 @@ async function main() {
         js_big: (a, b) => a * b,  // BigInt in, BigInt out
         js_note: (n) => { notes.push(n); out += "note " + n + "\n"; },
         js_say: (text, times) => { out += "say " + text + " x" + times + "\n"; return text.length * times; },
+        js_fill: (into) => { into.set([1, 20, 300, 4000]); },  // a typed array over the program's memory
       },
     });
     const code = prog.run();
@@ -53,6 +54,15 @@ async function main() {
     check("Greeting", e.Greeting(), "Hello from OkayScript, é");
     check("SayTwice", e.SayTwice("echo"), 8);
     check("said", out.includes("say echo x2\n"), true);
+    // slices of numbers: a plain array or a typed array in; a typed array gets the program's changes back
+    check("SumInts", e.SumInts([1, 2, -3, 2147483647]), 2147483647n);
+    check("SumInts Int32Array", e.SumInts(new Int32Array([5, 6])), 11n);
+    check("SumInts empty", e.SumInts([]), 0n);
+    const v = new Float64Array([1.5, -2, 4]);
+    e.ScaleAll(v, 2);
+    check("ScaleAll changed the array", Array.from(v).join(","), "3,-4,8");
+    check("Checksum", e.Checksum(new TextEncoder().encode("héllo")), 104 + 195 + 169 + 108 + 108 + 111);
+    check("Filled", e.Filled(), 4321);
     return { code, out, checks: checks.filter((c) => c) };
   });
   await browser.close();

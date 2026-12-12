@@ -66,6 +66,40 @@ export "C" function SayTwice(string_view text) -> int {
     }
 }
 
+// slices of numbers both ways: a JavaScript typed array (or array) in, copied into the heap for the call, the changed
+// values copied back into the typed array; a JavaScript function given a typed array over the program's memory
+extern "C" function js_fill(int[] into)
+
+export "C" function SumInts(int[] xs) -> long {
+    long total = 0
+    foreach (x in xs) {
+        total += x as long
+    }
+    return total
+}
+
+export "C" function ScaleAll(double[] v, double k) {
+    for (unsigned long i = 0; i < v.length; i++) {
+        v[i] = v[i] * k
+    }
+}
+
+export "C" function Checksum(const unsigned char[] data) -> int {
+    int total = 0
+    foreach (b in data) {
+        total += b as int
+    }
+    return total
+}
+
+export "C" function Filled() -> int {
+    int[4] a
+    unsafe {
+        js_fill(a[0..4])
+    }
+    return a[0] + a[1] + a[2] + a[3]
+}
+
 function main() {
     unsafe {
         print(js_add(2, 3))

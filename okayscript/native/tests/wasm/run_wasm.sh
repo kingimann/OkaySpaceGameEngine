@@ -5,14 +5,15 @@
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
 # JavaScript interop test (interop/), the okay.web page test (web/), hydration (hydrate/), the calls that wait (wait/)
-# TCP sockets (net/), a server run as an Edge Function (edge/), secure random bytes (random/)
+# okay.http through the page's fetch (fetch/), TCP sockets (net/), a server run as an Edge Function (edge/), secure random bytes (random/)
 # okay.crypto through Web Crypto (crypto/) and okay.tls through the host's TLS (tls/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
 # is the wasm32 answer where the target shows, as build_values prints os and arch), and panic/ of both/ (exit 70, the
 # output without its "  at" lines = .out).
 # expect_fail.txt lists the programs that are known not to work on wasm32 yet, each with the reason (threads, files,
 # sockets, SIMD ...): they must still fail (a listed program that passes is reported, so the list only shrinks).
-# WASM_KEEP=<folder> keeps the modules and outputs there. Our own code.
+# WASM_KEEP=<folder> keeps the modules and outputs there. WASM_BUILD_FLAGS adds flags to the programs' builds (for
+# example --no-jspi, to run every program through the stop-and-go-on rewrite). Our own code.
 set -u
 OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 CHECK="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
@@ -35,6 +36,9 @@ add() {  # add <id> <source dir> <file> <expected output file> <expected code> <
   local flags=()
   local base="${file%.okay}"
   [[ -f "$dir/$base.flags" ]] && read -r -a flags < "$dir/$base.flags"
+  local more=()
+  read -r -a more <<< "${WASM_BUILD_FLAGS:-}"
+  flags+=("${more[@]}")
   local mod="$W/${id//\//_}.wasm"
   if ! (cd "$dir" && timeout 120 "$OK" build --target wasm32 "${flags[@]}" "$file" -o "$mod" > "$W/build.txt" 2>&1); then
     result "$id" "build: $(grep -m1 -E 'error|wasm32|could not' "$W/build.txt" | cut -c1-200)"
@@ -169,6 +173,16 @@ if [[ -z "$FILTER" || "wait" == *"$FILTER"* ]]; then
     echo "FAIL wasm wait: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
+# okay.http and okay.https in a page through its fetch (fetch/): GET, POST, 404, another origin, a closed port
+if [[ -z "$FILTER" || "fetch" == *"$FILTER"* ]]; then
+  if (cd "$HERE/fetch" && "$OK" build --target wasm32 fetch.okay -o "$W/fetch.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/fetch.wasm" > /dev/null &&
+     timeout 300 node "$HERE/fetch/run_fetch.js" "$W/fetch.js" "$W/fetch.wasm" "$HERE/fetch/fetch.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm fetch: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 # TCP sockets through the loader's provider (net/): a client, a refused connection, a server, a waiting export
 if [[ -z "$FILTER" || "net" == *"$FILTER"* ]]; then
   if (cd "$HERE/net" && "$OK" build --target wasm32 tcp.okay -o "$W/tcp.wasm" > "$W/build.txt" 2>&1) &&
@@ -261,6 +275,7 @@ if [[ -z "$FILTER" || "nojspi" == *"$FILTER"* ]]; then
   nojspi net net tcp.okay net/run_net.js net/tcp.expect
   nojspi edge edge server.okay edge/run_edge.js
   nojspi tls tls tls.okay tls/run_tls.js tls/tls.expect
+  nojspi fetch fetch fetch.okay fetch/run_fetch.js fetch/fetch.expect
   if (cd "$HERE/crypto" && "$OK" build --target wasm32 --no-threads --no-jspi crypto.okay -o "$W/nj_crypto.wasm" > "$W/build.txt" 2>&1) &&
      "$CHECK" "$W/nj_crypto.wasm" > /dev/null &&
      timeout 300 node "$HERE/browser_run.js" "$W/nj_crypto.js" "$W/nj_crypto.wasm" &&

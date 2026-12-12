@@ -118,7 +118,8 @@ struct CArgs {
 };
 
 void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bool hasFloat[2]) {
-    if (t->kind == Type::Kind::Str && off == 0) {  // a string_view (wasm32's JavaScript boundary): address, length
+    if ((t->kind == Type::Kind::Str || t->kind == Type::Kind::Slice) && off == 0) {
+        // a string_view or a slice of numbers (wasm32's JavaScript boundary): address, length
         hasInt[0] = hasInt[1] = true;
         return;
     }

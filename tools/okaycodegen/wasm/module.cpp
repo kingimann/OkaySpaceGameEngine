@@ -69,7 +69,8 @@ Sig boundarySig(const WasmOptions::Boundary& b) {
 // in the okay.js section (it turns the pair into a JavaScript string and back).
 WasmOptions::Boundary splitStrings(WasmOptions::Boundary b) {
     std::string ps;
-    for (char k : b.params) ps += k == 's' ? std::string("uu") : std::string(1, k);
+    // a string_view ('s') and a slice of numbers (one of "bBhHwWlLFD", its element) cross as an address and a length
+    for (char k : b.params) ps += (k == 's' || std::strchr("bBhHwWlLFD", k)) ? std::string("uu") : std::string(1, k);
     b.params = ps;
     return b;
 }
@@ -117,7 +118,6 @@ struct ModuleState {
     // values go to a buffer whose next free address is the i32 at kUnwindCur and whose end is the i32 at kUnwindEnd
     // (both written by the loader).
     std::set<std::string> unwinds;
-    bool unwindIndirect = false;  // a call through a function value can reach a call that waits
     // calls through a function value: every one has the same type, MAXI integer and MAXF float arguments (missing ones
     // 0), and reaches the function through a forwarding function of that type (so a function value called with fewer
     // or more arguments than its function takes, as a closure's unused env, still works)
@@ -233,6 +233,7 @@ private:
     std::uint32_t unwindBytes_ = 0;
     int unwindLevel_ = 0;  // open_ inside the block around the body that a stop to wait branches out of
     std::uint32_t unwindCall() const { return scratchBase_ + 9; }  // the i64 local: the number of the call that stops
+    std::uint32_t unwindAt() const { return scratchBase_ + 10; }   // the i32 local: the frame's address in the buffer
     void unwindFrame(bool save, std::int64_t call = 0);  // save: the call's number is in unwindCall()
     std::uint32_t t(int i) const { return scratchBase_ + 2 + static_cast<std::uint32_t>(i); }
     std::uint32_t pc() const { return scratchBase_ + 5; }
@@ -394,20 +395,30 @@ void FuncWriter::unwindFrame(bool save, std::int64_t call) {
         u(2);
         u(0);
     };
-    auto moveCur = [&](unsigned char by) {  // kUnwindCur += or -= unwindBytes_
+    auto setCur = [&](unsigned char by) {  // kUnwindCur = unwindAt (+ unwindBytes_ when `by` is an add)
         op(kI32Const);
         sleb(code_, kUnwindCur);
-        cur();
-        op(kI32Const);
-        sleb(code_, static_cast<std::int64_t>(unwindBytes_));
-        op(by);
+        localGet(unwindAt());
+        if (by) {
+            op(kI32Const);
+            sleb(code_, static_cast<std::int64_t>(unwindBytes_));
+            op(by);
+        }
         op(kI32Store);
         u(2);
         u(0);
     };
+    // the frame's address once, in unwindAt: kUnwindCur when saving, kUnwindCur - unwindBytes_ when taking it back
+    cur();
+    if (!save) {
+        op(kI32Const);
+        sleb(code_, static_cast<std::int64_t>(unwindBytes_));
+        op(kI32Sub);
+    }
+    localSet(unwindAt());
     if (save) {
         // a buffer too small for the frame is a trap, not memory written past its end
-        cur();
+        localGet(unwindAt());
         op(kI32Const);
         sleb(code_, static_cast<std::int64_t>(unwindBytes_));
         op(kI32Add);
@@ -422,11 +433,11 @@ void FuncWriter::unwindFrame(bool save, std::int64_t call) {
         op(kUnreachable);
         op(kEnd);
     } else {
-        moveCur(kI32Sub);
+        setCur(0);
     }
     std::uint32_t off = 0;
     for (const Slot& sl : slots) {
-        cur();
+        localGet(unwindAt());
         if (save) {
             localGet(sl.local);
             if (sl.vec) simd(sl.store); else op(sl.store);
@@ -439,13 +450,13 @@ void FuncWriter::unwindFrame(bool save, std::int64_t call) {
         off += sl.vec ? 16 : 8;
     }
     if (save) {
-        cur();
+        localGet(unwindAt());
         localGet(unwindCall());
         (void)call;
         op(kI64Store);
         u(3);
         u(off);
-        moveCur(kI32Add);
+        setCur(kI32Add);
     }
 }
 
@@ -1784,7 +1795,9 @@ void FuncWriter::shareLocals() {
             }
         }
         std::uint32_t l;
-        if (!freeLocals[c].empty() && !unwinds_) {  // a function that unwinds keeps every value in its own local
+        // a function that unwinds shares too: what is live at a stop is in its own local when the frame is saved, and
+        // the waiting call's arguments are live from the entry (its resume block reads them) to after the call
+        if (!freeLocals[c].empty()) {
             l = freeLocals[c].back();
             freeLocals[c].pop_back();
         } else {
@@ -1893,7 +1906,7 @@ bool FuncWriter::write(Bytes& body) {
     if (badVector_) return refuse("a SIMD vector used as a number, or a number as a vector");
     // the local declarations: the values that are not parameters, then the scratch locals
     Bytes locals;
-    uleb(locals, unwinds_ ? 10 : 9);
+    uleb(locals, unwinds_ ? 11 : 9);
     uleb(locals, nInt_);  // the values' shared locals per class
     locals.push_back(kI64);
     uleb(locals, nF64_);
@@ -1912,9 +1925,11 @@ bool FuncWriter::write(Bytes& body) {
     locals.push_back(kF32);
     uleb(locals, 1);
     locals.push_back(kV128);  // vtmp
-    if (unwinds_) {  // unwindCall
+    if (unwinds_) {  // unwindCall, unwindAt
         uleb(locals, 1);
         locals.push_back(kI64);
+        uleb(locals, 1);
+        locals.push_back(kI32);
     }
     // with the values first, the scratch locals start at params + nfp + the shared ones (scratchBase_)
     Bytes fn;
@@ -2164,16 +2179,31 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     // the code
     Bytes code;
     // waiting without JSPI (WasmOptions::unwind): the functions that can reach a call that waits (a system call that
-    // can wait, a JavaScript import named "..._wait", one of these functions, or a call through a function value once
-    // a function in the table is one), each rewritten by unwindable
+    // can wait, a JavaScript import named "..._wait", one of these functions, or a call through a function value that
+    // can reach a function of the table that is one), each rewritten by unwindable
     std::map<std::string, Function> rewritten;
     if (options.unwind && ms.suspends) {
         std::set<std::string> waitImports;
         for (const WasmOptions::Boundary* b : jsImports)
             if (suspendingImport(b->name)) waitImports.insert(b->symbol);
+        // a call through a function value reaches only functions of the table whose parameters it gives: no more integer
+        // registers than it passes (a plain function made a value is called with the closure's environment last, which
+        // it does not read) and float registers of the same widths, in order; it can wait when one of those can
+        std::map<std::string, const Function*> byName;
+        for (const Function& f : m.funcs) byName[f.name] = &f;
+        auto fits = [](const Inst& call, const Function* to) {
+            if (!to || to->varIntNamed >= 0 || !call.memArgs.empty()) return true;
+            if (static_cast<int>(call.args.size()) < to->params || call.fpWidths.size() < to->fpParamWidths.size()) return false;
+            return std::equal(to->fpParamWidths.begin(), to->fpParamWidths.end(), call.fpWidths.begin());
+        };
+        std::set<std::string> tableWaits;  // the functions of the table that can wait (filled with ms.unwinds below)
         const std::function<bool(const Inst&)> waits = [&](const Inst& in) {
             if (in.op != Op::Call) return false;
-            if (in.func.empty()) return ms.unwindIndirect;
+            if (in.func.empty()) {
+                for (const std::string& n : tableWaits)
+                    if (fits(in, byName.count(n) ? byName[n] : nullptr)) return true;
+                return false;
+            }
             if (in.func == "syscall") return blockingCall(in);
             return waitImports.count(in.func) > 0 || ms.unwinds.count(in.func) > 0;
         };
@@ -2189,13 +2219,8 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
                     changed = true;
                 }
             }
-            if (!ms.unwindIndirect)
-                for (const std::string& n : tableFuncs)
-                    if (ms.unwinds.count(n)) {
-                        ms.unwindIndirect = true;
-                        changed = true;
-                        break;
-                    }
+            for (const std::string& n : tableFuncs)
+                if (ms.unwinds.count(n) && tableWaits.insert(n).second) changed = true;
         }
         for (const Function& f : m.funcs)
             if (ms.unwinds.count(f.name)) rewritten[f.name] = unwindable(f, waits);
@@ -2620,7 +2645,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         // the heap, for the loader to put a JavaScript string into memory for an export that takes a string_view
         bool strings = false;
         for (const WasmOptions::Boundary& bd : options.exports)
-            strings = strings || bd.params.find('s') != std::string::npos;
+            strings = strings || bd.params.find_first_of("sbBhHwWlLFD") != std::string::npos;  // strings, slices
         if (strings && defined.count("okay.mem.Alloc") && defined.count("okay.mem.Free")) {
             ex.push_back({"__okay_alloc", ms.funcIndex["okay.mem.Alloc"]});
             ex.push_back({"__okay_free", ms.funcIndex["okay.mem.Free"]});

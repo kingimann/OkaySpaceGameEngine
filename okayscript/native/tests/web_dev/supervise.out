@@ -1,0 +1,9 @@
+started: true []
+answer: version 1
+no change, no restart: false
+changed, restarted: true
+answer: version 2, changed
+broken, restarted: false; error kept: true; still running: true
+answer: version 2, changed
+builds that worked: 2
+stopped: true

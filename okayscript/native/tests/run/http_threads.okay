@@ -1,0 +1,89 @@
+module http_threads
+import okay.net
+import okay.http
+import okay.http.router
+import okay.http.sse
+import okay.sync
+import okay.thread
+
+// router.ServeThreads: 4 worker threads serve 8 client threads (each its own connections) and one Server-Sent Events
+// stream answered by the site's Direct; the shared state (a guestbook) is a shareable class behind a Mutex. The order
+// in which clients are served differs from run to run, so only totals are printed.
+
+shareable class Guestbook : router.Site {
+    public sync.Mutex<List<string>> names
+    public sync.Atomic<long> streams
+    public constructor() {
+        names = sync.Mutex<List<string>>(List<string>())
+        streams = sync.Atomic<long>(0)
+    }
+    public function Routes(this, ref router.Router out) {
+        out = Make(this)
+    }
+    public function Direct(this, http.Request q, ref http.Connection c) -> bool {
+        if (q.Path() != "/events") {
+            return false
+        }
+        streams.Add(1, sync.Order.SeqCst)
+        try {
+            http.Stream s = try sse.Start(ref c, q)
+            for (long i = 1; i <= 3; i++) {
+                try sse.Send(ref c, ref s, sse.Message($"tick {i}".AsStr()))
+            }
+            bool _kept = try c.EndStream(ref s)
+        } catch (http.HttpError e) {
+            c.Close()
+        }
+        return true
+    }
+}
+
+function Make(own Guestbook g) -> router.Router {
+    router.Router r = router.Router()
+    r.Add("POST", "/sign", own (http.Request q, router.Params _p) => {
+        var names = g.names.Lock()
+        names.At().Push(string(q.body.AsStr()))
+        return http.NewResponse(201, $"{names.Get().Length()}".AsStr())
+    })
+    r.Add("GET", "/count", own (http.Request _q, router.Params _p) => {
+        var names = g.names.Lock()
+        return http.NewResponse(200, $"{names.Get().Length()}".AsStr())
+    })
+    return r
+}
+
+function Client(unsigned short port, long id) -> long {
+    long good = 0
+    for (long k = 0; k < 5; k++) {
+        http.Response r = http.Post($"http://127.0.0.1:{port}/sign".AsStr(), "text/plain", $"guest {id}.{k}".AsStr(), 10000) catch http.Response()
+        if (r.status == 201) {
+            good++
+        }
+    }
+    return good
+}
+
+function main() {
+    Guestbook book = Guestbook()
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short port = (l.LocalAddress() catch net.Any4(0)).port
+    List<thread.Handle<long>> clients = List<thread.Handle<long>>()
+    for (long i = 0; i < 8; i++) {
+        clients.Push(spawn () => Client(port, i))
+    }
+    var events = spawn () => http.Get($"http://127.0.0.1:{port}/events".AsStr(), 10000) catch http.Response()
+    // 8 clients x 5 posts and 1 event stream: 41 connections (each Send uses its own)
+    unsigned long served = router.ServeThreads(l, book, 4, 41, 10000) catch 0
+    long good = 0
+    while (clients.Length() > 0) {
+        var t = clients.Pop()
+        good += t.Join()
+    }
+    http.Response ev = events.Join()
+    print($"posts answered 201: {good} of 40")
+    print($"stream: {ev.status} [{ev.headers.Get("Content-Type") ?? ""}] {ev.body.Length()} bytes")
+    print(ev.body.AsStr())
+    var names = book.names.Lock()
+    print($"names kept: {names.Get().Length()}, streams: {book.streams.Load(sync.Order.SeqCst)}")
+    print($"requests served: {served}")
+}

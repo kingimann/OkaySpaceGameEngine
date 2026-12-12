@@ -1854,20 +1854,23 @@ public function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> st
 }
 
 // The bytes of percent-encoded text added to `out` (%XX in either case; with `plusIsSpace` a '+' is a space); false, and
-// `out` as it was, when a '%' is not followed by two hex digits.
-public function PercentDecode(string_view text, ref string out, bool plusIsSpace = false) -> bool {
+// `out` as it was, when a '%' is not followed by two hex digits. With `keepBad` such a '%' is kept as it is and the
+// result is always true (the WHATWG URL standard's percent-decode, which forms and query strings use).
+public function PercentDecode(string_view text, ref string out, bool plusIsSpace = false, bool keepBad = false) -> bool {
     string got = string("")
     unsigned long i = 0
     while (i < text.length) {
         unsigned char c = text[i]
         if (c == 37) {
-            if (i + 2 >= text.length) {
-                return false
-            }
-            int hi = HexValue(text[i + 1])
-            int lo = HexValue(text[i + 2])
+            int hi = if (i + 2 < text.length) HexValue(text[i + 1]) else -1
+            int lo = if (i + 2 < text.length) HexValue(text[i + 2]) else -1
             if (hi < 0 || lo < 0) {
-                return false
+                if (!keepBad) {
+                    return false
+                }
+                got.PushByte(c)
+                i++
+                continue
             }
             got.PushByte((hi * 16 + lo) as unsigned char)
             i = i + 3

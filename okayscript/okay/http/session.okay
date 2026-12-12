@@ -1,0 +1,139 @@
+module okay.http.session
+import okay.http
+import okay.http.cookie
+
+// okay.http.session: sessions kept in memory by a server, found again by the id a cookie (or a Bearer token) carries.
+// For a server: `session.Store<Account> s = session.Store<Account>(30 * 60000, 24 * 3600000, 100000)`, then on sign-in
+// `s.Create(id, account, now)` and `cookie.Add(ref r.headers, session.Cookie("sid", id, ...))`, and on each request
+// `s.Get(jar.Get("sid") ?? "", now)`.
+//
+// How it works: each session holds a T, the time it was made and the time it was last used (milliseconds, passed in,
+// so tests and programs with their own clock use it the same way). A session ends when it has not been used for
+// `idleMs` or is older than `maxAgeMs` (OWASP's session management advice: both an idle and an absolute timeout); an
+// ended one is gone the next time it is asked for, and Sweep clears them all. At most `maxSessions` live at once
+// (Create refuses more), so a flood of sign-ins cannot grow memory without end. Only one process: sessions are not
+// shared between servers and do not survive a restart (a database-backed store waits on the database work).
+//
+// THE ID WAITS ON THE CRYPTOGRAPHY MODULE: a session id must be unguessable, at least 128 bits from the operating
+// system's secure random source. That source comes from the libsodium-based cryptography module another branch is
+// building (CLAUDE.md rule 18; the owner allows third-party code for cryptography only). Until then the program makes
+// the id itself and passes it to Create, which refuses an id shorter than kMinIdLength or with characters a cookie
+// cannot carry; tests pass fixed ids.
+//
+// Our own code, written from RFC 6265 (cookies, through okay.http.cookie) and the OWASP Session Management Cheat Sheet's
+// recommendations (id length and entropy, idle and absolute timeouts, HttpOnly, Secure and SameSite). No other
+// project's code was read or followed.
+
+public const unsigned long kMinIdLength = 22   // 128 bits as base64url (the id's randomness is the maker's job)
+
+struct Entry<T: Copying> {
+    public T data
+    public long createdMs
+    public long usedMs
+}
+
+// T must be Copying (`struct Account : Copying`): Get gives a copy, so a session's data is never shared with a caller.
+public struct Store<T: Copying> {
+    internal Map<string, Entry<T>> live
+    internal long idleMs
+    internal long maxAgeMs
+    internal unsigned long maxSessions
+
+    // Sessions end after `idleMs0` unused or `maxAgeMs0` in all; at most `maxSessions0` at once.
+    public constructor(long idleMs0, long maxAgeMs0, unsigned long maxSessions0) {
+        live = Map<string, Entry<T>>()
+        idleMs = idleMs0
+        maxAgeMs = maxAgeMs0
+        maxSessions = maxSessions0
+    }
+
+    // How many sessions are held (some may have ended and not been swept yet).
+    public function Count(this) -> unsigned long {
+        return live.Length()
+    }
+
+    // A new session `id` holding `data`, made at `nowMs`. False when the id is too short, has a character a cookie
+    // cannot carry, is already in use, or the store is full (after sweeping the ended ones).
+    public function Create(ref this, string_view id, own T data, long nowMs) -> bool {
+        if (id.length < kMinIdLength || !cookie.IsCookieValue(id) || id[0] == 34) {
+            return false
+        }
+        string k = string(id)
+        if (live.Has(k)) {
+            return false
+        }
+        if (live.Length() >= maxSessions) {
+            Sweep(nowMs)
+            if (live.Length() >= maxSessions) {
+                return false
+            }
+        }
+        live.Set(string(id), Entry<T> { data = data, createdMs = nowMs, usedMs = nowMs })
+        return true
+    }
+
+    internal function Ended(this, Entry<T> e, long nowMs) -> bool {
+        return nowMs - e.usedMs >= idleMs || nowMs - e.createdMs >= maxAgeMs
+    }
+
+    // The data of session `id` at `nowMs` (which counts as a use), or None when there is none or it has ended (then it
+    // is taken out).
+    public function Get(ref this, string_view id, long nowMs) -> T? {
+        string k = string(id)
+        if (!live.Has(k)) {
+            return None
+        }
+        if (Ended(live.Get(k), nowMs)) {
+            live.Remove(k)
+            return None
+        }
+        ref Entry<T> e = live.At(k)
+        e.usedMs = nowMs
+        return e.data.Copy()
+    }
+
+    // The data of a live session replaced; false when there is no such session.
+    public function Put(ref this, string_view id, own T data, long nowMs) -> bool {
+        string k = string(id)
+        if (!live.Has(k) || Ended(live.Get(k), nowMs)) {
+            return false
+        }
+        ref Entry<T> e = live.At(k)
+        e.data = data
+        e.usedMs = nowMs
+        return true
+    }
+
+    // Session `id` ended (signing out); whether there was one.
+    public function Remove(ref this, string_view id) -> bool {
+        return live.Remove(string(id))
+    }
+
+    // Every ended session taken out; how many.
+    public function Sweep(ref this, long nowMs) -> unsigned long {
+        List<string> gone = List<string>()
+        for (unsigned long s = 0; s < live.Slots(); s++) {
+            if (live.Filled(s)) {
+                if (Ended(live.ValueAt(s), nowMs)) {
+                    gone.Push(string(live.KeyAt(s).AsStr()))
+                }
+            }
+        }
+        foreach (g in gone) {
+            live.Remove(g)
+        }
+        return gone.Length()
+    }
+}
+
+// The cookie that carries a session id: Path=/, HttpOnly (scripts cannot read it), SameSite=Lax, Secure when `secure`
+// (always, once the server is behind https), and a Max-Age of `maxAgeMs` in seconds.
+public function Cookie(string_view name, string_view id, long maxAgeMs, bool secure) -> cookie.SetCookie {
+    cookie.SetCookie c = cookie.New(name, id)
+    c.path = string("/")
+    c.httpOnly = true
+    c.secure = secure
+    c.sameSite = cookie.SameSite.Lax
+    c.maxAge = maxAgeMs / 1000
+    return c
+}

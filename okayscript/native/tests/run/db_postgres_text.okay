@@ -79,4 +79,5 @@ function main() {
     }
     print(db.IsRetryable(db.DbError.Query(string("40001"), string("could not serialize access"))))
     print(db.IsRetryable(db.DbError.Query(string("23505"), string("duplicate key"))))
+
 }

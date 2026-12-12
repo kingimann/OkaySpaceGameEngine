@@ -1,0 +1,236 @@
+module okay.http.cookie
+import okay.http
+import okay.time
+
+// okay.http.cookie: the Cookie field a browser sends, read into name and value pairs, and Set-Cookie fields written
+// with their attributes. For a server: `cookie.Jar j = cookie.Read(request.headers)`, `j.Get("sid") ?? ""`; and
+// `cookie.SetCookie c = cookie.New("sid", token)`, `c.httpOnly = true`, `try cookie.Add(ref response.headers, c)`.
+//
+// What it does: RFC 6265 section 4.2 (the Cookie field: "name=value" pairs split by ';' and white space; every Cookie
+// line of a request is read) and section 4.1 (Set-Cookie: a cookie-name that is a token, a cookie-value of
+// cookie-octets, optionally in double quotes, and the attributes Expires (an IMF-fixdate from okay.time), Max-Age,
+// Domain, Path, Secure and HttpOnly), and the SameSite attribute (Strict, Lax, None) of the IETF draft that revises
+// RFC 6265 (draft-ietf-httpbis-rfc6265bis, section 4.1.2.7). Reading is lenient as RFC 6265 section 5.4 asks (a pair
+// with a bad value is skipped, not an error); writing is strict: a name or value a browser would misread is refused, so
+// a CR, LF or ';' can never be slipped into a Set-Cookie line. At most kMaxCookies pairs are read from one request.
+//
+// Our own code, written from RFC 6265 (sections 4.1, 4.2 and 5.4) and the SameSite section of
+// draft-ietf-httpbis-rfc6265bis. No other project's code was read or followed.
+
+public const unsigned long kMaxCookies = 200
+
+// The cookies of one request, in the order they came.
+public struct Jar {
+    internal List<string> names
+    internal List<string> values
+
+    public constructor() {
+        names = List<string>()
+        values = List<string>()
+    }
+    public function Count(this) -> unsigned long {
+        return names.Length()
+    }
+    public function Name(this, unsigned long i) -> string_view {
+        return names[i].AsStr()
+    }
+    public function Value(this, unsigned long i) -> string_view {
+        return values[i].AsStr()
+    }
+    // The first cookie named `name` (exact bytes), or none.
+    public function Get(this, string_view name) -> string_view? {
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (names[i].AsStr() == name) {
+                return values[i].AsStr()
+            }
+        }
+        return None
+    }
+    public function Has(this, string_view name) -> bool {
+        return !(Get(name) is None)
+    }
+}
+
+// A cookie-octet (RFC 6265 4.1.1): US-ASCII but controls, white space, '"', ',', ';' and '\'.
+public function IsCookieOctet(unsigned char c) -> bool {
+    return c == 0x21 || (c >= 0x23 && c <= 0x2B) || (c >= 0x2D && c <= 0x3A) || (c >= 0x3C && c <= 0x5B) ||
+           (c >= 0x5D && c <= 0x7E)
+}
+
+// Is `v` a cookie-value: cookie-octets, or cookie-octets in one pair of double quotes?
+public function IsCookieValue(string_view v) -> bool {
+    string_view inner = v
+    if (v.length >= 2 && v[0] == 34 && v[v.length - 1] == 34) {
+        inner = v[1..(v.length - 1)]
+    }
+    for (unsigned long i = 0; i < inner.length; i++) {
+        if (!IsCookieOctet(inner[i])) {
+            return false
+        }
+    }
+    return true
+}
+
+// Every pair of every Cookie line of `h`. A pair whose name is not a token or whose value is not a cookie-value is
+// skipped; the double quotes around a value are taken off.
+public function Read(http.Headers h) -> Jar {
+    Jar j = Jar()
+    for (unsigned long i = 0; i < h.Count(); i++) {
+        if (http.SameNoCase(h.Name(i), "Cookie")) {
+            ReadLine(ref j, h.Value(i))
+        }
+    }
+    return j
+}
+
+// The pairs of one Cookie value ("a=1; b=2") added to `j`.
+public function ReadLine(ref Jar j, string_view line) {
+    unsigned long start = 0
+    while (start < line.length) {
+        unsigned long end = start
+        while (end < line.length && line[end] != 59) {
+            end++
+        }
+        string_view piece = Trim(line[start..end])
+        long eq = piece.Find("=")
+        if (eq > 0) {
+            string_view name = Trim(piece[0..(eq as unsigned long)])
+            string_view value = Trim(piece[((eq as unsigned long) + 1)..piece.length])
+            if (http.IsToken(name) && IsCookieValue(value)) {
+                if (j.Count() >= kMaxCookies) {
+                    return
+                }
+                if (value.length >= 2 && value[0] == 34) {
+                    value = value[1..(value.length - 1)]
+                }
+                j.names.Push(string(name))
+                j.values.Push(string(value))
+            }
+        }
+        start = end + 1
+    }
+}
+
+// Space and tab off both ends.
+function Trim(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && (s[a] == 32 || s[a] == 9)) {
+        a++
+    }
+    while (b > a && (s[b - 1] == 32 || s[b - 1] == 9)) {
+        b--
+    }
+    return s[a..b]
+}
+
+// SameSite (draft-ietf-httpbis-rfc6265bis 4.1.2.7). Unset writes no attribute.
+public enum SameSite { Unset, Strict, Lax, None }
+
+// One Set-Cookie field. `maxAge` less than 0 writes no Max-Age (0 asks the browser to drop the cookie at once);
+// `expiresUnix` 0 writes no Expires (seconds since 1970 otherwise).
+public struct SetCookie {
+    public string name
+    public string value
+    public string path
+    public string domain
+    public long maxAge
+    public long expiresUnix
+    public bool secure
+    public bool httpOnly
+    public SameSite sameSite
+
+    public constructor() {
+        name = string("")
+        value = string("")
+        path = string("")
+        domain = string("")
+        maxAge = -1
+        expiresUnix = 0
+        secure = false
+        httpOnly = false
+        sameSite = SameSite.Unset
+    }
+}
+
+// A cookie `name`=`value` with no attributes.
+public function New(string_view name, string_view value) -> SetCookie {
+    SetCookie c = SetCookie()
+    c.name = string(name)
+    c.value = string(value)
+    return c
+}
+
+// A Set-Cookie that makes the browser drop the cookie `name` (at `path`): an empty value with Max-Age=0.
+public function Remove(string_view name, string_view path = "/") -> SetCookie {
+    SetCookie c = New(name, "")
+    c.path = string(path)
+    c.maxAge = 0
+    return c
+}
+
+// The Set-Cookie value of `c` ("sid=abc; Path=/; Max-Age=3600; HttpOnly"); BadMessage when the name is not a token,
+// the value not a cookie-value, or Path or Domain hold a control character or ';' (RFC 6265 4.1.1's av-octets).
+// SameSite=None without Secure is refused too (browsers drop such a cookie).
+public function Text(SetCookie c) -> string throws http.HttpError {
+    if (!http.IsToken(c.name.AsStr())) {
+        throw http.HttpError.BadMessage("a cookie name that is not a token")
+    }
+    if (!IsCookieValue(c.value.AsStr())) {
+        throw http.HttpError.BadMessage("a cookie value with a character a cookie may not hold")
+    }
+    if (!AttrValue(c.path.AsStr()) || !AttrValue(c.domain.AsStr())) {
+        throw http.HttpError.BadMessage("a cookie Path or Domain with a control character or ';'")
+    }
+    if (c.sameSite == SameSite.None && !c.secure) {
+        throw http.HttpError.BadMessage("SameSite=None needs Secure")
+    }
+    string out = string(c.name.AsStr())
+    out.Append("=")
+    out.Append(c.value.AsStr())
+    if (c.expiresUnix != 0) {
+        out.Append("; Expires=")
+        out.Append(time.FromUnix(c.expiresUnix).HttpDate().AsStr())
+    }
+    if (c.maxAge >= 0) {
+        out.Append("; Max-Age=")
+        out.AppendI64(c.maxAge)
+    }
+    if (c.domain.Length() > 0) {
+        out.Append("; Domain=")
+        out.Append(c.domain.AsStr())
+    }
+    if (c.path.Length() > 0) {
+        out.Append("; Path=")
+        out.Append(c.path.AsStr())
+    }
+    if (c.secure) {
+        out.Append("; Secure")
+    }
+    if (c.httpOnly) {
+        out.Append("; HttpOnly")
+    }
+    match (c.sameSite) {
+        Unset => {}
+        Strict => out.Append("; SameSite=Strict")
+        Lax => out.Append("; SameSite=Lax")
+        None => out.Append("; SameSite=None")
+    }
+    return out
+}
+
+// `c` as one more Set-Cookie line of `h` (several cookies need several lines, RFC 6265 3: never joined with commas).
+public function Add(ref http.Headers h, SetCookie c) throws http.HttpError {
+    string t = try Text(c)
+    h.Add("Set-Cookie", t.AsStr())
+}
+
+function AttrValue(string_view v) -> bool {
+    for (unsigned long i = 0; i < v.length; i++) {
+        unsigned char b = v[i]
+        if (b < 32 || b == 127 || b == 59) {
+            return false
+        }
+    }
+    return true
+}

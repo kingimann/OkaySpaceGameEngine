@@ -1500,6 +1500,19 @@ private:
     void SkipModifiers() { while (Check(Tok::Ident) && IsModifierWord(Peek().text)) ++m_pos; }
     // `-> type` after a function's parameters: the result (its kind; KAny for a class, a list or an array type).
     unsigned char ParseResultType(const Token& arrow) {
+        if (m_scoped && Check(Tok::LParen) && Peek().line == arrow.line) {   // `-> (long, long)`: a tuple (design note 217)
+            std::size_t j = m_pos;
+            bool comma = false;
+            for (int depth = 0; m_toks[j].type != Tok::End; ++j) {
+                if (m_toks[j].type == Tok::LParen) ++depth;
+                else if (m_toks[j].type == Tok::RParen && --depth == 0) break;
+                else if (m_toks[j].type == Tok::Comma && depth == 1) comma = true;
+            }
+            if (comma && m_toks[j].type == Tok::RParen && m_toks[j + 1].type != Tok::Arrow) {
+                m_pos = j + 1;
+                return KAny;
+            }
+        }
         // `-> const T[]` (design note 212): a read-only slice; the VM's arrays are the same value either way
         if (Check(Tok::Ident) && Peek().text == "const" && m_toks[m_pos + 1].type == Tok::Ident && m_toks[m_pos + 2].type == Tok::LBracket &&
             m_toks[m_pos + 3].type == Tok::RBracket && Peek().line == arrow.line)
@@ -1578,6 +1591,7 @@ private:
                 if (t == Tok::Lt) ++depth;
                 else if (t == Tok::Gt) { if (--depth == 0) { ++j; break; } }
                 else if (t == Tok::Question && TouchesPrevious(j)) continue;   // `List<long?>` (design note 192)
+                else if ((t == Tok::LParen || t == Tok::RParen) && m_scoped) continue;   // `List<(int, long)>` (note 217)
                 else if (t != Tok::Ident && t != Tok::Comma && t != Tok::LBracket && t != Tok::RBracket) return i;
             }
             if (depth != 0) return i;
@@ -1887,6 +1901,12 @@ private:
             else if (m_toks[j].type != Tok::Ident && m_toks[j].type != Tok::Comma && m_toks[j].type != Tok::Lt &&
                      m_toks[j].type != Tok::Gt && m_toks[j].type != Tok::Question && m_toks[j].type != Tok::LParen)
                 return false;
+        }
+        // `(long, bool) p`: a tuple type (T-26, design note 217), a comma inside and the name right after
+        if (m_scoped && m_toks[j].type == Tok::RParen && m_toks[j + 1].type == Tok::Ident && m_toks[j + 1].line == m_toks[j].line) {
+            bool comma = false;
+            for (std::size_t q = i + 1; q < j; ++q) comma = comma || m_toks[q].type == Tok::Comma;
+            if (comma) { m_pos = j + 1; return true; }
         }
         if (m_toks[j].type != Tok::RParen || m_toks[j + 1].type != Tok::Arrow || m_toks[j + 2].type != Tok::Ident) return false;
         const std::size_t after = SkipTypeSuffix(j + 3);
@@ -3013,8 +3033,10 @@ private:
             return st;
         }
         // var [a, b] = list / var {x, y} = map; and [a, b] = [b, a] (assignment)
-        if (Check(Tok::Var) && (m_toks[m_pos + 1].type == Tok::LBracket || m_toks[m_pos + 1].type == Tok::LBrace)) {
-            ++m_pos;
+        if (Check(Tok::Var) && (m_toks[m_pos + 1].type == Tok::LBracket || m_toks[m_pos + 1].type == Tok::LBrace ||
+                                (m_scoped && m_toks[m_pos + 1].type == Tok::LParen && m_toks[m_pos + 2].type == Tok::Ident &&
+                                 (m_toks[m_pos + 3].type == Tok::Comma || m_toks[m_pos + 3].type == Tok::RParen)))) {
+            ++m_pos;   // `var (a, b) = t` unpacks a tuple (`_` skips an item; design note 217)
             return ParseDestructure(true);
         }
         if (Check(Tok::LBracket) && IsDestructureAssignAhead()) return ParseDestructure(false);
@@ -3415,7 +3437,7 @@ private:
     // `[a, _, c]` or `{x, y: py}`: the names to unpack into, from the opening bracket through the closing one.
     void ParseUnpackNames(DestructureStmt& st) {
         st.isMap = Check(Tok::LBrace);
-        const Tok close = st.isMap ? Tok::RBrace : Tok::RBracket;
+        const Tok close = st.isMap ? Tok::RBrace : Check(Tok::LParen) ? Tok::RParen : Tok::RBracket;
         ++m_pos;   // '[' or '{'
         while (!Check(close)) {
             std::string key = Expect(Tok::Ident, "a name to unpack into").text;
@@ -3430,7 +3452,7 @@ private:
             if (st.isMap) st.keys.push_back(key);
             if (!Match(Tok::Comma)) break;
         }
-        Expect(close, st.isMap ? "'}'" : "']'");
+        Expect(close, st.isMap ? "'}'" : close == Tok::RParen ? "')'" : "']'");
         if (st.names.empty()) throw ScriptError("nothing to unpack", Peek().line, Peek().column);
     }
     // The rest of `for [a, b] in xs body` (or `foreach (var [a, b] in xs) body` when `paren`): a loop over a hidden
@@ -3466,9 +3488,14 @@ private:
     StmtPtr ParseDestructure(bool declare) {
         auto st = std::make_unique<DestructureStmt>();
         st->declare = declare;
+        const Token open = Peek();
         ParseUnpackNames(*st);
         Expect(Tok::Assign, "'=' after the names to unpack");
         st->init = ParseExpression();
+        if (m_scoped && open.type == Tok::LParen)   // `var (a, b) = (1, 2, 3)`: as natively (design note 217)
+            if (auto* t = dynamic_cast<const CallExpr*>(st->init.get()); t && t->name == "__tuple" && t->args.size() != st->names.size())
+                throw ScriptError("error OS2162: this tuple has " + std::to_string(t->args.size()) + " items, and " +
+                                  std::to_string(st->names.size()) + " names are given", open.line, open.column + 1);
         Match(Tok::Semicolon);
         return st;
     }
@@ -5055,7 +5082,24 @@ private:
                 if (!two && m_enums.count(ty)) { m_pos = close + 1; return ParseUnary(); }   // (State)2
             }
         }
-        if (Match(Tok::LParen)) { auto e = ParseExpression(); Expect(Tok::RParen, "')'"); return e; }
+        if (Match(Tok::LParen)) {
+            const Token open = Prev();
+            auto e = ParseExpression();
+            if (m_scoped && Check(Tok::Comma)) {   // `(a, b)`: a tuple of up to 4 items, as natively (T-26, design note 217)
+                auto t = std::make_unique<CallExpr>("__tuple");
+                t->line = open.line;
+                t->args.push_back(std::move(e));
+                while (Match(Tok::Comma)) t->args.push_back(ParseExpression());
+                if (t->args.size() > 4)
+                    throw ScriptError("error OS2162: a tuple has at most 4 items: use a struct, whose fields have names",
+                                      open.line, open.column);
+                t->argNames.assign(t->args.size(), std::string());
+                Expect(Tok::RParen, "')'");
+                return t;
+            }
+            Expect(Tok::RParen, "')'");
+            return e;
+        }
         if (Check(Tok::LBrace)) return ParseBraceList();   // int[] a = { 1, 2, 3 };
         if (Match(Tok::LBracket)) { // array literal [a, b, c]
             auto arr = std::make_unique<ArrayExpr>();

@@ -209,6 +209,15 @@ template <class V> bool ValuesEqual(const V& a, const V& b) {
             return true;
         }
     }
+    if constexpr (detail::HasInt<V>::value) {   // two tuples (T-26, design note 217): item by item
+        auto ta = a.AsArray(), tb = b.AsArray();
+        if (ta && tb && (ta->tuple || tb->tuple)) {
+            if (ta->size() != tb->size()) return false;
+            for (std::size_t i = 0; i < ta->size(); ++i)
+                if (!ValuesEqual((*ta)[i], (*tb)[i])) return false;
+            return true;
+        }
+    }
     if (detail::IsClassInstance(a) || detail::IsClassInstance(b)) {
         if (detail::IsClassInstance(a) && detail::IsClassInstance(b)) return a.AsMap().get() == b.AsMap().get();
         return false;
@@ -728,6 +737,13 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
     b["__item"] = [](std::vector<V>& a) { return a.empty() ? V{} : OptionalState(a[0]) == 2 ? OptionalItem(a[0]) : a[0]; };
     b["__bound"] = [](std::vector<V>&) { return V{true}; };
     b["__no_arm"] = [](std::vector<V>&) -> V { throw RuntimeError("no arm of this `match` takes the value", 0); };
+    // __tuple(a, b, ..): a tuple (T-26, design note 217): a list marked so, printed `(a, b)`, compared item by item
+    b["__tuple"] = [](std::vector<V>& a) -> V {
+        V t = V::MakeArray();
+        *t.AsArray() = a;
+        if constexpr (HasInt<V>::value) t.AsArray()->tuple = true;
+        return t;
+    };
     // __lend(x): x itself, not copied where it is kept: an array lent to a slice parameter (design note 212)
     b["__lend"] = [](std::vector<V>& a) -> V { return a.empty() ? V{} : a[0]; };
     // __error_of(e, "E"): whether a caught error is a case of the enum E ("" matches any): which `catch (E e)` clause of

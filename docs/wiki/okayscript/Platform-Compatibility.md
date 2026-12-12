@@ -128,7 +128,10 @@ Not done or not verified on Windows (design note 20.3, 28.5, 30.7):
 | `okay.fs`: whole files, `File`, Stat, folders, rename, remove, listing | Implemented | simulator + real | stand-ins + real |
 | Threads, `okay.sync`, `threadlocal` | Implemented (16,000 runs, 0 failures) | simulator (16,000 runs, 1,000 interleavings) + real | stand-ins (16,000 runs) + real |
 | Raw system calls `sys.SyscallN` | any number | only calls in the table (OS2031 otherwise) | only calls the Windows layer does (OS2031 otherwise) |
-| `extern "C"` / `export "C"` in an executable | export: yes; extern: no (OS2040, an executable has no C library to link) | no (OS2040) | no (OS2040) |
+| `extern "C"` / `export "C"` in an executable | export: yes; extern: no in the program's own files (OS2040); a program that imports okay.dylib is hosted (dynamically linked to glibc, 2026-12-12) | no (OS2040) | no (OS2040) |
+| `okay.dylib`, `okay.crypto` in a program | yes (hosted: needs glibc and, for okay.crypto, libsodium and libcrypto installed) | no (OS2040) | yes (unverified on real Windows) |
+| `okay.tls`, `okay.https` (client and server) | yes (hosted; libssl 1.1 or 3 installed) | no (OS2040) | no (SChannel not done: NotSupported) |
+| Unix domain sockets (`net.ConnectUnix`, `ListenUnix`) | yes, with abstract names | written, not run (the simulator runs threads in turns) | written (Windows 10 1803+, paths only), not run |
 | `--emit obj` objects | Implemented (ELF) | Experimental (ELF, AAPCS64 edges, `.eh_frame`; linked with g++ on a real ARM64 runner) | Experimental (COFF, `.pdata`/`.xdata`; linked with MinGW and run on a real Windows runner) |
 | Shared libraries from objects | tested (`g++ -shared`, 11 programs) | not linked or run | DLLs not tested |
 | Unwind tables in programs (gdb, perf) | yes | yes | no |

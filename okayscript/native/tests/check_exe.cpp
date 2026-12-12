@@ -5,6 +5,9 @@
 // segment, no PT_INTERP (no program interpreter, so no dynamic loader) and no PT_DYNAMIC (no shared libraries), and
 // none of the names a C library or dynamic loader would leave in a file (libc.so, GLIBC_, ld-linux, __libc_). The map
 // (`okayscript build --map`) is checked by reader_util.hpp's checkMap.
+// With --hosted (an x86-64 program that loads libraries, design note 60): the program must instead be dynamically
+// linked to the C library: a PT_INTERP naming /lib64/ld-linux-x86-64.so.2 and a PT_DYNAMIC; the C library's names are
+// then expected, but no versioned symbol (GLIBC_: no C library code was linked in, only its functions are named).
 // Written from the System V ELF gABI (ELF header, program header table, segment types). Our own code.
 #include "reader_util.hpp"
 
@@ -24,7 +27,8 @@ namespace {
 
 int main(int argc, char** argv) {
     bool arm64 = argc == 5 && std::string(argv[3]) == "--machine" && std::string(argv[4]) == "arm64";
-    if (argc != 3 && !arm64) return fail("usage: check_exe <executable> <map> [--machine arm64]");
+    const bool hosted = argc == 4 && std::string(argv[3]) == "--hosted";
+    if (argc != 3 && !arm64 && !hosted) return fail("usage: check_exe <executable> <map> [--machine arm64 | --hosted]");
     std::ifstream in(argv[1], std::ios::binary);
     std::vector<unsigned char> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (b.size() < 64) return fail("too small for an ELF64 header");
@@ -38,15 +42,27 @@ int main(int argc, char** argv) {
     std::uint64_t phnum = le(b, 56, 2);
     if (phentsize < 56 || phoff + phentsize * phnum > b.size()) return fail("bad program header table");
     int loads = 0;
+    bool dynamic = false;
+    std::string interp;
     for (std::uint64_t i = 0; i < phnum; ++i) {
-        std::uint64_t type = le(b, static_cast<std::size_t>(phoff + i * phentsize), 4);
+        const auto at = static_cast<std::size_t>(phoff + i * phentsize);
+        std::uint64_t type = le(b, at, 4);
         if (type == 1) ++loads;
-        if (type == 2) return fail("has a PT_DYNAMIC segment (shared libraries)");
-        if (type == 3) return fail("has a PT_INTERP segment (a dynamic loader)");
+        if (type == 2 && !hosted) return fail("has a PT_DYNAMIC segment (shared libraries)");
+        if (type == 3 && !hosted) return fail("has a PT_INTERP segment (a dynamic loader)");
+        if (type == 2) dynamic = true;
+        if (type == 3) {
+            std::uint64_t off = le(b, at + 8, 8), size = le(b, at + 32, 8);
+            if (size == 0 || off + size > b.size()) return fail("bad PT_INTERP");
+            interp.assign(b.begin() + static_cast<std::ptrdiff_t>(off), b.begin() + static_cast<std::ptrdiff_t>(off + size - 1));
+        }
     }
     if (loads == 0) return fail("no PT_LOAD segment");
+    if (hosted && interp != "/lib64/ld-linux-x86-64.so.2") return fail("hosted, but PT_INTERP is '" + interp + "'");
+    if (hosted && !dynamic) return fail("hosted, but no PT_DYNAMIC segment");
     const std::string bytes(b.begin(), b.end());
     for (const char* word : {"libc.so", "GLIBC_", "ld-linux", "__libc_"}) {
+        if (hosted && std::strcmp(word, "GLIBC_") != 0) continue;
         if (bytes.find(word) != std::string::npos) return fail(std::string("contains '") + word + "'");
     }
     const std::string mapProblem = checkMap(argv[2]);

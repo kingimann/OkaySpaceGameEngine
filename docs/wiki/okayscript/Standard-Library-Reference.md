@@ -19,6 +19,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.core (prelude)](#okaycore-prelude)
 - [okay.mem (prelude)](#okaymem-prelude)
 - [okay.dylib](#okaydylib)
+- [okay.crypto](#okaycrypto)
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.hash](#okayhash)
@@ -47,6 +48,8 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.process](#okayprocess)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
+- [okay.tls](#okaytls)
+- [okay.https](#okayhttps)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.os.layer (internal)](#okayoslayer-internal)
@@ -232,11 +235,13 @@ File: `okayscript/okay/mem.okay`. The heap allocator, `Box<T>`, and the live cou
 ## okay.dylib
 
 File: `okayscript/okay/dylib.okay`. Libraries loaded while the program runs: a DLL on Windows, a shared object (`.so`)
-on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); Linux x64
-and ARM64 **objects only** (`--emit obj`, through the C or C++ program's dlopen, dlsym, dlclose). A Linux program
-OkayScript writes has no C library, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are
-partly done: the `plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the
-simulator only. Details: [Native Library
+on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); linux-x64
+programs (**Tested and functional** since 2026-12-12: a program that imports okay.dylib is *hosted*, dynamically linked
+to the C library, which starts it, so dlopen, dlsym and dlclose work; its threads are started by the C library too);
+Linux x64 and ARM64 objects (`--emit obj`, through the C or C++ program's dlopen). A linux-arm64 program has no C
+library yet, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are partly done: the
+`plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the simulator only.
+Details: [Native Library
 Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
 
 | Name | Signature | What it does | Fails |
@@ -247,6 +252,76 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 | `Library.IsOpen` | `function IsOpen(this) -> bool` | whether it is loaded | |
 | `ErrorText` | `function ErrorText(LibraryError e) -> string_view` | the error in words | |
 | `LibraryError` | `NotFound`, `NotALibrary`, `NoSuchSymbol`, `InvalidName`, `Closed`, `Failed(string reason)` | why | |
+
+## okay.crypto
+
+File: `okayscript/okay/crypto.okay` (design note 198). **Status: Tested and functional** on linux-x64 (published test
+vectors, `tests/run/crypto_vectors.okay`); **Implemented but untested** on windows-x64 (libsodium.dll and the system's
+bcrypt.dll; nothing was run on Windows); refused in linux-arm64 programs (it loads libraries: OS2040, see okay.dylib).
+OkayScript never implements a cryptographic algorithm itself: everything here is a call into a vetted library loaded
+while the program runs (the owner allowed third-party code for cryptography only, 2026-12-12):
+
+- **libsodium** (ISC licence) for hashes, HMAC, Argon2id, Ed25519, X25519 and XChaCha20-Poly1305: `libsodium.so.26`,
+  `.so.23` or `libsodium.so` on Linux (`apt install libsodium23`), `libsodium.dll` beside the program or on `PATH` on
+  Windows.
+- **libcrypto** (OpenSSL, Apache 2.0) on Linux for `Sha1` and `Pbkdf2Sha256` (`libcrypto.so.3` or `.so.1.1`); the
+  system's own `bcrypt.dll` on Windows instead.
+- **No library** for `RandomBytes` and `RandomBelow`: the operating system's source (Linux `getrandom`, Windows
+  `BCryptGenRandom`).
+
+A missing library is the error `Unavailable` with its name; nothing is loaded until a function needs it, and then once
+per program (safe on several threads). Byte strings go in as `string_view` and come out as `string` (any bytes; use
+`HexEncode` or `okay.base64` to show them).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `RandomBytes` | `function RandomBytes(unsigned long n) -> string throws CryptoError` | `n` secure random bytes (tokens, keys, salts, nonces) | `Failed` if the system's source fails |
+| `RandomBelow` | `function RandomBelow(unsigned long upper) -> unsigned long throws CryptoError` | a uniform secure random number in `[0, upper)` (no modulo bias) | `BadInput` for 0 |
+| `Sha256`, `Sha512` | `function Sha256(string_view data) -> string throws CryptoError` | SHA-256 (32 bytes), SHA-512 (64 bytes), FIPS 180-4 | `Unavailable` |
+| `Blake2b` | `function Blake2b(string_view data, unsigned long size = 32, string_view key = "") -> string throws CryptoError` | BLAKE2b (RFC 7693), 16 to 64 bytes, optionally keyed (16 to 64 bytes) | `BadInput`, `Unavailable` |
+| `HmacSha256`, `HmacSha512` | `function HmacSha256(string_view key, string_view data) -> string throws CryptoError` | HMAC (RFC 2104) with a key of any length | `Unavailable` |
+| `Sha1` | `function Sha1(string_view data) -> string throws CryptoError` | SHA-1, 20 bytes. **Not for security** (collisions can be made): only for protocols that require it, such as the WebSocket handshake (RFC 6455) | `Unavailable` |
+| `Pbkdf2Sha256` | `function Pbkdf2Sha256(string_view password, string_view salt, unsigned int iterations, unsigned long size) -> string throws CryptoError` | PBKDF2-HMAC-SHA-256 (RFC 8018), 1 to 1024 bytes: SCRAM-SHA-256's `Hi()` (RFC 7677). To store passwords use `PasswordHash` | `BadInput`, `Unavailable` |
+| `PasswordHash` | `function PasswordHash(string_view password) -> string throws CryptoError` | an Argon2id storage string with its own salt and cost (`$argon2id$v=19$m=65536,t=2,p=1$...`) | `Failed` (out of memory) |
+| `PasswordVerify` | `function PasswordVerify(string_view stored, string_view password) -> bool throws CryptoError` | whether `password` matches `stored` (false for a damaged string) | `Unavailable` |
+| `PasswordNeedsRehash` | `function PasswordNeedsRehash(string_view stored) -> bool throws CryptoError` | whether `stored` uses another cost than `PasswordHash` now does | `Unavailable` |
+| `DeriveKey` | `function DeriveKey(string_view password, string_view salt, unsigned long size = 32) -> string throws CryptoError` | an Argon2id key from a password and a 16-byte salt | `BadInput`, `Failed` |
+| `SignKeyPair`, `SignKeyPairFromSeed` | `function SignKeyPairFromSeed(string_view seed) -> SignKeys throws CryptoError` | an Ed25519 key pair (`publicKey` 32 bytes, `secretKey` 64), random or from a 32-byte seed (RFC 8032) | `BadInput` |
+| `Sign` | `function Sign(string_view secretKey, string_view message) -> string throws CryptoError` | the 64-byte Ed25519 signature | `BadInput` |
+| `Verify` | `function Verify(string_view publicKey, string_view message, string_view signature) -> bool throws CryptoError` | whether the signature is valid (false for wrong sizes) | `Unavailable` |
+| `ExchangeKeyPair`, `ExchangeKeyPairFromSecret` | `function ExchangeKeyPairFromSecret(string_view secret) -> ExchangeKeys throws CryptoError` | an X25519 key pair (RFC 7748), 32 bytes each | `BadInput` |
+| `SharedSecret` | `function SharedSecret(string_view mySecret, string_view theirPublic) -> string throws CryptoError` | the 32-byte X25519 shared secret (hash it before use) | `BadInput`, `Failed` for a weak public key |
+| `NewKey`, `NewNonce` | `function NewKey() -> string throws CryptoError` | a random 32-byte key, a random 24-byte nonce | |
+| `Encrypt` | `function Encrypt(string_view key, string_view nonce, string_view plain, string_view extra = "") -> string throws CryptoError` | XChaCha20-Poly1305: the ciphertext and a 16-byte tag; `extra` is authenticated, not encrypted. Never reuse a nonce with one key | `BadInput` |
+| `Decrypt` | `function Decrypt(string_view key, string_view nonce, string_view sealed, string_view extra = "") -> string throws CryptoError` | the plain text after checking the tag | `NotAuthentic`, `BadInput` |
+| `Seal`, `Open` | `function Seal(string_view key, string_view plain, string_view extra = "") -> string throws CryptoError` | `Encrypt` with a new random nonce put first; `Open` reads it back | `NotAuthentic` |
+| `Equal` | `function Equal(string_view a, string_view b) -> bool throws CryptoError` | comparison in constant time (for tags and tokens) | `Unavailable` |
+| `Wipe` | `function Wipe(ref string s)` | zeroes the string's bytes and empties it | |
+| `ErrorText` | `function ErrorText(CryptoError e) -> string_view` | the error in words | |
+| `CryptoError` | `Unavailable(string why)`, `BadInput(string why)`, `NotAuthentic`, `Failed(string why)` | why | |
+| sizes | `kSha256Size` 32, `kSha512Size` 64, `kSha1Size` 20, `kSignPublicSize` 32, `kSignSecretSize` 64, `kSignatureSize` 64, `kSeedSize` 32, `kExchangeSize` 32, `kKeySize` 32, `kNonceSize` 24, `kTagSize` 16, `kSaltSize` 16 | | |
+
+```okayscript run
+import okay.crypto as crypto
+
+function main() throws crypto.CryptoError {
+    print(HexEncode(try crypto.Sha256("abc")))
+    string stored = try crypto.PasswordHash("correct horse")
+    print(try crypto.PasswordVerify(stored, "correct horse"))
+    string key = try crypto.NewKey()
+    string box = try crypto.Seal(key, "a secret")
+    print(try crypto.Open(key, box))
+}
+```
+
+```output
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+true
+a secret
+```
+
+Not there yet: streaming (incremental) hashing, RSA and ECDSA (P-256) signatures, AES-GCM, HKDF, certificates. TLS is
+planned on the same libraries ([Language Development Roadmap](Language-Development-Roadmap)).
 
 ## okay.collections (prelude)
 
@@ -2347,8 +2422,9 @@ piped through cat
 
 File: `okayscript/okay/net.okay`; `import okay.net`. Networking (stage 14): IPv4 and IPv6 addresses, TCP connections
 and listeners, UDP sockets, name lookup and a readiness poller. All three targets; the work is done by `okay.net.layer`
-(one file per system: Linux system calls, Windows Winsock in `ws2_32.dll`). Not in the script VM. No TLS (encrypted
-connections are not part of it).
+(one file per system: Linux system calls, Windows Winsock in `ws2_32.dll`). Not in the script VM. TLS on a
+`TcpStream` comes from [okay.tls](#okaytls) (2026-12-12): the stream stays a `TcpStream`, its reads and writes go through
+TLS. Unix domain sockets (2026-12-12): `ConnectUnix`, `ListenUnix` (below).
 
 Every call that waits blocks its thread, unless the socket was made non-blocking (`SetNonBlocking(true)`): then a call
 that would wait throws `NetError.WouldBlock`, and a `Poller` says when to call again. `SetTimeout(ms)` bounds each wait
@@ -2378,6 +2454,10 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 | `TcpStream` | `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadExact(ref string out, unsigned long n)`, `.Write(string_view)`, `.SetTimeout(ms)`, `.SetNoDelay(bool)`, `.SetNonBlocking(bool)`, `.ShutdownWrite()`, `.LocalAddress()`, `.PeerAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | `Read` appends up to `max` bytes and gives how many: **0 means the other end closed**. `ReadExact` reads exactly `n` (`Reset` if the stream ends first). `Write` writes all. `SetNoDelay(true)`: small writes go out at once | `Reset`, `BrokenPipe`, `TimedOut`, `WouldBlock`, `Closed` |
 | `Listen` | `function Listen(Address at) -> TcpListener throws NetError` | listens (backlog 128). Port 0: the system picks one (`LocalAddress` says which). An IPv6 address takes IPv6 only | `AddressInUse`, ... |
 | `TcpListener` | `.Accept() -> TcpStream`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | the next connection (a blocking stream even when the listener is non-blocking) | `TimedOut`, `WouldBlock` |
+| `ConnectUnix` | `function ConnectUnix(string_view name, long ms = -1) -> TcpStream throws NetError` | **Tested and functional** on linux-x64 (2026-12-12; Windows 10+ AF_UNIX written, not run; the ARM64 simulator not run): a stream to the Unix domain socket `name`, a path, or `@` and an abstract name (Linux only, no file); `ms` becomes the stream's timeout | `NotFound` (no such path), `Refused` (a socket with no listener, or a file that is no socket), `InvalidArgument` (empty, a 0 byte, longer than `kUnixPathMax` = 107 bytes), `NotSupported` (an abstract name on Windows) |
+| `ListenUnix` | `function ListenUnix(string_view name, bool replace = false) -> TcpListener throws NetError` | listens on a Unix socket (backlog 128). Listening makes the socket file and closing leaves it; with `replace` an old socket file there is removed first (any other file is left: `AddressInUse`) | `AddressInUse`, `InvalidArgument`, ... |
+| `RemoveUnixPath` | `function RemoveUnixPath(string_view path) -> bool` | removes the socket file at `path` (only a socket file: Linux tells one by open(2) refusing it with ENXIO); true when one was removed | |
+| `.AttachTls`, `.IsTls`, `.WaitReady` | `unsafe function AttachTls(ref this, unsigned long session, ptr<unsigned long> ops) throws NetError`, `function IsTls(this) -> bool`, `function WaitReady(this, bool write) -> bool throws NetError` | for [okay.tls](#okaytls): a TLS session attached to the stream (its reads and writes then go through it; `Close` sends close_notify); whether one is; a wait for the socket within the timeout (false: it ran out). Async reads and writes do not go through TLS | |
 | `BindUdp` | `function BindUdp(Address at) -> UdpSocket throws NetError` | a UDP socket on `at` (port 0: picked) | `AddressInUse`, ... |
 | `OpenUdp` | `function OpenUdp(bool v6) -> UdpSocket throws NetError` | a UDP socket not bound yet (IPv4, or IPv6 only): `.Bind(at)` binds it, else its first `SendTo` binds a port the system picks | `NotSupported`, ... |
 | `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.Bind(Address at)`, `.WaitReadable(long ms) -> bool`, `.SetBroadcast(bool)`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost). `WaitReadable`: true when a datagram waits within `ms` (less than 0: no limit), false when the time ran out. `SetBroadcast(true)`: sends to 255.255.255.255 are allowed (LAN discovery). On Windows a UDP socket does not report an earlier datagram's "port unreachable" on a later receive (`SIO_UDP_CONNRESET` off), as on Linux | `MessageTooLong`, `TimedOut`, `InvalidArgument` (a second `Bind`) |
@@ -2398,7 +2478,8 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 `NetError` cases: `Refused`, `TimedOut`, `Reset`, `Aborted`, `BrokenPipe` (a write after the other end closed or after
 `ShutdownWrite`), `NotConnected`, `AddressInUse`, `AddressNotAvailable`, `NetworkUnreachable`, `HostUnreachable`,
 `NotFound` (a name with no address), `BadAddress`, `BadReply`, `MessageTooLong`, `WouldBlock`, `Closed`, `TooManyOpen`,
-`NotAllowed`, `InvalidArgument`, `NotSupported` (for example a machine with no IPv6), `Other(int number)`. Windows'
+`NotAllowed`, `InvalidArgument`, `NotSupported` (for example a machine with no IPv6), `Tls` (okay.tls: a handshake or a
+TLS record failed, also an end without close_notify; `tls.LastError()` says why), `Other(int number)`. Windows'
 Winsock codes are turned into these first.
 
 An echo over loopback in one thread (the system finishes a connection to a listening socket and keeps what was
@@ -2487,8 +2568,10 @@ File: `okayscript/okay/http.okay`; `import okay.http`. **Implemented** (design n
 windows-x64 (Windows checked through the stand-ins, not yet on a real Windows PC). On branch
 `claude/okayscript-http`, **not merged yet**. HTTP/1.1 (RFC 9112 and RFC 9110) over `okay.net`'s TCP: a client
 (`Get`, `Post`, `Send`), a server (`Serve`, `ServeConnection`), and `Connection` for both sides by hand. Not in the
-script VM. **No https**: TLS needs cryptography, which is never written by us, so `https://` URLs are refused with
-`Unsupported`.
+script VM. **https** is [okay.https](#okayhttps) (the same messages over [okay.tls](#okaytls), 2026-12-12); here an
+`https://` URL is refused with `Unsupported`, which says so. **Streamed bodies** (2026-12-12, **Tested and functional**
+on linux-x64; Windows through the stand-ins): `Open`/`OpenGet`/`Stream` give a `BodyReader` that hands out a response's
+body a part at a time, and `WriteRequestHead`/`WriteChunk`/`EndChunks` send a request body in chunks.
 
 **What it reads.** Bodies framed by `Content-Length`, by the chunked transfer coding (extensions skipped, trailer
 fields read and dropped) or, for a response only, by the end of the connection. No body for a response to `HEAD` or
@@ -2533,6 +2616,13 @@ once, accept on your own and give each connection to `ServeConnection` on a thre
 | `ReasonFor` | `function ReasonFor(int status) -> string_view` | RFC 9110's phrase (`Not Found`), and RFC 6585's for 428, 429, 431; `""` for one it does not name |
 | `IsToken`, `IsTokenChar`, `ListHas`, `SameNoCase` | | RFC 9110's token rule, a comma-separated list holding a token, ASCII letters in any case |
 | `kMaxLine`, `kMaxHead`, `kMaxFields`, `kDefaultMaxBody` | `public const` | 8192, 65536, 100, 16777216 |
+| `Open` | `function Open(string_view url, own Request r, long ms = 10000) -> BodyReader throws HttpError` | `r` sent as `Send` sends it; the response with its body still to read |
+| `OpenGet` | `function OpenGet(string_view url, long ms = 10000) -> BodyReader throws HttpError` | GET with the body to read a part at a time |
+| `Stream` | `function Stream(own Connection c, string_view method) -> BodyReader throws HttpError` | the response to a request already written on `c` (which the reader then owns) |
+| `BodyReader` | `.head` (the `Response` without its body), `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadAll(ref string out) -> unsigned long`, `.Done() -> bool`, `.Close()` | `Read` appends up to `max` bytes, **0 only at the body's end**; Content-Length, chunked (sizes, extensions, trailer and CRLFs checked) and to-the-end bodies; never more than one read held. The same limits: a Content-Length over `maxBody` is refused at once, a chunked or to-the-end body once the bytes handed out pass it (`BodyTooLarge`); each wait ends after the timeout (`Net(TimedOut)`). `Close` stops early (closes the connection) |
+| `.ReadResponseHead` | `Connection.ReadResponseHead(string_view method, ref bool hasBody) -> Response` | the status line and fields only (`ReadResponse`'s rules); `hasBody` says whether a body follows |
+| `.WriteRequestHead`, `.WriteChunk`, `.EndChunks` | `Connection.WriteRequestHead(ref Request r)`, `.WriteChunk(string_view data)`, `.EndChunks()` | a streamed upload: the head with `Transfer-Encoding: chunked` (HTTP/1.1 only), each chunk (empty data sends nothing), the last chunk |
+| `PrepareRequest` | `function PrepareRequest(ref Request r, Url u)` | what `Send` does to `r` for `u` (target, `Host`, `Connection: close`), for a connection made elsewhere (okay.https) |
 
 A request and its answer over loopback in one thread (the system keeps what one end writes in its buffers, so one
 thread can be both client and server):
@@ -2592,7 +2682,82 @@ POST /greet lang=en Ada
 200 OK: hello, Ada
 10
 ::1 8080 /a?b
-not supported: https (okay.http has no TLS)
+not supported: https here: import okay.https (https.Get, https.Send) for TLS
+```
+
+A large body read a part at a time (`body` holds at most 4,096 bytes at once):
+
+```okayscript check
+module download
+import okay.http
+
+function main() throws http.HttpError {
+    http.BodyReader r = try http.OpenGet("http://127.0.0.1:8080/big.bin", 10000)
+    print(r.head.status)
+    unsigned long total = 0
+    string body = string("")
+    while (try r.Read(ref body, 4096) > 0) {
+        total = total + body.Length()
+        body.Clear()
+    }
+    print($"{total} bytes")
+}
+```
+
+## okay.tls
+
+File: `okayscript/okay/tls.okay` (design note 198); `import okay.tls`. TLS 1.2 and 1.3, client **and** server, over
+`okay.net`'s streams, through the system's OpenSSL (`libssl.so.3` or `libssl.so.1.1`) loaded while the program runs:
+OkayScript never implements TLS or a cipher itself (the owner allowed third-party code for cryptography only,
+2026-12-12). **Status:** **Tested and functional** on linux-x64 (`okayscript/native/tests/tls/run_tls.sh`: OkayScript
+servers and clients, and `openssl s_server` as an independent server, with a test CA made for the run); linux-arm64:
+programs refused (it loads a library, OS2040); **Not implemented** on Windows (SChannel): every function throws
+`NotSupported` there.
+
+The client follows the engine's client (TLS 1.2 or newer; SNI; the chain verified against the system's CA store, or
+`ClientConfig`'s CA file and folder, or `SSL_CERT_FILE`/`SSL_CERT_DIR`, a file that cannot be loaded being an error,
+never a fallback; the host name or IP address always checked, no partial wildcards; a verified peer certificate required
+after the handshake). **There is no way to turn verification off.** The server: TLS 1.2 or newer, a PEM chain and its
+key (checked to match); no client certificates. A failure is `net.NetError.Tls`, and `tls.LastError()` gives the
+library's reason and, for a certificate, its verification error. After the handshake the stream is still a
+`net.TcpStream`: `Read`, `Write`, timeouts and `Close` (which sends close_notify) go through TLS, so any protocol on
+okay.net gets TLS the same way (STARTTLS: `StartClient` on a connection that spoke plain text first). Not async.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Connect` | `function Connect(string_view host, unsigned short port, long ms = 10000, ClientConfig cfg = ClientConfig()) -> net.TcpStream throws net.NetError` | a verified TLS connection (`ms` per step and as the stream's timeout) | `Tls`, `TimedOut`, the connection's errors |
+| `StartClient` | `function StartClient(ref net.TcpStream s, string_view host, ClientConfig cfg = ClientConfig()) throws net.NetError` | an open connection made a TLS client one, verified for `host` (a name or an address); closed on failure | `Tls`, `TimedOut` |
+| `ClientConfig` | `struct ClientConfig { public string caFile; public string caDir }` | the CAs to trust instead of the system's (empty: the environment's, else the system's) | |
+| `NewServer` | `function NewServer(string_view certFile, string_view keyFile) -> Server throws net.NetError` | a server context from a PEM chain and its key | `Tls` (missing file, key that does not match) |
+| `StartServer` | `function StartServer(ref net.TcpStream s, Server server) throws net.NetError` | an accepted connection made a TLS server one; closed on failure | `Tls`, `TimedOut` |
+| `Accept` | `function Accept(net.TcpListener listener, Server server, long ms = 10000) -> net.TcpStream throws net.NetError` | the next connection, its handshake done | `Tls` (that client only: accept again) |
+| `Server` | `.IsOpen() -> bool`; `Close(ref Server)` | a context any number of threads may use; `Close` frees it | |
+| `LastError` | `function LastError() -> string` | this thread's last TLS failure in the library's words | |
+
+## okay.https
+
+File: `okayscript/okay/https.okay` (design note 198); `import okay.https`. okay.http's messages over okay.tls: the
+same rules, limits and streamed bodies, with `https://` URLs (port 443 when none is written). **Status** as okay.tls.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Get`, `Post`, `Send` | `function Get(string_view url, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.Response throws http.HttpError` | as okay.http's, over a verified TLS connection; a refused server is `Net(Tls)` |
+| `Open`, `OpenGet` | `function OpenGet(string_view url, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.BodyReader throws http.HttpError` | the body read a part at a time |
+| `Serve` | `function Serve<F: (http.Request) => http.Response>(net.TcpListener listener, tls.Server server, F handler, unsigned long connections, long ms = 10000) -> unsigned long throws http.HttpError` | an HTTPS server: each connection's handshake, then `http.ServeConnection`; a client whose handshake fails is passed over |
+| `ParseUrl` | `function ParseUrl(string_view text) -> http.Url throws http.HttpError` | an `https://` URL's parts |
+
+```okayscript check
+module secure
+import okay.net
+import okay.http
+import okay.https
+import okay.tls
+
+function main() throws net.NetError {
+    tls.Server srv = try tls.NewServer("cert.pem", "key.pem")
+    net.TcpListener l = try net.Listen(net.Any4(8443))
+    https.Serve(l, srv, (http.Request q) => http.NewResponse(200, "hello over TLS"), 0, 10000) catch 0
+}
 ```
 
 ## okay.net.dns

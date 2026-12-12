@@ -144,7 +144,8 @@ public function Start() -> long {
 public function Socket(long family, long kind) -> long {
     unsigned long s = 0
     unsafe {
-        s = WSASocketW(family as int, kind as int, if (kind == 1) 6 else 17, 0, 0, 129)
+        // AF_UNIX (1) takes protocol 0; TCP 6, UDP 17
+        s = WSASocketW(family as int, kind as int, if (family == 1) 0 else if (kind == 1) 6 else 17, 0, 0, 129)
     }
     if (s == kInvalidSocket) {
         return Errno()

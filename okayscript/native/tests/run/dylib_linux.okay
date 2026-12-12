@@ -1,0 +1,89 @@
+module dylib_linux
+import okay.dylib as dylib
+import okay.fs as fs
+import okay.os as os
+import okay.thread
+
+// okay.dylib in a linux-x64 program (design note 60): the program is hosted (dynamically linked to the C library, which
+// starts it, so dlopen works; dylib_linux.hosted makes the test check that). The C maths library is loaded by name and
+// two of its functions are called through C function pointers; the C library's own strlen too; a thread started by the
+// C library calls through a pointer as well; then each error case. linux-x64 only (dylib_linux.targets).
+
+function Show(dylib.LibraryError e) {
+    match (e) {
+        Failed(why) => print(why.Length() > 0)
+        _ => print(dylib.ErrorText(e))
+    }
+}
+
+function Square(double x) -> double {
+    try {
+        dylib.Library m = try dylib.Open("libm.so.6")
+        unsafe {
+            var sqrt = (try m.Symbol("sqrt")) as extern "C" (double) => double
+            return sqrt(x * x)
+        }
+    } catch (dylib.LibraryError e) {
+        return -1.0
+    }
+}
+
+function main() throws dylib.LibraryError {
+    dylib.Library m = try dylib.Open("libm.so.6")
+    print(m.IsOpen())                                  // true
+    unsafe {
+        var cos = (try m.Symbol("cos")) as extern "C" (double) => double
+        var pow = (try m.Symbol("pow")) as extern "C" (double, double) => double
+        print(cos(0.0))                                // 1
+        print(pow(2.0, 10.0))                          // 1024
+    }
+    dylib.Library c = try dylib.Open("libc.so.6")
+    unsafe {
+        var strlen = (try c.Symbol("strlen")) as extern "C" (ptr<unsigned char>) => unsigned long
+        string_view s = "eleven char\0"
+        print(strlen(s.Data()))                        // 11
+    }
+    var t = spawn Square(3.0)
+    print(t.Join())                                    // 3
+    try {
+        unsafe {
+            print((try m.Symbol("no_such_function_here")) as unsigned long)
+        }
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // no such name in the library
+    }
+    try m.Close()
+    print(m.IsOpen())                                  // false
+    try {
+        try m.Close()
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // the library is closed
+    }
+    try {
+        dylib.Library none = try dylib.Open("libno_such_library_anywhere.so")
+        print(none.IsOpen())
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // true (the loader's own words)
+    }
+    try {
+        dylib.Library none = try dylib.Open("/no/such/folder/libx.so")
+        print(none.IsOpen())
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // no such library
+    }
+    string dir = string("")
+    os.Env("OKAY_TEST_DIR", ref dir)
+    string notLib = fs.Join(dir.AsStr(), "not_a_library.so")
+    try {
+        try fs.WriteAll(notLib.AsStr(), "plain text, not a library")
+    } catch (os.IoError e) {
+        print("could not write")
+    }
+    try {
+        dylib.Library none = try dylib.Open(notLib.AsStr())
+        print(none.IsOpen())
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // not a library for this system
+    }
+    try c.Close()
+}

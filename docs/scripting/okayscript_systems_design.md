@@ -13214,3 +13214,73 @@ operator_compare_shape`, `operator_equals_shape`, `operator_get_shape` (OS2065 o
 **Written from, and IP.** Written from our native compiler's `OperatorCall` and index rules, in our own words.
 **Possible IP conflicts:** none found.
 
+
+## 198. Hosted linux-x64 programs (okay.dylib in programs) and okay.crypto (2026-12-12)
+
+The owner, 2026-12-12: "add cryptography, TLS, no response streaming in okay.http, no dylib loading on Linux, and no Unix
+domain sockets", then "cryptography you can use third party to add" / "third party only for crpyto".
+
+**Hosted programs.** A Linux program OkayScript writes is static with no C library (note 8), and glibc's dlopen cannot run
+without glibc started. A linux-x64 program that imports okay.dylib (directly or through okay.crypto) is now *hosted*:
+`Program::hosted`, chosen in `Frontend.cpp` after the imports are loaded (the files are parsed again with the new `when`
+constant `hosted` true). OkayCodegen writes it as a dynamically linked ET_EXEC (`ExecutableOptions::needed`,
+`obj/elf.cpp`): the payload keeps its address, so nothing in the code moves; after the data come the GOT slots
+(`Image::imports`), and after the .eh_frame tail come .interp, .dynstr, .dynsym (undefined global functions), an empty
+SysV hash table, one R_X86_64_GLOB_DAT per slot, .dynamic (DT_NEEDED libc.so.6 and libdl.so.2, DF_BIND_NOW, DF_1_NOW,
+DT_DEBUG) and the program header table (PT_PHDR, PT_INTERP, PT_LOAD, PT_DYNAMIC, PT_GNU_EH_FRAME, PT_GNU_STACK). Every
+name the code calls that the program does not define gets a `jmp [rip+slot]` stub (`x64/linux_elf.cpp`, importStubs).
+The start code calls `__libc_start_main(__okay_cmain, argc, argv, 0, 0, rtld_fini, stack_end)`; `__okay_cmain` saves the
+callee-saved registers, clears rbp (a stack walk ends at main), runs the initializers, main and the finalizers and
+returns main's result to the C library's exit. Written from the System V gABI chapter 5, the x86-64 psABI (3.4.1, 4.4,
+5.2) and the LSB's `__libc_start_main`. Only the standard library's `extern "C"` declarations are the C library's; a
+program's own `extern "C"` stays OS2040.
+
+Threads: the C library owns FS (its thread control block; its functions read the stack guard at fs:0x28), so a hosted
+program's thread pointer (OkayScript's own block, note 30) is GS's base: `__okay_tp_get_gs` reads gs:[0] and
+SetThreadPointer is arch_prctl(ARCH_SET_GS). okay.thread starts threads with pthread_create as in objects (`when (object
+|| hosted)`), the entry takes the block as its first argument, and Join waits on the done word. Not done: a hosted
+thread's own stack-overflow panic (glibc's thread stack has a guard page; an overflow is a plain SIGSEGV), hosted
+linux-arm64 programs (TPIDR_EL0 is glibc's and arm64 has no second user thread register; still OS2040), musl systems.
+Tests: `run/dylib_linux.okay` (libm and libc functions through pointers, a thread calling through one, every error case;
+check_exe --hosted checks PT_INTERP and PT_DYNAMIC); the 403 run programs still pass check_exe's static check.
+
+**okay.crypto** (`okayscript/okay/crypto.okay`): bindings only, never an algorithm of ours (rule 18). libsodium for
+SHA-256/512, BLAKE2b, HMAC-SHA-256/512 (the init/update/final API so a key may have any length), Argon2id strings and keys,
+Ed25519, X25519, XChaCha20-Poly1305 IETF, sodium_memcmp, sodium_memzero; libcrypto (Linux) or bcrypt.dll (Windows) for
+SHA-1 and PBKDF2-HMAC-SHA-256, which libsodium lacks and which the WebSocket handshake and SCRAM-SHA-256 need; the OS for
+random bytes (getrandom, GETRANDOM added to Target.cpp's table; BCryptGenRandom). The function addresses are kept in
+module arrays read and written with atomics inside `unsafe` (two threads may load at once: both store the same values), so
+crypto functions can be called from spawned threads. Tested on linux-x64 with published vectors
+(`run/crypto_vectors.okay`: FIPS 180-4, RFC 4231, 6455, 7693, 7748, 7914, 8032). Windows: written, not run.
+
+**Unix domain sockets** (`okay.net`: ConnectUnix, ListenUnix, RemoveUnixPath, kUnixPathMax). They give the existing
+TcpStream and TcpListener (rule 19d: the stream API is the same; only the address differs): sockaddr_un is written by
+UnixSockaddr (family 1, 108 bytes of path; '@' first means Linux's abstract namespace, whose length counts no ending 0).
+A socket file stays after its listener closes; RemoveUnixPath removes only a socket file (Linux: open(2) refuses one with
+ENXIO). Windows' Socket passes protocol 0 for AF_UNIX. Written from unix(7) and Microsoft's AF_UNIX notes. Test:
+`run/net_unix.okay` (a path and an abstract name, each error); linux-x64 (the ARM64 simulator runs threads in turns).
+
+**Streamed HTTP bodies** (`okay.http`): BodyReader (Open, OpenGet, Stream) with the framing rules of ReadBody, which now
+asks Framing (one place for the Content-Length/chunked/to-the-end decision and the smuggling refusals) and ReadChunkSize
+(one chunk-size parser for both); ReadResponse is ReadResponseHead plus the body. Uploads: WriteRequestHead (the head with
+"Transfer-Encoding: chunked"), WriteChunk, EndChunks; WriteRequest shares RequestHead with it. Test:
+`run/http_stream.okay` (3 MB Content-Length, 300 chunks with extensions and a trailer, to-the-end, an early stop, the
+limit, a stalled server, a chunked upload read by ReadRequest).
+
+**TLS** (`okay.tls`, `okay.https`): OpenSSL's libssl loaded with okay.dylib, the engine client's rules (TLS 1.2+, SNI,
+SSL_VERIFY_PEER, SSL_set1_host or X509_VERIFY_PARAM_set1_ip_asc, the CA store order, a verified peer certificate
+required; nothing turns verification off), plus a server (TLS_server_method, a PEM chain and key, checked to match). The
+session is attached to the TcpStream itself (AttachTls: its session and the address of okay.tls's table of SSL_read,
+SSL_write, SSL_get_error, SSL_pending, SSL_shutdown, SSL_free), so okay.net never imports okay.dylib (a program that uses
+only sockets stays static) and every protocol on a TcpStream gets TLS the same way; the socket is non-blocking under TLS
+and Read/Write wait on WANT_READ/WANT_WRITE within the timeout. An end without close_notify is NetError.Tls (a body cut
+short must not look complete). NetError.Tls carries no text (a payload would make NetError a value that moves, breaking
+every `last = e`); tls.LastError() keeps the reason per thread. okay.https parses https URLs through http.ParseUrl
+(port 443 when none) and uses http.PrepareRequest, Stream and ServeConnection. Windows (SChannel): not done, NotSupported.
+Test: `tests/tls/run_tls.sh` makes a CA, a server certificate for localhost and 127.0.0.1 and an untrusted CA with the
+openssl program, starts `openssl s_server -WWW`, and runs `tls_client_server.okay` (16 lines: an OkayScript HTTPS
+server and client, POST, a 200,000-byte body streamed, a plain client refused, an untrusted CA, a wrong host, an IP
+address, the system store refusing the test CA, chunked over TLS, and openssl's server with a trusted and an untrusted CA).
+
+**Threads in objects**: already done by design note 96 (`interop/threads_obj`, `net_obj`, `panic_thread_obj`, run by
+run_interop.sh); OpenWar's note predates it. Nothing changed for it here.

@@ -303,7 +303,7 @@ EOF
 here=.
 run "native: a library outside the folder is not found without a path" 2 "cannot find module \`mathy\`" "$OK" run game/server/main.okay
 run "native: OKAYSCRIPT_PATH" 0 "42" env "OKAYSCRIPT_PATH=$tmp/shared/lib" "$OK" run game/server/main.okay
-run "native: OKAYSCRIPT_PATH name=folder" 0 "42" env "OKAYSCRIPT_PATH=mathy=$tmp/shared/lib" "$OK" check game/server/main.okay
+run "native: OKAYSCRIPT_PATH name=folder" 0 "42" env "OKAYSCRIPT_PATH=mathy=$tmp/shared/lib" "$OK" run game/server/main.okay
 run "vm: a library outside the folder is not found without a path" 1 "can't read" "$OK" script game/server/tool.okay
 run "vm: OKAYSCRIPT_PATH" 0 "shared!" env "OKAYSCRIPT_PATH=$tmp/shared/vmlib" "$OK" script game/server/tool.okay
 run "vm: OKAYSCRIPT_PATH name=folder" 0 "named!" env "OKAYSCRIPT_PATH=vmlib=$tmp/shared/vmlib" "$OK" script game/server/tool2.okay

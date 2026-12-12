@@ -495,7 +495,9 @@ public struct Message {
             body = Multipart("mixed", mixed)
         }
         o.Append(body.AsStr())
-        o.Append("\r\n")
+        if (!body.AsStr().EndsWith("\r\n")) {
+            o.Append("\r\n")
+        }
         return o
     }
 }

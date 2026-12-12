@@ -1,0 +1,6 @@
+module module_file_no_main
+
+// A module file run as a program needs `function main()`: OS2014 at its first line (design note 242).
+function F() -> long {
+    return 3
+}

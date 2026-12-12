@@ -46,6 +46,13 @@ public function ParseUrl(string_view text) -> http.Url throws http.HttpError {
 // `r` sent to the https `url` on a new verified TLS connection, and the response (http.Send's rules). Each wait
 // (connecting, the handshake, each read and write) gives up after `ms` milliseconds.
 public function Send(string_view url, own http.Request r, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.Response throws http.HttpError {
+    when os == web {
+        try ParseUrl(url)
+        http.Response fetched = http.Response()
+        if (try http.SendByHost(url, ref r, ms, ref fetched)) {
+            return fetched  // the browser checks the certificate itself; cfg does not reach it
+        }
+    }
     http.Connection c = try SendHead(url, ref r, ms, cfg)
     http.Response resp = try c.ReadResponse(r.method.AsStr())
     c.Close()

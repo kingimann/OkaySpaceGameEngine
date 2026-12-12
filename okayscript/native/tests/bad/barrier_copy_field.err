@@ -1,0 +1,1 @@
+bad/barrier_copy_field.okay:11:13: error OS2058: a Barrier holds a lock, so it is never copied, and it cannot move out of a field, an element or a place a call lends: use it where it is, or lend it (a plain or `ref` parameter takes the value itself)

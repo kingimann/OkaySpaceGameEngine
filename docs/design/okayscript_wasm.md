@@ -17,7 +17,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | Capability | Status | Notes |
 |---|---|---|
 | `okayscript build --target wasm32` (a `.wasm` and its `.js` loader) | Tested and functional | Every IR operation; `--release` and `-O` as for native |
-| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 666 of the 700 native test programs give the native output; the 34 others are listed with their reason in `tests/wasm/expect_fail.txt` |
+| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 709 of the 748 native test programs give the native output; the 39 others are listed with their reason in `tests/wasm/expect_fail.txt` |
 | Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
 | Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
 | Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a timer with JSPI, else a busy wait), standard input given later as a Promise (JSPI), TCP sockets through a Deno-shaped provider (JSPI; section 7a), arguments and environment from the page; no files, processes, sockets or threads |
@@ -25,14 +25,16 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | JavaScript calling OkayScript (`export "C"`) | Tested and functional | Numbers, bool, char, plain enums and pointers, six parameters at most (OS2264 refuses the rest at compile time) |
 | OkayScript calling JavaScript (`extern "C"`) | Tested and functional | The same types; the page gives the functions to the loader (`options.imports`) |
 | Strings across the boundary (`string_view`) | Tested and functional | Section 5: a JavaScript string in both directions for exports, and into JavaScript functions; the interop test checks UTF-8 text, empty text and a callback |
-| Arrays and structs across the boundary | Not implemented | Today a `ptr<T>` and a length |
+| Slices of numbers across the boundary (`int[]`, `double[]` ...) | Tested and functional | Section 5: a typed array or a plain array into an export (copied into the heap, a typed array gets the changes back), a typed array over the memory into a JavaScript function; the interop test checks `int[]`, `double[]` changed in place, `const unsigned char[]` and a JavaScript function filling a slice |
+| Structs across the boundary | Tested and functional | Section 5: a struct in C's layout is a JavaScript object, as a parameter and as a result, for exports and for JavaScript functions; the interop test checks nested structs, an array field, bool, a 64-bit field, missing fields, a struct result and a JavaScript function taking and giving one |
 | async/await as JavaScript promises | Not implemented | |
 | Threads (okay.thread, okay.sync, okay.async's workers) | Tested and functional | Section 4a: Web Workers on one shared memory, wasm atomics, futex waits through `Atomics.wait`; every thread and async test program that needs no files or sockets gives the native output. The page must be cross-origin isolated |
 | SIMD vectors (`f32x4`, `i8x16` ...) | Tested and functional | wasm SIMD128; what it lacks (8-bit multiply, 64-bit minimum, maximum and unsigned compares, 64-bit conversions) is done lane by lane, as on x86-64 for what SSE2 lacks; the four SIMD test programs and `raster_bench` give the native output |
 | Random numbers from the browser (`crypto.getRandomValues`) | Not implemented | okay.random needs a seed from the program today, as on native |
 | The page: DOM elements, events, timers, frame calls (`okay.web`) | Tested and functional | Section 5a; one page test in headless Chromium (clicks, typing, a timer, frame calls, classes, the title) |
 | Browser storage (`localStorage` through `okay.web`) | Tested and functional | Text under a key; the page test reads it back |
-| fetch, WebSockets, IndexedDB | Not implemented | fetch needs async mapped to promises first |
+| HTTP requests from a page (`fetch`) | Tested and functional | Section 7b: okay.http's and okay.https's Send, Get and Post through the page's fetch while main waits (JSPI or `--no-jspi`); `tests/wasm/fetch/` (GET, POST with a field and a body, a 404, another origin through CORS, a closed port), in Chromium with and without JSPI |
+| WebSockets, IndexedDB | Not implemented | |
 | A reference web application (mandate section 16) | Tested and functional | `examples/okayscript_web/todo/`: a to-do list (add, done, delete, filters, kept across reloads), all OkayScript; its test clicks and types through it in headless Chromium. Client side only: no server part yet (a full-stack one needs fetch) |
 | Tree shaking | Partially implemented | Unreached functions are dropped (the native executable's pruning, with the exports as roots); unreached data is not yet |
 | Size and speed measured | Tested and functional | Section 7: modules about 60% of the native size; about 1.2x to 5x the native time, 1.8x in the middle |
@@ -104,7 +106,63 @@ waiting calls the old way (a busy wait). Without JSPI, `env.syscall_wait` is `en
 always `env.syscall` (a worker may block). Test: `tests/wasm/wait/` (a sleep and two lines of input given 50 ms apart
 as Promises; the page's 10 ms timer must keep running).
 
+## 4b. Waiting without JSPI (`--no-jspi`)
+
+Supabase's Edge Runtime 1.79.1 (V8 11.6) has no JSPI, so a call that waits cannot suspend the module there. `okayscript
+build --target wasm32 --no-jspi` (WasmOptions::unwind) builds the module so that it can stop and go on by itself: the
+technique of Alon Zakai's "Asyncify" ("Pause and Resume WebAssembly with Binaryen's Asyncify", 2019), done in our own
+code on OkayCodegen's IR (no Binaryen).
+
+- **Which functions:** those that can reach a call that waits (a system call that can wait, a JavaScript import named
+  `..._wait`, one of these functions, or a call through a function value that can reach one: a function of the table
+  that takes no more integer registers than the call gives (a plain function made a value is called with the
+  closure's environment as one more, which it does not read) and the same float registers), found by a fixed point over the call graph. Only these change; the rest are built as before.
+- **The rewrite** (`unwindable` in `wasm/module.cpp`): after each call that can wait, an unwind check; the rest of the
+  block in a block of its own; per such call a resume block (the call again, its check, then on); and a new entry
+  that, while rewinding, switches on the saved call number to the resume block. The structurer handles the new edges
+  (a graph made irreducible runs through the dispatch loop).
+- **Unwinding:** the module's global `__okay_async_state` is 0 running, 1 unwinding, 2 rewinding. A check that finds 1
+  puts the call's number in a local and branches out of a block around the body to the function's one save: every
+  wasm local of the values (shared between values whose lives do not overlap, as in every function: what is live at
+  the stop is in its own local then, and the waiting call's arguments live on to its resume block), the frame base and saved stack pointer, then the call's
+  number, pushed onto the unwind buffer (`[kUnwindCur]` and `[kUnwindEnd]`, i32s at 992 and 996; a full buffer is a
+  trap); then it returns. The stack pointer is left as it is, so the frames' memory stays.
+- **Rewinding:** a function entered while the state is 2 pops its frame instead of running its prologue, and the entry
+  goes to the resume block, which calls on down. The call that waited is called again; the loader gives it the result
+  and sets the state to 0, and everything goes on.
+- **The loader:** a waiting import starts its Promise, sets 1 and returns a zero; `drive` runs main or a `waiting` export
+  again and again: after each return with state 1 it awaits the Promise, sets 2 and calls the same function again.
+  `_start` skips the initializers when rewinding; an export's string arguments are copied in once and freed at the
+  very end. The buffer is 1 MiB, taken from the loader's memory at load.
+- **Cost:** first OpenWar's server was 1.13 MB instead of 0.69 MB (about 1.6 times), with every value in its own local
+  in the waiting functions, every function value counted as waiting once one in the table was, and the buffer's
+  address read again for each value saved. With locals shared, calls through function values matched by their
+  registers, and the frame's address kept in a local (2026-12-12), the Notes example's server is 718 KB instead of
+  626 KB with JSPI (was 855 KB: the extra size down from 229 KB to 92 KB, 1.15 times instead of 1.37). What is left is
+  mostly the resume block and the check of each call that can wait. OpenWar's server not measured again here.
+- **Tests:** `run_wasm.sh` `nojspi` builds wait, net, edge, tls, fetch and crypto with `--no-threads --no-jspi` and runs them on
+  pages whose WebAssembly.Suspending and promising are removed (`OKAY_TEST_NO_JSPI`, `browser_page.js`): all pass.
+  By hand: OpenWar's real server, built this way, on such a page, against a throwaway local PostgreSQL 16 with
+  SCRAM-SHA-256: /healthz 200, and 200 again after the database restarted. `run_wasm.sh` `node` also runs the wait and
+  crypto programs built this way in plain Node 22, which has no JSPI at all.
+- **On Supabase (2026-12-12, run by the OpenWar session):** OpenWar's server built `--no-threads --no-jspi` runs as an
+  Edge Function on Supabase Edge Runtime 1.79.1: /healthz 200 in 0.3 s, GET /api/regions 200, POST /api/guest 200 (a new
+  player), GET /api/me 200, against Supabase's PostgreSQL through its session pooler with TLS (Deno.startTls) and
+  SCRAM-SHA-256, no extra CA. One loader bug found there and fixed: the runtime has no `performance.timeOrigin`, so the
+  wall clock was NaN; the loader now falls back to `Date.now() - performance.now()` (test: `node`, which removes
+  timeOrigin before the loader loads).
+- **Clear failures on the wrong build:** a module built for threads on a host without shared memory fails with "build
+  the program with --no-threads"; a module that waits through JSPI on a host without it gets a warning naming
+  `--no-jspi`.
+
 ## 4a. Threads
+
+`--no-threads` (WasmOptions::threads off) builds a one-thread module even when the code can start threads: plain memory,
+no `env.thread_start`, atomics as plain loads and stores, and `__okay_thread_start` gives -11 (EAGAIN), which the
+program sees as a failed spawn. For hosts that refuse shared WebAssembly memory: Supabase's Edge Runtime 1.79.1 (Deno
+2.1.4-compatible, V8 11.6) does ("Creating a shared memory is not supported", found by OpenWar's first deploy,
+2026-12-12), and every program that imports okay.net reaches the async reactor's thread. Test: `tests/wasm/run_wasm.sh`
+`nothreads` (the socket test built this way: no memory import, every check passes).
 
 A program that starts threads (its code calls `__okay_thread_start`) is built differently: its memory is imported and
 shared (`env.memory`, up to 1 GiB; the custom section `okay.threads` gives the starting size), its data is passive and
@@ -132,8 +190,17 @@ address and length (System V puts the two in two integer registers, so the IR ha
 lists each boundary function's kinds in its `okay.js` custom section, and the loader turns the pair into a JavaScript
 string for a JavaScript function, copies a JavaScript string into the program's heap (the exported `okay.mem.Alloc`
 and `Free`, as `__okay_alloc`/`__okay_free`) for an export's call and frees it after, and reads an export's
-`string_view` result. A JavaScript function may not give back a `string_view` (nothing would own its bytes). A
-struct, array, `string` or class object is refused at compile time (OS2264), as are more than six parameters and C's
+`string_view` result. A JavaScript function may not give back a `string_view` (nothing would own its bytes). A slice of
+numbers crosses the same way, as its address and item count, with the element's letter in the custom section (b/B, h/H,
+w/W, l/L for 8, 16, 32 and 64-bit signed and unsigned, F and D for float and double): the loader copies a typed array or
+plain array into the heap for an export's call and copies the program's changes back into a typed array after it; a
+JavaScript function gets a typed array view over the memory (a copy when the address is not aligned for the element). A
+struct in C's layout (kind 'S') crosses by its address on wasm32 whatever its size (Lower.cpp PlanCCall's byAddress:
+the boundary is only the loader's, so System V's registers for small structs do not matter), and a struct result
+through a hidden first address that comes back; the module's `okay.structs` section gives each struct's size and fields
+(name, kind, offset, array count), and the loader writes a JavaScript object into a heap copy for an export, reads a
+struct result back into a new object, gives a JavaScript function an object read from the program's copy and writes
+the object it gives back. A slice of anything else, a slice result, `string` or class object is refused at compile time (OS2264), as are more than six parameters and C's
 `...`. The back end makes the JavaScript-facing function for each and moves the values
 to and from the IR's form. Tested by `tests/wasm/interop/` (calls both ways, 32- and 64-bit numbers, floats, bool, a
 callback from an export into JavaScript).
@@ -213,6 +280,66 @@ addresses are 64-bit values wrapped to 32 bits at every access, and the bounds c
 through function values go through a forwarding function). These are the next speed items; the native compiler's speed
 target (rule 2b) is for native code and is not changed by this target.
 
+### 7.1 Loops moved out of the functions that run once (2026-12-12)
+
+V8 compiles a WebAssembly function first with its quick baseline compiler (Liftoff) and moves it to its optimizing
+compiler (TurboFan) for its *next* call; a loop that is running keeps the code it started in (V8 has no on-stack
+replacement for WebAssembly). So the loops of `main`, which is called once, never ran optimized: in Node, matmul_bench
+took 333 ms as built, 111 ms with V8's optimizing compiler forced (`--no-liftoff`) and 283 ms with only the baseline
+one; string_bench 77 against 36 ms, particles 160 against 88.
+
+OkayCodegen's wasm32 back end now moves each outermost loop of the entry function, and of each function it calls once
+outside its loops (and so on; never a function whose address is taken), into a function of its own (`main$loop0` ...,
+`outlineOnceLoops` in `wasm/module.cpp`). The values the loop reads at its header go to a frame area of the caller
+before the call (with the frame addresses the loop takes, worked out once before it); the values live after a way out
+come back the same way; the result says which way out was taken. The moved function counts the turns of every loop in
+it and gives control back at its outer loop's back edge after 50,000 (`kLoopTurns`), with the values saved; the caller
+calls it again, and from the second call on it runs optimized. Loops with SIMD vectors stay. A panic's trace prints
+the moved loop as its own function (the loader folds `main$loop1` into `main`; test `panic/trace_loop.okay`).
+
+Checks: `run_wasm.sh` (733 programs, every output the native one), the same with every program built `--no-jspi`, and
+both again with `OKAY_WASM_LOOP_TURNS=3`, which makes every moved loop give control back every three turns: all pass.
+
+Measured with `measure.sh` in headless Chromium, before and after, one run each on a shared machine (times move by
+10 to 30%; the native times are from the later run). Same output as native on all 18. Geometric mean of the wasm
+times: 0.72 of before; wasm against native: 2.06x before, 1.52x after.
+
+| Benchmark | wasm ms before | wasm ms after | native ms | wasm / native after | wasm bytes before | wasm bytes after |
+|---|---|---|---|---|---|---|
+| crc_bench | 175 | 144 | 93 | 1.54 | 46369 | 48320 |
+| derive_bench | 333 | 219 | 163 | 1.35 | 63414 | 66764 |
+| dispatch_bench | 143 | 71 | 56 | 1.27 | 48817 | 50574 |
+| float_bench | 211 | 136 | 156 | 0.88 | 35442 | 35889 |
+| json_bench | 246 | 213 | 151 | 1.42 | 161254 | 165514 |
+| json_typed_bench | 229 | 174 | 91 | 1.91 | 173785 | 177393 |
+| lexer_bench | 154 | 100 | 73 | 1.37 | 50880 | 52212 |
+| list_bench | 113 | 105 | 88 | 1.19 | 50145 | 52354 |
+| map_bench | 498 | 268 | 179 | 1.50 | 50838 | 54861 |
+| matmul_bench | 326 | 129 | 67 | 1.94 | 47445 | 49680 |
+| noise_bench | 170 | 154 | 95 | 1.62 | 38489 | 38850 |
+| particles_bench | 167 | 113 | 63 | 1.81 | 47496 | 49357 |
+| query_bench | 1199 | 893 | 534 | 1.67 | 53860 | 57933 |
+| raster_bench | 1265 | 1255 | 1053 | 1.19 | 53372 | 55755 |
+| scene_bench | 109 | 144 | 50 | 2.91 | 58314 | 61253 |
+| string_bench | 83 | 51 | 23 | 2.19 | 51980 | 54667 |
+| text_bench | 213 | 147 | 90 | 1.64 | 68018 | 71819 |
+| vec3_bench | 37 | 24 | 23 | 1.04 | 38158 | 39732 |
+
+Then (same day) a compare whose only reader is the branch right after it is tested by the branch directly instead of
+widened to a 64-bit 0 or 1 in a local (`fused_`, `condition` in FuncWriter): matmul's code section about 11% smaller,
+117 to 90 ms in Node (best of 7, alternating). measure.sh after both: geometric mean **1.27x native**, every
+benchmark under 2x (matmul 1.80, json_typed 1.54, string 1.52), every output the native one.
+
+Bulk memory (same day): okay.mem's `CopyBytes` and `MoveBytes` call `okay_wasm_memory_copy` on wasm32 for 64 bytes or
+more, which OkayCodegen writes as one `memory.copy` (no import; shorter copies stay a loop, since `memory.copy` is a
+call into the engine). A 1 MiB copy loop: about 24 to 14 ms in Node; string_bench 29.5 to 27.3 ms (best of 7); the
+other benchmarks' copies are short, within noise.
+
+Before that change, still slowest: scene_bench and string_bench (about 2 to 3x native in this run), matmul (1.9x: 64-bit addresses wrapped
+to 32 bits at each access), json_typed. Next: fewer frame-memory values (locals instead), `br_table` for dense switches
+(OkayCodegen's Switch already is one), bulk memory (`memory.copy`, `memory.fill`) for copies, and SIMD128 where the x86-64
+back end vectorises.
+
 ## 7a. Server-side wasm: Supabase Edge Functions (Deno) — Planned
 
 Asked for on 2026-12-12 for OpenWar, which the owner wants hosted only on Supabase. Its OkayScript game logic would run
@@ -286,6 +413,22 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
   4. TCP and TLS through the Deno host;
   5. an Edge Function entry (request in, response out), tested under Deno.
 
+## 7b. HTTP from a page (fetch)
+
+A page has no sockets, so okay.http's `Send` (and `Get`, `Post`, and okay.https's three) asks the host first
+(`http.SendByHost`). The loader has one fetch path (WHATWG Fetch Standard) for both of okay.http's forms in a page:
+okay.web.fetch's `Send` (#1785: a handler runs with the answer, for code that cannot wait) and okay.http's `Send`, whose
+import `okay_web_fetch_wait` waits in main. Both give the request as eight words (the address and length of the method,
+the URL, the `name: value` field lines and the body), and both read the answer with the same imports
+(`okay_web_answer_status`, `_part`, `_take`; `http.AnswerFromHost`). The waiting import answers -38 when the host has
+sockets (Deno, `options.net`): there okay.http speaks HTTP/1.1 itself, so a server's tested behaviour does not change;
+-110 after the time limit (`AbortSignal.timeout`); else the status, 0 when fetch failed (the network, a request the
+browser refuses, or another origin that does not allow the page: fetch tells a page nothing more, so all are
+`Net(Refused)`). What fetch does by itself and a socket does not: redirects are followed, `Host`, `Connection` and
+`Content-Length` are the browser's, certificates are the browser's (`tls.ClientConfig` does not reach it), and a
+cross-origin answer shows only the fields CORS exposes. The streamed calls (`Open`, `OpenGet`) are not through fetch
+yet. Tested by `tests/wasm/fetch/` in Chromium, with and without JSPI, and okay.web.fetch by `tests/wasm/notes`.
+
 ## 8. What is next (in order)
 
 1. Random numbers: done in the loader. getrandom(2) (number 318, added to the one table exactly as the
@@ -293,12 +436,15 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
    test `tests/wasm/random/`. Next: `okay.crypto`'s hashes, HMAC and PBKDF2 through Web Crypto (`crypto.subtle`, a
    Promise, so through JSPI) once that branch is merged, for PostgreSQL's SCRAM-SHA-256 login from an Edge Function;
    TLS through `Deno.connectTls`/`Deno.startTls` for `okay.tls`.
-2. Arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
-3. Events with their details, fetch and WebSockets (after async as promises), drawing (canvas), and a reference
+2. Async/await as promises (slices of numbers and structs across the JavaScript boundary are done: section 5).
+3. Events with their details, WebSockets (fetch is done: section 7b), drawing (canvas), and a reference
    website and web application (mandate section 16).
 4. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose
    target is known, tree shaking of data.
-5. A stack trace of OkayScript frames on a panic (a trace table for wasm32).
+5. A stack trace on a panic: done (2026-12-12). core.okay calls the import `okay_wasm_trace` on wasm32 after the failed
+   check's position, and the loader prints the WebAssembly frames of the engine's stack by the module's function names
+   (its name section) as `  at <function>` lines, the panic machinery and the start code left out; lines and columns
+   per frame would need a trace table (not done). Test: `run_wasm.sh` `trace` (three calls deep).
 
 Sources for every new file: the WebAssembly Core Specification 2.0 and its JavaScript Interface specification; Ramsey,
 "Beyond Relooper" (ICFP 2022); Cooper, Harvey and Kennedy, "A Simple, Fast Dominance Algorithm" (2001); Poletto and

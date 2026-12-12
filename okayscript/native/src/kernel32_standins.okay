@@ -856,15 +856,66 @@ function FindProgram(string_view name) -> string {
     return string(name)
 }
 
+// The "NAME=value" texts of a CreateProcessW environment block (UTF-16, each ended by a 0 unit, the block by one more);
+// false when the names are not in the order Windows requires (by name without regard to case: here ASCII letters as
+// capitals, and the other bytes of the UTF-8 names as they are). Windows itself does not refuse an unsorted block;
+// the stand-in does, to check the caller (okay.os.layer's EnvironmentBlock).
+unsafe function BlockEnvironment(ptr<unsigned short> block, ref List<string> out) -> bool {
+    ptr<unsigned short> p = block
+    while (p[0] != 0) {
+        unsigned long n = WideLength(p)
+        string one = string("")
+        one.AppendUtf16(p, n)
+        if (out.Length() > 0 && !NameOrder(out.Get(out.Length() - 1).AsStr(), one.AsStr())) {
+            return false
+        }
+        out.Push(one)
+        p = p + (n + 1)
+    }
+    return true
+}
+
+// Does the name of "NAME=value" `a` come before the name of `b` (or equal it), ASCII letters as capitals?
+function NameOrder(string_view a, string_view b) -> bool {
+    unsigned long i = 0
+    while (true) {
+        unsigned int x = if (i < a.length && a[i] != 61) a[i] as unsigned int else 0
+        unsigned int y = if (i < b.length && b[i] != 61) b[i] as unsigned int else 0
+        if (x >= 97 && x <= 122) {
+            x = x - 32
+        }
+        if (y >= 97 && y <= 122) {
+            y = y - 32
+        }
+        if (x != y) {
+            return x < y
+        }
+        if (x == 0) {
+            return true
+        }
+        i++
+    }
+    return true
+}
+
 // CreateProcessW(application, commandLine, ..., inherit, flags, environment, folder, startup, info): only a NULL
-// application and the caller's environment; a folder (lpCurrentDirectory) is gone to with chdir(2) in the copy before
+// application; the caller's environment, or a UTF-16 environment block (lpEnvironment with CREATE_UNICODE_ENVIRONMENT,
+// 0x400; an ANSI block is not modelled and is ERROR_INVALID_PARAMETER, as an unsorted one is here); a folder (lpCurrentDirectory) is gone to with chdir(2) in the copy before
 // execve, and its error comes back as execve's does (a missing folder ERROR_DIRECTORY, 267, as Windows gives). The command line is split by okay.os.cmdline's rules into argv,
 // and handed to the program whole in OKAY_STANDIN_COMMAND_LINE; with STARTF_USESTDHANDLES the three handles become its
 // descriptors 0, 1 and 2. clone(2) with SIGCHLD and execve(2); an execve failure comes back through a pipe.
 export "C" function __okay_standin_CreateProcessW(ptr<unsigned long> a) -> long {
     unsafe {
-        if (a[0] != 0 || a[6] != 0) {
+        if (a[0] != 0 || (a[6] != 0 && (a[5] & 1024) == 0)) {
             return Fail(87)
+        }
+        List<string> env = List<string>()
+        if (a[6] != 0) {
+            if (!BlockEnvironment(a[6] as ptr<unsigned short>, ref env)) {
+                return Fail(87)
+            }
+        } else {
+            env = Environment()
         }
         string dir = string("")
         if (a[7] != 0) {
@@ -894,7 +945,6 @@ export "C" function __okay_standin_CreateProcessW(ptr<unsigned long> a) -> long 
             texts.Push(one)
         }
         unsigned long argc = texts.Length()
-        List<string> env = Environment()
         for (unsigned long i = 0; i < env.Length(); i++) {
             if (!IsVar(env.Get(i).AsStr(), LineVar())) {
                 string one = string(env.Get(i).AsStr())
@@ -1030,8 +1080,8 @@ export "C" function __okay_standin_WaitForSingleObject(ptr<unsigned long> a) -> 
     return 0
 }
 
-// TerminateProcess(process, code): SIGKILL. The code is not kept: the stand-in's GetExitCodeProcess then gives 137
-// (128 + 9), which is also what okay.process passes, so the result is the same. A process that has ended already is
+// TerminateProcess(process, code): SIGKILL, then the process is reaped here and `code` kept for GetExitCodeProcess and
+// WaitForSingleObject, as Windows gives the code TerminateProcess was told. A process that has ended already is
 // ERROR_ACCESS_DENIED, as Windows says.
 export "C" function __okay_standin_TerminateProcess(ptr<unsigned long> a) -> long {
     unsafe {
@@ -1049,6 +1099,16 @@ export "C" function __okay_standin_TerminateProcess(ptr<unsigned long> a) -> lon
         if (sys.Syscall2(sys.KILL, pid, 9) < 0) {
             lastError = 5
             return 0
+        }
+        int st = 0
+        long r = sys.Syscall4(sys.WAIT4, pid, &st as long, 0, 0)
+        while (r == -4) {
+            r = sys.Syscall4(sys.WAIT4, pid, &st as long, 0, 0)
+        }
+        if (r == pid && waited < 64) {  // else another thread's wait reaped it first (and kept 137)
+            waitedPid[waited] = pid
+            waitedCode[waited] = (a[1] & 4294967295) as long
+            sys.AtomicStore(&waited, waited + 1)
         }
     }
     return 1

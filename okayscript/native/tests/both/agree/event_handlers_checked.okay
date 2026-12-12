@@ -1,0 +1,26 @@
+// Handlers the native checker takes (design note 237): a function of the event's type, a field's event through a name,
+// an `own` lambda that keeps a copy of what it uses, a lambda that uses only its own names, and a `const` the code reads.
+const int kStep = 10
+
+struct Door {
+    public event Opened(int n, string_view who)
+}
+
+event Tick(int n)
+
+function Show(int n) {
+    print(n)
+}
+
+function Greet(int n, string_view who) {
+    print($"{who} opened it {n}")
+}
+
+Tick += Show
+long base = 100
+Tick += own (n) => { print(base + n) }
+Tick += (n) => { print(n * kStep) }
+emit Tick(3)
+Door d = Door()
+d.Opened += Greet
+emit d.Opened(2, "Ann")

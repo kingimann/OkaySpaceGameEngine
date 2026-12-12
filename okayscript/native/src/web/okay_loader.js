@@ -30,18 +30,81 @@ export class OkayExit extends Error {
 }
 
 // The module's JavaScript boundary from its okay.js section (OkayCodegen wasm/module.cpp): for each export and import
-// the kinds of its parameters and result ('s' a string_view, crossing as an address and a length).
+// the kinds of its parameters and result ('s' a string_view, crossing as an address and a length; 'S' a struct, by its
+// address, then the structs' names in order), and the structs' C layouts from its okay.structs section: for each, its
+// size and fields (name, kind, offset, count: 0 for one value, else the items of an array).
 function readBoundary(module) {
-  const out = { exports: {}, imports: {} };
+  const out = { exports: {}, imports: {}, structs: {} };
   for (const section of WebAssembly.Module.customSections(module, "okay.js")) {
     for (const line of new TextDecoder().decode(section).split("\n")) {
-      const [side, name, params, result] = line.split(" ");
+      const [side, name, params, result, ...structs] = line.split(" ");
       if (!name) continue;
-      (side === "export" ? out.exports : out.imports)[name] = { params: params === "-" ? "" : params, result };
+      (side === "export" ? out.exports : out.imports)[name] = { params: params === "-" ? "" : params, result, structs };
+    }
+  }
+  for (const section of WebAssembly.Module.customSections(module, "okay.structs")) {
+    for (const line of new TextDecoder().decode(section).split("\n")) {
+      const [word, name, size, ...fields] = line.split(" ");
+      if (word !== "struct") continue;
+      out.structs[name] = {
+        size: Number(size),
+        fields: fields.map((f) => {
+          const [field, kind, offset, count] = f.split(":");
+          return { field, kind, offset: Number(offset), count: Number(count) };
+        }),
+      };
     }
   }
   return out;
 }
+
+// A struct at the boundary in C's layout (little-endian, as wasm memory is) read into a plain JavaScript object, and
+// an object written into one (a missing field is 0). Kinds as in SLICES, plus z (bool), p (a pointer: its address) and
+// S<name> (a struct inside). An array field is a JavaScript array.
+const FIELD = {
+  b: [1, "Int8"], B: [1, "Uint8"], h: [2, "Int16"], H: [2, "Uint16"], w: [4, "Int32"], W: [4, "Uint32"],
+  l: [8, "BigInt64"], L: [8, "BigUint64"], F: [4, "Float32"], D: [8, "Float64"], z: [1, "Uint8"], p: [8, "BigUint64"],
+};
+function structCodec(structs) {
+  const size = (kind) => (kind[0] === "S" ? structs[kind.slice(1)].size : FIELD[kind][0]);
+  function readOne(v, kind, at) {
+    if (kind[0] === "S") return read(v, kind.slice(1), at);
+    const x = v["get" + FIELD[kind][1]](at, true);
+    if (kind === "z") return x !== 0;
+    if (kind === "p") return Number(x & 0xffffffffn);
+    return x;
+  }
+  function writeOne(v, kind, at, x) {
+    if (kind[0] === "S") return write(v, kind.slice(1), at, x || {});
+    if (kind === "z") x = x ? 1 : 0;
+    if (kind === "l" || kind === "L" || kind === "p") x = BigInt(x ?? 0);
+    v["set" + FIELD[kind][1]](at, x ?? 0, true);
+  }
+  function read(v, name, at) {
+    const obj = {};
+    for (const f of structs[name].fields) {
+      const base = at + f.offset;
+      if (f.count === 0) obj[f.field] = readOne(v, f.kind, base);
+      else obj[f.field] = Array.from({ length: f.count }, (_, k) => readOne(v, f.kind, base + k * size(f.kind)));
+    }
+    return obj;
+  }
+  function write(v, name, at, obj) {
+    for (const f of structs[name].fields) {
+      const base = at + f.offset;
+      const x = obj[f.field];
+      if (f.count === 0) writeOne(v, f.kind, base, x);
+      else for (let k = 0; k < f.count; k++) writeOne(v, f.kind, base + k * size(f.kind), x ? x[k] : undefined);
+    }
+  }
+  return { read, write };
+}
+
+// A slice of numbers at the boundary (Driver.cpp WasmKind): its letter's typed array. Its length is in elements.
+const SLICES = { b: Int8Array, B: Uint8Array, h: Int16Array, H: Uint16Array, w: Int32Array, W: Uint32Array,
+                 l: BigInt64Array, L: BigUint64Array, F: Float32Array, D: Float64Array };
+// parameters that need the loader: an address and a length, or a struct's address
+const copies = (params) => /[sbBhHwWlLFDS]/.test(params);
 
 // What okay.web's Run throws to leave main and keep the program running for its handlers.
 export class OkayRunning extends Error {
@@ -70,12 +133,81 @@ function webImports(m) {
     return BigInt(pending.length);
   };
   const str = (at, length) => m.readString(at, length);
+  const take = (at) => { m.bytesAt(at, pending.length).set(pending); pending = new Uint8Array(0); };
+  // okay.http's requests through fetch (okay_web_fetch and okay_web_fetch_wait below): the answer as a Promise that
+  // does not fail (a failure is status 0 with the browser's message as the reason)
+  let waited = null;  // the answer okay_web_fetch_wait got last
+  const answerNow = () => {  // the answer a handler runs for, else the waited one
+    const ev = m.currentEvent();
+    return ev && ev.okayAnswer ? ev : waited;
+  };
+  function sendRequest(request, ms) {
+    const v = new DataView(m.bytesAt(request, 64).slice().buffer);
+    const [ma, mn, ua, un, ha, hn, ba, bn] = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => v.getBigUint64(8 * i, true));
+    const method = str(ma, mn);
+    const headers = new Headers();
+    let answer;
+    try {
+      for (const line of str(ha, hn).split("\n")) {
+        const colon = line.indexOf(":");
+        if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+      }
+      const body = bn > 0 ? m.bytesAt(ba, bn).slice() : undefined;
+      const url = typeof location !== "undefined" ? new URL(str(ua, un), location.href) : str(ua, un);
+      const init = { method, headers, body };
+      if (ms >= 0n && typeof AbortSignal !== "undefined" && AbortSignal.timeout) init.signal = AbortSignal.timeout(Number(ms));
+      answer = fetch(url, init);
+    } catch (err) {
+      answer = Promise.reject(err);
+    }
+    return answer.then(async (r) => {
+      const fields = [];
+      r.headers.forEach((value, name) => fields.push(name + ": " + value));
+      return { okayAnswer: true, status: r.status, reason: r.statusText, headers: fields.join("\n"),
+               body: new Uint8Array(await r.arrayBuffer()) };
+    }).catch((err) => ({ okayAnswer: true, status: 0, reason: String((err && err.message) || err), headers: "",
+                         body: new Uint8Array(0),
+                         timedOut: !!err && (err.name === "TimeoutError" || err.name === "AbortError") }));
+  }
+  let found = [];  // okay_web_find_all's elements, until okay_web_found has taken them
+  // okay.web's OnNavigate: the handlers that run when the address changes with no page load (Go, popstate, a click on
+  // a[data-okay-link]); the page's listeners are added with the first handler.
+  const navigateHandlers = [];
+  const navigated = (ev) => { for (const [code, env] of navigateHandlers) m.callHandler(code, env, ev); };
+  const push = (url) => {  // history.pushState, for an address of the page's origin (other origins throw)
+    try {
+      if (url.origin === location.origin && url.href !== location.href) history.pushState(null, "", url.href);
+    } catch (err) { /* refused: the handlers still run */ }
+  };
+  // a click on a link marked data-okay-link, of the page's origin, with the main button and no keys held, and opening
+  // in this page (HTML: "follow the hyperlink"): pushed instead of loaded
+  const linkClicked = (ev) => {
+    if (ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return;
+    const a = ev.target && ev.target.closest ? ev.target.closest("a[data-okay-link]") : null;
+    if (!a || !a.hasAttribute("href") || a.hasAttribute("download")) return;
+    if (a.target && a.target.toLowerCase() !== "_self") return;
+    const url = new URL(a.href, location.href);
+    if (url.origin !== location.origin) return;
+    ev.preventDefault();
+    push(url);
+    navigated(ev);
+  };
   return {
     okay_web_body: () => keep(document.body),
     okay_web_find: (at, n) => keep(document.querySelector(str(at, n))),
+    okay_web_find_all: (at, n) => { found = Array.from(document.querySelectorAll(str(at, n))); return found.length; },
+    okay_web_found: (i) => keep(found[i]),
     okay_web_by_id: (at, n) => keep(document.getElementById(str(at, n))),
     okay_web_make: (at, n) => keep(document.createElement(str(at, n))),
     okay_web_append: (parent, child) => { if (el(parent) && el(child)) el(parent).appendChild(el(child)); },
+    okay_web_insert_before: (parent, child, before) => {
+      const p = el(parent), c = el(child), b = el(before);
+      if (!p || !c) return;
+      try {
+        p.insertBefore(c, b && b.parentNode === p ? b : null);
+      } catch (err) { /* refused by the DOM (an element put inside itself): nothing changes */ }
+    },
+    okay_web_append_text: (id, at, n) => { if (el(id)) el(id).appendChild(document.createTextNode(str(at, n))); },
     okay_web_remove: (id) => { if (el(id)) el(id).remove(); },
     okay_web_release: (id) => { if (id > 0 && id < objects.length) objects[id] = null; },
     okay_web_set_text: (id, at, n) => { if (el(id)) el(id).textContent = str(at, n); },
@@ -125,12 +257,86 @@ function webImports(m) {
     okay_web_forget: (at, n) => { try { localStorage.removeItem(str(at, n)); } catch (err) { /* turned off */ } },
     okay_web_log: (at, n) => { console.log(str(at, n)); },
     okay_web_now: () => performance.now(),
-    okay_web_take: (at) => { m.bytesAt(at, pending.length).set(pending); pending = new Uint8Array(0); },
+    okay_web_take: take,
+    okay_web_answer_take: take,  // okay.web.fetch's own name for it (a C name is declared once)
     okay_web_run: () => { throw new OkayRunning(); },
+    okay_web_path: () => give(location.pathname),
+    okay_web_go: (at, n) => {
+      let url = null;
+      try { url = new URL(str(at, n), location.href); } catch (err) { /* not an address: only the handlers run */ }
+      if (url) push(url);
+      navigated(null);
+    },
+    okay_web_on_navigate: (code, env) => {
+      if (navigateHandlers.length === 0) {
+        window.addEventListener("popstate", navigated);
+        document.addEventListener("click", linkClicked);
+      }
+      navigateHandlers.push([code, env]);
+    },
+    // okay.web.fetch: a request sent with fetch(); the handler runs when the answer (or the failure) is in, with the
+    // answer as its "event", read by okay_web_answer_status and okay_web_answer_part (0 the reason, 1 the header fields
+    // as "name: value" lines, 2 the body's bytes). Status 0: no answer (the network failed, or the browser refused it).
+    // The loader's one fetch path (WHATWG Fetch Standard), for both of okay.http's forms: okay.web.fetch's Send (the
+    // handler runs when the answer, or the failure, is in, with the answer as its "event") and okay.http's Send in a
+    // page (okay_web_fetch_wait: main waits, then reads the answer). The request is eight words: the address and length
+    // of the method, the URL, the header lines ("name: value") and the body. The answer is read by
+    // okay_web_answer_status and okay_web_answer_part (0 the reason, 1 the header fields as "name: value" lines, 2 the
+    // body's bytes). Status 0: no answer (the network failed, or the browser refused it; the reason says why).
+    okay_web_fetch: (request, code, env) => {
+      sendRequest(request, -1n).then((a) => m.callHandler(code, env, a));
+    },
+    // -38 when the host has sockets (Deno: okay.http talks HTTP/1.1 itself), has no fetch or main cannot wait; -110
+    // after `ms` milliseconds (less than 0: no limit); else the status, the answer kept for the readers
+    okay_web_fetch_wait: m.waiter((request, ms) => {
+      if (!m.canFetch()) return -38;
+      return sendRequest(request, ms).then((a) => {
+        waited = a;
+        return a.timedOut ? -110 : a.status;
+      });
+    }, 0),
+    okay_web_answer_status: () => (answerNow() ? answerNow().status : -1),
+    okay_web_answer_part: (part) => {
+      const a = answerNow();
+      if (!a) return -1n;
+      if (part === 2) {
+        pending = a.body;
+        return BigInt(pending.length);
+      }
+      return give(part === 0 ? a.reason : a.headers);
+    },
     okay_web_event_target: () => keep(m.currentEvent() ? m.currentEvent().target : null),
     okay_web_event_key: () => give(m.currentEvent() && typeof m.currentEvent().key === "string" ? m.currentEvent().key : ""),
-    okay_web_prevent_default: () => { if (m.currentEvent()) m.currentEvent().preventDefault(); },
+    okay_web_prevent_default: () => {
+      const ev = m.currentEvent();
+      if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+    },
   };
+}
+
+// A panic's stack (okay/core.okay calls the import okay_wasm_trace on wasm32): the WebAssembly frames of the
+// JavaScript engine's stack where it was called, by the module's own function names (its name section), outermost last,
+// as "  at <function>" lines like a native program's trace (without lines and columns: only the failed check's own
+// position has those). V8 writes a frame as "    at <name> (wasm://wasm/<id>:wasm-function[<n>]:<offset>)".
+function panicTrace() {
+  const out = [];
+  let afterMoved = false;
+  for (const line of String(new Error().stack || "").split("\n")) {
+    if (!line.includes("wasm-function")) continue;
+    // a loop OkayCodegen moved into a function of its own ("main$loop1", wasm/module.cpp) is its function's frame
+    const name = line.trim().replace(/^at /, "").replace(/ \(wasm:.*$/, "").replace(/\$loop\d+$/, "");
+    if (name.startsWith("okay.core.") || name.startsWith("wasm://") || name === "okay_wasm_trace" || name === "_start" ||
+        name === "__okay_thread_entry") continue;  // the panic's own machinery and the start code
+    const moved = /\$loop\d+ \(wasm:/.test(line.trim());
+    if (afterMoved && out[out.length - 1] === "  at " + name + "\n") {  // the function the moved loop came from
+      afterMoved = moved;
+      continue;
+    }
+    afterMoved = moved;
+    out.push("  at " + name + "\n");
+    if (out.length === 20) break;
+  }
+  return out.join("");
 }
 
 // ---- TCP sockets, for a host that has them (Deno: Supabase Edge Functions, docs/design/okayscript_wasm.md 7a).
@@ -428,6 +634,11 @@ function makeSockets(provider, m) {
 // memory() the module's memory, write(fd, bytes), stdin(n), mapMemory(bytes) -> address or ENOMEM, futex(op, word
 // index, value, timeout ms or -1) for FUTEX_WAIT (op 0) and FUTEX_WAKE (1), sleepMs(ms), exit(code) for exit_group,
 // threadExit(code) for a thread's exit. One copy for the page and the thread workers.
+// Unix time in milliseconds when performance.now() was 0: the High Resolution Time specification's timeOrigin, or,
+// where the host has none (Supabase's Edge Runtime 1.79.1), Date.now() less performance.now() at load. Taken once, so
+// the wall clock and the monotonic clock move together.
+const wallOrigin = Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : Date.now() - performance.now();
+
 function makeSyscall(host) {
   const view = () => new DataView(host.memory().buffer);
   const addr = (at) => (typeof at === "bigint" ? Number(at) : at >>> 0);
@@ -439,7 +650,7 @@ function makeSyscall(host) {
   }
   function nowNs(clock) {
     // CLOCK_REALTIME (0): Unix time; the others: a clock that does not go back (the page's own time origin)
-    const ms = clock === 0n ? performance.timeOrigin + performance.now() : performance.now();
+    const ms = clock === 0n ? wallOrigin + performance.now() : performance.now();
     return BigInt(Math.floor(ms * 1e6));
   }
   const timespecMs = (at) => {
@@ -758,23 +969,76 @@ export async function loadOkayScript(source, options = {}) {
       return 0;
     }, () => -1);
   };
+  // Waiting without JSPI (`okayscript build --no-jspi`, docs/design/okayscript_wasm.md 4b): the module exports
+  // __okay_async_state (0 running, 1 unwinding, 2 rewinding). A call that waits starts its Promise, says "unwinding"
+  // and gives a zero; the module saves its functions' values as it returns to here (`drive`), which awaits the Promise,
+  // says "rewinding" and calls in again; the functions go back to where they were, and the call that waited now gives
+  // the Promise's result. Without that export, the waiting calls suspend through JSPI where the host has it.
+  const unwinds = WebAssembly.Module.exports(module).some((e) => e.name === "__okay_async_state");
+  const asyncState = () => instance.exports.__okay_async_state.value;
+  const setAsyncState = (v) => { instance.exports.__okay_async_state.value = v; };
+  let waitingFor = null;  // the Promise the module stopped for
+  let waitedResult;       // its result, for the call when the module goes on
+  const UNWIND_BUFFER = 1 << 20;  // bytes for the saved values of the functions that stopped
+  let unwindBuffer = 0;
+  function waitImport(start, zero) {  // `start` gives a result now, or a Promise
+    return (...args) => {
+      if (asyncState() === 2) {  // going on: the result of the wait this call started
+        setAsyncState(0);
+        const r = waitedResult;
+        waitedResult = undefined;
+        return r;
+      }
+      const r = start(...args);
+      if (!r || typeof r.then !== "function") return r;
+      waitingFor = r;
+      const v = new DataView(memory.buffer);
+      v.setUint32(992, unwindBuffer, true);  // the module's frames from the start of the buffer (kUnwindCur)
+      v.setUint32(996, unwindBuffer + UNWIND_BUFFER, true);  // kUnwindEnd
+      setAsyncState(1);
+      return zero;
+    };
+  }
+  // `call` run until it ends, through every stop to wait: its result, as a Promise
+  async function drive(call) {
+    let result = call();
+    while (asyncState() === 1) {
+      setAsyncState(0);
+      const wait = waitingFor;
+      waitingFor = null;
+      try {
+        waitedResult = await wait;
+      } catch (err) {
+        waitedResult = -5n;  // EIO; the loader's own Promises do not fail, so this is a host's error
+      }
+      setAsyncState(2);
+      result = call();
+    }
+    return result;
+  }
+  // the imports that wait: with JSPI suspending, without it (unwinds) driven as above, else answered at once
+  const waiter = (start, zero) => (unwinds ? waitImport(start, zero) : canSuspend ? new WebAssembly.Suspending(start) : start);
+  const syscallWait = (n, a, b, c, d, e, f) => {
+    const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
+    return later || syscall(n, a, b, c, d, e, f);
+  };
+  const tlsStart = (fd, at, length) => {
+    if (!suspendable) return -38n;
+    return syscall.startTls(fd, new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
+  };
   const env = {
     syscall,
     ...(memory ? { memory, thread_start: () => -11n } : {}),
-    syscall_wait: !canSuspend ? syscall : new WebAssembly.Suspending((n, a, b, c, d, e, f) => {
-      const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
-      return later || syscall(n, a, b, c, d, e, f);
-    }),
-    okay_net_lookup_wait: canSuspend ? new WebAssembly.Suspending(lookup) : lookup,
-    okay_crypto_wait: canSuspend ? new WebAssembly.Suspending(cryptoCall) : cryptoCall,
+    syscall_wait: unwinds || canSuspend ? waiter(syscallWait, 0n) : syscall,
+    okay_net_lookup_wait: waiter(lookup, 0n),
+    okay_crypto_wait: waiter(cryptoCall, 0),
     // okay.tls's StartClient on wasm32 (okay/tls.okay): the host's TLS on the loader's socket (makeSockets.startTls)
-    okay_tls_start_wait: (() => {
-      const start = (fd, at, length) => {
-        if (!suspendable) return -38n;
-        return syscall.startTls(fd, new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
-      };
-      return canSuspend ? new WebAssembly.Suspending(start) : start;
-    })(),
+    okay_tls_start_wait: waiter(tlsStart, 0n),
+    okay_wasm_trace: () => {
+      const text = new TextEncoder().encode(panicTrace());
+      if (options.output) options.output(2, text);
+      else stderr.bytes(text);
+    },
     okay_net_lookup_take: (at) => {
       bytesAt(at, found.length).set(found);
       found = new Uint8Array(0);
@@ -784,29 +1048,47 @@ export async function loadOkayScript(source, options = {}) {
       bytesAt,
       callHandler,
       currentEvent: () => event,
+      waiter,  // for okay_web_fetch_wait
+      canFetch: () => suspendable && !net && typeof fetch === "function",
     }),
   };
   // JavaScript functions the program declares with `extern "C"` (by their names); a string_view parameter comes in as
   // an address and a length (the okay.js section says which), given to the function as a JavaScript string
   const boundary = readBoundary(module);
   const decode = (at, length) => (Number(length) === 0 ? "" : new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
+  const structs = structCodec(boundary.structs);
   for (const [name, fn] of Object.entries(options.imports || {})) {
     const kinds = boundary.imports[name];
-    if (!kinds || !kinds.params.includes("s")) {
+    if (!kinds || (!copies(kinds.params) && kinds.result !== "S")) {
       env[name] = fn;
       continue;
     }
     env[name] = (...raw) => {
       const args = [];
-      for (let i = 0, r = 0; i < kinds.params.length; i++) {
-        if (kinds.params[i] === "s") {
+      let s = 0;  // the next struct name
+      // a struct result: the function's object is written where the hidden first address says, which goes back
+      const into = kinds.result === "S" ? { at: addr(raw[0]), name: kinds.structs[s++] } : null;
+      for (let i = 0, r = into ? 1 : 0; i < kinds.params.length; i++) {
+        const k = kinds.params[i];
+        if (k === "S") {  // a struct: a plain object read from the program's copy
+          args.push(structs.read(view(), kinds.structs[s++], addr(raw[r++])));
+        } else if (k === "s") {
           args.push(decode(raw[r], raw[r + 1]));
+          r += 2;
+        } else if (SLICES[k]) {
+          // a slice: a typed array over the program's memory for the call (what the function writes, the program sees),
+          // or a copy when its address does not suit the element size
+          const T = SLICES[k];
+          const at = addr(raw[r]), n = Number(raw[r + 1]);
+          args.push(at % T.BYTES_PER_ELEMENT === 0 ? new T(memory.buffer, at, n) : new T(memory.buffer.slice(at, at + n * T.BYTES_PER_ELEMENT)));
           r += 2;
         } else {
           args.push(raw[r++]);
         }
       }
-      return fn(...args);
+      if (!into) return fn(...args);
+      structs.write(view(), into.name, into.at, fn(...args) || {});
+      return into.at;
     };
   }
   for (const imp of WebAssembly.Module.imports(module)) {
@@ -822,6 +1104,11 @@ export async function loadOkayScript(source, options = {}) {
   let instance = null;
   instance = await WebAssembly.instantiate(module, { env });
   if (!memory) memory = instance.exports.memory;
+  if (unwinds) unwindBuffer = Number(mapMemory(UNWIND_BUFFER));
+  if (waits && !unwinds && !canSuspend) {
+    console.warn("okayscript: this host has no JSPI (WebAssembly.Suspending), so the program's calls that wait (sleep, " +
+                 "sockets, TLS, crypto, name lookup) cannot wait here: build it with `okayscript build --target wasm32 --no-jspi`");
+  }
 
   function guard(fn) {
     // a call that ends the program (exit or panic) becomes an OkayExit for the caller to see
@@ -841,18 +1128,62 @@ export async function loadOkayScript(source, options = {}) {
   // An exported function for JavaScript: a string argument is copied into the program's heap for the call (UTF-8) and
   // freed after it; a string_view result (an address and a length) is read into a JavaScript string. `value` may give a
   // Promise (a function made `promising`): the result is read and the copies freed when it settles.
-  function exported(value, kinds) {
-    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) return value;
+  function exported(value, kinds, run = null) {
+    if (!kinds || (!copies(kinds.params) && kinds.result !== "s" && kinds.result !== "S")) {
+      return run ? (...a) => run(() => value(...a)) : value;
+    }
     return (...args) => {
       const raw = [];
       const blocks = [];
+      const back = [];  // typed arrays given for slices: the program's changes are copied back into them
       const free = () => {
+        for (const [arr, at] of back) {
+          new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).set(bytesAt(at, arr.byteLength));
+        }
         for (const [at, n] of blocks) instance.exports.__okay_free(BigInt(at), BigInt(n));
       };
-      const finish = (got) => (kinds.result === "s" ? decode(got[0] >>> 0, got[1] >>> 0) : got);
+      let s = 0;  // the next struct name
+      const heap = (n) => {  // n bytes of the program's heap for this call, freed after it
+        const at = Number(instance.exports.__okay_alloc(BigInt(n))[0]);
+        blocks.push([at, n]);
+        return at;
+      };
+      // a struct result: written by the program where the hidden first address says, read back as an object
+      let result = null;
+      if (kinds.result === "S") {
+        result = { name: kinds.structs[s++] };
+        result.at = heap(boundary.structs[result.name].size);
+        raw.push(result.at);
+      }
+      const finish = (got) => (kinds.result === "s" ? decode(got[0] >>> 0, got[1] >>> 0)
+        : result ? structs.read(view(), result.name, result.at) : got);
       let got;
       try {
         for (let i = 0; i < kinds.params.length; i++) {
+          if (kinds.params[i] === "S") {  // a struct: the object written into a copy in the heap, its address
+            const name = kinds.structs[s++];
+            const at = heap(boundary.structs[name].size);
+            bytesAt(at, boundary.structs[name].size).fill(0);
+            structs.write(view(), name, at, args[i] || {});
+            raw.push(at);
+            continue;
+          }
+          const T = SLICES[kinds.params[i]];
+          if (T) {  // a slice of numbers: the typed array (or array) copied into the heap, its element count
+            const given = args[i] ?? [];
+            const arr = given instanceof T ? given
+              : T.from(given, (x) => (T === BigInt64Array || T === BigUint64Array ? BigInt(x) : x));
+            if (arr.length === 0) {
+              raw.push(0, 0);
+              continue;
+            }
+            const at = Number(instance.exports.__okay_alloc(BigInt(arr.byteLength))[0]);
+            blocks.push([at, arr.byteLength]);
+            bytesAt(at, arr.byteLength).set(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength));
+            if (given instanceof T) back.push([given, at]);
+            raw.push(at, arr.length);
+            continue;
+          }
           if (kinds.params[i] !== "s") {
             raw.push(args[i]);
             continue;
@@ -867,7 +1198,7 @@ export async function loadOkayScript(source, options = {}) {
           bytesAt(at, bytes.length).set(bytes);
           raw.push(at, bytes.length);
         }
-        got = value(...raw);
+        got = run ? run(() => value(...raw)) : value(...raw);
       } catch (err) {
         free();
         throw err;
@@ -901,9 +1232,10 @@ export async function loadOkayScript(source, options = {}) {
     if (typeof value !== "function" || name === "_start") continue;
     const kinds = boundary.exports[name];
     exports[name] = guard(exported(value, kinds));
-    // with JSPI: the same function giving a Promise, able to sleep, read and use sockets while the page goes on
-    if (canSuspend && waits && !name.startsWith("__okay")) {
-      const call = exported(WebAssembly.promising(value), kinds);
+    // the same function giving a Promise, able to sleep, read and use sockets while the page goes on: driven through
+    // its stops (no JSPI), or with JSPI
+    if (waits && (unwinds || canSuspend) && !name.startsWith("__okay")) {
+      const call = unwinds ? exported(value, kinds, drive) : exported(WebAssembly.promising(value), kinds);
       waiting[name] = (...args) => inTurn(() => call(...args));
     }
   }
@@ -927,6 +1259,7 @@ export async function loadOkayScript(source, options = {}) {
         throw err;
       };
       const args = processArgs();
+      if (unwinds && waits) return inTurn(() => drive(() => instance.exports._start(...args))).then(() => 0, ending);
       if (canSuspend && waits) return inTurn(() => WebAssembly.promising(instance.exports._start)(...args)).then(() => 0, ending);
       try {
         guard(instance.exports._start)(...args);
@@ -1100,6 +1433,8 @@ export function requestListener(peer = { hostname: "127.0.0.1", port: 0 }) {
 // Under Deno (a Supabase Edge Function): loads the server program, starts its main, and gives the request handler for
 // Deno.serve. Its sockets go to Deno.connect (the database, other services); its listener gets the requests.
 //   Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }));
+// options.tls is passed to Deno.startTls (caCerts, ...). A host without shared memory (Supabase's Edge Runtime) needs a
+// module built with `--no-threads`.
 export async function serveOkayScript(source, options = {}) {
   const http = requestListener();
   const base = options.net || (typeof Deno !== "undefined" ? Deno : null);
@@ -1108,6 +1443,9 @@ export async function serveOkayScript(source, options = {}) {
     net: {
       connect: (a) => (base ? base.connect(a) : Promise.reject(new Error("no sockets here"))),
       resolveDns: (name, kind) => (base && base.resolveDns ? base.resolveDns(name, kind) : Promise.resolve([])),
+      // okay.tls's StartClient: the host's TLS, with options.tls added (for example { caCerts: [pem] } when the server's
+      // authority is not in the host's own list)
+      startTls: base && base.startTls ? (conn, o) => base.startTls(conn, { ...o, ...(options.tls || {}) }) : undefined,
       listen: http.listen,
     },
   });
@@ -1140,7 +1478,13 @@ function usesThreads(module) {
 function sharedMemory(module) {
   const custom = WebAssembly.Module.customSections(module, "okay.threads");
   const pages = custom.length ? new DataView(custom[0]).getUint32(0, true) : 1;
-  const memory = new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true });
+  let memory;
+  try {
+    memory = new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true });
+  } catch (err) {
+    throw new Error("this host has no shared WebAssembly memory (" + err.message + "): build the program with " +
+                    "`okayscript build --target wasm32 --no-threads`");
+  }
   Atomics.store(new Int32Array(memory.buffer), HEAP_WORD, pages * PAGE);
   return memory;
 }
@@ -1248,6 +1592,7 @@ async function workerMain(m) {
     memory,
     syscall,
     syscall_wait: syscall,  // a worker may block (Atomics.wait), so it waits in place
+    okay_wasm_trace: () => post({ kind: "write", fd: 2, bytes: new TextEncoder().encode(panicTrace()) }),
     thread_start(flags, top, tid, entry, arg) {
       post({ kind: "spawn", top, tid, entry, arg });
       return BigInt(nextTid++);

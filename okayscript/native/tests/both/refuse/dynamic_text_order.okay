@@ -1,0 +1,4 @@
+// Text before a dynamic in an order comparison: natively OS2012 (`d < "a"` is okay.dynamic's; design note 241).
+dynamic d = "a"
+print(d < "b")
+print("a" < d)

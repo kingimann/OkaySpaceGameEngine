@@ -1,6 +1,6 @@
 // The engine's WAV decoder (engine/src/Audio/WavDecoder.cpp: DecodeWav, ToS16 and the IMA tables) against its OkayScript
-// port (okayscript/engine/audio/wav.okay through wav_c.okay, compiled with `okayscript build --emit obj` and linked
-// here). The files are made up here from the RIFF/WAVE layout: PCM of every bit depth from 1 to 32 (and wrong ones),
+// port (okayscript/okay/audio.okay, moved there from okayscript/engine/audio/wav.okay, through wav_c.okay, compiled
+// with `okayscript build --emit obj` and linked here). The files are made up here from the RIFF/WAVE layout: PCM of every bit depth from 1 to 32 (and wrong ones),
 // 32 and 64-bit float with NaNs and infinities among the samples, A-law, mu-law, Microsoft ADPCM (standard and own
 // coefficient tables, damaged predictor indexes) and IMA ADPCM (step indexes above 88), plain and WAVE_FORMAT_EXTENSIBLE
 // (right and wrong sub-format GUIDs), with extra chunks, odd chunk sizes, data before fmt, repeated chunks, data

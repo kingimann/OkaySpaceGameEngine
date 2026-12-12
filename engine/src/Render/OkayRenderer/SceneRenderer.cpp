@@ -5390,8 +5390,14 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         if (!m_rtHist[0].Valid() || !m_rtHist[1].Valid()) { m_rtHistCap = 0; return false; }
     }
     if (!histOn) m_rtHistValid = false;
-    // (Without the light clusters the results have a buffer of their own: RayTracingDraw sizes it, once this frame's
-    // clusters are known.)
+    // Without the light clusters the results have a buffer of their own.
+    const std::uint32_t outRecords = m_giRecords + kRtRecordsPerPixel * (std::uint32_t)w * (std::uint32_t)h;
+    if (!m_clusterOn && m_rtOutCap < outRecords) {
+        m_dev.Destroy(m_rtOut);
+        m_rtOutCap = outRecords;
+        m_rtOut = m_dev.CreateComputeBuffer(m_rtOutCap);
+        if (!m_rtOut.Valid()) { m_rtOutCap = 0; return false; }
+    }
     return true;
 }
 
@@ -5578,25 +5584,6 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     // The results buffer: the light clusters' (after their lists) or the rays' own; the probes first, then the pixels.
     const std::uint32_t giBase = m_stats.clustered ? kClusterTiles * kClusterTilesY * kClusterSlices * (1 + kMaxClusterList) : 0u;
     const std::uint32_t base = giBase + m_giRecords;
-    // Without this frame's light clusters (clustered lighting off, or on with no lights: ClustersPrepare said no) the
-    // results go into a buffer of their own, sized here. It was sized in RayTracingPrepare only when clustered lighting
-    // was off, so a frame with it on and no lights wrote past the end of a 4-record buffer: on Direct3D 11 those writes
-    // are dropped and lit read nothing traced (PR 1720: the traced water lost its reflection on WARP, unless an earlier
-    // scene had grown the buffer).
-    if (!m_stats.clustered) {
-        const std::uint32_t need = base + kRtRecordsPerPixel * (std::uint32_t)w * (std::uint32_t)h;
-        if (!m_rtOut.Valid() || m_rtOutCap < need) {
-            m_dev.Destroy(m_rtOut);
-            m_rtOutCap = need;
-            m_rtOut = m_dev.CreateComputeBuffer(m_rtOutCap);
-            if (!m_rtOut.Valid()) {
-                m_rtOutCap = 0;
-                m_rtFrame = false;
-                Log::Error("[OkayRenderer] ray tracing: no buffer for its results: ", m_dev.LastError());
-                return;
-            }
-        }
-    }
     const ComputeBufferHandle out = m_stats.clustered ? m_clusterLists : m_rtOut;
     // The frame's values every trace draw takes (RayTraceUniforms; the water's pass draws later in the frame).
     RtDrawFrame& F = m_rtDraw;

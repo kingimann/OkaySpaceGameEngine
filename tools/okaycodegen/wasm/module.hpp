@@ -46,9 +46,26 @@ struct WasmOptions {
         std::string name;
         std::string params;
         char result = 'v';
+        // the struct of each 'S' kind, in order (the result's first when it is 'S'), as named in `structs` below
+        std::vector<std::string> structNames;
     };
+    // The structs that cross (an 'S' kind: a struct in C's layout, passed by its address; a result through a hidden
+    // first address): one line each, "struct <name> <size>" and then "<field>:<kind>:<offset>:<count>" for each field
+    // (kind: b/B h/H w/W l/L whole numbers of 1, 2, 4, 8 bytes signed/unsigned, F/D float/double, z bool, p a pointer,
+    // S<name> a struct; count 0 for one value, else the items of an array). Written to the "okay.structs" section.
+    std::string structs;
     // Functions exported for JavaScript to call (a wrapper of the JavaScript-facing type calls each).
     std::vector<Boundary> exports;
+    // Threads: a module whose code can start one gets shared, imported memory and runs in the loader's Web Workers.
+    // False: one thread, plain memory (for hosts that refuse shared memory, such as Supabase's Edge Runtime); starting a
+    // thread gives -11 (EAGAIN, as clone(2) says when it cannot), which the program sees as an error.
+    bool threads = true;
+    // Waiting without JSPI (for hosts without WebAssembly.Suspending, such as Supabase's Edge Runtime 1.79.1): the
+    // functions that can reach a call that waits are built so that they can return to JavaScript in the middle (saving
+    // their values: "unwinding") and be called again to go on where they were ("rewinding"); the loader drives it. The
+    // technique of Alon Zakai's "Asyncify" (described in his 2019 article "Pause and Resume WebAssembly with Binaryen's
+    // Asyncify"), done here in our own code on OkayCodegen's IR. docs/design/okayscript_wasm.md section 4b.
+    bool unwind = false;
     // Functions the module calls but does not define that JavaScript provides, imported from the module "env" with
     // their JavaScript-facing type (an adapter of the IR's form calls each). One no call reaches is left out.
     std::vector<Boundary> imports;

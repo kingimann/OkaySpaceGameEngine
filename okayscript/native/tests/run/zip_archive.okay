@@ -1,0 +1,155 @@
+module zip_archive
+import okay.zip
+import okay.archive
+import okay.fs
+import okay.os
+import okay.text
+import okay.time
+
+// okay.zip: an archive written out by hand from APPNOTE.TXT's layouts (a local header, a central directory header and
+// the end record; CRC-32("hello") = 3610a686) read back, and changed copies of it refused; the Writer's archives
+// (deflated and stored entries, folders, DOS times, UTF-8 names, a comment) read back; ZIP64's end records once 65,535
+// or more entries are written; a decompression bomb refused by the limit; ExtractAll into a folder, unsafe names refused.
+
+function Bytes(string_view hex) -> string {
+    string out = string("")
+    if (!text.HexDecode(hex, ref out)) {
+        panic("bad hex in the test")
+    }
+    return out
+}
+
+// The hand-made archive; `crc`, `centralSize` and `flags` are the central directory's fields (little-endian hex).
+function HandMade(string_view name, string_view crc, string_view centralSize, string_view flags) -> string {
+    string z = string("")
+    // local file header at 0: signature, version 1.0, flags, method 0, time 0, date 1980-01-01 (day 1 | month 1 << 5),
+    // CRC-32, sizes 5 and 5, name length 6, extra length 0, "hi.txt", then the 5 bytes "hello"
+    z.Append(Bytes("504b03040a00000000000000210086a61036050000000500000006000000"))
+    z.Append(name)
+    z.Append("hello")
+    // central directory header at 41: signature, made by 2.0 on MS-DOS, needed 1.0, flags, method, time, date, CRC-32,
+    // sizes, name length 6, extra 0, comment 0, disk 0, internal 0, external 0, local header at 0, the name
+    z.Append(Bytes("504b010214000a00"))
+    z.Append(Bytes(flags))
+    z.Append(Bytes("000000002100"))
+    z.Append(Bytes(crc))
+    z.Append(Bytes("05000000"))
+    z.Append(Bytes(centralSize))
+    z.Append(Bytes("060000000000000000000000000000000000"))
+    z.Append(name)
+    // end of central directory record: disks 0 and 0, 1 entry here and 1 in all, directory of 52 bytes at 41, no comment
+    z.Append(Bytes("504b0506000000000100010034000000290000000000"))
+    return z
+}
+
+function Hex32(unsigned int v) -> string {
+    string s = string("")
+    s.AppendHex(v as unsigned long, 8)
+    return s
+}
+
+function Num(unsigned long v) -> string {
+    string s = string("")
+    s.AppendU64(v)
+    return s
+}
+
+function Show(string_view bytes) {
+    try {
+        var es = try zip.Read(bytes)
+        foreach (e in es) {
+            string body = string("")
+            if (!e.folder) {
+                body = try zip.Extract(bytes, e, 1000)
+            }
+            // a deflated entry's packed size is the encoder's choice: only checked to be smaller
+            string packed = if (e.method == zip.DEFLATED) string(if (e.packedSize < e.size) "smaller" else "NOT SMALLER") else Num(e.packedSize)
+            string shown = if (body.Length() > 40) Num(body.Length()) else body.Copy()
+            print($"{e.name} size {e.size} packed {packed} method {e.method} crc {Hex32(e.crc)} time {e.modified.Iso()} folder {e.folder} utf8 {e.utf8} mode {e.unixMode} [{shown}]")
+        }
+    } catch (archive.ArchiveError err) {
+        print(archive.Describe(err))
+    }
+}
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    string hand = HandMade("hi.txt", "86a61036", "05000000", "0000")
+    print(hand.Length())
+    Show(hand)
+    Show(HandMade("hi.txt", "87a61036", "05000000", "0000"))   // CRC-32 one off
+    Show(HandMade("hi.txt", "86a61036", "04000000", "0000"))   // sizes differ
+    Show(HandMade("hi.txt", "86a61036", "05000000", "0100"))   // encrypted
+    Show(hand.AsStr().ByteRange(0, hand.Length() - 1))  // cut: no end record
+    Show(hand.AsStr().ByteRange(1, hand.Length()))      // one byte less at the front: offsets point wrong
+
+    var w = zip.Writer()
+    try {
+        try w.AddFolder("docs", time.FromUnix(1700000000))
+        try w.Add("docs/readme.txt", text.Repeat("read me ", 50), zip.DEFLATED, time.FromUnix(1700000001))
+        try w.Add("docs/tiny.bin", "ab", zip.DEFLATED)             // deflating would not make it smaller: stored
+        try w.Add("caf\u{e9}.txt", "utf-8 name", zip.STORED, time.FromUnix(4102444800))  // 2100-01-01
+        string made = w.Finish("archive comment")
+        Show(made)
+        print(text.EndsWith(made, "archive comment"))
+        try { try w.Add("../out.txt", "x") } catch (archive.ArchiveError err) { print(archive.Describe(err)) }
+        try { try w.Add("dir/", "x") } catch (archive.ArchiveError err) { print(archive.Describe(err)) }
+
+        // a bomb: 4 MB of zeros deflate to a few kilobytes; Extract refuses it by its recorded size before decoding
+        var b = zip.Writer()
+        string zeros = string("")
+        for i in 0..4000000 {
+            zeros.PushByte(0)
+        }
+        try b.Add("zeros", zeros)
+        string bomb = b.Finish()
+        print(bomb.Length() < 10000)
+        var be = try zip.Read(bomb)
+        try {
+            string all = try zip.Extract(bomb, be.Get(0), 65536)
+            print(all.Length())
+        } catch (archive.ArchiveError err) {
+            print(archive.Describe(err))
+        }
+
+        // ZIP64: 65,535 entries do not fit the end record's 16-bit count (0xFFFF means "see ZIP64")
+        var many = zip.Writer()
+        for i in 0..65535 {
+            try many.Add($"f{i}", "", zip.STORED)
+        }
+        string big = many.Finish()
+        string_view tail = big.AsStr().ByteRange(big.Length() - 22 - 20, big.Length())
+        print(text.HexEncode(tail.ByteRange(0, 4)))   // the ZIP64 locator's signature 504b0607
+        print(text.HexEncode(tail.ByteRange(20, 32))) // the end record: signature, disks, counts 0xFFFF
+        var bigEntries = try zip.Read(big)
+        long found = zip.Find(bigEntries, "f40000")
+        print($"{bigEntries.Length()} {bigEntries.Get(65534).name} {found}")
+    } catch (archive.ArchiveError err) {
+        print(archive.Describe(err))
+    }
+
+    // extraction into a folder
+    string root = fs.Join(base.AsStr(), "okay_zip_test")
+    try { try fs.RemoveAll(root.AsStr()) } catch (os.IoError e) { }
+    var x = zip.Writer()
+    try {
+        try x.AddFolder("top")
+        try x.Add("top/inner/file.txt", "deep")
+        string a = x.Finish()
+        print(try zip.ExtractAll(a, root.AsStr(), 1000))
+        string got = fs.ReadAll(fs.Join(root.AsStr(), "top/inner/file.txt").AsStr()) catch string("missing")
+        print(got)
+        print(fs.IsDir(fs.Join(root.AsStr(), "top").AsStr()))
+        print(try zip.ExtractAll(a, root.AsStr(), 3))
+    } catch (archive.ArchiveError err) {
+        print(archive.Describe(err))
+    }
+    // the hand-made archive with the name "../a.t" (6 bytes, as "hi.txt"): read, but not extracted
+    string evil = HandMade("../a.t", "86a61036", "05000000", "0000")
+    Show(evil)
+    try { print(try zip.ExtractAll(evil, root.AsStr(), 1000)) } catch (archive.ArchiveError err) { print(archive.Describe(err)) }
+    try { try fs.RemoveAll(root.AsStr()) } catch (os.IoError e) { }
+}

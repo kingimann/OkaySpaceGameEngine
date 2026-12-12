@@ -1,0 +1,29 @@
+module pdf_widths
+import okay.pdf
+
+// okay.pdf's measured widths (Adobe's Core14 AFM metrics, okay.pdf.widths). Expected values read by hand from the AFM
+// files in third_party/adobe-core14-afm/ (WX of each glyph): Helvetica H 722, e 556, l 222, o 556, eacute 556,
+// question 556, space 278; Times-Roman H 722, e 444, l 278, o 500; Times-Bold W 1000; Symbol code 97 (alpha) 631;
+// ZapfDingbats code 33 (a1) 974; Helvetica-Bold m 889. So "Hello" is 2278 thousandths in Helvetica (22.78 points at
+// 10) and 2222 in Times-Roman; '€' is not in WinAnsi as okay.pdf writes it, so it is measured as the '?' Text writes.
+// Wrapping in Helvetica at 10 points: "Hello Hello" is 2278 + 278 + 2278 = 4834 thousandths, inside 50 points (5000)
+// but not 40 (4000); ten Helvetica-Bold m (889 each) in 30 points (3000) go three to a line.
+
+function main() {
+    print(pdf.MeasureText(pdf.Font.Helvetica, 10.0, "Hello"))
+    print(pdf.MeasureText(pdf.Font.TimesRoman, 10.0, "Hello"))
+    print(pdf.MeasureText(pdf.Font.Courier, 10.0, "Hello"))
+    print(pdf.CharWidth(pdf.Font.TimesBold, 'W'))
+    print(pdf.CharWidth(pdf.Font.Helvetica, 'é'))
+    print(pdf.CharWidth(pdf.Font.Helvetica, '€'))
+    print(pdf.CharWidth(pdf.Font.Symbol, 'a'))
+    print(pdf.CharWidth(pdf.Font.ZapfDingbats, '!'))
+    print(pdf.WrapText("Hello Hello Hello", 50.0, pdf.Font.Helvetica, 10.0).Join("|"))
+    print(pdf.WrapText("Hello Hello Hello", 40.0, pdf.Font.Helvetica, 10.0).Join("|"))
+    print(pdf.WrapText("mmmmmmmmmm", 30.0, pdf.Font.HelveticaBold, 10.0).Join("|"))
+    print(pdf.WrapText("a\n\nb  c", 60.0, pdf.Font.Helvetica, 10.0).Join("|"))
+    print(pdf.WrapText("x", 0.1, pdf.Font.Helvetica, 10.0).Join("|"))
+    // Courier through the measured widths gives what the caller-width Wrap gives with COURIER_WIDTH
+    string_view t = "The quick brown fox jumps over the lazy dog"
+    print(pdf.WrapText(t, 60.0, pdf.Font.Courier, 10.0).Join("|") == pdf.Wrap(t, 60.0, 10.0, pdf.COURIER_WIDTH).Join("|"))
+}

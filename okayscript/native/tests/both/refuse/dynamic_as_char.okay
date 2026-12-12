@@ -1,0 +1,6 @@
+// A dynamic converts to a whole number type, float, double, bool or string_view, not a char (OS2016; design note 236).
+function main() {
+    dynamic d = 65
+    char c = d as char
+    print(c)
+}

@@ -3,7 +3,7 @@ OkaySpace: third-party notices
 
 OkaySpace itself is not open source: see LICENSE ("Copyright (c) 2026 OkaySpaceGameEngine. All rights reserved.").
 The programs, the games made with them and the web builds contain the parts below, written by others. Each one is
-listed with what it is, where it is and its licence; the licence texts follow in sections A to M. This file ships
+listed with what it is, where it is and its licence; the licence texts follow in sections A to O. This file ships
 in the Windows package (beside OkaySpace.exe and in Tools\), the installer, every exported desktop game and every
 web build.
 
@@ -88,6 +88,28 @@ Parts and licences
    - h264.h (H.264 header parsing in bgfx's video decoding), Copyright (c) 2025 Turanszki Janos. Licence: MIT
      (section M).
    (metal-cpp, Apache License 2.0, is only in Apple builds, which are not made yet.)
+
+13. Font measurements of the 14 standard PDF fonts (OkayScript's okay.pdf, used to measure and wrap text). Compiled
+   into the OkayScript compiler's standard library and into OkayScript programs that measure PDF text: the advance
+   widths from Adobe's Core14 AFM files (Courier, Helvetica and Times in four styles, Symbol, ZapfDingbats; version
+   314 of the Core 35 AFM set), Copyright (c) 1985-1997 Adobe Systems Incorporated, All Rights Reserved (each file's
+   own notice); "Times" is a trademark of Linotype-Hell AG and/or its subsidiaries, "ITC Zapf Dingbats" a registered
+   trademark of International Typeface Corporation. The widths are a table made from the files (a modification,
+   noted in the generated file okayscript/okay/pdf/widths.okay); the files themselves are kept unchanged with Adobe's
+   ReadMe in third_party/adobe-core14-afm/. Licence: Adobe's AFM licence. Text: section N.
+
+14. Locale data from the Unicode Common Locale Data Repository, CLDR 49 (OkayScript's okay.locale: plural rules, number
+   marks, month and day names, date patterns). Compiled into the OkayScript compiler's standard library and into
+   OkayScript programs that import okay.locale, as tables made from CLDR's files (the generated file
+   okayscript/okay/locale/data.okay). Copyright (c) 1991-2026 Unicode, Inc. Licence: Unicode License v3. Text:
+   section O, also in okayscript/okay/locale/LICENSE-Unicode.txt.
+
+15. Unicode Character Database 18.0.0 (data tables: character categories and properties, case mappings, case
+   foldings, decomposition and composition mappings). In OkayScript's standard library, Tools\okay\unicode
+   (chartables.okay, normaltables.okay, made by scripts/gen_unicode_tables.py from the files at
+   https://www.unicode.org/Public/UCD/latest/ucd/), so in okayscript.exe, which carries the standard library, and in
+   every OkayScript program that imports okay.unicode.chars or okay.unicode.normal. Copyright (c) 1991-2026 Unicode,
+   Inc. Licence: Unicode License v3. Text: section O (the Unicode License v3 part; also Tools\okay\unicode\LICENSE-Unicode.txt).
 
 ====================================================================================================
 A. GCC Runtime Library Exception, version 3.1 (item 1)
@@ -1307,3 +1329,79 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+====================================================================================================
+N. Adobe's AFM licence (item 13), word for word from the ReadMe (MustRead.html) that comes with the AFM files
+====================================================================================================
+
+This file and the 35 PostScript(R) AFM files it accompanies may be used, copied, and distributed for any
+purpose and without charge, with or without modification, provided that all copyright notices are retained;
+that the AFM files are not distributed without this file; that all modifications to this file or any of the
+AFM files are prominently noted in the modified file(s); and that this paragraph is not modified. Adobe
+Systems has no responsibility or obligation to support the use of the AFM files.
+
+====================================================================================================
+O. Unicode License v3 (items 14 and 15; for item 15, the Unicode Character Database, the text from "UNICODE LICENSE
+   V3" on is its licence too): the LICENSE file of CLDR 49's core.zip, word for word (the CLDR data is its
+   "other content", under the Unicode License v3)
+====================================================================================================
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 2001–2026 Unicode, Inc.
+
+Unicode Technical Standard #35, Unicode Locale Data Markup Language
+(LDML) made available in this repository is protected by copyright, and
+permission must be obtained from Unicode, Inc. prior to any
+reproduction, modification, or other use not permitted by the Unicode
+Terms of Use <https://www.unicode.org/copyright.html>. Specifically, you
+may make copies of this publication and may annotate and translate it
+solely for personal or internal business purposes and not for public
+distribution, provided that any such permitted copies and modifications
+fully reproduce all copyright and other legal notices contained in the
+original. You may not make copies of or modifications to this
+publication for public distribution, or incorporate it in whole or in
+part into any product or publication without the express written
+permission of Unicode. Notwithstanding the foregoing, you may within
+this repository provide comments and propose changes to this standard
+and may make copies/forks solely for such purposes provided that you
+reproduce this copyright notice and these terms of use in any such
+copy/fork.
+
+All other content in this repo is released under UNICODE LICENSE V3
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0

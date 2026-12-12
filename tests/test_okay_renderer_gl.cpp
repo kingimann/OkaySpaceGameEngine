@@ -3200,6 +3200,19 @@ void Round16(OkayRenderer& r, const char* shots) {
 
 } // namespace
 
+// The TAA steps' scene: an unlit light-grey 1 m cube turned 23 degrees, no sky, started and its (no) lights applied.
+GameObject* TaaBoxScene(Scene& s) {
+    GameObject* q = s.CreateGameObject("Box");
+    auto* mr = q->AddComponent<MeshRenderer>();
+    mr->mesh = Mesh::Cube(1.0f);
+    mr->unlit = true;
+    mr->color = Color::FromBytes(240, 240, 240);
+    q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
+    s.renderSettings.skybox = false;
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    return q;
+}
+
 int main() {
     RUN_SUITE("okay_renderer_gl");
     // This run's own temp folder: runs and agents share the system one, so a fixed name there can be removed or rewritten
@@ -5888,14 +5901,7 @@ int main() {
         const SceneRenderer::ScreenSettings keep = sc->Screen();
         const float black[4] = {0, 0, 0, 1};
         Scene s{"taa"};
-        GameObject* q = s.CreateGameObject("Box");
-        auto* mr = q->AddComponent<MeshRenderer>();
-        mr->mesh = Mesh::Cube(1.0f);
-        mr->unlit = true;
-        mr->color = Color::FromBytes(240, 240, 240);
-        q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
-        s.renderSettings.skybox = false;
-        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        GameObject* q = TaaBoxScene(s);
         const Vec3 eye{0, 0, 4};
         const int W = 64;
         auto frame = [&](int size) {
@@ -9949,14 +9955,7 @@ int main() {
         const SceneRenderer::ScreenSettings keep = sc->Screen();
         const float black[4] = {0, 0, 0, 1};
         Scene s{"taa fast turn"};
-        GameObject* q = s.CreateGameObject("Box");
-        auto* mr = q->AddComponent<MeshRenderer>();
-        mr->mesh = Mesh::Cube(1.0f);
-        mr->unlit = true;
-        mr->color = Color::FromBytes(240, 240, 240);
-        q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
-        s.renderSettings.skybox = false;
-        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        TaaBoxScene(s);
         const int W = 64;
         {   // A fast turn (the editor at 12 FPS: about 15 pixels a frame here) keeps little history, so the new frame shows: it
             // must not shake by its jitter. Each frame's error against its own 16-sample reference changes from one frame to

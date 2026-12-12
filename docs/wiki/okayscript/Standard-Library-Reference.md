@@ -38,6 +38,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.protobuf](#okayprotobuf)
 - [okay.tiles](#okaytiles)
 - [okay.mvt](#okaymvt)
+- [okay.osm](#okayosm)
 - [okay.math](#okaymath)
 - [okay.geometry](#okaygeometry)
 - [okay.spatial](#okayspatial)
@@ -3820,6 +3821,89 @@ missing
 1 1 1
 ```
 
+## okay.osm
+
+File: `okayscript/okay/osm.okay`; `import okay.osm` (it uses [okay.protobuf](#okayprotobuf) and [okay.io](#okayio)).
+**Implemented** for raw blocks (built and tested on linux-x64, linux-arm64 and the Windows stand-ins; nothing in it is
+target-specific); **Incomplete** for compressed blocks, which need a `Decompressor` that the library does not have yet.
+OpenStreetMap `.osm.pbf` files, written from the OpenStreetMap wiki page "PBF Format" (its fileformat.proto and
+osmformat.proto field numbers). A file is a run of blocks: a 4-byte big-endian length, a BlobHeader (type 1,
+indexdata 2, datasize 3) and a Blob (raw 1, raw_size 2, zlib_data 3, lzma_data 4, OBSOLETE_bzip2_data 5, lz4_data 6,
+zstd_data 7). The first block is "OSMHeader", the others "OSMData"; other types are skipped. A BlobHeader must be less
+than 64 KiB and a Blob less than 32 MiB. Required features other than "OsmSchema-V0.6", "DenseNodes" and
+"HistoricalInformation" are refused. Coordinates are `offset + granularity * value` nanodegrees (granularity 100 and
+offsets 0 when not given); times are `timestamp * date_granularity` milliseconds.
+
+The reader reads one block at a time (memory: one block and its lists) and gives one element at a time in
+`r.element`, whose lists are reused. Tags, member roles and user names are **views** into the block's string table:
+they are good until the next `Next` (copy them with `string(..)` to keep them). Zlib blocks go through a `Decompressor`
+the caller gives (`okay.compress`, being written, will give one); without one a zlib block is the error
+`NoDecompressor`, "zlib blobs need okay.compress (not yet in the library)". lzma, bzip2, lz4 and zstd blocks are
+`Unsupported`. Input is untrusted: every length, index and count is checked, so no file makes the reader panic or read
+outside its bytes.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Open`, `FromBytes` | `function Open(string_view path) -> Reader throws Error`, `function FromBytes(string_view bytes) -> Reader throws Error` | a reader of a file (read through `okay.io.Reader`) or of bytes in memory (they must stay while it is used); the header block is read and checked first | `Error.Io`, and the errors below |
+| `OpenWith`, `FromBytesWith` | `function OpenWith(string_view path, own Decompressor d) -> Reader throws Error` | the same with a Decompressor (needed when the header block is compressed too) | |
+| `Decompressor` | `interface Decompressor { function Zlib(this, string_view data, unsigned long rawSize, ref string out) -> bool }` | turns a zlib stream into its bytes (appended to `out`); false for bad data | |
+| `Reader.header` | `Header { hasBBox, left, right, top, bottom, required, optional, writingProgram, source, replicationTimestamp, replicationSequence, replicationBaseUrl }` | the OSMHeader block (bbox in nanodegrees) | |
+| `Reader.Next` | `function Next(ref this) -> bool throws Error` | the next element into `r.element`; false at the end | the errors below |
+| `Reader.SetDecompressor`, `BlobOffset` | `function SetDecompressor(ref this, own Decompressor d)`, `function BlobOffset(this) -> unsigned long` | the Decompressor for the next blocks; the file offset of the block being read | |
+| `Element` | `kind` (`Kind.Node`, `Way`, `Relation`), `id`, `latNano`, `lonNano` (exact), `lat`, `lon` (degrees), `tags` (`List<Tag>`), `refs`, `refLatNano`, `refLonNano` (ways; the places only with "LocationsOnWays"), `members` (`List<Member>`), `info`; `Get(key) -> string_view?` | one element | |
+| `Tag`, `Member`, `MemberType`, `Info` | `Tag { key, value }`, `Member { type, id, role }`, `MemberType { Node, Way, Relation }`, `Info { present, version, timestamp, changeset, uid, user, visible }` | parts of an element (`timestamp` in ms; `version` -1 and `visible` true when not given) | |
+| `Writer` | `Writer(long granularity = 100, long latOffset = 0, long lonOffset = 0, unsigned long perBlock = 8000)`; `AddOptionalFeature`, `WriteHeader(program)`, `AddNode(id, latNano, lonNano, Tag[] tags)`, `AddWay(id, long[] refs, Tag[] tags)`, `AddRelation(id, Member[] members, Tag[] tags)`, `Flush()`, `AsStr()`, `Clear()` | writes a file of raw blocks: nodes as DenseNodes, a block every `perBlock` elements and at `Flush`; in a block nodes come first, then ways, then relations; coordinates rounded to the grid (half away from zero); no Info | a granularity or block size below 1 panics |
+| `AppendBlob`, `AppendZlibBlob` | `function AppendBlob(ref string out, string_view type, string_view block)` | one framed block of raw or zlib data (made elsewhere) | |
+| `Error`, `ErrorKind`, `Describe` | `enum Error { Io(from os.IoError e), Wire(from protobuf.ReadError e), Invalid(ErrorKind kind, unsigned long blob, string detail) }` | `Invalid` gives the file offset of the block at fault; `Wire` offsets count from the start of the block's bytes. Kinds: `Truncated`, `HeaderTooBig`, `BlobTooBig`, `BadBlob`, `OutOfOrder` (no header first, or a second one), `UnknownFeature`, `NoDecompressor`, `Unsupported`, `DecompressFailed`, `BadStringIndex`, `KeysValsMismatch`, `BadDenseTags` (no 0 after a node's tags, a key with no value, data after the last node), `LengthMismatch`, `BadMemberType`, `MissingField` | |
+
+```okayscript run
+import okay.osm
+
+var w = osm.Writer()
+w.WriteHeader("example")
+osm.Tag[1] tags = [osm.Tag { key = "name", value = "Café" }]
+w.AddNode(1, 51500700000, -124600000, tags)
+w.AddNode(2, 51500800000, -124500000, tags[0..0])
+long[2] refs = [1, 2]
+w.AddWay(10, refs, tags)
+w.Flush()
+try {
+    var r = try osm.FromBytes(w.AsStr())
+    print(r.header.writingProgram, r.header.required)
+    while (try r.Next()) {
+        ref var e = r.element
+        match (e.kind) {
+            Node => print($"node {e.id} {e.lat:.7} {e.lon:.7} {e.Get("name") ?? "-"}")
+            Way => print("way", e.id, e.refs, e.Get("name") ?? "-")
+            Relation => print("relation", e.id)
+        }
+    }
+    string zfile = string()
+    osm.AppendBlob(ref zfile, "OSMHeader", "")
+    osm.AppendZlibBlob(ref zfile, "OSMData", "x", 10)
+    var z = try osm.FromBytes(zfile.AsStr())
+    try z.Next()
+} catch (osm.Error e) {
+    print(osm.Describe(e))
+}
+```
+
+```output
+example [OsmSchema-V0.6, DenseNodes]
+node 1 51.5007000 -0.1246000 Café
+node 2 51.5008000 -0.1245000 -
+way 10 [1, 2] Café
+osm: block at byte 19: zlib blobs need okay.compress (not yet in the library): give the reader a Decompressor
+```
+
+Tests: `run/osm_read` (Writer files with dense nodes, negative and extreme coordinates, UTF-8 tags, an empty value,
+ways, relations with all three member types; a granularity of 1000 with offsets and rounding; a hand-made file with a
+bbox, replication fields, plain nodes with Info, DenseInfo, a way with node places, an unknown block type and skipped
+fields), `run/osm_stream` (1250 elements in 179 blocks streamed from a file; 12000 nodes in zlib blocks through a test
+stand-in Decompressor that takes only stored deflate blocks, and its bad Adler-32, wrong size and missing-Decompressor
+errors), `run/osm_errors` (every framing, order and block mistake with its error, and 3000 randomly changed files read
+without a crash).
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3891,6 +3975,8 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 - `okayscript/okay/tiles.okay`: written from the EPSG:3857 definition, the OpenStreetMap wiki "Slippy map tilenames"
   and the Bing Maps "Tile System" article (quadkeys).
 - `okayscript/okay/mvt.okay`: written from the Mapbox Vector Tile Specification, version 2.1.
+- `okayscript/okay/osm.okay`: written from the OpenStreetMap wiki page "PBF Format" (fileformat.proto and
+  osmformat.proto field numbers, framing, limits, features, coordinates).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
   `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).
 - `okayscript/okay/jwt.okay`: written from RFC 7519 (JWT), RFC 7515 (JWS, sections 2, 4.1, 5 and 7.1, appendix A.1)

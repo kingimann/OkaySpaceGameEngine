@@ -111,7 +111,7 @@ module is kept in the table below.
 | `okay.geometry` | Tested and functional | `run/geometry_area`, `geometry_simplify`, `geometry_clip`, `geometry_rings` | Douglas & Peucker 1973; Visvalingam & Whyatt 1993; Sutherland & Hodgman 1974; Liang & Barsky 1984; shoelace formula; even-odd rule; OSM wiki "Relation:multipolygon" |
 | `okay.mvt` | Tested and functional | `run/mvt_encode`, `run/mvt_decode` | Mapbox Vector Tile Specification 2.1 |
 | `okay.spatial` | Tested and functional | `run/spatial_rtree`, `spatial_geohash` | Guttman 1984 (R-tree, with Delete); Leutenegger et al. 1997 (STR packing); Hjaltason & Samet 1999 (k nearest); geohash (public description) |
-| `okay.osm` | Not implemented | — | OSM wiki "PBF Format", fileformat.proto / osmformat.proto field numbers |
+| `okay.osm` | Partially implemented (raw blocks tested and functional; zlib blocks wait for `okay.compress`, through the `Decompressor` interface) | `run/osm_read`, `run/osm_stream`, `run/osm_errors` | OSM wiki "PBF Format", fileformat.proto / osmformat.proto field numbers |
 | `okay.xml` pull reader | Tested and functional | `run/xml_pull_events`, `xml_pull_errors`, `xml_pull_pieces`, `xml_pull_osm`, `xml_pull_file` | XML 1.0 (Fifth Edition) |
 | `okay.sync` topics | Tested and functional (all three targets) | `run/sync_topic` | our design (on okay.sync's Channel and Mutex) |
 | `okay.jobs` | Tested and functional (all three targets) | `run/jobs_cron`, `run/jobs_queue` | POSIX crontab field syntax; queue and scheduler our design |

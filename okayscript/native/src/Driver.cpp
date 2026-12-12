@@ -152,6 +152,8 @@ int Help(bool asked) {
          "  test   [files|folder] run the @test functions of module files that import okay.test ([--filter text] [--release])\n"
          "  doc    <files|folder> internal reference pages (Markdown) from `///` comments on public declarations ([-o <folder>])\n"
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
+         "  serve  <folder>      the development server: the folder on http://127.0.0.1:8000, pages reload on a change\n"
+         "                       ([--port N] [--api <server.okay>]: a back end rebuilt and restarted on a change, /api to it)\n"
       << ProjectHelp() <<
          "build, check, run, profile and debug print every mistake they find and the warnings (codes OS3xxx):\n"
          "  --warnings-as-errors makes a warning stop the build (exit code 2), --no-warnings prints none,\n"
@@ -622,6 +624,35 @@ int RunExecutable(const std::vector<unsigned char>& exe, std::vector<std::string
 }
 #endif
 
+// `okayscript serve <folder> [--port N] [--api <server.okay>]` (W6): src/serve.okay, which is inside the compiler,
+// built for this machine and run with the words after `serve`; OKAYSCRIPT is set to this compiler, which the server
+// uses to build and rebuild the back end.
+int ServeCommand(int argc, char** argv) {
+    Options o;
+    o.command = "build";
+    o.input = "okayscript-serve.okay";
+    o.haveSource = true;
+    o.sourceText = ServeSource();
+    std::string moduleName;
+    std::vector<std::string> moduleNames, kernel32;
+    std::vector<MapEntry> map;
+    std::vector<unsigned char> pdb, exe;
+    if (Compile(o, exe, moduleName, moduleNames, map, kernel32, pdb) != 0) {
+        std::cerr << "okayscript serve: the development server did not build (a bug of the compiler; please report it)\n";
+        return 70;
+    }
+#ifdef _WIN32
+    _putenv_s("OKAYSCRIPT", argv[0]);  // how this program was started (a path, or a name found on PATH)
+#else
+    char self[4096];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n > 0) setenv("OKAYSCRIPT", std::string(self, static_cast<std::size_t>(n)).c_str(), 1);
+#endif
+    std::vector<std::string> args;
+    for (int i = 2; i < argc; ++i) args.push_back(argv[i]);
+    return RunExecutable(exe, args);
+}
+
 // `okayscript test` (Test.hpp): each test file compiled as `okayscript build` would for this machine, from the text
 // the runner gives (the file with its `main` added).
 int TestCommandHere(int argc, char** argv) {
@@ -906,6 +937,7 @@ int main(int argc, char** argv) {
     if (argc >= 2 && (std::strcmp(argv[1], "test") == 0 || std::strcmp(argv[1], "bench") == 0))
         return okayscript::native::TestCommandHere(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "doc") == 0) return okayscript::native::DocCommand(argc, argv);
+    if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return okayscript::native::ServeCommand(argc, argv);
     if (argc == 2 && std::strcmp(argv[1], "lsp") == 0) return okayscript::native::RunLanguageServer();
     if (argc == 1) return okayscript::native::Help(false);
     if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))

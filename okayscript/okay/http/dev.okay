@@ -28,7 +28,8 @@ import okay.text
 //   api.Start()
 //   while (true) { os.SleepMs(300); api.Check() }
 //
-// Not here yet: forwarding /api from the page's server to the back end, and hot reload of WebAssembly front ends (W13).
+// `okayscript serve <folder> --api <server.okay>` puts both together (Server with an api port: /api forwarded to the
+// back end, Forward). Not here yet: hot reload of WebAssembly front ends (W13).
 //
 // Our own code, written from the WHATWG HTML standard (9.2, Server-sent events and EventSource; 13.3 for where the
 // script goes) and our okay.http modules. No other project's code was read or followed.
@@ -74,15 +75,19 @@ public function Snapshot(string_view folder) -> string {
 public shareable class Server : router.Site {
     internal string root
     internal long everyMs
+    internal unsigned short apiPort
 
-    // Serve `folder`, looking for changes every `pollMs` milliseconds (at least 50).
-    public constructor(string_view folder, long pollMs) {
+    // Serve `folder`, looking for changes every `pollMs` milliseconds (at least 50). With `api` (a port above 0), every
+    // request whose path starts with /api/ (or is /api) goes to the back end on 127.0.0.1:`api` (Forward), so the page
+    // and its back end share one origin, as they will in production behind one server.
+    public constructor(string_view folder, long pollMs, unsigned short api = 0) {
         root = string(folder)
         everyMs = if (pollMs < 50) 50 else pollMs
+        apiPort = api
     }
 
     public function Routes(this, ref router.Router out) {
-        out = MakeRoutes(string(root.AsStr()))
+        out = MakeRoutes(string(root.AsStr()), apiPort)
     }
 
     // /__reload: an event stream that sends "reload" once the folder changed.
@@ -115,10 +120,50 @@ public shareable class Server : router.Site {
     }
 }
 
-function MakeRoutes(own string root) -> router.Router {
+function MakeRoutes(own string root, unsigned short api) -> router.Router {
     router.Router r = router.Router()
+    if (api > 0) {
+        r.Before(own (http.Request q) => if (IsApi(q.Path())) Forward(q, api, 30000) else None)
+    }
     r.Add("GET", "/*rest", own (http.Request q, router.Params p) => Serve(root.AsStr(), q, p))
     return r
+}
+
+// Whether `path` is the back end's: /api or under /api/.
+public function IsApi(string_view path) -> bool {
+    return path == "/api" || path.StartsWith("/api/")
+}
+
+// `q` sent to the back end on 127.0.0.1:`port` as it came (method, target, fields, body; Host set to the back end, and
+// the fields that belong to one connection only taken out: RFC 9110 7.6.1), and its answer given back the same way.
+// A back end that cannot be reached (starting, or its last change did not build) is 502 with the reason.
+public function Forward(http.Request q, unsigned short port, long ms) -> http.Response {
+    http.Request out = http.NewRequest(q.method.AsStr(), q.target.AsStr())
+    for (unsigned long i = 0; i < q.headers.Count(); i++) {
+        string_view name = q.headers.Name(i)
+        if (http.SameNoCase(name, "Host") || http.SameNoCase(name, "Connection") || http.SameNoCase(name, "Keep-Alive") ||
+            http.SameNoCase(name, "Transfer-Encoding") || http.SameNoCase(name, "Content-Length") ||
+            http.SameNoCase(name, "Upgrade") || http.SameNoCase(name, "TE") || http.SameNoCase(name, "Trailer") ||
+            http.SameNoCase(name, "Proxy-Connection")) {
+            continue
+        }
+        out.headers.Add(name, q.headers.Value(i))
+    }
+    out.body = string(q.body.AsStr())
+    string url = $"http://127.0.0.1:{port}"
+    url.Append(q.target.AsStr())
+    try {
+        http.Response r = try http.Send(url.AsStr(), out, ms)
+        r.headers.Remove("Connection")
+        r.headers.Remove("Transfer-Encoding")
+        r.headers.Remove("Keep-Alive")
+        return r
+    } catch (http.HttpError e) {
+        string why = string("the back end did not answer: ")
+        why.Append(http.ErrorText(e).AsStr())
+        return http.NewResponse(502, why.AsStr())
+    }
+    return http.NewResponse(502, "the back end did not answer")
 }
 
 // A file of the folder; an HTML page with the reload script added, and no caching (a reload must see the new file).

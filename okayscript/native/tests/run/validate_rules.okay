@@ -4,7 +4,8 @@ import okay.http.router
 import okay.json
 import okay.validate
 
-// okay.validate: rules declared on a message's fields (W5), checked by one function, and router.Invalid's 422 answer.
+// okay.validate: rules declared on a message's fields (W5), checked by one function, and router.Invalid's 422 answer;
+// patterns (@pattern) and rules across fields (validate.Rules).
 // Expected values worked out by hand.
 
 struct NewNote : json.Fields {
@@ -19,6 +20,36 @@ struct NewNote : json.Fields {
 function Show(NewNote n) {
     List<validate.Problem> bad = validate.Check(n)
     print($"{bad.Length()} problem(s), valid {validate.Valid(n)}")
+    foreach (p in bad) {
+        print($"  {p.field.AsStr()} ({p.rule.AsStr()}): {p.message.AsStr()}")
+    }
+}
+
+// patterns and rules across fields
+struct SignUp : json.Fields, validate.Rules {
+    @pattern("[a-z][a-z0-9_]*") public string user
+    @pattern("[^@ ]+@[^@ ]+\\.[a-z]+") public string email
+    @length(8, 64) public string password
+    public string again
+    public int fromDay
+    public int toDay
+    public function CheckAll(this, ref List<validate.Problem> out) {
+        if (password.AsStr() != again.AsStr()) {
+            validate.Add(ref out, "again", "same", "must be the same as password")
+        }
+        if (fromDay > toDay) {
+            validate.Add(ref out, "toDay", "order", "must not be before fromDay")
+        }
+    }
+}
+
+struct Broken : json.Fields {
+    @pattern("(unclosed") public string code
+}
+
+function ShowSign(SignUp s) {
+    List<validate.Problem> bad = validate.Check(s)
+    print($"{bad.Length()} problem(s)")
     foreach (p in bad) {
         print($"  {p.field.AsStr()} ({p.rule.AsStr()}): {p.message.AsStr()}")
     }
@@ -46,4 +77,12 @@ function main() {
     http.Response r = router.Invalid(validate.Check(bad))
     print($"{r.status} {r.headers.Get("Content-Type") ?? ""}")
     print(r.body.AsStr())
+
+    // patterns and rules across fields
+    ShowSign(SignUp { user = string("ada_1"), email = string("ada@example.org"), password = string("correct horse"),
+                      again = string("correct horse"), fromDay = 1, toDay = 3 })
+    ShowSign(SignUp { user = string("1ada"), email = string("ada at example"), password = string("short"),
+                      again = string("other"), fromDay = 5, toDay = 3 })
+    List<validate.Problem> broken = validate.Check(Broken { code = string("x") })
+    print($"broken pattern: {broken[0].rule.AsStr()}: {broken[0].message.AsStr()}")
 }

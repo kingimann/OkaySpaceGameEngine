@@ -4,6 +4,9 @@ import okay.dylib as dylib
 import okay.net as net
 import okay.os as os
 import okay.fs as fs
+import okay.mem as mem
+import okay.net.layer as netlayer
+import okay.os.layer as oslayer
 
 // okay.tls (design note 198): TLS 1.2 and 1.3 over okay.net's TCP streams, client and server, through the system's
 // OpenSSL (libssl) loaded while the program runs. OkayScript never implements TLS or a cipher itself (CLAUDE.md rule
@@ -27,7 +30,8 @@ import okay.fs as fs
 // The server: TLS 1.2 or newer, a PEM certificate chain and its private key (checked to match); clients are not asked
 // for certificates.
 // Where: Linux (x64 programs are hosted, design note 60; arm64 in objects), libssl.so.3 or libssl.so.1.1 (`apt install
-// libssl3`). Windows (SChannel) is not done yet: every function throws NotSupported there. Not async (ReadAsync and
+// libssl3`). Windows: the client through SChannel, the system's own TLS (secur32.dll; see "Windows" below); a TLS
+// server on Windows is not done yet (NewServer, StartServer and Accept throw NotSupported there). Not async (ReadAsync and
 // WriteAsync do not go through TLS).
 // Our own code, written from OpenSSL's manual pages (ssl(7), SSL_CTX_new(3), SSL_CTX_set_min_proto_version(3),
 // SSL_CTX_set_verify(3), SSL_CTX_load_verify_locations(3), SSL_CTX_use_certificate(3), SSL_set1_host(3),
@@ -489,6 +493,10 @@ public function StartClient(ref net.TcpStream s, string_view host, ClientConfig 
     if (host.Length() == 0) {
         throw net.NetError.InvalidArgument
     }
+    when os == windows {
+        try SchClient(ref s, host, cfg)
+        return
+    }
     string h = try CText(host)
     unsigned long ctx = try ClientContext(cfg)
     unsigned long ssl = 0
@@ -526,7 +534,11 @@ public function StartClient(ref net.TcpStream s, string_view host, ClientConfig 
 // A verified TLS connection to `host` on `port` (each address of the host tried in turn, as net.ConnectHost does),
 // within `ms` milliseconds per step (less than 0: no limit); the stream's timeout is `ms` too.
 public function Connect(string_view host, unsigned short port, long ms = 10000, ClientConfig cfg = ClientConfig()) -> net.TcpStream throws net.NetError {
-    try Fn(kInit)  // a missing library is reported before any network traffic
+    when os == windows {
+        try SchLoad()  // a missing secur32.dll is reported before any network traffic
+    } else {
+        try Fn(kInit)  // a missing library is reported before any network traffic
+    }
     net.TcpStream s = try net.ConnectHost(host, port, ms)
     s.SetTimeout(ms)
     try StartClient(ref s, host, cfg)
@@ -591,5 +603,186 @@ public function Close(ref Server server) {
     if (server.ctx != 0) {
         FreeContext(server.ctx)
         server.ctx = 0
+    }
+}
+
+// ---- Windows: the client through SChannel (2026-12-12)
+//
+// Windows has its own TLS in the operating system, SChannel, reached through the SSPI functions of secur32.dll
+// (loaded on first use). The handshake runs here on the blocking socket (InitializeSecurityContextW's tokens written
+// and read with the stream's timeout); then the connection's bytes go through EncryptMessage and DecryptMessage by way
+// of okay.net's SChannel record layer (net.SchannelHandshake attaches it: okay.net calls secur32's functions through
+// the addresses this module loads into the connection's block, so okay.net itself loads no library).
+// The server is always checked: SCH_CRED_AUTO_CRED_VALIDATION has SChannel verify the chain against the system's
+// certificate store and the name against `host` (the target name given to InitializeSecurityContextW, which also goes
+// in the SNI extension); a failure stops the handshake with SChannel's code (SEC_E_UNTRUSTED_ROOT, SEC_E_WRONG_PRINCIPAL,
+// SEC_E_CERT_EXPIRED...), which LastError names. ClientConfig's caFile and caDir are not supported on Windows yet (a
+// config that names them is refused: never a silent fall back to the system store). TLS 1.2 (SP_PROT_TLS1_2_CLIENT:
+// SCHANNEL_CRED, whose structure has no TLS 1.3; SCH_CREDENTIALS for 1.3 is a later step). SCH_USE_STRONG_CRYPTO turns
+// off the weak ciphers. A close without close_notify is an error, as with libssl (truncation).
+// Our own code, written from Microsoft's documentation pages of AcquireCredentialsHandle (Schannel),
+// InitializeSecurityContext (Schannel), SCHANNEL_CRED, SecBuffer, SecBufferDesc, QueryContextAttributes (Schannel) and
+// SecPkgContext_StreamSizes, EncryptMessage (Schannel), DecryptMessage (Schannel), ApplyControlToken, FreeContextBuffer,
+// DeleteSecurityContext, FreeCredentialsHandle, and "Creating a Secure Connection Using Schannel" (the token loop's
+// return codes). Not run on a real Windows PC yet; built for windows-x64 and checked as a PE file.
+
+const int kSchAcquire = 0
+const int kSchInit = 1
+const int kSchDelete = 2
+const int kSchFreeCred = 3
+const int kSchFreeBuf = 4
+const int kSchQuery = 5
+const int kSchEncrypt = 6
+const int kSchDecrypt = 7
+const int kSchControl = 8
+const int kSchCount = 9
+
+unsigned long schState = 0   // atomic: 2 once schFns is filled
+unsigned long[9] schFns
+
+function SchName(int i) -> string_view {
+    match (i) {
+        0 => return "AcquireCredentialsHandleW"
+        1 => return "InitializeSecurityContextW"
+        2 => return "DeleteSecurityContext"
+        3 => return "FreeCredentialsHandle"
+        4 => return "FreeContextBuffer"
+        5 => return "QueryContextAttributesW"
+        6 => return "EncryptMessage"
+        7 => return "DecryptMessage"
+        8 => return "ApplyControlToken"
+        _ => {}
+    }
+    return ""
+}
+
+// secur32.dll's functions, loaded once (the library stays loaded: the connections use it until the program ends).
+function SchLoad() throws net.NetError {
+    unsafe {
+        if (sys.AtomicLoad(&schState) == 2) {
+            return
+        }
+    }
+    dylib.Library lib = dylib.Library()
+    try {
+        lib = try dylib.Open("secur32.dll")
+    } catch (dylib.LibraryError e) {
+        throw Fail(string("secur32.dll (SChannel) could not be loaded"))
+    }
+    for (int k = 0; k < kSchCount; k++) {
+        unsigned long at = 0
+        try {
+            unsafe {
+                at = (try lib.Symbol(SchName(k))) as unsigned long
+            }
+        } catch (dylib.LibraryError e) {
+            string why = string("secur32.dll has no ")
+            why.Append(SchName(k))
+            throw Fail(why)
+        }
+        unsafe {
+            sys.AtomicStore(&schFns[k], at)
+        }
+    }
+    unsafe {
+        sys.AtomicStore(&schState, 2)
+    }
+    // `lib` is not closed: secur32.dll stays loaded while connections use it (until the program ends)
+}
+
+function SchFn(int i) -> ptr<unsigned char> {
+    unsafe {
+        return sys.AtomicLoad(&schFns[i]) as ptr<unsigned char>
+    }
+}
+
+// SChannel's code `code` in words, for LastError (the codes a refused server gives named; others in hex).
+function SchWhy(string_view what, unsigned int code) -> string {
+    string out = string(what)
+    out.Append(": ")
+    string_view name = ""
+    match (code) {
+        0x80090325 => name = "certificate verify failed (SEC_E_UNTRUSTED_ROOT: the certificate's authority is not trusted)"
+        0x80090322 => name = "certificate verify failed: hostname mismatch (SEC_E_WRONG_PRINCIPAL)"
+        0x800B010F => name = "certificate verify failed: hostname mismatch (CERT_E_CN_NO_MATCH)"
+        0x80090328 => name = "certificate verify failed (SEC_E_CERT_EXPIRED)"
+        0x80090327 => name = "certificate verify failed (SEC_E_CERT_UNKNOWN)"
+        0x80090331 => name = "no protocol both sides support (SEC_E_ALGORITHM_MISMATCH)"
+        0x80090308 => name = "the server's answer is not TLS (SEC_E_INVALID_TOKEN)"
+        0x80090304 => name = "SChannel failed inside (SEC_E_INTERNAL_ERROR)"
+        0x80090326 => name = "the server sent a TLS alert (SEC_E_ILLEGAL_MESSAGE)"
+        _ => {}
+    }
+    if (name.length > 0) {
+        out.Append(name)
+    } else {
+        out.Append("SChannel code 0x")
+        out.AppendHex(code as unsigned long)
+    }
+    return out
+}
+
+// The client handshake on `s` for `host`, then the connection's bytes through SChannel (net.SchannelHandshake).
+function SchClient(ref net.TcpStream s, string_view host, ClientConfig cfg) throws net.NetError {
+    if (cfg.caFile.Length() > 0 || cfg.caDir.Length() > 0) {
+        throw Fail(string("a CA file or folder is not supported on Windows yet (SChannel checks with the system's store)"))
+    }
+    if (!s.IsOpen()) {
+        throw net.NetError.Closed
+    }
+    if (s.IsTls()) {
+        throw Fail(string("the connection is TLS already"))
+    }
+    try SchLoad()
+    List<unsigned short> target = List<unsigned short>()
+    List<unsigned short> provider = List<unsigned short>()
+    when os == windows {
+        if (!oslayer.Wide(host, ref target) || !oslayer.Wide("Microsoft Unified Security Protocol Provider", ref provider)) {
+            throw net.NetError.InvalidArgument   // UNISP_NAME_W above
+        }
+    }
+    unsigned int failure = 0
+    bool ok = false
+    unsafe {
+        ptr<unsigned char> b = mem.Alloc(net.kSchannelSize)
+        for (unsigned long i = 0; i < net.kSchannelSize; i++) {
+            b[i] = 0
+        }
+        // secur32's functions, in okay.net's order: Encrypt, Decrypt, ApplyControlToken, InitializeSecurityContextW,
+        // FreeContextBuffer, DeleteSecurityContext, FreeCredentialsHandle, QueryContextAttributesW
+        int[8] order = [kSchEncrypt, kSchDecrypt, kSchControl, kSchInit, kSchFreeBuf, kSchDelete, kSchFreeCred, kSchQuery]
+        for (unsigned long k = 0; k < 8; k++) {
+            ((b + net.kSchannelFns + k * 8) as ptr<unsigned long>)[0] = SchFn(order[k]) as unsigned long
+        }
+        // SCHANNEL_CRED (80 bytes): dwVersion 4 (SCHANNEL_CRED_VERSION), grbitEnabledProtocols at 56, dwFlags at 72
+        unsigned char[80] cred
+        for (unsigned long i = 0; i < 80; i++) {
+            cred[i] = 0
+        }
+        (&cred[0] as ptr<unsigned int>)[0] = 4
+        ((&cred[0] + 56) as ptr<unsigned int>)[0] = 0x800   // SP_PROT_TLS1_2_CLIENT
+        // SCH_CRED_NO_DEFAULT_CREDS 0x10 | SCH_CRED_AUTO_CRED_VALIDATION 0x20 | SCH_USE_STRONG_CRYPTO 0x400000
+        ((&cred[0] + 72) as ptr<unsigned int>)[0] = 0x10 | 0x20 | 0x400000
+        var acquire = SchFn(kSchAcquire) as extern "C" (unsigned long, ptr<unsigned short>, unsigned int, unsigned long, ptr<unsigned char>, unsigned long, unsigned long, ptr<unsigned char>, ptr<unsigned char>) => unsigned int
+        unsigned char[8] expiry
+        ptr<unsigned short> targetName = 0 as ptr<unsigned short>
+        ptr<unsigned short> providerName = 0 as ptr<unsigned short>
+        when os == windows {
+            targetName = oslayer.Units(ref target)
+            providerName = oslayer.Units(ref provider)
+        }
+        unsigned int st = acquire(0, providerName, 2, 0, &cred[0], 0, 0, b + net.kSchannelCred, &expiry[0])  // SECPKG_CRED_OUTBOUND
+        if (st != 0) {
+            mem.Free(b, net.kSchannelSize)
+            throw Fail(SchWhy("AcquireCredentialsHandleW failed", st))
+        }
+        ok = try net.SchannelHandshake(ref s, b, targetName, ref failure)   // frees the block and closes on failure
+    }
+    if (!ok) {
+        string why = string("the TLS handshake failed: the connection broke")
+        if (failure != 0) {
+            why = SchWhy("the TLS handshake failed", failure)
+        }
+        throw Fail(why)
     }
 }

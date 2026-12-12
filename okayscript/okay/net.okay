@@ -5,6 +5,7 @@ import okay.os as os
 import okay.fs as fs
 import okay.async as async
 import okay.thread
+import okay.mem as mem
 
 // Networking (stage 14): IPv4 and IPv6 addresses, TCP streams and listeners, UDP sockets, name lookup and a readiness
 // poller. The same on linux-x64, linux-arm64 and windows-x64: the work is done by okay.net.layer, one file per
@@ -609,8 +610,8 @@ public struct TcpStream {
     bool nonBlocking  // SetNonBlocking(true): WouldBlock is thrown; else a socket an async call made non-blocking waits
     // TLS on this connection (okay.tls, AttachTls): the TLS library's session, and the address of okay.tls's table of
     // that library's functions (kTlsRead...); 0 when the bytes go as they are.
-    unsigned long tls
-    unsigned long tlsOps
+    internal unsigned long tls
+    internal unsigned long tlsOps
 
     public constructor() {
         handle = -1
@@ -786,8 +787,13 @@ public struct TcpStream {
     // SSL_get_error's answer for result `r`, and the wait it asks for: 0 none (an error), 1 read, 2 write.
     function TlsWait(this, int r) -> int {
         unsafe {
-            var getError = TlsOp(2) as extern "C" (ptr<unsigned char>, int) => int
-            int e = getError(tls as ptr<unsigned char>, r)
+            int e = 0
+            if (tlsOps == kSchannelOps) {
+                e = SchError(tls as ptr<unsigned char>)
+            } else {
+                var getError = TlsOp(2) as extern "C" (ptr<unsigned char>, int) => int
+                e = getError(tls as ptr<unsigned char>, r)
+            }
             return if (e == 2) 1 else if (e == 3) 2 else if (e == 6) 3 else 0  // WANT_READ, WANT_WRITE, ZERO_RETURN
         }
     }
@@ -797,9 +803,13 @@ public struct TcpStream {
         while (true) {
             int n = 0
             unsafe {
-                var read = TlsOp(0) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, int) => int
                 ptr<unsigned char> end = out.AsStr().Data() + out.Length()
-                n = read(tls as ptr<unsigned char>, end, want)
+                if (tlsOps == kSchannelOps) {
+                    n = SchRead(tls as ptr<unsigned char>, end, want)
+                } else {
+                    var read = TlsOp(0) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, int) => int
+                    n = read(tls as ptr<unsigned char>, end, want)
+                }
                 if (n > 0) {
                     out.AppendBytes(end, n as unsigned long)  // the bytes are in place already: this counts them
                     return n as unsigned long
@@ -829,8 +839,12 @@ public struct TcpStream {
             int part = if (left > 1073741824) 1073741824 else left as int
             int n = 0
             unsafe {
-                var write = TlsOp(1) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, int) => int
-                n = write(tls as ptr<unsigned char>, data.Data() + done, part)
+                if (tlsOps == kSchannelOps) {
+                    n = SchWrite(tls as ptr<unsigned char>, data.Data() + done, part)
+                } else {
+                    var write = TlsOp(1) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, int) => int
+                    n = write(tls as ptr<unsigned char>, data.Data() + done, part)
+                }
             }
             if (n > 0) {
                 done = done + n as unsigned long
@@ -851,10 +865,15 @@ public struct TcpStream {
             return
         }
         unsafe {
-            var shutdown = TlsOp(4) as extern "C" (ptr<unsigned char>) => int
-            var free = TlsOp(5) as extern "C" (ptr<unsigned char>) => void
-            shutdown(tls as ptr<unsigned char>)
-            free(tls as ptr<unsigned char>)
+            if (tlsOps == kSchannelOps) {
+                SchShutdown(tls as ptr<unsigned char>)
+                SchFree(tls as ptr<unsigned char>)
+            } else {
+                var shutdown = TlsOp(4) as extern "C" (ptr<unsigned char>) => int
+                var free = TlsOp(5) as extern "C" (ptr<unsigned char>) => void
+                shutdown(tls as ptr<unsigned char>)
+                free(tls as ptr<unsigned char>)
+            }
         }
         tls = 0
     }
@@ -1957,4 +1976,452 @@ async function ConnectOn(Address to) -> TcpStream throws NetError {
     try Checked(r)
     try Checked(layer.SetNonBlocking(c.handle, false))
     return c
+}
+
+// ---- SChannel's record layer (Windows TLS, 2026-12-12)
+//
+// okay.tls makes a Windows TLS client connection with SChannel, the system's own TLS (secur32.dll). It loads secur32
+// itself and puts the addresses of the functions used here into the connection's block (kSchannelFns), with the
+// credentials it acquired (kSchannelCred); SchannelHandshake runs InitializeSecurityContextW's token loop on the
+// blocking socket and then marks the stream (tlsOps = kSchannelOps), after which Read and Write go through
+// DecryptMessage and EncryptMessage below. okay.net loads no library itself.
+// Our own code, written from Microsoft's documentation pages of InitializeSecurityContext (Schannel), SecBuffer,
+// SecBufferDesc, QueryContextAttributes (Schannel), SecPkgContext_StreamSizes, EncryptMessage (Schannel), DecryptMessage
+// (Schannel), ApplyControlToken, FreeContextBuffer, DeleteSecurityContext, FreeCredentialsHandle and "Creating a Secure
+// Connection Using Schannel". Not run on a real Windows PC yet.
+
+const unsigned long kSchannelOps = 1          // tlsOps of a stream whose TLS is SChannel's (never a table's address)
+public const unsigned long kSchannelCred = 24  // where okay.tls puts the CredHandle (16 bytes)
+public const unsigned long kSchannelFns = 176  // where okay.tls puts secur32's functions: EncryptMessage, DecryptMessage,
+                                               // ApplyControlToken, InitializeSecurityContextW, FreeContextBuffer,
+                                               // DeleteSecurityContext, FreeCredentialsHandle, QueryContextAttributesW
+public const unsigned long kSchannelSize = 240 // the block's size
+
+// The block's other fields (8 bytes each but the handles):
+const unsigned long kSsSocket = 0      // the socket
+const unsigned long kSsCtx = 8         // CtxtHandle (16 bytes)
+const unsigned long kSsHeader = 40     // SecPkgContext_StreamSizes: cbHeader, cbTrailer, cbMaximumMessage
+const unsigned long kSsTrailer = 48
+const unsigned long kSsMaxMessage = 56
+const unsigned long kSsIn = 64         // received records not decrypted yet: buffer, capacity, length
+const unsigned long kSsInCap = 72
+const unsigned long kSsInLen = 80
+const unsigned long kSsPlain = 88      // decrypted bytes not handed out yet: buffer, capacity, start, length
+const unsigned long kSsPlainCap = 96
+const unsigned long kSsPlainAt = 104
+const unsigned long kSsPlainLen = 112
+const unsigned long kSsOut = 120       // an encrypted record not fully sent: buffer, capacity, length, sent, its plaintext
+const unsigned long kSsOutCap = 128
+const unsigned long kSsOutLen = 136
+const unsigned long kSsOutSent = 144
+const unsigned long kSsOutFor = 152
+const unsigned long kSsLast = 160      // what the last call asks for, in libssl's numbers: 0 error, 2 read, 3 write, 6 closed
+const unsigned long kSsClosed = 168    // 1 close_notify came, 2 broken
+const unsigned long kFnEncrypt = 0
+const unsigned long kFnDecrypt = 1
+const unsigned long kFnControl = 2
+const unsigned long kFnInit = 3
+const unsigned long kFnFreeBuf = 4
+const unsigned long kFnDelete = 5
+const unsigned long kFnFreeCred = 6
+const unsigned long kFnQuery = 7
+
+const unsigned int kSecOk = 0
+const unsigned int kContinueNeeded = 0x00090312
+const unsigned int kIncompleteMessage = 0x80090318
+const unsigned int kIncompleteCreds = 0x00090320
+const unsigned int kContextExpired = 0x00090317
+const unsigned int kBufData = 1
+const unsigned int kBufToken = 2
+const unsigned int kBufEmpty = 0
+const unsigned int kBufExtra = 5
+const unsigned int kBufTrailer = 6
+const unsigned int kBufHeader = 7
+// ISC_REQ_SEQUENCE_DETECT | REPLAY_DETECT | CONFIDENTIALITY | ALLOCATE_MEMORY | EXTENDED_ERROR | STREAM
+const unsigned int kIscFlags = 0x8 | 0x4 | 0x10 | 0x100 | 0x4000 | 0x8000
+
+unsafe function W(ptr<unsigned char> b, unsigned long at) -> unsigned long {
+    return ((b + at) as ptr<unsigned long>)[0]
+}
+unsafe function SetW(ptr<unsigned char> b, unsigned long at, unsigned long v) {
+    ((b + at) as ptr<unsigned long>)[0] = v
+}
+unsafe function SchFnAt(ptr<unsigned char> b, unsigned long k) -> ptr<unsigned char> {
+    return W(b, kSchannelFns + k * 8) as ptr<unsigned char>
+}
+unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n) {
+    for (unsigned long i = 0; i < n; i++) {
+        to[i] = from[i]
+    }
+}
+// Room for `need` bytes in the buffer at `bufAt` (its capacity at `bufAt + 8`), its first `keep` bytes kept.
+unsafe function Grow(ptr<unsigned char> b, unsigned long bufAt, unsigned long need, unsigned long keep) {
+    unsigned long cap = W(b, bufAt + 8)
+    if (cap >= need) {
+        return
+    }
+    unsigned long size = if (cap == 0) 16384 else cap
+    while (size < need) {
+        size = size * 2
+    }
+    ptr<unsigned char> fresh = mem.Alloc(size)
+    if (cap > 0) {
+        CopyBytes(fresh, W(b, bufAt) as ptr<unsigned char>, keep)
+        mem.Free(W(b, bufAt) as ptr<unsigned char>, cap)
+    }
+    SetW(b, bufAt, fresh as unsigned long)
+    SetW(b, bufAt + 8, size)
+}
+// SecBuffer i of an array (16 bytes each: cbBuffer, BufferType, pvBuffer) and a SecBufferDesc (0, cBuffers, pBuffers).
+unsafe function SetBuf(ptr<unsigned char> bufs, unsigned long i, unsigned int size, unsigned int kind, unsigned long data) {
+    ((bufs + i * 16) as ptr<unsigned int>)[0] = size
+    ((bufs + i * 16) as ptr<unsigned int>)[1] = kind
+    ((bufs + i * 16 + 8) as ptr<unsigned long>)[0] = data
+}
+unsafe function BufSize(ptr<unsigned char> bufs, unsigned long i) -> unsigned int {
+    return ((bufs + i * 16) as ptr<unsigned int>)[0]
+}
+unsafe function BufKind(ptr<unsigned char> bufs, unsigned long i) -> unsigned int {
+    return ((bufs + i * 16) as ptr<unsigned int>)[1]
+}
+unsafe function BufData(ptr<unsigned char> bufs, unsigned long i) -> unsigned long {
+    return ((bufs + i * 16 + 8) as ptr<unsigned long>)[0]
+}
+unsafe function SetDesc(ptr<unsigned char> desc, unsigned int count, ptr<unsigned char> bufs) {
+    (desc as ptr<unsigned int>)[0] = 0
+    (desc as ptr<unsigned int>)[1] = count
+    ((desc + 8) as ptr<unsigned long>)[0] = bufs as unsigned long
+}
+unsafe function SchInit(ptr<unsigned char> b, bool first, ptr<unsigned short> target, ptr<unsigned char> input,
+                        ptr<unsigned char> output) -> unsigned int {
+    var init = SchFnAt(b, kFnInit) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned short>, unsigned int, unsigned int, unsigned int, ptr<unsigned char>, unsigned int, ptr<unsigned char>, ptr<unsigned char>, ptr<unsigned int>, ptr<unsigned char>) => unsigned int
+    unsigned int attrs = 0
+    unsigned char[8] expiry
+    if (first) {
+        return init(b + kSchannelCred, 0 as ptr<unsigned char>, target, kIscFlags, 0, 0, input, 0, b + kSsCtx, output, &attrs, &expiry[0])
+    }
+    return init(b + kSchannelCred, b + kSsCtx, target, kIscFlags, 0, 0, input, 0, 0 as ptr<unsigned char>, output, &attrs, &expiry[0])
+}
+// The output token of a handshake step sent (and freed). False when the write failed.
+unsafe function SchSendToken(ref TcpStream s, ptr<unsigned char> b, ptr<unsigned char> outBufs) -> bool {
+    unsigned int n = BufSize(outBufs, 0)
+    unsigned long data = BufData(outBufs, 0)
+    if (n == 0 || data == 0) {
+        return true
+    }
+    string token = string("")
+    token.AppendBytes(data as ptr<unsigned char>, n as unsigned long)
+    bool ok = true
+    try {
+        try s.Write(token.AsStr())
+    } catch (NetError e) {
+        ok = false
+    }
+    var freeBuf = SchFnAt(b, kFnFreeBuf) as extern "C" (unsigned long) => int
+    freeBuf(data)
+    SetBuf(outBufs, 0, 0, kBufToken, 0)
+    return ok
+}
+
+// The client handshake on the blocking stream `s` with the block `b` (okay.tls filled kSchannelFns and kSchannelCred)
+// for the server name `target` (UTF-16, NUL-ended); then the stream's bytes go through SChannel. False when it failed:
+// `failure` is SChannel's code (0 when the connection broke); the block is freed and the stream closed then.
+public unsafe function SchannelHandshake(ref TcpStream s, ptr<unsigned char> b, ptr<unsigned short> target,
+                                         ref unsigned int failure) -> bool throws NetError {
+    SetW(b, kSsSocket, s.handle as unsigned long)
+    unsigned char[16] outDesc
+    unsigned char[16] outBufs
+    unsigned char[16] inDesc
+    unsigned char[32] inBufs
+    SetBuf(&outBufs[0], 0, 0, kBufToken, 0)
+    SetDesc(&outDesc[0], 1, &outBufs[0])
+    unsigned int st = SchInit(b, true, target, 0 as ptr<unsigned char>, &outDesc[0])
+    bool haveCtx = st == kContinueNeeded || st == kSecOk
+    bool ok = st == kContinueNeeded && SchSendToken(ref s, b, &outBufs[0])
+    failure = if (st == kContinueNeeded) 0 else st
+    bool done = false
+    bool needRead = true
+    while (ok && !done) {
+        if (needRead) {
+            string got = string("")
+            unsigned long n = 0
+            try {
+                n = try s.Read(ref got, 16384)
+            } catch (NetError e) {
+                ok = false
+                break
+            }
+            if (n == 0) {
+                ok = false
+                break
+            }
+            Grow(b, kSsIn, W(b, kSsInLen) + n, W(b, kSsInLen))
+            CopyBytes((W(b, kSsIn) as ptr<unsigned char>) + W(b, kSsInLen), got.AsStr().Data(), n)
+            SetW(b, kSsInLen, W(b, kSsInLen) + n)
+        }
+        SetBuf(&inBufs[0], 0, W(b, kSsInLen) as unsigned int, kBufToken, W(b, kSsIn))
+        SetBuf(&inBufs[0], 1, 0, kBufEmpty, 0)
+        SetDesc(&inDesc[0], 2, &inBufs[0])
+        SetBuf(&outBufs[0], 0, 0, kBufToken, 0)
+        st = SchInit(b, false, target, &inDesc[0], &outDesc[0])
+        if (st == kIncompleteMessage) {
+            needRead = true
+            continue
+        }
+        if (st == kSecOk || st == kContinueNeeded || st == kIncompleteCreds) {
+            if (!SchSendToken(ref s, b, &outBufs[0])) {
+                ok = false
+                break
+            }
+            // what the step did not use: the next handshake message, or the first application records
+            unsigned long left = 0
+            if (BufKind(&inBufs[0], 1) == kBufExtra) {
+                left = BufSize(&inBufs[0], 1) as unsigned long
+            }
+            ptr<unsigned char> inb = W(b, kSsIn) as ptr<unsigned char>
+            CopyBytes(inb, inb + (W(b, kSsInLen) - left), left)
+            SetW(b, kSsInLen, left)
+            done = st == kSecOk
+            needRead = left == 0
+            continue
+        }
+        ok = false
+        failure = st
+    }
+    // SecPkgContext_StreamSizes: cbHeader, cbTrailer, cbMaximumMessage, cBuffers, cbBlockSize
+    unsigned int[5] sizes
+    if (ok) {
+        var query = SchFnAt(b, kFnQuery) as extern "C" (ptr<unsigned char>, unsigned int, ptr<unsigned int>) => unsigned int
+        ok = query(b + kSsCtx, 4, &sizes[0]) == kSecOk  // SECPKG_ATTR_STREAM_SIZES
+    }
+    if (!ok) {
+        if (haveCtx) {
+            var deleteCtx = SchFnAt(b, kFnDelete) as extern "C" (ptr<unsigned char>) => unsigned int
+            deleteCtx(b + kSsCtx)
+        }
+        var freeCred = SchFnAt(b, kFnFreeCred) as extern "C" (ptr<unsigned char>) => unsigned int
+        freeCred(b + kSchannelCred)
+        if (W(b, kSsInCap) > 0) {
+            mem.Free(W(b, kSsIn) as ptr<unsigned char>, W(b, kSsInCap))
+        }
+        mem.Free(b, kSchannelSize)
+        try {
+            try s.Close()
+        } catch (NetError e) {
+        }
+        return false
+    }
+    SetW(b, kSsHeader, sizes[0] as unsigned long)
+    SetW(b, kSsTrailer, sizes[1] as unsigned long)
+    SetW(b, kSsMaxMessage, sizes[2] as unsigned long)
+    try Checked(layer.SetNonBlocking(s.handle, true))
+    s.tls = b as unsigned long
+    s.tlsOps = kSchannelOps
+    return true
+}
+
+// Decrypt what has come: true when there is plaintext or the stream ended (kSsClosed); false when more records are
+// needed.
+unsafe function SchDecrypt(ptr<unsigned char> b) -> bool {
+    while (W(b, kSsInLen) > 0) {
+        unsigned char[64] bufs
+        unsigned char[16] desc
+        SetBuf(&bufs[0], 0, W(b, kSsInLen) as unsigned int, kBufData, W(b, kSsIn))
+        SetBuf(&bufs[0], 1, 0, kBufEmpty, 0)
+        SetBuf(&bufs[0], 2, 0, kBufEmpty, 0)
+        SetBuf(&bufs[0], 3, 0, kBufEmpty, 0)
+        SetDesc(&desc[0], 4, &bufs[0])
+        var decrypt = SchFnAt(b, kFnDecrypt) as extern "C" (ptr<unsigned char>, ptr<unsigned char>, unsigned int, ptr<unsigned int>) => unsigned int
+        unsigned int st = decrypt(b + kSsCtx, &desc[0], 0, 0 as ptr<unsigned int>)
+        if (st == kIncompleteMessage) {
+            return false
+        }
+        if (st == kContextExpired) {  // the server's close_notify
+            SetW(b, kSsClosed, 1)
+            SetW(b, kSsInLen, 0)
+            return true
+        }
+        if (st != kSecOk) {  // a broken record, or a renegotiation (not supported)
+            SetW(b, kSsClosed, 2)
+            return true
+        }
+        unsigned long extra = 0
+        unsigned long got = 0
+        for (unsigned long i = 1; i < 4; i++) {
+            unsigned int kind = BufKind(&bufs[0], i)
+            if (kind == kBufData) {
+                unsigned long n = BufSize(&bufs[0], i) as unsigned long
+                unsigned long have = W(b, kSsPlainLen)
+                if (W(b, kSsPlainAt) > 0 && have > 0) {
+                    CopyBytes(W(b, kSsPlain) as ptr<unsigned char>, (W(b, kSsPlain) as ptr<unsigned char>) + W(b, kSsPlainAt), have)
+                }
+                SetW(b, kSsPlainAt, 0)
+                Grow(b, kSsPlain, have + n, have)
+                CopyBytes((W(b, kSsPlain) as ptr<unsigned char>) + have, BufData(&bufs[0], i) as ptr<unsigned char>, n)
+                SetW(b, kSsPlainLen, have + n)
+                got = got + n
+            } else if (kind == kBufExtra) {
+                extra = BufSize(&bufs[0], i) as unsigned long
+            }
+        }
+        // the records were decrypted in place; what was not used yet is the last `extra` bytes
+        ptr<unsigned char> inb = W(b, kSsIn) as ptr<unsigned char>
+        CopyBytes(inb, inb + (W(b, kSsInLen) - extra), extra)
+        SetW(b, kSsInLen, extra)
+        if (got > 0) {
+            return true
+        }
+    }
+    return false
+}
+
+// As libssl's SSL_read: up to `n` bytes into `buf`; 0 or less with SchError saying why.
+unsafe function SchRead(ptr<unsigned char> b, ptr<unsigned char> buf, int n) -> int {
+    while (true) {
+        unsigned long have = W(b, kSsPlainLen)
+        if (have > 0) {
+            unsigned long k = if ((n as unsigned long) < have) n as unsigned long else have
+            CopyBytes(buf, (W(b, kSsPlain) as ptr<unsigned char>) + W(b, kSsPlainAt), k)
+            SetW(b, kSsPlainAt, W(b, kSsPlainAt) + k)
+            SetW(b, kSsPlainLen, have - k)
+            return k as int
+        }
+        if (W(b, kSsClosed) == 1) {
+            SetW(b, kSsLast, 6)  // close_notify came: the end
+            return 0
+        }
+        if (W(b, kSsClosed) == 2) {
+            SetW(b, kSsLast, 0)
+            return -1
+        }
+        if (SchDecrypt(b)) {
+            continue
+        }
+        Grow(b, kSsIn, W(b, kSsInLen) + 16384, W(b, kSsInLen))
+        long r = layer.Recv(W(b, kSsSocket) as long, (W(b, kSsIn) as ptr<unsigned char>) + W(b, kSsInLen), 16384)
+        if (r == -11) {
+            SetW(b, kSsLast, 2)  // would wait: wait until readable
+            return -1
+        }
+        if (r <= 0) {
+            SetW(b, kSsLast, 0)  // an end without close_notify (a cut-short message), or a socket error
+            return -1
+        }
+        SetW(b, kSsInLen, W(b, kSsInLen) + (r as unsigned long))
+    }
+    return -1
+}
+
+// What is left of the encrypted record sent: true when all of it went.
+unsafe function SchFlush(ptr<unsigned char> b) -> bool {
+    while (W(b, kSsOutSent) < W(b, kSsOutLen)) {
+        long r = layer.Send(W(b, kSsSocket) as long, (W(b, kSsOut) as ptr<unsigned char>) + W(b, kSsOutSent),
+                            W(b, kSsOutLen) - W(b, kSsOutSent))
+        if (r == -11) {
+            SetW(b, kSsLast, 3)
+            return false
+        }
+        if (r <= 0) {
+            SetW(b, kSsLast, 0)
+            SetW(b, kSsClosed, 2)
+            return false
+        }
+        SetW(b, kSsOutSent, W(b, kSsOutSent) + (r as unsigned long))
+    }
+    return true
+}
+
+// As libssl's SSL_write: one record of up to cbMaximumMessage bytes of `buf` encrypted and sent; how many plaintext
+// bytes it carried, or 0 or less with SchError saying why (a retry with the same bytes goes on where it stopped).
+unsafe function SchWrite(ptr<unsigned char> b, ptr<unsigned char> buf, int n) -> int {
+    if (W(b, kSsClosed) == 2) {
+        SetW(b, kSsLast, 0)
+        return -1
+    }
+    if (W(b, kSsOutSent) < W(b, kSsOutLen)) {
+        if (!SchFlush(b)) {
+            return -1
+        }
+        unsigned long carried = W(b, kSsOutFor)
+        SetW(b, kSsOutFor, 0)
+        if (carried > 0) {
+            return carried as int
+        }
+    }
+    unsigned long k = if ((n as unsigned long) < W(b, kSsMaxMessage)) n as unsigned long else W(b, kSsMaxMessage)
+    unsigned long head = W(b, kSsHeader)
+    unsigned long tail = W(b, kSsTrailer)
+    Grow(b, kSsOut, head + k + tail, 0)
+    ptr<unsigned char> o = W(b, kSsOut) as ptr<unsigned char>
+    CopyBytes(o + head, buf, k)
+    unsigned char[64] bufs
+    unsigned char[16] desc
+    SetBuf(&bufs[0], 0, head as unsigned int, kBufHeader, o as unsigned long)
+    SetBuf(&bufs[0], 1, k as unsigned int, kBufData, (o + head) as unsigned long)
+    SetBuf(&bufs[0], 2, tail as unsigned int, kBufTrailer, (o + head + k) as unsigned long)
+    SetBuf(&bufs[0], 3, 0, kBufEmpty, 0)
+    SetDesc(&desc[0], 4, &bufs[0])
+    var encrypt = SchFnAt(b, kFnEncrypt) as extern "C" (ptr<unsigned char>, unsigned int, ptr<unsigned char>, unsigned int) => unsigned int
+    if (encrypt(b + kSsCtx, 0, &desc[0], 0) != kSecOk) {
+        SetW(b, kSsLast, 0)
+        return -1
+    }
+    SetW(b, kSsOutLen, (BufSize(&bufs[0], 0) + BufSize(&bufs[0], 1) + BufSize(&bufs[0], 2)) as unsigned long)
+    SetW(b, kSsOutSent, 0)
+    if (!SchFlush(b)) {
+        SetW(b, kSsOutFor, k)  // the record holds these bytes: the retry gives their count once it went
+        return -1
+    }
+    return k as int
+}
+
+// As libssl's SSL_get_error: 2 wait to read, 3 wait to write, 6 closed by close_notify, else an error.
+unsafe function SchError(ptr<unsigned char> b) -> int {
+    return W(b, kSsLast) as int
+}
+
+// close_notify sent (best effort, once; the socket may be gone): ApplyControlToken(SCHANNEL_SHUTDOWN) and one more
+// step of InitializeSecurityContextW, whose token is the alert.
+unsafe function SchShutdown(ptr<unsigned char> b) {
+    unsigned int[1] kind = [1]
+    unsigned char[16] bufs
+    unsigned char[16] desc
+    SetBuf(&bufs[0], 0, 4, kBufToken, (&kind[0]) as unsigned long)
+    SetDesc(&desc[0], 1, &bufs[0])
+    var control = SchFnAt(b, kFnControl) as extern "C" (ptr<unsigned char>, ptr<unsigned char>) => unsigned int
+    if (control(b + kSsCtx, &desc[0]) != kSecOk) {
+        return
+    }
+    unsigned char[16] outBufs
+    unsigned char[16] outDesc
+    SetBuf(&outBufs[0], 0, 0, kBufToken, 0)
+    SetDesc(&outDesc[0], 1, &outBufs[0])
+    unsigned int st = SchInit(b, false, 0 as ptr<unsigned short>, 0 as ptr<unsigned char>, &outDesc[0])
+    unsigned long data = BufData(&outBufs[0], 0)
+    unsigned int size = BufSize(&outBufs[0], 0)
+    if ((st == kSecOk || st == kContinueNeeded) && data != 0 && size > 0) {
+        long _sent = layer.Send(W(b, kSsSocket) as long, data as ptr<unsigned char>, size as unsigned long)
+    }
+    if (data != 0) {
+        var freeBuf = SchFnAt(b, kFnFreeBuf) as extern "C" (unsigned long) => int
+        freeBuf(data)
+    }
+}
+
+// The context, the credentials and the buffers let go.
+unsafe function SchFree(ptr<unsigned char> b) {
+    var deleteCtx = SchFnAt(b, kFnDelete) as extern "C" (ptr<unsigned char>) => unsigned int
+    var freeCred = SchFnAt(b, kFnFreeCred) as extern "C" (ptr<unsigned char>) => unsigned int
+    deleteCtx(b + kSsCtx)
+    freeCred(b + kSchannelCred)
+    if (W(b, kSsInCap) > 0) {
+        mem.Free(W(b, kSsIn) as ptr<unsigned char>, W(b, kSsInCap))
+    }
+    if (W(b, kSsPlainCap) > 0) {
+        mem.Free(W(b, kSsPlain) as ptr<unsigned char>, W(b, kSsPlainCap))
+    }
+    if (W(b, kSsOutCap) > 0) {
+        mem.Free(W(b, kSsOut) as ptr<unsigned char>, W(b, kSsOutCap))
+    }
+    mem.Free(b, kSchannelSize)
 }

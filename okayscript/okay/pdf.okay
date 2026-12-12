@@ -231,34 +231,23 @@ public function Wrap(string_view text, double width, double size, double charWid
             }
             // a word wider than the line: as many characters a line as fit
             unsigned long from = 0
-            while (n > room) {
-                unsigned long at = from
-                unsigned long k = 0
-                while (k < room) {
-                    at = at + Utf8Length(word[at])
-                    k++
+            unsigned long k = 0
+            foreach (at, c in word) {
+                if (k == room) {
+                    lines.Push(string(word[from..at]))
+                    from = at
+                    k = 0
                 }
-                lines.Push(string(word[from..at]))
-                from = at
-                n = n - room
+                k++
             }
             line.Append(word[from..word.length])
-            used = n
+            used = k
         }
         if (used > 0 || !any) {
             lines.Push(line)
         }
     }
     return lines
-}
-
-// How many bytes the UTF-8 character starting with byte `b` has.
-function Utf8Length(unsigned char b) -> unsigned long {
-    if (b < 128) { return 1 }
-    if (b >= 240) { return 4 }
-    if (b >= 224) { return 3 }
-    if (b >= 192) { return 2 }
-    return 1
 }
 
 // ---- the document

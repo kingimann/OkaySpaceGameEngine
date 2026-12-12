@@ -1,0 +1,127 @@
+module mime_messages
+import okay.mime
+import okay.time
+
+// okay.mime on every target: quoted-printable both ways (RFC 2045 6.7), encoded words both ways (RFC 2047), mailboxes
+// (RFC 5322 3.4), a message made (fields, folding, multipart/alternative inside multipart/mixed, quoted-printable text,
+// a base64 attachment with an RFC 2231 file name) and read back, a hand-written message read (folded fields, LF line
+// ends, nested multiparts, a preamble and an epilogue, an unknown transfer encoding), and the errors. Every expected
+// line was worked out by hand from the RFCs; base64 groups were worked out bit by bit (RFC 4648 section 4).
+
+// CRLF shown as "|" at each line's end, so the output has no CR.
+function Show(string_view s) {
+    print(s.Replace("\r\n", "|\n").AsStr())
+}
+
+function ShowParts(mime.ParsedMessage p) {
+    foreach (part in p.parts) {
+        // text in UTF-8 with CRLF as "|" and LF as "~"; other bytes in hex
+        string body = string("")
+        if (part.charset.AsStr() == "iso-8859-1") {
+            body = mime.Latin1ToUtf8(part.body.AsStr())
+        } else if (part.type.AsStr().StartsWith("text/")) {
+            body = part.body.Copy()
+        } else {
+            body = $"hex {HexEncode(part.body.AsStr()).AsStr()}"
+        }
+        string shown = body.AsStr().Replace("\r\n", "|").AsStr().Replace("\n", "~")
+        print($"  [{part.type.AsStr()}] charset '{part.charset.AsStr()}' file '{part.fileName.AsStr()}' attachment {part.attachment} body '{shown.AsStr()}'")
+    }
+}
+
+function Fails(string_view text) {
+    try {
+        mime.ParsedMessage p = try mime.Parse(text)
+        print($"read, {p.parts.Length()} parts")
+    } catch (mime.MimeError e) {
+        print(mime.ErrorText(e).AsStr())
+    }
+}
+
+function main() {
+    print("quoted-printable:")
+    Show(mime.QpEncode("café=1 \nline\ttab\t").AsStr())
+    Show(mime.QpEncode(string("a").Repeat(80).AsStr()).AsStr())
+    Show(mime.QpEncode($"{string("b").Repeat(74).AsStr()}é").AsStr())
+    Show(mime.QpDecode("caf=C3=A9 =\r\nx=3d  \r\nend =ZZ =4").AsStr())
+
+    print("encoded words:")
+    print(mime.EncodeWords("Grüße").AsStr())
+    print(mime.EncodeWords("plain text").AsStr())
+    Show(mime.EncodeWords(string("é").Repeat(30).AsStr(), 9).AsStr())
+    print(mime.DecodeWords("=?UTF-8?B?R3LDvMOfZQ==?= =?ISO-8859-1?Q?caf=E9_ok?= plain =?x-unknown?Q?a?= =?utf-8?q?broken=Z?=").AsStr())
+
+    print("mailboxes:")
+    print(mime.Mailbox("Ann Lee", "ann@example.com").AsStr())
+    print(mime.Mailbox("Lee, Ann \"A\"", "a@x.org").AsStr())
+    print(mime.Mailbox("", " b@y.org ").AsStr())
+    print(mime.Mailbox("Zoë", "z@x.org").AsStr())
+    print(mime.Mailbox("Eve\r\nBcc: all@x.org", "e@x.org").AsStr())
+    print(mime.AddressOf("\"Lee, Ann\" <a@x.org>").AsStr())
+    print(mime.SplitAddresses("a@x.org, \"Lee, Ann\" <b@y.org>,, <c@z.org>").Join(" + ").AsStr())
+    print(mime.DateField(time.FromUnix(0)).AsStr())
+
+    print("made:")
+    mime.Message m = mime.Message()
+    m.from = mime.Mailbox("Ann Lee", "ann@example.com")
+    m.to.Push(mime.Mailbox("Bob", "bob@example.com"))
+    m.to.Push(mime.Mailbox("Carol Long-Name", "carol.long.name@example.com"))
+    m.to.Push(mime.Mailbox("", "dave@example.org"))
+    m.cc.Push(mime.Mailbox("", "erin@example.org"))
+    m.bcc.Push(mime.Mailbox("Hidden", "frank@example.org"))
+    m.subject = string("Report (1)\r\nBcc: injected@example.org")
+    m.SetDate(time.FromUnix(1700000000))
+    m.messageId = string("report.1@example.com")
+    m.extra.Add("X-Note", "café")
+    m.text = string("Hi Bob,\n\nThe total is 5 €.\n")
+    m.html = string("<p>Hi Bob</p>\n")
+    m.Attach("data.bin", "application/octet-stream", "\x00\x01\x02\xff")
+    m.Attach("résumé.txt", "text/plain", "ok\n")
+    string wire = m.Build()
+    Show(wire.AsStr())
+    print($"recipients: {m.Recipients().Join(" ").AsStr()}")
+    print($"Bcc written: {wire.AsStr().Find("frank") >= 0}, injected field: {wire.AsStr().Find("\r\nBcc:") >= 0}")
+
+    print("read back:")
+    try {
+        mime.ParsedMessage p = try mime.Parse(wire.AsStr())
+        print($"subject '{p.FieldText("Subject").AsStr()}' note '{p.FieldText("X-Note").AsStr()}' to '{p.FieldText("To").AsStr()}'")
+        print($"text '{p.Text().AsStr().Replace("\r\n", "|").AsStr()}' html '{p.Html().AsStr().Replace("\r\n", "|").AsStr()}'")
+        ShowParts(p)
+    } catch (mime.MimeError e) {
+        print(mime.ErrorText(e).AsStr())
+    }
+
+    print("hand-written:")
+    string_view hand = "From: a@x.org\nSubject: a long\n  folded\tsubject\nContent-Type: multipart/mixed;\n boundary=outer\n\npreamble\n--outer\nContent-Type: multipart/alternative; boundary=\"in ner\"\n\n--in ner\nContent-Type: text/plain; charset=ISO-8859-1\nContent-Transfer-Encoding: Quoted-Printable\n\ncaf=E9\n--in ner \nContent-Type: text/html\n\n<b>x</b>\n--in ner--\n--outer\nContent-Type: image/png; name=\"pic.png\"\nContent-Disposition: inline\nContent-Transfer-Encoding: base64\n\nYWJj\nZGVm\n--outer\nContent-Type: text/plain\nContent-Transfer-Encoding: x-strange\n\nkept as is\n--outer--\nepilogue\n"
+    try {
+        mime.ParsedMessage h = try mime.Parse(hand)
+        print($"subject '{h.FieldText("subject").AsStr()}', {h.headers.Count()} fields, {h.parts.Length()} parts")
+        ShowParts(h)
+    } catch (mime.MimeError e) {
+        print(mime.ErrorText(e).AsStr())
+    }
+    // a message that is not multipart, no Content-Type, and one with no body at all
+    try {
+        mime.ParsedMessage s = try mime.Parse("Subject: hi\r\n\r\nline 1\r\nline 2")
+        ShowParts(s)
+        mime.ParsedMessage t = try mime.Parse("Subject: only fields\r\n")
+        print($"no body: {t.parts.Length()} part, '{t.Text().AsStr()}'")
+    } catch (mime.MimeError e) {
+        print(mime.ErrorText(e).AsStr())
+    }
+
+    print("errors:")
+    Fails(" folded first\r\n\r\nx")
+    Fails("no colon here\r\n\r\nx")
+    Fails("Bad Name: x\r\n\r\nx")
+    Fails("Content-Type: multipart/mixed\r\n\r\nx")
+    Fails("Content-Type: multipart/mixed; boundary=b\r\n\r\nno delimiter")
+    // parts nested 18 deep
+    string deep = string("")
+    for (int i = 0; i < 18; i++) {
+        deep.Append($"Content-Type: multipart/mixed; boundary=b{i}\r\n\r\n--b{i}\r\n")
+    }
+    deep.Append("\r\nx")
+    Fails(deep.AsStr())
+}

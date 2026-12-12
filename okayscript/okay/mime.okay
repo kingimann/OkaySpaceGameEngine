@@ -1,0 +1,1059 @@
+module okay.mime
+import okay.base64
+import okay.http
+import okay.os
+import okay.time
+
+// okay.mime: e-mail messages, made and read (design note 120's section 10 list).
+//
+//   mime.Message m = mime.Message()
+//   m.from = mime.Mailbox("Ann", "ann@example.com")
+//   m.to.Push(mime.Mailbox("", "bob@example.com"))
+//   m.subject = string("Hello")
+//   m.text = string("Hi Bob\n")
+//   m.Attach("notes.txt", "text/plain", "...")
+//   string wire = m.Build()                   the message as RFC 5322 text, lines ending in CRLF
+//   mime.ParsedMessage p = try mime.Parse(wire.AsStr())
+//   p.Text(), p.Html(), p.FieldText("Subject"), p.parts (every leaf part, decoded)
+//
+// Making: the header fields Date (RFC 5322 3.3's date-time in UTC, from okay.time), From, To, Cc, Subject, Message-ID
+// (one is made when none is given), MIME-Version and the caller's extra fields; folded so lines stay within 78
+// characters where white space allows (and never longer than 998); CR and LF inside a field value are turned into
+// spaces, so a value cannot add a field of its own; a Subject or extra field with characters outside ASCII written as
+// RFC 2047 encoded words in UTF-8. The body: a plain text part, an HTML part, or both as multipart/alternative (the
+// plain one first, RFC 2046 5.1.4), and attachments around them as multipart/mixed; text in 7bit when it is ASCII with
+// short lines, else quoted-printable (RFC 2045 6.7, at most 76 characters a line); attachments in base64 (okay.base64,
+// 76 characters a line) with Content-Disposition and the file name (RFC 2231's `filename*` for a name outside ASCII).
+// Bcc addresses are not written into the message; Recipients() gives every address for the SMTP envelope.
+//
+// Reading: header fields unfolded (RFC 5322 2.2.3); multipart bodies of any kind split at their boundaries (RFC 2046
+// 5.1.1), nested ones too (up to 16 deep); each leaf part's Content-Type, charset, file name and disposition, and its
+// body decoded from quoted-printable or base64 (an unknown Content-Transfer-Encoding leaves the body as it came and
+// the part as application/octet-stream, RFC 2049 section 2); encoded words in fields decoded (UTF-8, US-ASCII and
+// ISO-8859-1; others are left as written). The body's own charset is reported, not converted.
+//
+// Not there: dates read back from text (Date stays text), RFC 2231 parameter continuations (`name*0=`), message/rfc822
+// parts read as messages (they are leaf parts), S/MIME and PGP, other charsets than UTF-8, US-ASCII and ISO-8859-1.
+//
+// Our own code, written from RFC 5322 (sections 2.1.1, 2.2, 3.2.3, 3.3, 3.4, 3.6), RFC 2045 (sections 5, 6.7, 6.8),
+// RFC 2046 (sections 5.1.1, 5.1.3, 5.1.4), RFC 2047 (sections 2 to 6), RFC 2049 section 2, RFC 2183 (Content-Disposition)
+// and RFC 2231 section 4. No other project's code was read or followed.
+
+// What Parse throws.
+public enum MimeError {
+    Bad(string_view why)
+}
+
+public function ErrorText(MimeError e) -> string {
+    string o = string("")
+    match (e) {
+        Bad(why) => {
+            o.Append("bad message: ")
+            o.Append(why)
+        }
+    }
+    return o
+}
+
+const unsigned long MAX_DEPTH = 16
+
+// ---- quoted-printable (RFC 2045 6.7)
+
+// Text as quoted-printable: line breaks (LF or CRLF) become CRLF, bytes outside 33 to 126 and '=' become =XX, a space
+// or tab at the end of a line =20 or =09, and lines longer than 76 characters are broken with a soft break ("=" CRLF).
+public function QpEncode(string_view s) -> string {
+    string_view hex = "0123456789ABCDEF"
+    string o = string("")
+    unsigned long start = 0
+    while (start <= s.length) {
+        unsigned long end = start
+        while (end < s.length && s[end] != 10) {
+            end++
+        }
+        bool hasBreak = end < s.length
+        unsigned long lineEnd = end
+        if (lineEnd > start && s[lineEnd - 1] == 13 && hasBreak) {
+            lineEnd--
+        }
+        unsigned long used = 0
+        for (unsigned long i = start; i < lineEnd; i++) {
+            unsigned char b = s[i]
+            bool last = i + 1 == lineEnd
+            bool plain = (b >= 33 && b <= 126 && b != 61) || ((b == 32 || b == 9) && !last)
+            unsigned long width = if (plain) 1 else 3
+            unsigned long limit = if (last) 76 else 75  // room for the '=' of a soft break unless it is the last
+            if (used + width > limit) {
+                o.Append("=\r\n")
+                used = 0
+            }
+            if (plain) {
+                o.PushByte(b)
+            } else {
+                o.PushByte(61)
+                o.PushByte(hex[(b >> 4) as unsigned long])
+                o.PushByte(hex[(b & 15) as unsigned long])
+            }
+            used = used + width
+        }
+        if (!hasBreak) {
+            break
+        }
+        o.Append("\r\n")
+        start = end + 1
+    }
+    return o
+}
+
+// The bytes of quoted-printable text: =XX (either case), soft breaks removed, white space at the end of each line
+// dropped (rule 3), line breaks kept as they came. An '=' not followed by two hex digits or a line break is kept as it
+// is (RFC 2045 6.7 note 1: a robust reader).
+public function QpDecode(string_view s) -> string {
+    string o = string("")
+    unsigned long i = 0
+    while (i < s.length) {
+        // one line, its white space at the end left out
+        unsigned long end = i
+        while (end < s.length && s[end] != 10) {
+            end++
+        }
+        bool hasBreak = end < s.length
+        unsigned long stop = end
+        if (stop > i && s[stop - 1] == 13) {
+            stop--
+        }
+        string_view eol = s[stop..(if (hasBreak) end + 1 else end)]
+        while (stop > i && (s[stop - 1] == 32 || s[stop - 1] == 9)) {
+            stop--
+        }
+        bool soft = false
+        unsigned long k = i
+        while (k < stop) {
+            unsigned char c = s[k]
+            if (c == 61) {
+                if (k + 1 == stop) {
+                    soft = true
+                    k++
+                    continue
+                }
+                if (k + 2 < stop) {
+                    int hi = HexDigitOf(s[k + 1] as char)
+                    int lo = HexDigitOf(s[k + 2] as char)
+                    if (hi >= 0 && lo >= 0) {
+                        o.PushByte((hi * 16 + lo) as unsigned char)
+                        k = k + 3
+                        continue
+                    }
+                }
+            }
+            o.PushByte(c)
+            k++
+        }
+        if (!soft) {
+            o.Append(eol)
+        }
+        i = if (hasBreak) end + 1 else end
+    }
+    return o
+}
+
+// ---- encoded words in header fields (RFC 2047)
+
+// `s` as encoded words "=?UTF-8?B?...?=" (each at most 75 characters, never cutting a UTF-8 character), separated by
+// CRLF and a space so each sits on its own folded line; `first` is how many characters the line already has before the
+// first word. Plain ASCII without "=?" is returned as it is.
+public function EncodeWords(string_view s, unsigned long first = 0) -> string {
+    if (IsPlain(s)) {
+        return string(s)
+    }
+    // each word holds (room - 12) / 4 * 3 bytes: room is what is left of the line's 76 characters
+    string o = string("")
+    unsigned long used = first
+    if (used + 16 > 76) {
+        o.Append("\r\n ")
+        used = 1
+    }
+    unsigned long most = (76 - used - 12) / 4 * 3
+    unsigned long from = 0
+    foreach (at, c in s) {
+        unsigned int u = c as unsigned int
+        unsigned long size = if (u < 128) 1 else if (u < 2048) 2 else if (u < 65536) 3 else 4
+        if (at + size - from > most && at > from) {
+            AppendWord(ref o, s[from..at])
+            o.Append("\r\n ")
+            most = (75 - 12) / 4 * 3
+            from = at
+        }
+    }
+    AppendWord(ref o, s[from..s.length])
+    return o
+}
+
+function AppendWord(ref string o, string_view bytes) {
+    o.Append("=?UTF-8?B?")
+    o.Append(base64.EncodeText(bytes).AsStr())
+    o.Append("?=")
+}
+
+// Field text with its encoded words decoded to UTF-8 (UTF-8, US-ASCII and ISO-8859-1; a word in another charset, or
+// one that is broken, stays as written); white space between two encoded words is dropped (RFC 2047 6.2).
+public function DecodeWords(string_view s) -> string {
+    string o = string("")
+    unsigned long i = 0
+    bool afterWord = false
+    unsigned long pendingFrom = 0  // white space after a word, written only if no word follows
+    bool pending = false
+    while (i < s.length) {
+        string word = string("")
+        unsigned long end = 0
+        if (s[i] == 61 && i + 1 < s.length && s[i + 1] == 63 && ReadWord(s, i, ref word, ref end)) {
+            pending = false
+            o.Append(word.AsStr())
+            i = end
+            afterWord = true
+            continue
+        }
+        unsigned char c = s[i]
+        if (afterWord && (c == 32 || c == 9 || c == 13 || c == 10)) {
+            if (!pending) {
+                pending = true
+                pendingFrom = i
+            }
+            i++
+            continue
+        }
+        if (pending) {
+            o.Append(s[pendingFrom..i])
+            pending = false
+        }
+        afterWord = false
+        o.PushByte(c)
+        i++
+    }
+    if (pending) {
+        o.Append(s[pendingFrom..s.length])
+    }
+    return o
+}
+
+// One encoded word at s[at] ("=?charset?B?text?=" or Q): its text in UTF-8 into `out` and the offset after it.
+function ReadWord(string_view s, unsigned long at, ref string out, ref unsigned long end) -> bool {
+    unsigned long i = at + 2
+    unsigned long q1 = i
+    while (q1 < s.length && s[q1] != 63) {
+        if (s[q1] <= 32) { return false }
+        q1++
+    }
+    if (q1 + 3 >= s.length || s[q1 + 2] != 63) {
+        return false
+    }
+    string_view charset = s[i..q1]
+    long star = charset.Find("*")  // RFC 2231 5: a language after '*'
+    if (star >= 0) {
+        charset = charset[0..(star as unsigned long)]
+    }
+    unsigned char kind = s[q1 + 1]
+    unsigned long from = q1 + 3
+    unsigned long close = from
+    while (close + 1 < s.length && !(s[close] == 63 && s[close + 1] == 61)) {
+        if (s[close] <= 32) { return false }
+        close++
+    }
+    if (close + 1 >= s.length) {
+        return false
+    }
+    string_view text = s[from..close]
+    string bytes = string("")
+    if (kind == 66 || kind == 98) {  // B
+        if (!base64.DecodeText(text, ref bytes)) {
+            return false
+        }
+    } else if (kind == 81 || kind == 113) {  // Q: '_' a space, =XX a byte
+        unsigned long k = 0
+        while (k < text.length) {
+            unsigned char c = text[k]
+            if (c == 95) {
+                bytes.PushByte(32)
+            } else if (c == 61) {
+                if (k + 2 >= text.length) {
+                    return false
+                }
+                int hi = HexDigitOf(text[k + 1] as char)
+                int lo = HexDigitOf(text[k + 2] as char)
+                if (hi < 0 || lo < 0) {
+                    return false
+                }
+                bytes.PushByte((hi * 16 + lo) as unsigned char)
+                k = k + 2
+            } else {
+                bytes.PushByte(c)
+            }
+            k++
+        }
+    } else {
+        return false
+    }
+    if (http.SameNoCase(charset, "utf-8") || http.SameNoCase(charset, "us-ascii")) {
+        out.Append(bytes.AsStr())
+    } else if (http.SameNoCase(charset, "iso-8859-1") || http.SameNoCase(charset, "latin1")) {
+        out.Append(Latin1ToUtf8(bytes.AsStr()).AsStr())
+    } else {
+        return false
+    }
+    end = close + 2
+    return true
+}
+
+// ISO-8859-1 bytes as UTF-8 (each byte is the character of the same number).
+public function Latin1ToUtf8(string_view s) -> string {
+    string o = string("")
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char b = s[i]
+        if (b < 128) {
+            o.PushByte(b)
+        } else {
+            o.PushByte((192 | (b >> 6)) as unsigned char)
+            o.PushByte((128 | (b & 63)) as unsigned char)
+        }
+    }
+    return o
+}
+
+// ---- addresses (RFC 5322 3.4)
+
+// A mailbox as a field writes it: "ann@example.com", "Ann Lee <ann@example.com>", a name with special characters in
+// quotes ("\"Lee, Ann\" <ann@example.com>"), a name outside ASCII as encoded words. CR and LF are dropped.
+public function Mailbox(string_view name, string_view address) -> string {
+    string o = string("")
+    string_view n = Trim(name)
+    if (n.length > 0) {
+        if (!IsAscii7(n)) {
+            o.Append(EncodeWords(Clean(n).AsStr(), 0).AsStr())
+        } else if (IsPhrase(n)) {
+            o.Append(n)
+        } else {
+            o.Append("\"")
+            string c = Clean(n)
+            for (unsigned long i = 0; i < c.Length(); i++) {
+                unsigned char b = c.AsStr()[i]
+                if (b == 34 || b == 92) {
+                    o.PushByte(92)
+                }
+                o.PushByte(b)
+            }
+            o.Append("\"")
+        }
+        o.Append(" <")
+        o.Append(Clean(Trim(address)).AsStr())
+        o.Append(">")
+        return o
+    }
+    o.Append(Clean(Trim(address)).AsStr())
+    return o
+}
+
+// The address inside a mailbox: what is between '<' and '>', or the whole text trimmed.
+public function AddressOf(string_view mailbox) -> string {
+    long open = mailbox.FindLast("<")
+    if (open >= 0) {
+        unsigned long from = (open as unsigned long) + 1
+        long close = mailbox[from..mailbox.length].Find(">")
+        if (close >= 0) {
+            return string(Trim(mailbox[from..from + (close as unsigned long)]))
+        }
+    }
+    return string(Trim(mailbox))
+}
+
+// The mailboxes of an address list ("a@x, Ann <b@y>"), split at commas outside quotes and angle brackets.
+public function SplitAddresses(string_view list) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long start = 0
+    bool quoted = false
+    bool angle = false
+    for (unsigned long i = 0; i <= list.length; i++) {
+        if (i < list.length) {
+            unsigned char c = list[i]
+            if (c == 92 && quoted) {
+                i++
+                continue
+            }
+            if (c == 34) { quoted = !quoted }
+            if (c == 60 && !quoted) { angle = true }
+            if (c == 62 && !quoted) { angle = false }
+            if (c != 44 || quoted || angle) { continue }
+        }
+        string_view one = Trim(list[start..i])
+        if (one.length > 0) {
+            out.Push(string(one))
+        }
+        start = i + 1
+    }
+    return out
+}
+
+// ---- making a message
+
+// A file sent with a message.
+public struct Attachment {
+    public string name
+    public string contentType
+    public string data
+}
+
+// A message to make. `from`, `to`, `cc` and `bcc` hold mailboxes (Mailbox makes them); `text` and `html` the body
+// (either or both); `extra` more header fields. `date` is written when `hasDate`, else the time now; `messageId` (with
+// or without its '<' '>') is made when empty.
+public struct Message {
+    public string from
+    public List<string> to
+    public List<string> cc
+    public List<string> bcc
+    public string subject
+    public string text
+    public string html
+    public time.DateTime date
+    public bool hasDate = false
+    public string messageId
+    public List<Attachment> attachments
+    public http.Headers extra
+
+    public constructor() {
+        from = string("")
+        to = List<string>()
+        cc = List<string>()
+        bcc = List<string>()
+        subject = string("")
+        text = string("")
+        html = string("")
+        messageId = string("")
+        attachments = List<Attachment>()
+        extra = http.Headers()
+    }
+
+    // The date written in the Date field.
+    public function SetDate(ref this, time.DateTime t) {
+        date = t
+        hasDate = true
+    }
+    // A file to send with the message: its name, MIME type ("application/pdf"; empty: application/octet-stream) and
+    // bytes.
+    public function Attach(ref this, string_view name, string_view contentType, string_view data) {
+        Attachment a = Attachment()
+        a.name = string(name)
+        a.contentType = string(if (contentType.length == 0) "application/octet-stream" else contentType)
+        a.data = string(data)
+        attachments.Push(a)
+    }
+    // Every address of To, Cc and Bcc (without names), for SMTP's RCPT TO.
+    public function Recipients(this) -> List<string> {
+        List<string> out = List<string>()
+        foreach (m in to) { out.Push(AddressOf(m.AsStr())) }
+        foreach (m in cc) { out.Push(AddressOf(m.AsStr())) }
+        foreach (m in bcc) { out.Push(AddressOf(m.AsStr())) }
+        return out
+    }
+
+    // The message as RFC 5322 text, every line ending in CRLF.
+    public function Build(this) -> string {
+        string o = string("")
+        time.DateTime when = if (hasDate) date else time.FromUnixNs(os.UnixTimeNs())
+        AppendField(ref o, "Date", DateField(when).AsStr())
+        AppendField(ref o, "From", from.AsStr())
+        AppendList(ref o, "To", to)
+        AppendList(ref o, "Cc", cc)
+        if (subject.Length() > 0) {
+            AppendUnstructured(ref o, "Subject", subject.AsStr())
+        }
+        string id = string("")
+        if (messageId.Length() == 0) {
+            id = MakeMessageId(AddressOf(from.AsStr()).AsStr())
+        } else if (messageId.AsStr().StartsWith("<")) {
+            id = string(messageId.AsStr())
+        } else {
+            id = string($"<{messageId.AsStr()}>")
+        }
+        AppendField(ref o, "Message-ID", id.AsStr())
+        AppendField(ref o, "MIME-Version", "1.0")
+        for (unsigned long i = 0; i < extra.Count(); i++) {
+            AppendUnstructured(ref o, extra.Name(i), extra.Value(i))
+        }
+        // the body: the text parts, then the attachments around them
+        List<string> alternatives = List<string>()
+        if (text.Length() > 0 || html.Length() == 0) {
+            alternatives.Push(TextPart(text.AsStr(), "plain"))
+        }
+        if (html.Length() > 0) {
+            alternatives.Push(TextPart(html.AsStr(), "html"))
+        }
+        string body = if (alternatives.Length() == 1) alternatives.Get(0).Copy() else Multipart("alternative", alternatives)
+        if (attachments.Length() > 0) {
+            List<string> mixed = List<string>()
+            mixed.Push(body)
+            foreach (a in attachments) {
+                mixed.Push(AttachmentPart(a))
+            }
+            body = Multipart("mixed", mixed)
+        }
+        o.Append(body.AsStr())
+        o.Append("\r\n")
+        return o
+    }
+}
+
+// RFC 5322 3.3's date-time in UTC: "Tue, 14 Nov 2023 22:13:20 +0000".
+public function DateField(time.DateTime t) -> string {
+    return t.Format("%a, %d %b %Y %H:%M:%S +0000")
+}
+
+unsigned long idCount = 0
+
+// A Message-ID "<time.count.n@domain>" made from the time now, a clock and a count, unique for this program's
+// messages; `domain` is taken after the '@' of `address` ("okayscript.invalid" when there is none).
+public function MakeMessageId(string_view address) -> string {
+    idCount++
+    long at = address.FindLast("@")
+    string_view domain = if (at >= 0) address[(at as unsigned long) + 1..address.length] else ""
+    if (domain.length == 0 || !IsAscii7(domain)) {
+        domain = "okayscript.invalid"
+    }
+    string o = string("<")
+    o.AppendHex(os.UnixTimeNs() as unsigned long)
+    o.Append(".")
+    o.AppendHex(os.MonotonicNs() as unsigned long)
+    o.Append(".")
+    o.AppendU64(idCount)
+    o.Append("@")
+    o.Append(Clean(domain).AsStr())
+    o.Append(">")
+    return o
+}
+
+// `value` with CR and LF turned into spaces (a value cannot start a field of its own).
+function Clean(string_view value) -> string {
+    string o = string("")
+    for (unsigned long i = 0; i < value.length; i++) {
+        unsigned char b = value[i]
+        o.PushByte(if (b == 13 || b == 10) 32 as unsigned char else b)
+    }
+    return o
+}
+
+// "Name: value" CRLF, folded at white space so lines stay within 78 characters where the value allows.
+function AppendField(ref string o, string_view name, string_view value) {
+    string v = Clean(value)
+    string_view s = v.AsStr()
+    o.Append(name)
+    o.Append(":")
+    unsigned long used = name.length + 1
+    unsigned long i = 0
+    while (i < s.length) {
+        // the next piece: its white space in front, then up to the next white space
+        unsigned long j = i
+        while (j < s.length && (s[j] == 32 || s[j] == 9)) {
+            j++
+        }
+        while (j < s.length && s[j] != 32 && s[j] != 9) {
+            j++
+        }
+        string_view piece = s[i..j]
+        if (i == 0 && (piece.length == 0 || (piece[0] != 32 && piece[0] != 9))) {
+            o.Append(" ")
+            used++
+        }
+        if (used + piece.length > 78 && used > name.length + 2 && piece[0] == 32) {
+            o.Append("\r\n")
+            used = 0
+        }
+        o.Append(piece)
+        used = used + piece.length
+        i = j
+    }
+    o.Append("\r\n")
+}
+
+// An unstructured field (Subject, an extra one): as AppendField, or as encoded words when it has characters outside
+// ASCII.
+function AppendUnstructured(ref string o, string_view name, string_view value) {
+    string v = Clean(value)
+    if (IsPlain(v.AsStr())) {
+        AppendField(ref o, name, v.AsStr())
+        return
+    }
+    o.Append(name)
+    o.Append(": ")
+    o.Append(EncodeWords(v.AsStr(), name.length + 2).AsStr())
+    o.Append("\r\n")
+}
+
+// An address list field, a line break before a mailbox that would pass 78 characters.
+function AppendList(ref string o, string_view name, List<string> boxes) {
+    if (boxes.Length() == 0) {
+        return
+    }
+    o.Append(name)
+    o.Append(":")
+    unsigned long used = name.length + 1
+    for (unsigned long i = 0; i < boxes.Length(); i++) {
+        string box = Clean(boxes.Get(i).AsStr())
+        unsigned long need = box.Length() + 1 + (if (i + 1 < boxes.Length()) 1 else 0)
+        if (i > 0 && used + need > 78) {
+            o.Append("\r\n")
+            used = 0
+        }
+        o.Append(" ")
+        o.Append(box.AsStr())
+        used = used + 1 + box.Length()
+        if (i + 1 < boxes.Length()) {
+            o.Append(",")
+            used++
+        }
+    }
+    o.Append("\r\n")
+}
+
+// A text part (`subtype` plain or html) with its fields: 7bit when ASCII with lines of at most 76 characters, else
+// quoted-printable; line breaks as CRLF.
+function TextPart(string_view body, string_view subtype) -> string {
+    string o = string($"Content-Type: text/{subtype}; charset=utf-8\r\n")
+    if (IsAscii7(body) && ShortLines(body)) {
+        o.Append("Content-Transfer-Encoding: 7bit\r\n\r\n")
+        o.Append(Crlf(body).AsStr())
+    } else {
+        o.Append("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+        o.Append(QpEncode(body).AsStr())
+    }
+    return o
+}
+
+// An attachment part: its type and name, the bytes in base64 76 characters a line.
+function AttachmentPart(Attachment a) -> string {
+    string_view name = a.name.AsStr()
+    string o = string("Content-Type: ")
+    o.Append(Clean(a.contentType.AsStr()).AsStr())
+    o.Append("\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment")
+    if (name.length > 0) {
+        if (IsAscii7(name)) {
+            o.Append("; filename=\"")
+            string c = Clean(name)
+            for (unsigned long i = 0; i < c.Length(); i++) {
+                unsigned char b = c.AsStr()[i]
+                if (b == 34 || b == 92) {
+                    o.PushByte(92)
+                }
+                o.PushByte(b)
+            }
+            o.Append("\"")
+        } else {
+            o.Append(";\r\n filename*=UTF-8''")  // RFC 2231 4
+            o.Append(PercentEncode(name).AsStr())
+        }
+    }
+    o.Append("\r\n\r\n")
+    string b64 = base64.EncodeText(a.data.AsStr())
+    string_view s = b64.AsStr()
+    unsigned long i = 0
+    while (i < s.length) {
+        unsigned long end = if (i + 76 < s.length) i + 76 else s.length
+        o.Append(s[i..end])
+        i = end
+        if (i < s.length) {
+            o.Append("\r\n")
+        }
+    }
+    return o
+}
+
+// A multipart body of `kind` (with its Content-Type field in front) holding `parts`; the boundary is one no part
+// holds (RFC 2046 5.1.1).
+function Multipart(string_view kind, List<string> parts) -> string {
+    unsigned long n = 0
+    string boundary = string("")
+    while (true) {
+        boundary = string($"=_okay_{kind}_{n}")
+        string dash = string($"--{boundary.AsStr()}")
+        bool clash = false
+        foreach (p in parts) {
+            if (p.AsStr().Find(dash.AsStr()) >= 0) {
+                clash = true
+            }
+        }
+        if (!clash) {
+            break
+        }
+        n++
+    }
+    string o = string($"Content-Type: multipart/{kind}; boundary=\"{boundary.AsStr()}\"\r\n\r\n")
+    foreach (p in parts) {
+        o.Append($"--{boundary.AsStr()}\r\n")
+        o.Append(p.AsStr())
+        o.Append("\r\n")
+    }
+    o.Append($"--{boundary.AsStr()}--")
+    return o
+}
+
+// ---- reading a message
+
+// A leaf part of a message read by Parse: its fields, its type ("text/plain", in small letters; text/plain when it
+// has none, RFC 2045 5.2), the charset parameter (small letters, "" for none), the file name (from Content-Disposition
+// or the type's `name`), whether it is an attachment, and the body decoded.
+public struct Part {
+    public http.Headers headers
+    public string type
+    public string charset
+    public string fileName
+    public bool attachment = false
+    public string body
+
+    public constructor() {
+        headers = http.Headers()
+        type = string("text/plain")
+        charset = string("")
+        fileName = string("")
+        body = string("")
+    }
+}
+
+// A message read by Parse: its header fields (unfolded) and every leaf part in order (a message that is not multipart
+// has one).
+public struct ParsedMessage {
+    public http.Headers headers
+    public List<Part> parts
+
+    public constructor() {
+        headers = http.Headers()
+        parts = List<Part>()
+    }
+    // The first field named `name`, its encoded words decoded; "" when there is none.
+    public function FieldText(this, string_view name) -> string {
+        string_view? v = headers.Get(name)
+        return DecodeWords(v ?? "")
+    }
+    // The first text/plain part that is not an attachment, or "".
+    public function Text(this) -> string {
+        return FirstOf("text/plain")
+    }
+    // The first text/html part that is not an attachment, or "".
+    public function Html(this) -> string {
+        return FirstOf("text/html")
+    }
+    function FirstOf(this, string_view type) -> string {
+        foreach (p in parts) {
+            if (!p.attachment && p.type.AsStr() == type) {
+                return p.body.Copy()
+            }
+        }
+        return string("")
+    }
+}
+
+// Read a message (lines ending in CRLF or LF). Throws MimeError.Bad for a field line without a colon or with a bad
+// name, a continuation line before any field, a multipart body with no boundary parameter or no delimiter line, or
+// parts nested more than 16 deep.
+public function Parse(string_view text) -> ParsedMessage throws MimeError {
+    ParsedMessage m = ParsedMessage()
+    unsigned long bodyAt = 0
+    try ReadFields(text, ref m.headers, ref bodyAt)
+    try ReadEntity(m.headers, text[bodyAt..text.length], 0, ref m.parts)
+    return m
+}
+
+// The fields at the start of `text` into `fields` (unfolded); `bodyAt` the offset after the empty line (or the end).
+function ReadFields(string_view text, ref http.Headers fields, ref unsigned long bodyAt) throws MimeError {
+    unsigned long i = 0
+    string name = string("")
+    string value = string("")
+    bool have = false
+    while (i < text.length) {
+        unsigned long end = i
+        while (end < text.length && text[end] != 10) {
+            end++
+        }
+        unsigned long next = if (end < text.length) end + 1 else end
+        unsigned long stop = end
+        if (stop > i && text[stop - 1] == 13) {
+            stop--
+        }
+        string_view line = text[i..stop]
+        if (line.length == 0) {
+            i = next
+            break
+        }
+        if (line[0] == 32 || line[0] == 9) {
+            if (!have) {
+                throw MimeError.Bad("a folded line before any field")
+            }
+            value.Append(line)  // unfolding: the line break goes, the white space stays
+            i = next
+            continue
+        }
+        long colon = line.Find(":")
+        if (colon <= 0) {
+            throw MimeError.Bad("a field line without a name and a colon")
+        }
+        string_view n = line[0..(colon as unsigned long)]
+        for (unsigned long k = 0; k < n.length; k++) {
+            if (n[k] < 33 || n[k] > 126) {
+                throw MimeError.Bad("a field name with a character outside 33 to 126")
+            }
+        }
+        if (have) {
+            fields.Add(name.AsStr(), Trim(value.AsStr()))
+        }
+        name = string(n)
+        value = string(line[(colon as unsigned long) + 1..line.length])
+        have = true
+        i = next
+    }
+    if (have) {
+        fields.Add(name.AsStr(), Trim(value.AsStr()))
+    }
+    bodyAt = i
+}
+
+// A field value's main word ("text/plain", in small letters) and its parameters (names in small letters; quoted values
+// unquoted; RFC 2231 `name*=charset'lang'%XX` decoded, the `*` dropped from the name).
+function ReadParams(string_view value, ref string main, ref http.Headers params) {
+    unsigned long i = 0
+    while (i < value.length && value[i] != 59) {
+        i++
+    }
+    main = ToLower(Trim(value[0..i]))
+    while (i < value.length) {
+        i++  // the ';'
+        while (i < value.length && (value[i] == 32 || value[i] == 9)) {
+            i++
+        }
+        unsigned long nameFrom = i
+        while (i < value.length && value[i] != 61 && value[i] != 59) {
+            i++
+        }
+        string pname = ToLower(Trim(value[nameFrom..i]))
+        if (i >= value.length || value[i] == 59) {
+            continue
+        }
+        i++  // the '='
+        while (i < value.length && (value[i] == 32 || value[i] == 9)) {
+            i++
+        }
+        string pvalue = string("")
+        if (i < value.length && value[i] == 34) {
+            i++
+            while (i < value.length && value[i] != 34) {
+                if (value[i] == 92 && i + 1 < value.length) {
+                    i++
+                }
+                pvalue.PushByte(value[i])
+                i++
+            }
+            i++  // the closing quote
+            while (i < value.length && value[i] != 59) {
+                i++
+            }
+        } else {
+            unsigned long from = i
+            while (i < value.length && value[i] != 59) {
+                i++
+            }
+            pvalue = string(Trim(value[from..i]))
+        }
+        if (pname.AsStr().EndsWith("*")) {
+            string_view v = pvalue.AsStr()
+            long q1 = v.Find("'")
+            string decoded = string("")
+            if (q1 >= 0) {
+                string_view rest = v[(q1 as unsigned long) + 1..v.length]
+                long q2 = rest.Find("'")
+                string_view charset = v[0..(q1 as unsigned long)]
+                if (q2 >= 0 && PercentDecode(rest[(q2 as unsigned long) + 1..rest.length], ref decoded)) {
+                    pvalue = if (http.SameNoCase(charset, "iso-8859-1")) Latin1ToUtf8(decoded.AsStr()) else decoded
+                }
+            }
+            pname = string(pname.AsStr()[0..pname.Length() - 1])
+        }
+        params.Add(pname.AsStr(), pvalue.AsStr())
+    }
+}
+
+// One entity (its fields and body): a multipart one split and each part read, a leaf decoded into `out`.
+function ReadEntity(http.Headers fields, string_view body, unsigned long depth, ref List<Part> out) throws MimeError {
+    if (depth > MAX_DEPTH) {
+        throw MimeError.Bad("parts nested more than 16 deep")
+    }
+    string type = string("text/plain")
+    http.Headers params = http.Headers()
+    string_view? ct = fields.Get("Content-Type")
+    if (!(ct is None)) {
+        ReadParams(ct ?? "", ref type, ref params)
+        if (type.AsStr().Find("/") <= 0) {
+            type = string("text/plain")  // RFC 2045 5.2: a broken type is read as text/plain
+            params = http.Headers()
+        }
+    }
+    if (type.AsStr().StartsWith("multipart/")) {
+        string_view? b = params.Get("boundary")
+        if (b is None || (b ?? "").length == 0) {
+            throw MimeError.Bad("a multipart body without a boundary")
+        }
+        try ReadMultipart(body, b ?? "", depth, ref out)
+        return
+    }
+    Part p = Part()
+    for (unsigned long i = 0; i < fields.Count(); i++) {
+        p.headers.Add(fields.Name(i), fields.Value(i))
+    }
+    p.type = type
+    p.charset = ToLower(params.Get("charset") ?? "")
+    p.fileName = string(params.Get("name") ?? "")
+    string_view? cd = fields.Get("Content-Disposition")
+    if (!(cd is None)) {
+        string disp = string("")
+        http.Headers dp = http.Headers()
+        ReadParams(cd ?? "", ref disp, ref dp)
+        p.attachment = disp.AsStr() == "attachment"
+        string_view? fname = dp.Get("filename")
+        if (!(fname is None)) {
+            p.fileName = string(fname ?? "")
+        }
+    }
+    string encoding = ToLower(Trim(fields.Get("Content-Transfer-Encoding") ?? ""))
+    string_view e = encoding.AsStr()
+    if (e == "quoted-printable") {
+        p.body = QpDecode(body)
+    } else if (e == "base64") {
+        string got = string("")
+        unsigned long room = base64.DecodedLimit(body.length)
+        got.Reserve(room)
+        unsafe {
+            got.count = base64.DecodeLenient(body.Data()[0..body.length], got.bytes[0..room])
+        }
+        p.body = got
+    } else {
+        p.body = string(body)
+        if (e != "" && e != "7bit" && e != "8bit" && e != "binary") {
+            p.type = string("application/octet-stream")  // RFC 2049 2: an unknown encoding
+        }
+    }
+    out.Push(p)
+}
+
+// The parts of a multipart body (RFC 2046 5.1.1): each starts after a delimiter line "--boundary" and ends at the
+// line break before the next; "--boundary--" closes the list (a body that ends without it ends the last part).
+function ReadMultipart(string_view body, string_view boundary, unsigned long depth, ref List<Part> out) throws MimeError {
+    string dash = string($"--{boundary}")
+    unsigned long i = 0
+    long partFrom = -1
+    bool any = false
+    while (i < body.length) {
+        unsigned long end = i
+        while (end < body.length && body[end] != 10) {
+            end++
+        }
+        unsigned long next = if (end < body.length) end + 1 else end
+        unsigned long stop = end
+        if (stop > i && body[stop - 1] == 13) {
+            stop--
+        }
+        string_view line = body[i..stop]
+        if (line.StartsWith(dash.AsStr())) {
+            string_view rest = line[dash.Length()..line.length]
+            bool close = rest.StartsWith("--")
+            if (close || Trim(rest).length == 0) {
+                any = true
+                if (partFrom >= 0) {
+                    // the part ends before the line break that comes before this line
+                    unsigned long partEnd = i
+                    if (partEnd > (partFrom as unsigned long) && body[partEnd - 1] == 10) {
+                        partEnd--
+                        if (partEnd > (partFrom as unsigned long) && body[partEnd - 1] == 13) {
+                            partEnd--
+                        }
+                    }
+                    try ReadPart(body[(partFrom as unsigned long)..partEnd], depth, ref out)
+                }
+                if (close) {
+                    return
+                }
+                partFrom = next as long
+            }
+        }
+        i = next
+    }
+    if (!any) {
+        throw MimeError.Bad("a multipart body without its boundary")
+    }
+    if (partFrom >= 0 && (partFrom as unsigned long) <= body.length) {
+        try ReadPart(body[(partFrom as unsigned long)..body.length], depth, ref out)
+    }
+}
+
+function ReadPart(string_view text, unsigned long depth, ref List<Part> out) throws MimeError {
+    http.Headers fields = http.Headers()
+    unsigned long bodyAt = 0
+    try ReadFields(text, ref fields, ref bodyAt)
+    try ReadEntity(fields, text[bodyAt..text.length], depth + 1, ref out)
+}
+
+// ---- small helpers
+
+function IsAscii7(string_view s) -> bool {
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] >= 128) {
+            return false
+        }
+    }
+    return true
+}
+
+// ASCII text that needs no encoded words (it has no "=?" that a reader could take for one).
+function IsPlain(string_view s) -> bool {
+    return IsAscii7(s) && s.Find("=?") < 0
+}
+
+// A display name that is a phrase of atoms (RFC 5322 3.2.3's atext and spaces).
+function IsPhrase(string_view s) -> bool {
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        bool atext = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 32 ||
+            c == 33 || (c >= 35 && c <= 39) || c == 42 || c == 43 || c == 45 || c == 47 || c == 61 || c == 63 ||
+            (c >= 94 && c <= 96) || (c >= 123 && c <= 126)
+        if (!atext) {
+            return false
+        }
+    }
+    return true
+}
+
+// Every line at most 76 characters (so the text can go as 7bit within RFC 5322's 78) and no CR without LF.
+function ShortLines(string_view s) -> bool {
+    unsigned long run = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 10) {
+            run = 0
+        } else if (c == 13) {
+            if (i + 1 >= s.length || s[i + 1] != 10) {
+                return false
+            }
+        } else {
+            run++
+            if (run > 76) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// Line breaks as CRLF (LF and CRLF in, CRLF out).
+function Crlf(string_view s) -> string {
+    string o = string("")
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 10 && (i == 0 || s[i - 1] != 13)) {
+            o.PushByte(13)
+        }
+        o.PushByte(c)
+    }
+    return o
+}

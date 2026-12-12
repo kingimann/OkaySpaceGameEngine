@@ -236,4 +236,72 @@ RayHit RayMeshHit(const Mesh& m, const Vec3& o, const Vec3& dir) {
     return best;
 }
 
+namespace {
+
+// Points spread over a surface by area: each triangle gets its share of `samples` (at least its middle), placed on a
+// fixed pattern inside it (so the same mesh always gives the same points).
+std::vector<Vec3> SurfacePoints(const Mesh& m, int samples) {
+    std::vector<Vec3> out;
+    const int nt = m.TriangleCount();
+    double total = 0;
+    std::vector<double> area((std::size_t)nt, 0.0);
+    for (int t = 0; t < nt; ++t) {
+        if (!m.TriangleUsable(t)) continue;
+        const Vec3 a = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]], b = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 1]],
+                   c = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 2]];
+        area[(std::size_t)t] = 0.5 * Vec3::Cross(b - a, c - a).Magnitude();
+        total += area[(std::size_t)t];
+    }
+    if (total <= 1e-20) return out;
+    double carry = 0;
+    for (int t = 0; t < nt; ++t) {
+        if (area[(std::size_t)t] <= 0) continue;
+        carry += area[(std::size_t)t] / total * samples;
+        int n = (int)carry;
+        carry -= n;
+        const Vec3 a = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]], b = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 1]],
+                   c = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 2]];
+        if (n == 0) { if ((int)out.size() < samples) out.push_back((a + b + c) * (1.0f / 3.0f)); continue; }
+        for (int i = 0; i < n; ++i) {
+            // A fixed spread of points in the triangle (the golden-ratio sequence, folded into the triangle).
+            float u = std::fmod(0.5f + 0.6180339887f * (float)i, 1.0f), v = std::fmod(0.5f + 0.7548776662f * (float)i, 1.0f);
+            if (u + v > 1.0f) { u = 1.0f - u; v = 1.0f - v; }
+            out.push_back(a + (b - a) * u + (c - a) * v);
+        }
+    }
+    return out;
+}
+
+void OneWay(const std::vector<Vec3>& points, const Mesh& m, float& mean, float& most) {
+    double sum = 0;
+    most = 0;
+    const int nt = m.TriangleCount();
+    for (const Vec3& p : points) {
+        float best = 3.4e38f;
+        for (int t = 0; t < nt; ++t) {
+            if (!m.TriangleUsable(t)) continue;
+            const Vec3 q = ClosestOnTriangle(p, m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]], m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 1]],
+                                             m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 2]]);
+            best = std::min(best, (q - p).SqrMagnitude());
+        }
+        const float d = std::sqrt(best);
+        sum += d;
+        most = std::max(most, d);
+    }
+    mean = points.empty() ? 0.0f : (float)(sum / (double)points.size());
+}
+
+} // namespace
+
+SurfaceDistance MeasureSurfaceDistance(const Mesh& a, const Mesh& b, int samples) {
+    SurfaceDistance d;
+    samples = std::clamp(samples, 64, 20000);
+    const std::vector<Vec3> pa = SurfacePoints(a, samples), pb = SurfacePoints(b, samples);
+    if (pa.empty() || pb.empty()) return d;
+    OneWay(pa, b, d.meanAB, d.maxAB);
+    OneWay(pb, a, d.meanBA, d.maxBA);
+    d.ok = true;
+    return d;
+}
+
 } // namespace okay::modeling

@@ -133,11 +133,24 @@ std::vector<EdgeKey> ChartBorder(const PolyMesh& pm, const Chart& c) {
 }
 
 // Shortest edge paths over an island's vertices.
+// With `opt` asking for hidden cuts, an edge costs its length times 1 (its faces face down or back) to 3 (they face
+// the other way), so the shortest cut runs where a person rarely looks.
 struct EdgeGraph {
     std::map<int, std::vector<std::pair<int, double>>> adj;
-    EdgeGraph(const PolyMesh& pm, const std::vector<int>& faces) {
+    EdgeGraph(const PolyMesh& pm, const std::vector<int>& faces, const UnwrapOptions* opt = nullptr) {
+        const bool hide = opt && opt->hiddenCuts;
+        const Vec3 down = hide ? opt->hiddenDown.Normalized() : Vec3{0, -1, 0}, back = hide ? opt->hiddenBack.Normalized() : Vec3{0, 0, -1};
         for (const auto& [e, fs] : EdgeFaces(pm, faces)) {
-            const double len = (pm.verts[e.first] - pm.verts[e.second]).Magnitude();
+            double len = (pm.verts[e.first] - pm.verts[e.second]).Magnitude();
+            if (hide) {
+                Vec3 n{0, 0, 0};
+                for (int f : fs) n += pm.FaceNormal(f);
+                if (n.SqrMagnitude() > 1e-20f) {
+                    n = n.Normalized();
+                    const double away = std::max(Vec3::Dot(n, down), Vec3::Dot(n, back));   // 1: hidden, -1: in plain view
+                    len *= 1.0 + (1.0 - std::clamp(away, -1.0, 1.0));
+                }
+            }
             adj[e.first].push_back({e.second, len});
             adj[e.second].push_back({e.first, len});
         }
@@ -175,8 +188,8 @@ int MarkPath(PolyMesh& pm, int from, const std::map<int, int>& prev) {
 
 // A closed part (no border at all): cut along the shortest path between its two
 // farthest-apart vertices.
-int CutClosed(PolyMesh& pm, const std::vector<int>& faces) {
-    const EdgeGraph g(pm, faces);
+int CutClosed(PolyMesh& pm, const std::vector<int>& faces, const UnwrapOptions& opt) {
+    const EdgeGraph g(pm, faces, &opt);
     if (g.adj.size() < 3) return 0;
     std::map<int, double> dist; std::map<int, int> prev;
     auto farthest = [&] {
@@ -195,8 +208,8 @@ int CutClosed(PolyMesh& pm, const std::vector<int>& faces) {
 // the vertices plus a spanning tree of the faces across the remaining edges
 // leaves exactly 2g edges; each closes a loop through the tree, and cutting
 // along all of them opens the surface into a disc.
-int CutHandles(PolyMesh& pm, const std::vector<int>& faces) {
-    const EdgeGraph g(pm, faces);
+int CutHandles(PolyMesh& pm, const std::vector<int>& faces, const UnwrapOptions& opt) {
+    const EdgeGraph g(pm, faces, &opt);
     if (g.adj.empty()) return 0;
     std::map<int, double> dist; std::map<int, int> prev;
     g.Search({g.adj.begin()->first}, dist, prev);
@@ -253,18 +266,18 @@ std::vector<std::set<int>> BorderLoops(const PolyMesh& pm, const Chart& c) {
 // Only a disc lies flat. Cut a closed part open, and join extra border loops
 // (a tube's two rims, a hole) to the first with shortest paths, all marked as
 // seams. Returns the seam edges added.
-int OpenChart(PolyMesh& pm, const std::vector<int>& faces) {
+int OpenChart(PolyMesh& pm, const std::vector<int>& faces, const UnwrapOptions& opt) {
     int cut = 0;
     for (int guard = 0; guard < 64; ++guard) {
         const Chart c = BuildChart(pm, faces);
         const std::vector<std::set<int>> loops = BorderLoops(pm, c);
         int added = 0;
         if (loops.empty()) {
-            added = ChartEuler(pm, c) < 2 ? CutHandles(pm, faces) : CutClosed(pm, faces);
+            added = ChartEuler(pm, c) < 2 ? CutHandles(pm, faces, opt) : CutClosed(pm, faces, opt);
         } else if (loops.size() > 1) {
             std::map<int, int> loopOf;
             for (int l = 1; l < (int)loops.size(); ++l) for (int v : loops[l]) loopOf.emplace(v, l);
-            const EdgeGraph g(pm, faces);
+            const EdgeGraph g(pm, faces, &opt);
             std::map<int, double> dist; std::map<int, int> prev;
             const int hit = g.Search(loops[0], dist, prev, [&](int v) { return loopOf.count(v) > 0; });
             if (hit >= 0) added = MarkPath(pm, hit, prev);
@@ -464,83 +477,171 @@ double UVArea(const PolyMesh& pm, const std::vector<int>& faces) {
     return a;
 }
 
-void Pack(PolyMesh& pm, std::vector<std::vector<int>> islands, float margin, bool rescale) {
-    std::vector<IslandBox> boxes;
-    for (auto& faces : islands) {
-        std::vector<Vec2> pts;
-        for (int f : faces) if (HasUV(pm.faces[f])) for (const Vec2& t : pm.faces[f].uvs) pts.push_back(t);
-        if (pts.empty()) continue;
-        if (rescale) {
-            const double a3 = SurfaceArea(pm, faces), a2 = UVArea(pm, faces);
-            if (a2 > 1e-20 && a3 > 1e-20) {
-                const float s = (float)std::sqrt(a3 / a2);
-                ForCorners(pm, faces, [&](Vec2& t) { t = t * s; });
-                for (Vec2& p : pts) p = p * s;
-            }
+// One island turned to its smallest box (one hull edge on a side), lying wide, moved to start at (0, 0).
+IslandBox Prepare(PolyMesh& pm, const std::vector<int>& faces, bool rescale) {
+    IslandBox b;
+    std::vector<Vec2> pts;
+    for (int f : faces) if (HasUV(pm.faces[f])) for (const Vec2& t : pm.faces[f].uvs) pts.push_back(t);
+    if (pts.empty()) return b;
+    if (rescale) {
+        const double a3 = SurfaceArea(pm, faces), a2 = UVArea(pm, faces);
+        if (a2 > 1e-20 && a3 > 1e-20) {
+            const float s = (float)std::sqrt(a3 / a2);
+            ForCorners(pm, faces, [&](Vec2& t) { t = t * s; });
+            for (Vec2& p : pts) p = p * s;
         }
-        // Turn the island to its smallest bounding box (one hull edge lies on a side), lying flat.
-        const std::vector<Vec2> hull = Hull(pts);
-        double bestA = 1e300, bestAng = 0;
-        for (std::size_t i = 0; i < hull.size(); ++i) {
-            const Vec2 d = hull[(i + 1) % hull.size()] - hull[i];
-            const double ang = -std::atan2((double)d.y, (double)d.x);
-            const double cs = std::cos(ang), sn = std::sin(ang);
-            double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
-            for (const Vec2& p : hull) {
-                const double x = p.x * cs - p.y * sn, y = p.x * sn + p.y * cs;
-                x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
-            }
-            double ang2 = ang;
-            if (y1 - y0 > x1 - x0) ang2 += kPi / 2;   // wider than tall
-            const double area = (x1 - x0) * (y1 - y0);
-            if (area < bestA - 1e-12) { bestA = area; bestAng = ang2; }
-        }
-        const double cs = std::cos(bestAng), sn = std::sin(bestAng);
-        double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
-        ForCorners(pm, faces, [&](Vec2& t) {
-            const double x = t.x * cs - t.y * sn, y = t.x * sn + t.y * cs;
-            t = Vec2{(float)x, (float)y};
-            x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
-        });
-        ForCorners(pm, faces, [&](Vec2& t) { t = Vec2{(float)(t.x - x0), (float)(t.y - y0)}; });
-        IslandBox b;
-        b.faces = faces;
-        b.w = std::max(1e-9, x1 - x0);
-        b.h = std::max(1e-9, y1 - y0);
-        boxes.push_back(std::move(b));
     }
-    if (boxes.empty()) return;
-    std::sort(boxes.begin(), boxes.end(), [](const IslandBox& a, const IslandBox& b) { return a.h > b.h; });
-    // Shelf packing: try a range of shelf widths, keep the one with the smallest square.
-    auto shelf = [&](double width, double pad, bool place) {
+    const std::vector<Vec2> hull = Hull(pts);
+    double bestA = 1e300, bestAng = 0;
+    for (std::size_t i = 0; i < hull.size(); ++i) {
+        const Vec2 d = hull[(i + 1) % hull.size()] - hull[i];
+        const double ang = -std::atan2((double)d.y, (double)d.x);
+        const double cs = std::cos(ang), sn = std::sin(ang);
+        double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+        for (const Vec2& p : hull) {
+            const double x = p.x * cs - p.y * sn, y = p.x * sn + p.y * cs;
+            x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
+        }
+        double ang2 = ang;
+        if (y1 - y0 > x1 - x0) ang2 += kPi / 2;   // wider than tall
+        const double area = (x1 - x0) * (y1 - y0);
+        if (area < bestA - 1e-12) { bestA = area; bestAng = ang2; }
+    }
+    const double cs = std::cos(bestAng), sn = std::sin(bestAng);
+    double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+    ForCorners(pm, faces, [&](Vec2& t) {
+        const double x = t.x * cs - t.y * sn, y = t.x * sn + t.y * cs;
+        t = Vec2{(float)x, (float)y};
+        x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
+    });
+    ForCorners(pm, faces, [&](Vec2& t) { t = Vec2{(float)(t.x - x0), (float)(t.y - y0)}; });
+    b.faces = faces;
+    b.w = std::max(1e-9, x1 - x0);
+    b.h = std::max(1e-9, y1 - y0);
+    return b;
+}
+
+// A packed box: its size and, after placing, its corner and whether it was stood up (a quarter turn).
+struct Slot { double w = 0, h = 0, x = 0, y = 0; bool turned = false; };
+
+// Shelf packing of `boxes` (tallest first) with gap `pad` between them; a box lying wide is stood up when standing it
+// fits under the shelf's height (it then takes less of the shelf's width). Tries a range of shelf widths and keeps
+// the one with the smallest square; returns the side of that square and writes the places.
+double ShelfPack(std::vector<Slot>& boxes, double pad, int& turned) {
+    std::vector<int> order(boxes.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return boxes[a].h > boxes[b].h; });
+    auto shelf = [&](double width, bool place, int* turns) {
         double x = pad, y = pad, rowH = 0, usedW = 0;
-        for (IslandBox& b : boxes) {
-            if (x > pad && x + b.w + pad > width) { y += rowH + pad; x = pad; rowH = 0; }
-            if (place) { b.x = x; b.y = y; }
-            x += b.w + pad;
+        for (int i : order) {
+            Slot& b = boxes[(std::size_t)i];
+            double w = b.w, h = b.h;
+            bool turn = false;
+            // Standing (width h, height w) takes less width, and is free when the shelf is already that tall.
+            if (rowH > 0 && h < w && w <= rowH && x + h + pad <= width) { std::swap(w, h); turn = true; }
+            if (x > pad && x + w + pad > width) { y += rowH + pad; x = pad; rowH = 0; }
+            if (place) { b.x = x; b.y = y; b.turned = turn; }
+            if (turn && turns) ++*turns;
+            x += w + pad;
             usedW = std::max(usedW, x);
-            rowH = std::max(rowH, b.h);
+            rowH = std::max(rowH, h);
         }
         return std::max(usedW, y + rowH + pad);
     };
-    auto best = [&](double pad) {
-        double total = 0, widest = 0;
-        for (const IslandBox& b : boxes) { total += (b.w + pad) * (b.h + pad); widest = std::max(widest, b.w + 2 * pad); }
-        double bestW = widest, bestSide = 1e300;
-        for (int k = 0; k <= 24; ++k) {
-            const double width = std::max(widest, std::sqrt(total) * (0.8 + 0.06 * k));
-            const double side = shelf(width, pad, false);
-            if (side < bestSide) { bestSide = side; bestW = width; }
+    double total = 0, widest = 0;
+    for (const Slot& b : boxes) { total += (b.w + pad) * (b.h + pad); widest = std::max(widest, b.w + 2 * pad); }
+    double bestW = widest, bestSide = 1e300;
+    for (int k = 0; k <= 24; ++k) {
+        const double width = std::max(widest, std::sqrt(total) * (0.8 + 0.06 * k));
+        const double side = shelf(width, false, nullptr);
+        if (side < bestSide) { bestSide = side; bestW = width; }
+    }
+    int turns = 0;
+    const double side = shelf(bestW, true, &turns);
+    turned += turns;
+    return side;
+}
+
+// Move an island's corners to its slot (standing it up first when it was turned).
+void PlaceIsland(PolyMesh& pm, const IslandBox& b, double x, double y, bool turned) {
+    ForCorners(pm, b.faces, [&](Vec2& t) {
+        const double u = turned ? (b.h - t.y) : t.x, v = turned ? t.x : t.y;   // a quarter turn keeps the corner at (0, 0)
+        t = Vec2{(float)(u + x), (float)(v + y)};
+    });
+}
+
+int Pack(PolyMesh& pm, std::vector<std::vector<int>> islands, float margin, bool rescale, bool byPart) {
+    std::vector<IslandBox> boxes;
+    for (auto& faces : islands) {
+        IslandBox b = Prepare(pm, faces, rescale);
+        if (!b.faces.empty()) boxes.push_back(std::move(b));
+    }
+    if (boxes.empty()) return 0;
+    // Group the islands by part (the part of most of their faces) when asked and when there is more than one.
+    std::map<int, std::vector<int>> groups;
+    for (int i = 0; i < (int)boxes.size(); ++i) {
+        std::map<int, int> votes;
+        for (int f : boxes[(std::size_t)i].faces) ++votes[byPart ? pm.faces[f].part : 0];
+        int best = 0, bestN = -1;
+        for (const auto& [p, n] : votes) if (n > bestN) { bestN = n; best = p; }
+        groups[best].push_back(i);
+    }
+    // The gap is a share of the final square; a first pass with no gap gives its size.
+    int turned = 0;
+    auto packAll = [&](double pad, bool place) {
+        std::vector<Slot> blocks;
+        std::vector<std::vector<Slot>> inner;
+        for (const auto& [p, ids] : groups) {
+            std::vector<Slot> slots;
+            for (int i : ids) { Slot s; s.w = boxes[(std::size_t)i].w; s.h = boxes[(std::size_t)i].h; slots.push_back(s); }
+            Slot blk;
+            if (groups.size() == 1) { inner.push_back(std::move(slots)); break; }
+            const double side = ShelfPack(slots, pad, turned);
+            double w = 0, h = 0;
+            for (const Slot& s : slots) { w = std::max(w, s.x + (s.turned ? s.h : s.w)); h = std::max(h, s.y + (s.turned ? s.w : s.h)); }
+            (void)side;
+            blk.w = w; blk.h = h;
+            blocks.push_back(blk);
+            inner.push_back(std::move(slots));
         }
-        return std::make_pair(bestW, bestSide);
+        double side = 0;
+        if (groups.size() == 1) side = ShelfPack(inner[0], pad, turned);
+        else side = ShelfPack(blocks, pad, turned);
+        if (!place) return side;
+        const double inv = side > 1e-20 ? 1.0 / side : 1.0;
+        int gi = 0;
+        for (const auto& [p, ids] : groups) {
+            const Slot blk = groups.size() == 1 ? Slot{} : blocks[(std::size_t)gi];
+            const std::vector<Slot>& slots = inner[(std::size_t)gi];
+            for (std::size_t k = 0; k < ids.size(); ++k) {
+                const IslandBox& b = boxes[(std::size_t)ids[k]];
+                const Slot& s = slots[k];
+                // Inside a turned block every island turns with it.
+                double x = s.x, y = s.y;
+                bool turn = s.turned;
+                if (blk.turned) {
+                    x = blk.h - (s.y + (s.turned ? s.w : s.h));
+                    y = s.x;
+                    turn = !turn;
+                    // Turning twice is a half turn: undo by flipping the island inside its own box.
+                    if (!turn) {
+                        const double ow = s.w, oh = s.h;
+                        ForCorners(pm, b.faces, [&](Vec2& t) { t = Vec2{(float)(ow - t.x), (float)(oh - t.y)}; });
+                    }
+                }
+                PlaceIsland(pm, b, x + blk.x, y + blk.y, turn);
+            }
+            ++gi;
+        }
+        ForCorners(pm, [&] { std::vector<int> all; for (const IslandBox& b : boxes) all.insert(all.end(), b.faces.begin(), b.faces.end()); return all; }(),
+                   [&](Vec2& t) { t = t * (float)inv; });
+        return side;
     };
-    const auto first = best(0.0);
-    const double pad = std::clamp((double)margin, 0.0, 0.2) * first.second;
-    const auto chosen = best(pad);
-    const double side = shelf(chosen.first, pad, true);
-    const double inv = side > 1e-20 ? 1.0 / side : 1.0;
-    for (const IslandBox& b : boxes)
-        ForCorners(pm, b.faces, [&](Vec2& t) { t = Vec2{(float)((t.x + b.x) * inv), (float)((t.y + b.y) * inv)}; });
+    const double first = packAll(0.0, false);
+    const double pad = std::clamp((double)margin, 0.0, 0.2) * first;
+    turned = 0;
+    packAll(pad, true);
+    return turned;
 }
 
 } // namespace
@@ -561,30 +662,154 @@ std::vector<std::vector<int>> UVIslands(const PolyMesh& pm, const std::vector<in
     });
 }
 
+namespace {
+
+// Split an island in two by facing (2-means on the face normals, seeded with the face farthest from the island's
+// average facing and the face farthest from that one) and mark seams between the two groups. Returns seams added.
+int SplitByFacing(PolyMesh& pm, const std::vector<int>& island) {
+    if (island.size() < 4) return 0;
+    std::vector<Vec3> n(island.size());
+    Vec3 mean{0, 0, 0};
+    for (std::size_t i = 0; i < island.size(); ++i) { n[i] = pm.FaceNormal(island[i]); mean += n[i]; }
+    mean = mean.SqrMagnitude() > 1e-20f ? mean.Normalized() : Vec3{0, 1, 0};
+    std::size_t a = 0, b = 0;
+    float lo = 2;
+    for (std::size_t i = 0; i < n.size(); ++i) { const float d = Vec3::Dot(n[i], mean); if (d < lo) { lo = d; a = i; } }
+    lo = 2;
+    for (std::size_t i = 0; i < n.size(); ++i) { const float d = Vec3::Dot(n[i], n[a]); if (d < lo) { lo = d; b = i; } }
+    Vec3 ca = n[a], cb = n[b];
+    if (Vec3::Dot(ca, cb) > 0.999f) return 0;   // every face points the same way: facing cannot split it
+    std::vector<char> side(island.size(), 0);
+    for (int round = 0; round < 6; ++round) {
+        Vec3 sa{0, 0, 0}, sb{0, 0, 0};
+        for (std::size_t i = 0; i < n.size(); ++i) {
+            side[i] = Vec3::Dot(n[i], cb) > Vec3::Dot(n[i], ca) ? 1 : 0;
+            (side[i] ? sb : sa) += n[i];
+        }
+        if (sa.SqrMagnitude() < 1e-20f || sb.SqrMagnitude() < 1e-20f) return 0;
+        ca = sa.Normalized(); cb = sb.Normalized();
+    }
+    std::map<int, char> sideOf;
+    for (std::size_t i = 0; i < island.size(); ++i) sideOf[island[i]] = side[i];
+    int added = 0;
+    for (const auto& [e, fs] : EdgeFaces(pm, island))
+        if (fs.size() == 2 && sideOf[fs[0]] != sideOf[fs[1]] && !pm.IsSeam(e.first, e.second)) { pm.SetSeam(e.first, e.second, true); ++added; }
+    return added;
+}
+
+// Per triangle of `faces` with UVs: anisotropy (big over small singular value of the map from the surface to the
+// picture) and sqrt(picture area / surface area), with the surface area as weight.
+template <class F> void ForTriangleMaps(const PolyMesh& pm, const std::vector<int>& faces, F fn) {
+    for (int f : faces) {
+        const PolyFace& F0 = pm.faces[f];
+        if (!HasUV(F0)) continue;
+        const std::vector<int> t = pm.TriangulateFace(f);
+        for (std::size_t k = 0; k + 2 < t.size(); k += 3) {
+            const Vec3 a = pm.verts[F0.verts[t[k]]], b = pm.verts[F0.verts[t[k + 1]]], c = pm.verts[F0.verts[t[k + 2]]];
+            const Vec2 ua = F0.uvs[t[k]], ub = F0.uvs[t[k + 1]], uc = F0.uvs[t[k + 2]];
+            const Vec3 e1 = b - a, e2 = c - a;
+            const double l1 = e1.Magnitude();
+            const double area = 0.5 * Vec3::Cross(e1, e2).Magnitude();
+            if (!(l1 > 0) || !(area > 1e-14)) continue;
+            const Vec3 x = e1 * (float)(1.0 / l1);
+            const double px2 = Vec3::Dot(e2, x), py2 = 2.0 * area / l1;
+            // J * [[l1, px2], [0, py2]] = [[q1x, q2x], [q1y, q2y]]: the surface frame to the picture.
+            const double q1x = ub.x - ua.x, q1y = ub.y - ua.y, q2x = uc.x - ua.x, q2y = uc.y - ua.y;
+            const double j00 = q1x / l1, j10 = q1y / l1, j01 = (q2x - j00 * px2) / py2, j11 = (q2y - j10 * px2) / py2;
+            const double E = j00 * j00 + j10 * j10, Fm = j00 * j01 + j10 * j11, G = j01 * j01 + j11 * j11;
+            const double root = std::sqrt((E - G) * (E - G) + 4.0 * Fm * Fm);
+            const double big = std::sqrt(std::max(0.0, (E + G + root) * 0.5)), small = std::sqrt(std::max(0.0, (E + G - root) * 0.5));
+            const double uvArea = std::fabs(TriArea2D(ua, ub, uc));
+            fn(small > 0 ? big / small : 1e30, std::sqrt(uvArea / area), area);
+        }
+    }
+}
+
+double DensitySpread(const PolyMesh& pm, const std::vector<int>& faces) {
+    double w = 0, mean = 0, sq = 0;
+    ForTriangleMaps(pm, faces, [&](double, double d, double a) { w += a; mean += a * d; sq += a * d * d; });
+    if (!(w > 0)) return 0;
+    mean /= w;
+    const double var = std::max(0.0, sq / w - mean * mean);
+    return mean > 1e-12 ? std::sqrt(var) / mean : 0.0;
+}
+
+// Flatten one island (cut open first when asked) and write its corner UVs. False when it fell back to a projection.
+bool FlattenIsland(PolyMesh& pm, const std::vector<int>& island, const UnwrapOptions& opt, UnwrapReport& rep) {
+    if (opt.cutClosed) {
+        const int cut = OpenChart(pm, island, opt);
+        if (cut > 0) { ++rep.openedClosed; rep.seamsAdded += cut; }
+    }
+    const Chart chart = BuildChart(pm, island);
+    std::vector<Vec2> uv;
+    const bool solved = SolveChart(pm, chart, uv);   // uv holds the planar projection when not
+    for (int fi = 0; fi < (int)island.size(); ++fi) {
+        PolyFace& f = pm.faces[island[fi]];
+        f.uvs.resize(f.verts.size());
+        for (int k = 0; k < (int)f.verts.size(); ++k) f.uvs[k] = uv[chart.cornerVert[chart.Corner(fi, k)]];
+    }
+    return solved;
+}
+
+} // namespace
+
 bool Unwrap(PolyMesh& pm, const std::vector<int>& faces, const UnwrapOptions& opt, UnwrapReport* report) {
     UnwrapReport rep;
     const std::vector<int> set = FaceSet(pm, faces);
     if (set.empty()) { if (report) *report = rep; return false; }
     std::vector<std::vector<int>> done;
-    for (const std::vector<int>& island : SeamIslands(pm, set)) {
-        if (opt.cutClosed) {
-            const int cut = OpenChart(pm, island);
-            if (cut > 0) { ++rep.openedClosed; rep.seamsAdded += cut; }
+    // Islands still to flatten, with how many times they were split already.
+    std::vector<std::pair<std::vector<int>, int>> todo;
+    for (std::vector<int>& island : SeamIslands(pm, set)) todo.push_back({std::move(island), 0});
+    while (!todo.empty()) {
+        auto [island, depth] = std::move(todo.back());
+        todo.pop_back();
+        const bool solved = FlattenIsland(pm, island, opt, rep);
+        if (opt.maxDensitySpread > 0 && depth < 3 && island.size() >= 4 && DensitySpread(pm, island) > opt.maxDensitySpread &&
+            SplitByFacing(pm, island) > 0) {
+            std::vector<std::vector<int>> parts = SeamIslands(pm, island);
+            if (parts.size() > 1) {
+                ++rep.split;
+                for (std::vector<int>& p : parts) todo.push_back({std::move(p), depth + 1});
+                continue;
+            }
         }
-        const Chart chart = BuildChart(pm, island);
-        std::vector<Vec2> uv;
-        if (!SolveChart(pm, chart, uv)) ++rep.projected;   // uv holds the planar projection
-        for (int fi = 0; fi < (int)island.size(); ++fi) {
-            PolyFace& f = pm.faces[island[fi]];
-            f.uvs.resize(f.verts.size());
-            for (int k = 0; k < (int)f.verts.size(); ++k) f.uvs[k] = uv[chart.cornerVert[chart.Corner(fi, k)]];
-        }
+        if (!solved) ++rep.projected;
         ++rep.islands;
-        done.push_back(island);
+        done.push_back(std::move(island));
     }
-    if (opt.pack) Pack(pm, done, opt.margin, true);
+    if (opt.pack) rep.rotated = Pack(pm, done, opt.margin, true, opt.groupByPart);
     if (report) *report = rep;
     return true;
+}
+
+UVQuality MeasureUVQuality(const PolyMesh& pm, const std::vector<int>& faces, float limit) {
+    UVQuality q;
+    const std::vector<int> set = FaceSet(pm, faces);
+    ForTriangleMaps(pm, set, [&](double aniso, double, double) { ++q.triangles; if (aniso > limit) ++q.stretched; });
+    q.densitySpread = (float)DensitySpread(pm, set);
+    return q;
+}
+
+SeamReport MarkSeamsByPlace(PolyMesh& pm, const SeamOptions& opt, const std::vector<int>& faces) {
+    SeamReport rep;
+    const std::vector<int> set = FaceSet(pm, faces);
+    const double cosLimit = opt.sharpDegrees > 0 ? std::cos(std::clamp((double)opt.sharpDegrees, 0.0, 180.0) * kPi / 180.0) : -2.0;
+    std::set<EdgeKey> have(pm.seams.begin(), pm.seams.end());
+    for (const auto& [e, fs] : EdgeFaces(pm, set)) {
+        if (fs.size() != 2 || fs[0] == fs[1] || have.count(e)) continue;
+        const PolyFace &A = pm.faces[fs[0]], &B = pm.faces[fs[1]];
+        int* why = nullptr;
+        if (opt.byPart && A.part != B.part) why = &rep.part;
+        else if (opt.bySlot && A.material != B.material) why = &rep.slot;
+        else if (opt.sharpDegrees > 0 && Vec3::Dot(pm.FaceNormal(fs[0]), pm.FaceNormal(fs[1])) <= cosLimit + 1e-6) why = &rep.sharp;
+        else if (opt.creased && pm.CreaseOf(e.first, e.second) > 0) why = &rep.creased;
+        if (!why) continue;
+        pm.seams.push_back(e);
+        have.insert(e);
+        ++*why;
+    }
+    return rep;
 }
 
 int MarkSeamsByAngle(PolyMesh& pm, float degrees, const std::vector<int>& faces) {
@@ -598,14 +823,14 @@ int MarkSeamsByAngle(PolyMesh& pm, float degrees, const std::vector<int>& faces)
     return added;
 }
 
-void PackUVIslands(PolyMesh& pm, const std::vector<int>& faces, float margin, bool rescale) {
+void PackUVIslands(PolyMesh& pm, const std::vector<int>& faces, float margin, bool rescale, bool byPart) {
     std::vector<std::vector<int>> islands;
     for (auto& is : UVIslands(pm, faces)) {
         std::vector<int> withUV;
         for (int f : is) if (HasUV(pm.faces[f])) withUV.push_back(f);
         if (!withUV.empty()) islands.push_back(std::move(withUV));
     }
-    Pack(pm, islands, margin, rescale);
+    Pack(pm, islands, margin, rescale, byPart);
 }
 
 float UVAngleDistortion(const PolyMesh& pm, const std::vector<int>& faces) {

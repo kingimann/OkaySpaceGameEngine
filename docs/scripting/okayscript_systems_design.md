@@ -13395,7 +13395,7 @@ instruction of design note 129 (`copy_value`, after a value read from a place wh
 with its items (`CopyKept`, which `CopyStruct` uses for fields too), and a struct field that holds a fixed array stays
 one when it is set (`WriteField`, with the native length check). `T[N][M]` (any number of sizes) is read too: each level
 a fixed array, the rows of a literal made fixed row by row, and zeros without a value (before, `long[2][2] m` was "used
-before it is set"). An array given to a slice parameter (`long[] xs`, `const long[] xs`) of the file's function is lent, not copied (`__lend`, which the copy step reads through), so a change through a plain slice parameter reaches the caller's array as natively; a method's slice parameter and a call through a function value still get a copy (not yet lent). A List stays shared, and the engine's rules (no typed model) are unchanged. No new instruction and no
+before it is set"). An array given to a slice parameter (`long[] xs`, `const long[] xs`) of the file's function is lent, not copied (`__lend`, which the copy step reads through), so a change through a plain slice parameter reaches the caller's array as natively; since design note 213 a method's slice parameter too (the receiver's class known while reading); a call through a function value still gets a copy (not yet lent). A List stays shared, and the engine's rules (no typed model) are unchanged. No new instruction and no
 bytecode change: a `.okbc` file makes the arrays while running, as before.
 
 **Speed.** Nothing changes while running in the VM except the copy of a fixed array where natively one is copied too (a
@@ -13410,9 +13410,9 @@ test of one byte for any other list); natively a `finally` is the `defer` code i
 **Written from, and IP.** Written from our native checker's error rules and messages and our own VM reader, in our own
 words. **Possible IP conflicts:** none found.
 
-## 213. `extend` and generic structs' methods in the script VM (2026-12-12)
+## 213. `extend`, generic structs' methods and `Self` in the script VM (2026-12-12)
 
-`LANGUAGE_COMPLETENESS.md` T-47, T-49 (work order step 8).
+`LANGUAGE_COMPLETENESS.md` T-45, T-47, T-49 (work order step 8).
 
 **Existing code (rules 19c, 19d).** The VM reader's token passes before parsing (type aliases, design note 150), its
 class reader (ParseUserClass) and generic machinery (design note 153: `__tp_` arguments, `GenericArg`,
@@ -13435,11 +13435,20 @@ a wrong argument is OS2002 when the call runs. A bytecode file's type-parameter 
 parameters of its own (its struct's) were refused by the reader (`a type parameter mark is ..`); they are read now (up
 to 16), with no format change.
 
+**`Self` (T-45).** The script VM ran `Self` everywhere: a plain function's `Self x` and a value of an interface whose
+methods take or give `Self` (which natively is a constraint only, since such a value would not know its argument's
+type). The reader now refuses both while reading with the native words (OS2121 at `Self`, OS2122 at the type;
+`CheckSelfType`), from the interfaces found by the first scan.
+
+**A method's slice parameter** is lent an array as a function's is (design note 212's `__lend`): the first scan records
+each method's slice parameters (after its `this`), and a call whose receiver's class the reader knows lends to them.
+
 **Speed.** A call of a function with no type-parameter marks does nothing new (one test of two fields); a method of a
 generic struct looks its object's type arguments up once per call.
 
-**Tests.** `both/agree/extend_methods`, `generic_struct_methods`; `both/refuse/extend_method_twice`,
-`generic_method_param_wrong`; `both/vm_refuses/extend_list`.
+**Tests.** `both/agree/extend_methods`, `generic_struct_methods`, `self_constraint`, `slice_param_method`;
+`both/refuse/extend_method_twice`, `generic_method_param_wrong`, `self_interface_value`, `self_outside`;
+`both/vm_refuses/extend_list`; `test_bytecode` (a generic struct's method marks).
 
 **Written from, and IP.** Written from our native compiler's `extend` and generic rules (design note section 47, round
 E6) and our own VM, in our own words. **Possible IP conflicts:** none found.

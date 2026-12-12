@@ -947,7 +947,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | Arrays over 1 MiB on the stack | **Planned** (23.2 row 23) | `List<T>` |
 | Calling C++ classes or mangled names | not planned: C functions only | wrap C++ in `extern "C"` functions |
 | macOS, Windows on ARM targets | parked (CLAUDE.md rule 14) | |
-| WebAssembly (`--target wasm32`) | **Experimental**: no threads, SIMD or files yet | the native targets for those |
+| WebAssembly (`--target wasm32`) | **Experimental**: no threads or files yet | the native targets for those |
 
 ## Upgrading older OkayScript: okayscript migrate
 

@@ -161,9 +161,9 @@ private:
     std::vector<std::uint32_t> slot_;
     // each value's class (classify): kInt values are i64 locals; a value only ever used as a double (kF64) or only
     // as a float (kF32) is an f64 or f32 local, so float code needs no reinterpreting between its operations
-    enum Cls : unsigned char { kInt = 0, kF64Cls = 1, kF32Cls = 2 };
+    enum Cls : unsigned char { kInt = 0, kF64Cls = 1, kF32Cls = 2, kV128Cls = 3 };  // kV128Cls: a SIMD vector
     std::vector<unsigned char> cls_;
-    std::uint32_t nInt_ = 0, nF64_ = 0, nF32_ = 0;  // how many locals the other values share, per class
+    std::uint32_t nInt_ = 0, nF64_ = 0, nF32_ = 0, nV128_ = 0;  // how many locals the other values share, per class
     unsigned char clsOf(int v) const {
         return v >= 0 && static_cast<std::size_t>(v) < cls_.size() ? cls_[static_cast<std::size_t>(v)] : static_cast<unsigned char>(kInt);
     }
@@ -179,6 +179,27 @@ private:
     std::uint32_t pc() const { return scratchBase_ + 5; }
     std::uint32_t dtmp() const { return scratchBase_ + 6; }
     std::uint32_t stmp() const { return scratchBase_ + 7; }
+    std::uint32_t vtmp() const { return scratchBase_ + 8; }  // v128, for the lane-by-lane forms
+    bool emitVec(const Inst& in);
+    void simd(unsigned code) { op(kPrefixFD); u(code); }
+    void vget(const Operand& o) {
+        if (o.kind == Operand::Kind::Reg && o.reg >= 0 && clsOf(o.reg) == kV128Cls) {
+            localGet(loc(o.reg));
+            return;
+        }
+        badVector_ = true;  // a vector the IR did not mark as one (vectorRegs): refused after the function
+        v128Zero();
+    }
+    void vset(int dst) {
+        if (dst >= 0 && clsOf(dst) == kV128Cls) localSet(loc(dst));
+        else if (dst >= 0) badVector_ = true;
+        else op(kDrop);
+    }
+    void v128Zero() {
+        simd(kV128Const);
+        for (int i = 0; i < 16; ++i) code_.push_back(0);
+    }
+    bool badVector_ = false;
 
     void op(unsigned char b) { code_.push_back(b); }
     void u(std::uint64_t v) { uleb(code_, v); }
@@ -202,6 +223,11 @@ private:
 
     // a value as its 64 bits (an f64 or f32 local reinterpreted)
     void get(const Operand& o) {
+        if (o.kind == Operand::Kind::Reg && o.reg >= 0 && clsOf(o.reg) == kV128Cls) {
+            badVector_ = true;  // a vector read as a number: refused after the function
+            i64c(0);
+            return;
+        }
         if (o.kind == Operand::Kind::Reg && o.reg >= 0) {
             localGet(loc(o.reg));
             if (clsOf(o.reg) == kF64Cls) op(kI64ReinterpretF64);
@@ -214,7 +240,8 @@ private:
     }
     // the 64 bits on the stack into a value (made a double or float for an f64 or f32 local)
     void set(int dst) {
-        if (dst < 0) {
+        if (dst < 0 || clsOf(dst) == kV128Cls) {
+            if (dst >= 0) badVector_ = true;
             op(kDrop);
             return;
         }
@@ -298,6 +325,335 @@ void FuncWriter::emitReturn(const Inst* in) {
     if (in && in->b.kind != Operand::Kind::None) get(in->b);
     else i64c(0);
     op(kReturn);
+}
+
+// A SIMD vector instruction (design note 61) as wasm SIMD128 (Core Specification 2.0, 4.4.3 and 5.4.8). Every IR
+// operation keeps its meaning (ir/ir.hpp, VecOp): where SIMD128 has no instruction for it (an 8-bit multiply, 64-bit
+// minimum, maximum and unsigned compares, 64-bit integer and float conversions) the lanes are worked one at a time, as
+// the x86-64 back end does for what SSE2 lacks. dup-allow: one dispatch per target over the same IR vector operations
+bool FuncWriter::emitVec(const Inst& in) {
+    using V = Inst::VecOp;
+    const int w = in.extra;
+    const int n = 16 / (w > 0 ? w : 1);
+    const bool fl = in.fp;
+    auto lane = [&](int k) { code_.push_back(static_cast<unsigned char>(k)); };
+    // the shape's opcode among {i8x16, i16x8, i32x4, i64x2} (or f32x4, f64x2 when the lanes are floats)
+    auto pick = [&](unsigned i8, unsigned i16, unsigned i32, unsigned i64, unsigned f32 = 0, unsigned f64 = 0) {
+        if (fl) return w == 4 ? f32 : f64;
+        return w == 1 ? i8 : w == 2 ? i16 : w == 4 ? i32 : i64;
+    };
+    // integer lane k of the vector on the stack as an i64 (zero-extended), for the lane-by-lane forms
+    auto extractInt64 = [&](int k) {
+        if (w == 8) { simd(kI64x2ExtractLane); lane(k); return; }
+        if (w == 4) { simd(kI32x4ExtractLane); lane(k); op(kI64ExtendI32U); return; }
+        simd(w == 2 ? kI16x8ExtractLaneU : kI8x16ExtractLaneU);
+        lane(k);
+        op(kI64ExtendI32U);
+    };
+    // a 64-bit lane compare: mask = a op b, signed or (with uns) unsigned, from SIMD128's signed 64-bit compares
+    // (flipping the top bit of both makes an unsigned order a signed one)
+    auto cmp64 = [&](unsigned signedOp, const Operand& a, const Operand& b) {
+        auto side = [&](const Operand& o) {
+            vget(o);
+            if (in.uns) {
+                i64c(INT64_MIN);
+                simd(kI64x2Splat);
+                simd(kV128Xor);
+            }
+        };
+        side(a);
+        side(b);
+        simd(signedOp);
+    };
+    switch (in.vop) {
+    case V::Load:
+        address(in.a);
+        simd(kV128Load);
+        memarg(0);
+        vset(in.dst);
+        return true;
+    case V::Store:
+        address(in.a);
+        vget(in.b);
+        simd(kV128Store);
+        memarg(0);
+        return true;
+    case V::Mov:
+        vget(in.a);
+        vset(in.dst);
+        return true;
+    case V::Zero:
+        v128Zero();
+        vset(in.dst);
+        return true;
+    case V::Splat:
+        if (fl) fget(in.a, w);
+        else {
+            get(in.a);
+            if (w < 8) op(kI32WrapI64);
+        }
+        simd(pick(kI8x16Splat, kI16x8Splat, kI32x4Splat, kI64x2Splat, kF32x4Splat, kF64x2Splat));
+        vset(in.dst);
+        return true;
+    case V::Lanes:
+    case V::Insert: {
+        const unsigned rep = pick(kI8x16ReplaceLane, kI16x8ReplaceLane, kI32x4ReplaceLane, kI64x2ReplaceLane,
+                                  kF32x4ReplaceLane, kF64x2ReplaceLane);
+        auto put = [&](const Operand& x, int k) {
+            if (fl) fget(x, w);
+            else {
+                get(x);
+                if (w < 8) op(kI32WrapI64);
+            }
+            simd(rep);
+            lane(k);
+        };
+        if (in.vop == V::Insert) {
+            vget(in.a);
+            put(in.b, in.lane);
+        } else {
+            v128Zero();
+            for (int k = 0; k < n && static_cast<std::size_t>(k) < in.args.size(); ++k) put(in.args[static_cast<std::size_t>(k)], k);
+        }
+        vset(in.dst);
+        return true;
+    }
+    case V::Extract:
+        vget(in.a);
+        if (fl) {
+            simd(w == 4 ? kF32x4ExtractLane : kF64x2ExtractLane);
+            lane(in.lane);
+            fset(in.dst, w);
+            return true;
+        }
+        if (w == 8) {
+            simd(kI64x2ExtractLane);
+            lane(in.lane);
+        } else if (w == 4) {
+            simd(kI32x4ExtractLane);
+            lane(in.lane);
+            op(in.uns ? kI64ExtendI32U : kI64ExtendI32S);
+        } else {
+            const unsigned ex16 = in.uns ? kI16x8ExtractLaneU : kI16x8ExtractLaneS;
+            const unsigned ex8 = in.uns ? kI8x16ExtractLaneU : kI8x16ExtractLaneS;
+            simd(w == 2 ? ex16 : ex8);
+            lane(in.lane);
+            op(in.uns ? kI64ExtendI32U : kI64ExtendI32S);
+        }
+        set(in.dst);
+        return true;
+    case V::Add: case V::Sub: case V::Div:
+        vget(in.a);
+        vget(in.b);
+        if (in.vop == V::Add) simd(pick(kI8x16Add, kI16x8Add, kI32x4Add, kI64x2Add, kF32x4Add, kF64x2Add));
+        else if (in.vop == V::Sub) simd(pick(kI8x16Sub, kI16x8Sub, kI32x4Sub, kI64x2Sub, kF32x4Sub, kF64x2Sub));
+        else if (fl) simd(w == 4 ? kF32x4Div : kF64x2Div);
+        else return refuse("an integer vector division");
+        vset(in.dst);
+        return true;
+    case V::Mul:
+        if (fl || w >= 2) {
+            vget(in.a);
+            vget(in.b);
+            simd(pick(0, kI16x8Mul, kI32x4Mul, kI64x2Mul, kF32x4Mul, kF64x2Mul));
+            vset(in.dst);
+            return true;
+        }
+        // 8-bit lanes: one at a time (SIMD128 has no 8-bit multiply)
+        vget(in.a);
+        localSet(vtmp());
+        for (int k = 0; k < 16; ++k) {
+            localGet(vtmp());
+            vget(in.a);
+            simd(kI8x16ExtractLaneU);
+            lane(k);
+            vget(in.b);
+            simd(kI8x16ExtractLaneU);
+            lane(k);
+            op(kI32Mul);
+            simd(kI8x16ReplaceLane);
+            lane(k);
+            localSet(vtmp());
+        }
+        localGet(vtmp());
+        vset(in.dst);
+        return true;
+    case V::Min: case V::Max: {
+        const bool mn = in.vop == V::Min;
+        if (fl) {
+            // IR: Min is a < b ? a : b, Max a > b ? a : b (NaN: b); pmin(x, y) is y < x ? y : x and pmax(x, y)
+            // x < y ? y : x, so both take the operands the other way round
+            vget(in.b);
+            vget(in.a);
+            simd(w == 4 ? (mn ? kF32x4Pmin : kF32x4Pmax) : (mn ? kF64x2Pmin : kF64x2Pmax));
+        } else if (w < 8) {
+            vget(in.a);
+            vget(in.b);
+            const unsigned base = w == 1 ? kI8x16MinS : w == 2 ? kI16x8MinS : kI32x4MinS;  // min_s, min_u, max_s, max_u
+            simd(base + (mn ? 0u : 2u) + (in.uns ? 1u : 0u));
+        } else {
+            // bitselect(a, b, a < b) for Min, bitselect(a, b, a > b) for Max
+            vget(in.a);
+            vget(in.b);
+            cmp64(mn ? kI64x2LtS : kI64x2GtS, in.a, in.b);
+            simd(kV128Bitselect);
+        }
+        vset(in.dst);
+        return true;
+    }
+    case V::And: case V::Or: case V::Xor: case V::AndNot:
+        vget(in.a);
+        vget(in.b);
+        simd(in.vop == V::And ? kV128And : in.vop == V::Or ? kV128Or : in.vop == V::Xor ? kV128Xor : kV128AndNot);
+        vset(in.dst);
+        return true;
+    case V::Not:
+        vget(in.a);
+        simd(kV128Not);
+        vset(in.dst);
+        return true;
+    case V::Neg: case V::Abs: case V::Sqrt:
+        vget(in.a);
+        if (in.vop == V::Abs && !fl && in.uns) {  // an unsigned lane is its own absolute value
+            vset(in.dst);
+            return true;
+        }
+        if (in.vop == V::Neg) simd(pick(kI8x16Neg, kI16x8Neg, kI32x4Neg, kI64x2Neg, kF32x4Neg, kF64x2Neg));
+        else if (in.vop == V::Abs) simd(pick(kI8x16Abs, kI16x8Abs, kI32x4Abs, kI64x2Abs, kF32x4Abs, kF64x2Abs));
+        else if (fl) simd(w == 4 ? kF32x4Sqrt : kF64x2Sqrt);
+        else return refuse("an integer vector square root");
+        vset(in.dst);
+        return true;
+    case V::Eq: case V::Ne: case V::Lt: case V::Le: case V::Gt: case V::Ge: {
+        const int which = in.vop == V::Eq ? 0 : in.vop == V::Ne ? 1 : in.vop == V::Lt ? 2 : in.vop == V::Gt ? 3
+                        : in.vop == V::Le ? 4 : 5;  // the order of the compare opcodes: eq ne lt gt le ge
+        if (fl) {
+            vget(in.a);
+            vget(in.b);
+            simd((w == 4 ? kF32x4Eq : kF64x2Eq) + static_cast<unsigned>(which));
+        } else if (w < 8) {
+            vget(in.a);
+            vget(in.b);
+            // eq, ne, then lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u
+            const unsigned base = w == 1 ? kI8x16Eq : w == 2 ? kI16x8Eq : kI32x4Eq;
+            simd(which < 2 ? base + static_cast<unsigned>(which)
+                           : base + 2u + 2u * static_cast<unsigned>(which - 2) + (in.uns ? 1u : 0u));
+        } else if (which < 2) {
+            vget(in.a);
+            vget(in.b);
+            simd(which == 0 ? kI64x2Eq : kI64x2Ne);
+        } else {
+            static const unsigned ops[4] = {kI64x2LtS, kI64x2GtS, kI64x2LeS, kI64x2GeS};
+            cmp64(ops[which - 2], in.a, in.b);
+        }
+        vset(in.dst);
+        return true;
+    }
+    case V::Shl: case V::Shr:
+        vget(in.a);
+        get(in.b);
+        op(kI32WrapI64);
+        if (in.vop == V::Shl) simd(pick(kI8x16Shl, kI16x8Shl, kI32x4Shl, kI64x2Shl));
+        else if (in.uns) simd(pick(kI8x16ShrU, kI16x8ShrU, kI32x4ShrU, kI64x2ShrU));
+        else simd(pick(kI8x16ShrS, kI16x8ShrS, kI32x4ShrS, kI64x2ShrS));
+        vset(in.dst);
+        return true;
+    case V::Shuffle: {
+        // lane i takes pick[i] (of a, then of b): as bytes, lane p's bytes are p * w .. p * w + w - 1 (16 and up: b)
+        vget(in.a);
+        if (in.b.kind == Operand::Kind::Reg) vget(in.b);
+        else vget(in.a);
+        simd(kI8x16Shuffle);
+        for (int i = 0; i < n; ++i) {
+            const int p = static_cast<std::size_t>(i) < in.pick.size() ? in.pick[static_cast<std::size_t>(i)] : i;
+            for (int k = 0; k < w; ++k) code_.push_back(static_cast<unsigned char>((p * w + k) & 31));
+        }
+        vset(in.dst);
+        return true;
+    }
+    case V::Sum:
+        if (fl) {
+            auto ex = [&](int k) {
+                vget(in.a);
+                simd(w == 4 ? kF32x4ExtractLane : kF64x2ExtractLane);
+                lane(k);
+            };
+            if (w == 4) {  // (l0 + l1) + (l2 + l3), as every target adds them
+                ex(0); ex(1); op(kF32Add);
+                ex(2); ex(3); op(kF32Add);
+                op(kF32Add);
+            } else {
+                ex(0); ex(1); op(kF64Add);
+            }
+            fset(in.dst, w);
+            return true;
+        }
+        // the lanes added with wrapping, then cut to the lane's width and extended (signed, or unsigned with uns)
+        for (int k = 0; k < n; ++k) {
+            vget(in.a);
+            extractInt64(k);
+            if (k > 0) op(kI64Add);
+        }
+        extend(w, in.uns);
+        set(in.dst);
+        return true;
+    case V::Any:
+        vget(in.a);
+        simd(kV128AnyTrue);
+        op(kI64ExtendI32U);
+        set(in.dst);
+        return true;
+    case V::All:
+        vget(in.a);
+        simd(w == 1 ? kI8x16AllTrue : w == 2 ? kI16x8AllTrue : w == 4 ? kI32x4AllTrue : kI64x2AllTrue);
+        op(kI64ExtendI32U);
+        set(in.dst);
+        return true;
+    case V::ToFloat:
+        if (w == 4) {
+            vget(in.a);
+            simd(in.uns ? kF32x4ConvertI32x4U : kF32x4ConvertI32x4S);
+        } else {  // 64-bit lanes, one at a time
+            v128Zero();
+            localSet(vtmp());
+            for (int k = 0; k < 2; ++k) {
+                localGet(vtmp());
+                vget(in.a);
+                simd(kI64x2ExtractLane);
+                lane(k);
+                op(in.uns ? kF64ConvertI64U : static_cast<unsigned char>(kF64ConvertI64S));
+                simd(kF64x2ReplaceLane);
+                lane(k);
+                localSet(vtmp());
+            }
+            localGet(vtmp());
+        }
+        vset(in.dst);
+        return true;
+    case V::ToInt:
+        if (w == 4) {
+            vget(in.a);
+            simd(kI32x4TruncSatF32x4S);  // truncated, saturating, NaN 0: the IR's rule
+        } else {
+            v128Zero();
+            localSet(vtmp());
+            for (int k = 0; k < 2; ++k) {
+                localGet(vtmp());
+                vget(in.a);
+                simd(kF64x2ExtractLane);
+                lane(k);
+                op(kPrefixFC);
+                u(kI64TruncSatF64S);
+                simd(kI64x2ReplaceLane);
+                lane(k);
+                localSet(vtmp());
+            }
+            localGet(vtmp());
+        }
+        vset(in.dst);
+        return true;
+    }
+    return refuse("an unknown vector operation");
 }
 
 // FNeg (Lower.cpp): a float's sign bit flipped by an xor with it
@@ -548,7 +904,7 @@ bool FuncWriter::emitCall(const Inst& in) {
 }
 
 bool FuncWriter::emitInst(const Inst& in) {
-    if (in.op == Op::Vec) return refuse("a SIMD vector instruction (wasm SIMD is a later step)");
+    if (in.op == Op::Vec) return emitVec(in);
     if (in.op == Op::Cvt) return emitCvt(in);
     if (in.fp && in.op == Op::Sqrt) {
         fget(in.a, in.extra);
@@ -1081,10 +1437,34 @@ void FuncWriter::classify() {
     auto ID = [&](int d) {
         if (d >= 0 && d < nregs_) in64[static_cast<std::size_t>(d)] = 1;
     };
+    const std::vector<char> vecs = vectorRegs(f_);
     for (const Block& b : f_.blocks)
         for (const Inst& in : b.code) {
             const bool cmp = in.op == Op::Ceq || in.op == Op::Cne || in.op == Op::Clt || in.op == Op::Cle ||
                              in.op == Op::Cgt || in.op == Op::Cge;
+            if (in.op == Op::Vec) {
+                // the vectors are v128 (below); the scalars a vector operation reads or makes: a float lane value is a
+                // float of the lane's width, an integer one, an address or a shift count an integer
+                using V = Inst::VecOp;
+                const bool lane = in.vop == V::Splat || in.vop == V::Insert || in.vop == V::Lanes;
+                if (in.vop == V::Load || in.vop == V::Store) I(in.a);
+                if (in.vop == V::Shl || in.vop == V::Shr) I(in.b);
+                if (lane && in.fp) {
+                    if (in.vop == V::Splat) F(in.a, in.extra);
+                    if (in.vop == V::Insert) F(in.b, in.extra);
+                    for (const Operand& o : in.args) F(o, in.extra);
+                } else if (lane) {
+                    if (in.vop == V::Splat) I(in.a);
+                    if (in.vop == V::Insert) I(in.b);
+                    for (const Operand& o : in.args) I(o);
+                }
+                if (in.vop == V::Extract || in.vop == V::Sum) {
+                    if (in.fp) FD(in.dst, in.extra);
+                    else ID(in.dst);
+                }
+                if (in.vop == V::Any || in.vop == V::All) ID(in.dst);
+                continue;
+            }
             if (in.fp && in.op == Op::Cvt) {
                 if (in.extra == 0) I(in.a);
                 else F(in.a, in.extra);
@@ -1133,6 +1513,8 @@ void FuncWriter::classify() {
         if (f8[k] && !f4[k]) cls_[k] = kF64Cls;
         else if (f4[k] && !f8[k]) cls_[k] = kF32Cls;
     }
+    for (int v = f_.params; v < nregs_; ++v)
+        if (static_cast<std::size_t>(v) < vecs.size() && vecs[static_cast<std::size_t>(v)]) cls_[static_cast<std::size_t>(v)] = kV128Cls;
 }
 
 // Values whose live intervals (the register allocator's, ir/ir.hpp assignRegs: the hull of every point where each is
@@ -1153,9 +1535,9 @@ void FuncWriter::shareLocals() {
     });
     // one interval colouring per class; colour 0 of the i64 class takes the values nothing reads
     std::vector<std::uint32_t> colour(static_cast<std::size_t>(nregs_), 0);
-    std::uint32_t next[3] = {1, 0, 0};
-    std::vector<std::pair<int, std::uint32_t>> active[3];  // (end, colour)
-    std::vector<std::uint32_t> freeLocals[3];
+    std::uint32_t next[4] = {1, 0, 0, 0};
+    std::vector<std::pair<int, std::uint32_t>> active[4];  // (end, colour)
+    std::vector<std::uint32_t> freeLocals[4];
     for (int v : vs) {
         const int c = cls_[static_cast<std::size_t>(v)];
         const int b = h.liveBegin[static_cast<std::size_t>(v)];
@@ -1180,8 +1562,9 @@ void FuncWriter::shareLocals() {
     nInt_ = next[0];
     nF64_ = next[1];
     nF32_ = next[2];
+    nV128_ = next[3];
     // the i64 locals, then the f64 ones, then the f32 ones
-    const std::uint32_t start[3] = {base, base + nInt_, base + nInt_ + nF64_};
+    const std::uint32_t start[4] = {base, base + nInt_, base + nInt_ + nF64_, base + nInt_ + nF64_ + nF32_};
     slot_.assign(static_cast<std::size_t>(nregs_), base);
     for (int v = f_.params; v < nregs_; ++v)
         slot_[static_cast<std::size_t>(v)] = start[cls_[static_cast<std::size_t>(v)]] + colour[static_cast<std::size_t>(v)];
@@ -1219,7 +1602,7 @@ bool FuncWriter::write(Bytes& body) {
     frameSize_ = (cursor + 15) / 16 * 16;
     classify();
     shareLocals();
-    scratchBase_ = static_cast<std::uint32_t>(f_.params + nfp_) + nInt_ + nF64_ + nF32_;
+    scratchBase_ = static_cast<std::uint32_t>(f_.params + nfp_) + nInt_ + nF64_ + nF32_ + nV128_;
     if (!analyze()) return false;
     // prologue: the float parameters into their values; the frame below the stack pointer
     for (int i = 0; i < nfp_; ++i) {
@@ -1247,15 +1630,18 @@ bool FuncWriter::write(Bytes& body) {
     }
     op(kUnreachable);  // every path returned; the function's two results are never made here
     op(kEnd);
+    if (badVector_) return refuse("a SIMD vector used as a number, or a number as a vector");
     // the local declarations: the values that are not parameters, then the scratch locals
     Bytes locals;
-    uleb(locals, 7);
+    uleb(locals, 9);
     uleb(locals, nInt_);  // the values' shared locals per class
     locals.push_back(kI64);
     uleb(locals, nF64_);
     locals.push_back(kF64);
     uleb(locals, nF32_);
     locals.push_back(kF32);
+    uleb(locals, nV128_);
+    locals.push_back(kV128);
     uleb(locals, 5);  // fb, saved sp, t0, t1, t2
     locals.push_back(kI64);
     uleb(locals, 1);
@@ -1264,6 +1650,8 @@ bool FuncWriter::write(Bytes& body) {
     locals.push_back(kF64);
     uleb(locals, 1);
     locals.push_back(kF32);
+    uleb(locals, 1);
+    locals.push_back(kV128);  // vtmp
     // with the values first, the scratch locals start at params + nfp + the shared ones (scratchBase_)
     Bytes fn;
     fn.insert(fn.end(), locals.begin(), locals.end());

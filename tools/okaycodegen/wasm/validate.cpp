@@ -97,7 +97,7 @@ private:
     std::string why_;
 };
 
-bool isValType(unsigned char t) { return t == kI32 || t == kI64 || t == kF32 || t == kF64; }
+bool isValType(unsigned char t) { return t == kI32 || t == kI64 || t == kF32 || t == kF64 || t == kV128; }
 
 struct ModuleInfo {
     std::vector<FuncType> types;
@@ -243,6 +243,7 @@ private:
         push(out);
     }
     bool numeric(unsigned char op);
+    bool vector(std::uint64_t sub);
 };
 
 bool BodyChecker::numeric(unsigned char op) {
@@ -272,6 +273,71 @@ bool BodyChecker::numeric(unsigned char op) {
     else if (op >= kI64Extend8S && op <= kI64Extend32S) unop(kI64, kI64);
     else return false;
     return true;
+}
+
+// 5.4.8 and 3.3.3: the vector instructions OkayCodegen writes (binary.hpp's OpcodeFD), each with its immediates.
+bool BodyChecker::vector(std::uint64_t sub) {
+    auto laneIdx = [&](int lanes) {
+        if (r_.byte() >= lanes) fail("a lane index out of range");
+    };
+    auto un = [&]() { unop(kV128, kV128); };
+    auto bin = [&]() { binop(kV128, kV128); };
+    switch (sub) {
+    case kV128Load: memarg(16); unop(kI32, kV128); return true;
+    case kV128Store: memarg(16); pop(kV128); pop(kI32); return true;
+    case kV128Const: r_.skip(16); push(kV128); return true;
+    case kI8x16Shuffle:
+        for (int i = 0; i < 16; ++i)
+            if (r_.byte() >= 32) fail("a shuffle lane index out of range");
+        bin();
+        return true;
+    case kI8x16Splat: case kI16x8Splat: case kI32x4Splat: unop(kI32, kV128); return true;
+    case kI64x2Splat: unop(kI64, kV128); return true;
+    case kF32x4Splat: unop(kF32, kV128); return true;
+    case kF64x2Splat: unop(kF64, kV128); return true;
+    case kI8x16ExtractLaneS: case kI8x16ExtractLaneU: laneIdx(16); unop(kV128, kI32); return true;
+    case kI16x8ExtractLaneS: case kI16x8ExtractLaneU: laneIdx(8); unop(kV128, kI32); return true;
+    case kI32x4ExtractLane: laneIdx(4); unop(kV128, kI32); return true;
+    case kI64x2ExtractLane: laneIdx(2); unop(kV128, kI64); return true;
+    case kF32x4ExtractLane: laneIdx(4); unop(kV128, kF32); return true;
+    case kF64x2ExtractLane: laneIdx(2); unop(kV128, kF64); return true;
+    case kI8x16ReplaceLane: laneIdx(16); pop(kI32); unop(kV128, kV128); return true;
+    case kI16x8ReplaceLane: laneIdx(8); pop(kI32); unop(kV128, kV128); return true;
+    case kI32x4ReplaceLane: laneIdx(4); pop(kI32); unop(kV128, kV128); return true;
+    case kI64x2ReplaceLane: laneIdx(2); pop(kI64); unop(kV128, kV128); return true;
+    case kF32x4ReplaceLane: laneIdx(4); pop(kF32); unop(kV128, kV128); return true;
+    case kF64x2ReplaceLane: laneIdx(2); pop(kF64); unop(kV128, kV128); return true;
+    case kV128Not: un(); return true;
+    case kV128And: case kV128AndNot: case kV128Or: case kV128Xor: bin(); return true;
+    case kV128Bitselect: pop(kV128); bin(); return true;
+    case kV128AnyTrue: case kI8x16AllTrue: case kI16x8AllTrue: case kI32x4AllTrue: case kI64x2AllTrue:
+        unop(kV128, kI32);
+        return true;
+    case kI8x16Shl: case kI8x16ShrS: case kI8x16ShrU: case kI16x8Shl: case kI16x8ShrS: case kI16x8ShrU:
+    case kI32x4Shl: case kI32x4ShrS: case kI32x4ShrU: case kI64x2Shl: case kI64x2ShrS: case kI64x2ShrU:
+        pop(kI32);
+        un();
+        return true;
+    case kI8x16Abs: case kI8x16Neg: case kI16x8Abs: case kI16x8Neg: case kI32x4Abs: case kI32x4Neg: case kI64x2Abs:
+    case kI64x2Neg: case kF32x4Abs: case kF32x4Neg: case kF32x4Sqrt: case kF64x2Abs: case kF64x2Neg: case kF64x2Sqrt:
+    case kI32x4TruncSatF32x4S: case kF32x4ConvertI32x4S: case kF32x4ConvertI32x4U:
+        un();
+        return true;
+    case kI8x16Add: case kI8x16Sub: case kI8x16MinS: case kI8x16MinU: case kI8x16MaxS: case kI8x16MaxU:
+    case kI16x8Add: case kI16x8Sub: case kI16x8Mul: case kI16x8MinS: case kI16x8MinU: case kI16x8MaxS: case kI16x8MaxU:
+    case kI32x4Add: case kI32x4Sub: case kI32x4Mul: case kI32x4MinS: case kI32x4MinU: case kI32x4MaxS: case kI32x4MaxU:
+    case kI64x2Add: case kI64x2Sub: case kI64x2Mul: case kI64x2Eq: case kI64x2Ne: case kI64x2LtS: case kI64x2GtS:
+    case kI64x2LeS: case kI64x2GeS: case kF32x4Add: case kF32x4Sub: case kF32x4Mul: case kF32x4Div: case kF32x4Pmin:
+    case kF32x4Pmax: case kF64x2Add: case kF64x2Sub: case kF64x2Mul: case kF64x2Div: case kF64x2Pmin: case kF64x2Pmax:
+        bin();
+        return true;
+    default:
+        if (sub >= kI8x16Eq && sub <= kF64x2Eq + 5) {  // every lane compare: 0x23..0x4C
+            bin();
+            return true;
+        }
+        return false;
+    }
 }
 
 bool BodyChecker::run() {
@@ -422,6 +488,11 @@ bool BodyChecker::run() {
         case kI64Const: r_.s(64); push(kI64); break;
         case kF32Const: r_.skip(4); push(kF32); break;
         case kF64Const: r_.skip(8); push(kF64); break;
+        case kPrefixFD: {
+            const std::uint64_t sub = r_.u();
+            if (!vector(sub)) fail("the vector instruction " + std::to_string(sub) + " is not one this validator knows");
+            break;
+        }
         case kPrefixFC: {
             const std::uint64_t sub = r_.u();
             if (sub <= 7) {

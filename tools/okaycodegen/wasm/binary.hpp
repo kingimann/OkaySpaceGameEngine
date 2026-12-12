@@ -17,7 +17,7 @@ enum Section : unsigned char {
 };
 
 // 5.3.1 to 5.3.6: value types, the function type's lead byte, the empty block type, a funcref table.
-enum ValType : unsigned char { kI32 = 0x7F, kI64 = 0x7E, kF32 = 0x7D, kF64 = 0x7C, kFuncRef = 0x70 };
+enum ValType : unsigned char { kI32 = 0x7F, kI64 = 0x7E, kF32 = 0x7D, kF64 = 0x7C, kV128 = 0x7B, kFuncRef = 0x70 };
 const unsigned char kFuncTypeLead = 0x60;
 const unsigned char kBlockEmpty = 0x40;
 
@@ -57,6 +57,45 @@ enum Opcode : unsigned char {
 };
 // 5.4.6 and 5.4.7, after 0xFC: the bulk memory instructions.
 enum OpcodeFC : unsigned char { kMemoryCopy = 10, kMemoryFill = 11 };
+
+// 5.4.8, after 0xFD: the vector (SIMD128) instructions used, each opcode a LEB128 number. Where an operation exists for
+// several lane shapes the comment gives the others' opcodes; the writer and the validator take them from here.
+const unsigned char kPrefixFD = 0xFD;
+enum OpcodeFD : unsigned {
+    kV128Load = 0x00, kV128Store = 0x0B, kV128Const = 0x0C, kI8x16Shuffle = 0x0D,
+    kI8x16Splat = 0x0F, kI16x8Splat = 0x10, kI32x4Splat = 0x11, kI64x2Splat = 0x12, kF32x4Splat = 0x13,
+    kF64x2Splat = 0x14,
+    kI8x16ExtractLaneS = 0x15, kI8x16ExtractLaneU = 0x16, kI8x16ReplaceLane = 0x17,
+    kI16x8ExtractLaneS = 0x18, kI16x8ExtractLaneU = 0x19, kI16x8ReplaceLane = 0x1A,
+    kI32x4ExtractLane = 0x1B, kI32x4ReplaceLane = 0x1C, kI64x2ExtractLane = 0x1D, kI64x2ReplaceLane = 0x1E,
+    kF32x4ExtractLane = 0x1F, kF32x4ReplaceLane = 0x20, kF64x2ExtractLane = 0x21, kF64x2ReplaceLane = 0x22,
+    kI8x16Eq = 0x23,  // then ne, lt_s, lt_u, gt_s, gt_u, le_s, le_u, ge_s, ge_u (0x23..0x2C); i16x8 0x2D.., i32x4 0x37..
+    kI16x8Eq = 0x2D, kI32x4Eq = 0x37,
+    kF32x4Eq = 0x41,  // then ne, lt, gt, le, ge (0x41..0x46); f64x2 0x47..0x4C
+    kF64x2Eq = 0x47,
+    kV128Not = 0x4D, kV128And = 0x4E, kV128AndNot = 0x4F, kV128Or = 0x50, kV128Xor = 0x51, kV128Bitselect = 0x52,
+    kV128AnyTrue = 0x53,
+    kI8x16Abs = 0x60, kI8x16Neg = 0x61, kI8x16AllTrue = 0x63, kI8x16Shl = 0x6B, kI8x16ShrS = 0x6C, kI8x16ShrU = 0x6D,
+    kI8x16Add = 0x6E, kI8x16Sub = 0x71, kI8x16MinS = 0x76, kI8x16MinU = 0x77, kI8x16MaxS = 0x78, kI8x16MaxU = 0x79,
+    kI16x8Abs = 0x80, kI16x8Neg = 0x81, kI16x8AllTrue = 0x83, kI16x8Shl = 0x8B, kI16x8ShrS = 0x8C, kI16x8ShrU = 0x8D,
+    kI16x8Add = 0x8E, kI16x8Sub = 0x91, kI16x8Mul = 0x95, kI16x8MinS = 0x96, kI16x8MinU = 0x97, kI16x8MaxS = 0x98,
+    kI16x8MaxU = 0x99,
+    kI32x4Abs = 0xA0, kI32x4Neg = 0xA1, kI32x4AllTrue = 0xA3, kI32x4Shl = 0xAB, kI32x4ShrS = 0xAC, kI32x4ShrU = 0xAD,
+    kI32x4Add = 0xAE, kI32x4Sub = 0xB1, kI32x4Mul = 0xB5, kI32x4MinS = 0xB6, kI32x4MinU = 0xB7, kI32x4MaxS = 0xB8,
+    kI32x4MaxU = 0xB9,
+    kI64x2Abs = 0xC0, kI64x2Neg = 0xC1, kI64x2AllTrue = 0xC3, kI64x2Shl = 0xCB, kI64x2ShrS = 0xCC, kI64x2ShrU = 0xCD,
+    kI64x2Add = 0xCE, kI64x2Sub = 0xD1, kI64x2Mul = 0xD5,
+    kI64x2Eq = 0xD6, kI64x2Ne = 0xD7, kI64x2LtS = 0xD8, kI64x2GtS = 0xD9, kI64x2LeS = 0xDA, kI64x2GeS = 0xDB,
+    kF32x4Abs = 0xE0, kF32x4Neg = 0xE1, kF32x4Sqrt = 0xE3, kF32x4Add = 0xE4, kF32x4Sub = 0xE5, kF32x4Mul = 0xE6,
+    kF32x4Div = 0xE7, kF32x4Pmin = 0xEA, kF32x4Pmax = 0xEB,
+    kF64x2Abs = 0xEC, kF64x2Neg = 0xED, kF64x2Sqrt = 0xEF, kF64x2Add = 0xF0, kF64x2Sub = 0xF1, kF64x2Mul = 0xF2,
+    kF64x2Div = 0xF3, kF64x2Pmin = 0xF6, kF64x2Pmax = 0xF7,
+    kI32x4TruncSatF32x4S = 0xF8, kF32x4ConvertI32x4S = 0xFA, kF32x4ConvertI32x4U = 0xFB
+};
+// After 0xFC: the saturating truncation of f64 to i64 (signed), used lane by lane.
+const unsigned char kI64TruncSatF64S = 6;
+// Scalar f64 from an unsigned i64 (5.4.5).
+const unsigned char kF64ConvertI64U = 0xBA;
 
 // 5.2.2: unsigned and signed LEB128.
 inline void uleb(std::vector<unsigned char>& out, std::uint64_t v) {

@@ -14,8 +14,8 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 
 | Capability | Status | Notes |
 |---|---|---|
-| `okayscript build --target wasm32` (a `.wasm` and its `.js` loader) | Tested and functional | Every IR operation except the SIMD ones; `--release` and `-O` as for native |
-| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 540 of the 612 native test programs give the native output; the 72 others are listed with their reason in `tests/wasm/expect_fail.txt` |
+| `okayscript build --target wasm32` (a `.wasm` and its `.js` loader) | Tested and functional | Every IR operation; `--release` and `-O` as for native |
+| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 544 of the 612 native test programs give the native output; the 68 others are listed with their reason in `tests/wasm/expect_fail.txt` |
 | Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
 | Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
 | Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a busy wait), arguments and environment from the page; no files, processes, sockets or threads |
@@ -25,7 +25,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | Strings, arrays and structs across the boundary | Not implemented | Today a `ptr<T>` and a length, read with `readString` in JavaScript |
 | async/await as JavaScript promises | Not implemented | |
 | Threads (okay.thread, okay.sync waits) | Not implemented | Needs shared memory, Web Workers and wasm atomics; 51 test programs wait on it |
-| SIMD (okay.math vectors, `f32x4` ...) | Not implemented | The IR's vector operations are refused on wasm32; wasm SIMD128 is the plan |
+| SIMD vectors (`f32x4`, `i8x16` ...) | Tested and functional | wasm SIMD128; what it lacks (8-bit multiply, 64-bit minimum, maximum and unsigned compares, 64-bit conversions) is done lane by lane, as on x86-64 for what SSE2 lacks; the four SIMD test programs and `raster_bench` give the native output |
 | Random numbers from the browser (`crypto.getRandomValues`) | Not implemented | okay.random needs a seed from the program today, as on native |
 | DOM, browser storage, fetch | Not implemented | Step 5 below |
 | Tree shaking | Partially implemented | Unreached functions are dropped (the native executable's pruning, with the exports as roots); unreached data is not yet |
@@ -66,6 +66,7 @@ MVP set plus sign extension, saturating truncation and multiple results, which e
 | Blocks and branches | Blocks in reverse postorder; `block` and `loop` from the dominator tree as in Ramsey's "Beyond Relooper" (ICFP 2022); `br_table` for a switch. A graph that is not reducible runs through a dispatch loop (a block number and a `br_table`) |
 | System call | `call env.syscall` |
 | Atomics, thread pointer | Plain loads and stores (one thread); the thread pointer is global 1 |
+| Vector (SIMD) operation | A `v128` local per vector value; the SIMD128 instruction of the lane shape, or the lanes one at a time where SIMD128 has none; float minimum and maximum through `pmin`/`pmax` with the operands swapped, which is exactly the IR's `a < b ? a : b` |
 | x86 feature tests (cpuid) | 0: no feature, so the plain code runs |
 | Integer → float, float → integer | The same results as x86-64, also outside the range (the most negative number), so every target prints the same |
 | `export "C"`, `extern "C"` | A wrapper of the JavaScript-facing type for each export, an adapter for each import (below) |
@@ -118,7 +119,8 @@ left out) built with `--release` for linux-x64 and for wasm32, the native progra
 process start included), the module run in the container's headless Chromium (the time of the run, after the module is
 compiled; V8 starts with its baseline compiler and moves hot functions to its optimizing one while the run goes). One
 machine, one run each: the times move by 10 to 30% from run to run. Every output was byte for byte the native one.
-`raster_bench` uses SIMD vectors, which wasm32 does not have yet.
+`raster_bench` (SIMD vectors) was measured once SIMD128 was mapped: 350,400 bytes native, 53,155 wasm; about 1.1 s
+native, 1.37 s wasm (1.2x), the same output.
 
 | Benchmark | native bytes | wasm bytes | native ms | wasm ms | wasm / native |
 |---|---|---|---|---|---|
@@ -149,13 +151,12 @@ target (rule 2b) is for native code and is not changed by this target.
 ## 8. What is next (in order)
 
 1. Threads: shared memory, wasm atomics and Web Workers (okay.thread, okay.sync, okay.async's workers).
-2. SIMD: the IR's vector operations to wasm SIMD128.
-3. Random numbers from `crypto.getRandomValues` (a GETRANDOM system call in the one table, also for Linux and Windows).
-4. Strings, arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
-5. DOM bindings (our own names, from the WHATWG DOM specification), browser storage, fetch.
-6. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose
+2. Random numbers from `crypto.getRandomValues` (a GETRANDOM system call in the one table, also for Linux and Windows).
+3. Strings, arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
+4. DOM bindings (our own names, from the WHATWG DOM specification), browser storage, fetch.
+5. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose
    target is known, tree shaking of data.
-7. A stack trace of OkayScript frames on a panic (a trace table for wasm32).
+6. A stack trace of OkayScript frames on a panic (a trace table for wasm32).
 
 Sources for every new file: the WebAssembly Core Specification 2.0 and its JavaScript Interface specification; Ramsey,
 "Beyond Relooper" (ICFP 2022); Cooper, Harvey and Kennedy, "A Simple, Fast Dominance Algorithm" (2001); Poletto and

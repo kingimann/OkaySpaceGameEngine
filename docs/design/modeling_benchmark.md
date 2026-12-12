@@ -169,6 +169,214 @@ front, the stone tower, the potted plant, the t-shirt, the trousers, the jacket 
 crossing repair are not used by the recipes yet (`OKAY_BENCH_REPAIR=1` runs model.repair on every part first, to measure
 it; not run for this table), so the many integrity failures from parts passing through each other are unchanged.
 
+## After lane E (surface look, 2026-12-11)
+
+Same harness, on lane E's branch (on top of lanes A, C and D), built with -O1; the recipes were not changed. Two engine
+changes move the numbers: the finish's `model.apply unwrap` now cuts by place (between parts and slots, at sharp
+edges, the unwrapper's own cuts on the hidden sides, uneven pieces split by facing, each part's pieces packed together),
+and a template slot now carries its colour in the slot table (the faces already had it). Before (same machine, same
+day): **45 models, 8 passed, average 0.81**, materials score 0.60 on average; models with more than 2% stretched
+triangles 28, with density spread over 0.25 31, with a slot and no colour 13. After: **45 models, 8 passed, average
+0.85**, materials 0.89 on average; stretched 0, density spread over 0.25 19, slot with no colour 0. The run took
+325 s against 321 s before.
+
+| Category | Passed | Average score before | after | Materials before | after |
+|---|---|---|---|---|---|
+| animals | 0/5 | 0.85 | 0.90 | 0.50 | 1.00 |
+| buildings | 2/5 | 0.81 | 0.84 | 0.65 | 0.90 |
+| clothing | 4/5 | 0.87 | 0.92 | 0.50 | 0.85 |
+| furniture | 1/5 | 0.83 | 0.86 | 0.70 | 0.95 |
+| humans | 0/5 | 0.85 | 0.89 | 0.50 | 0.95 |
+| machinery | 0/5 | 0.80 | 0.83 | 0.50 | 0.75 |
+| unfamiliar | 0/5 | 0.77 | 0.80 | 0.60 | 0.75 |
+| vegetation | 1/5 | 0.78 | 0.80 | 0.75 | 1.00 |
+| vehicles | 0/5 | 0.76 | 0.78 | 0.70 | 0.90 |
+
+The 19 density failures left are models made of several part objects (machinery, the unfamiliar five, the bicycle,
+the aircraft, garments, the soldier): each object's wrap fills its own square, so a small part gets more texels per
+metre than a big one. Layered materials (model.material preset) are not used by the recipes: the benchmark does not
+score how a material looks, and the recipes are lane F's; their pictures were looked at by hand instead.
+
+## Lane F: references from real proportions, model.inspect, model.fix (2026-12-11)
+
+**References.** The hand-typed outline rows (5 to 46 rows, front, side and top typed apart, so they disagreed: the harp's
+side and top slanted opposite ways, the boots' front and top asked for different widths) are gone. Each model now has a
+`reference`: a rough 3D stand-in of the real thing in metres, facing +Z, and its three outlines are drawn from that one
+stand-in with the same ViewModel the model is drawn with, so they always agree. How each was made is its `from` line:
+humans from the `human` body plan (height, heads tall: an adult 7.5, a six-year-old about 5.75; shoulder, hip and waist
+breadths; chest depth; inside leg 0.47 of the height; arms 10 degrees out; the elderly with a 12 degree stoop), dogs,
+horses and cats from the `quadruped` plan (withers height, body length against it, chest depth, neck and head lengths and
+angles, tail), everything else from a few boxes, balls, rods, rings and extruded outlines with real sizes (a sedan 4.8 x
+1.85 x 1.45 m on 0.66 m wheels, a dining chair seat at 0.46 m with 35 mm legs, a 2 MW turbine's 40 m tapered blades).
+For the machinery and the unfamiliar five, which are given as written specs, the layout (which side the lamp or the hand
+wheel is on) follows the spec and the sizes are real ones. No reference was adjusted to a model's result. With
+OKAY_SHOT_DIR the harness saves each view as an overlay picture (grey both, red model only, blue reference only).
+
+Same build, old rows against new references (OKAY_BENCH_DIR scores the old files): **45 models, 8 passed, average
+0.811 -> 8 passed, average 0.826**; outline score over all 45: 0.700 -> 0.772.
+
+| Category | Passed | Average score | Outline score |
+|---|---|---|---|
+| animals | 0/5 -> 0/5 | 0.85 -> 0.86 | 0.64 -> 0.70 |
+| buildings | 2/5 -> 2/5 | 0.81 -> 0.81 | 0.89 -> 0.91 |
+| clothing | 4/5 -> 2/5 | 0.87 -> 0.87 | 0.87 -> 0.86 |
+| furniture | 1/5 -> 0/5 | 0.83 -> 0.82 | 0.78 -> 0.75 |
+| humans | 0/5 -> 0/5 | 0.85 -> 0.87 | 0.67 -> 0.75 |
+| machinery | 0/5 -> 2/5 | 0.80 -> 0.84 | 0.66 -> 0.86 |
+| unfamiliar | 0/5 -> 1/5 | 0.77 -> 0.82 | 0.51 -> 0.75 |
+| vegetation | 1/5 -> 1/5 | 0.78 -> 0.78 | 0.67 -> 0.71 |
+| vehicles | 0/5 -> 0/5 | 0.76 -> 0.76 | 0.62 -> 0.65 |
+
+Passing now: shop front, stone tower, gear box, lathe, potted plant, boots, hat, sewing machine. What changed and why
+(read from the overlay pictures): the people and animals overlap more (0.67 to 0.75 for people) because the references
+now have real head and limb sizes; they still miss 0.80 mainly on pose (the template horse holds its tail straight out,
+the reference's hangs) and limb thickness. The dining chair falls from 0.93 to 0.58 and leaves the passing set: its legs
+are 10 cm square, a real dining chair's about 3.5 cm, which the old 9-column rows could not show. The t-shirt, trousers
+and jacket fall under 0.80: they are boxes, the references are garments as worn (round body, sleeves hanging 10 degrees
+out). Thin things (bicycle, telescope, wind turbine, bench with lamp) rise a lot, since their references are now the
+real thin shapes at the same scale as the model. The palm (0.30) and the aircraft (0.47) are the worst: the template
+palm's fronds and the plane's mid wing differ from a coconut palm and a low-wing light aircraft.
+
+**model.inspect** runs on every model after scoring: its brief card is 374 bytes on average, 478 at most (all under
+1 KB). **model.repair keeps the picture wrap now**: with OKAY_BENCH_REPAIR=1 the materials score is 0.594 against 0.600
+without the repair (the old weld took it from 0.75 to 0.25), integrity 0.907 -> 0.921, 10 models pass (8 without).
+
+**model.fix** (`OKAY_BENCH_FIX=1`: one model.fix call on each model before the finish): **45 models, 10 passed, average
+0.837** (without it 8 passed, 0.826); integrity 0.907 -> 0.921, materials 0.600 -> 0.672, game readiness 0.680 -> 0.693;
+model.inspect's own score over the 45 fixes went 0.709 -> 0.827 on average. Newly passing: the desk fan and the robot arm.
+Not fixed by it, and said so in its answer: sizes, outlines, thin walls, tiny pieces, and crossings whose cut would open
+the model. Known problem: the crossing cut (lane A's ResolveSelfCrossings, run by model.repair and so by model.fix) takes
+551 s on the bed, 131 s on the palm and 39 s on the shed (the plain model.repair takes as long); every other model takes
+seconds (fixed in round G, below: the same results in under a second).
+
+## Round G: fast crossing repair, recipes that use the new tools (2026-12-11)
+
+Same harness on the branch that joins lanes E and F (on lanes A to D), built with -O1. "Before" is this branch after
+the merge with the old recipes (`OKAY_BENCH_DIR` pointing at them), "after" the recipes below; both with the same build.
+
+**Crossing repair speed.** The cut-line flips inside a crossed face could go round in a circle on rounded places until a
+step limit of 40 x (faces + 8)^2; that was nearly all of the time. Once a face's triangles repeat an earlier step's, the
+triangles the limit would stop on are worked out from the circle, so the result is the same to the bit (output hashes
+compared on the shed, the palm, the bed and all 143 boolean results of test_model_boolean). With model.repair run first
+(`OKAY_BENCH_REPAIR=1`): the shed 38.6 s -> 0.1 s, the palm 139 s -> 0.2 s, the bed 563 s -> 0.1 s; test_model_boolean
+246 s -> 7.4 s. In the whole `OKAY_BENCH_FIX=1` run the bed, the shed and the palm now take 3 to 5 s each, building and
+scoring included.
+
+**Recipes.** Built to the real sizes in each entry's `from` line (the references were not changed):
+- dining chair: 35 mm legs and back posts, a 40 mm seat at 0.46 m, a back panel between the posts (was 10 cm legs and
+  a 10 cm seat); worn-wood preset on the seat and back.
+- t-shirt, trousers, jacket: garments as worn, lofted from rounded rings (a round body 0.44 / 0.46 m across with a
+  shoulder dome, sleeves and legs as tapered tubes hanging 10 degrees out, a collar on the jacket) instead of boxes;
+  cloth and leather presets. Editing a sleeve or the leg flare still rebuilds only that part.
+- sedan and pickup: recipes instead of the car template: a body lofted from rounded cross-sections front to back, a
+  glass cabin (glass-like preset), four wheels (one `wheel` parameter, the edit), lights, and for the pickup an open load
+  bed with sides and a tailgate; painted-metal preset on the body.
+- small aircraft: a low wing at 0.95 m (was a mid wing), a swept fin lofted from two sections, main gear on struts out to
+  1.26 m and a nose wheel on its strut where the spec puts them; painted-metal fuselage and wing.
+- wheelbarrow: a tray lofted from its real bottom and top (0.45 / 0.55 m wide, 0.3 m deep), a 0.4 m wheel, handles
+  from the wheel to grips at 0.55 m, legs; painted-metal tray, rubber wheel.
+- model.fix added as a step where a user would run it after making a model with problems (the template car, bus,
+  furniture, buildings, the fan, the robot arm, the trees but the oak, the wind turbine). On the oak it made things
+  worse (its edit no longer kept the other parts) and was taken out again.
+
+| Category | Passed before | after | Average before | after | With model.fix first: passed before | after | Average before | after |
+|---|---|---|---|---|---|---|---|---|
+| animals | 0/5 | 0/5 | 0.92 | 0.92 | 0/5 | 0/5 | 0.92 | 0.92 |
+| buildings | 2/5 | 2/5 | 0.85 | 0.85 | 2/5 | 2/5 | 0.85 | 0.85 |
+| clothing | 2/5 | 5/5 | 0.92 | 0.94 | 2/5 | 5/5 | 0.92 | 0.94 |
+| furniture | 0/5 | 1/5 | 0.85 | 0.88 | 0/5 | 1/5 | 0.86 | 0.88 |
+| humans | 0/5 | 0/5 | 0.91 | 0.91 | 0/5 | 0/5 | 0.91 | 0.91 |
+| machinery | 2/5 | 5/5 | 0.87 | 0.92 | 4/5 | 5/5 | 0.88 | 0.92 |
+| unfamiliar | 1/5 | 1/5 | 0.85 | 0.86 | 1/5 | 1/5 | 0.86 | 0.86 |
+| vegetation | 1/5 | 1/5 | 0.81 | 0.83 | 1/5 | 1/5 | 0.81 | 0.81 |
+| vehicles | 0/5 | 2/5 | 0.79 | 0.88 | 0/5 | 2/5 | 0.79 | 0.88 |
+| **all 45** | **8** | **17** | **0.863** | **0.887** | **10** | **17** | **0.866** | **0.884** |
+
+Outline score over all 45: 0.772 -> 0.818. Newly passing: sedan, pickup, dining chair, wheelbarrow, desk fan and robot
+arm (model.fix as a step), t-shirt, trousers, jacket. The whole run takes 371 s (was 326 s; the presets bake pictures, and the two runs went side by side on one machine).
+
+Engine and harness changes found on the way: model.material with a preset or layers now unwraps a model whose picture
+wrap lies outside 0..1 (lofts and sweeps lay theirs by length, so a baked picture covered no texel and the command
+failed); the harness counts a part with a baked colour picture as coloured, and its pictures paint each part as the game
+shows it (face colours, else the baked picture at each face's middle, else the renderer colour; the picture view draws
+face colours only, so part objects used to come out grey).
+
+Not done in this round (they need the generators, not the recipes): people and animals (all fail on outlines: the cat
+0.56 with a heavy body, the horse's tail held straight out where a horse's hangs, and the template base meshes' limb
+thickness; trying other sliders on the cat did not help), the eagle's rig (7 of 14 joints), the heavy body's arms
+touching its sides, the grown tree branches overlapping at their joins, the clothing generator's crossings at the
+crotch and under the arms, the bus (its mirrors make it 2.75 m wide against 2.4 to 2.6), the bicycle and the palm.
+Known problem seen in both runs: with model.fix run on the desk fan and the gear box built after it, the lathe built next
+is scored "pivot off" (alone it is at the foot); not looked into.
+
+## Round H: the body generators, the palm, the bus, the bicycle (2026-12-11)
+
+Same harness, built with -O1. "Before" is round G's recorded result for this branch's start (the same commit; not
+re-run here), "after" two full runs of this branch (normal and `OKAY_BENCH_FIX=1`). No reference was changed.
+
+| Category | Passed before | after | Average before | after | With model.fix first: passed before | after | Average before | after |
+|---|---|---|---|---|---|---|---|---|
+| animals | 0/5 | 0/5 | 0.92 | 0.92 | 0/5 | 0/5 | 0.92 | 0.92 |
+| buildings | 2/5 | 2/5 | 0.85 | 0.85 | 2/5 | 2/5 | 0.85 | 0.85 |
+| clothing | 5/5 | 5/5 | 0.94 | 0.94 | 5/5 | 5/5 | 0.94 | 0.94 |
+| furniture | 1/5 | 1/5 | 0.88 | 0.88 | 1/5 | 1/5 | 0.88 | 0.88 |
+| humans | 0/5 | 2/5 | 0.91 | 0.93 | 0/5 | 2/5 | 0.91 | 0.93 |
+| machinery | 5/5 | 5/5 | 0.92 | 0.93 | 5/5 | 5/5 | 0.92 | 0.93 |
+| unfamiliar | 1/5 | 1/5 | 0.86 | 0.86 | 1/5 | 1/5 | 0.86 | 0.86 |
+| vegetation | 1/5 | 1/5 | 0.83 | 0.85 | 1/5 | 1/5 | 0.81 | 0.82 |
+| vehicles | 2/5 | 2/5 | 0.88 | 0.91 | 2/5 | 2/5 | 0.88 | 0.91 |
+| **all 45** | **17** | **19** | **0.887** | **0.895** | **17** | **19** | **0.884** | **0.892** |
+
+Outline score over all 45: 0.818 -> 0.832. Newly passing: the average adult (outlines 0.80 / 0.84 / 0.84) and the
+elderly adult (0.82 / 0.84 / 0.85).
+
+What changed (each read from the outline overlays, red model only, blue reference only):
+- Human base mesh: the arms hung from shoulders 6 cm wider each side than a real adult's; the shoulder ring and the arm
+  root came in and the arms hang 9.5 degrees out (was 8), the legs 1 cm closer. A stooped body (the elderly) carries its
+  neck and head further forward above the shoulders, and its arms now follow the shoulders forward (they were placed
+  by mistake with the lean added to their height, so they hung behind the body). New `foreAngle`: the heavy body's
+  upper arms go out round the belly (17 degrees, root 6.5 cm out) and its forearms hang nearly straight (4 degrees),
+  so its arms no longer touch its sides (14 of 14 joints keep their shape, was 13) and its width is inside its range
+  (was 0.91 m, range 0.5 to 0.8).
+- Quadruped: a new `tail_down` target and `tailHang` slider (the horse's and cow's tails hang from the dock), legs
+  thinner and nearer the ends and the middle of the body, the body narrower at the hips and shoulders, a `headDrop`
+  (the horse's head points down), the cat on a shorter neck with a shorter tail, the horse with a longer body. The
+  dog, horse and cat still miss the outline gate (0.77, 0.76, 0.59).
+- `model.character.make` takes `detail: low` (one round of smoothing fewer, about a quarter of the faces); the soldier
+  is made at low detail, so body and three garments are 7,800 triangles (was 30,336, over its 15,000 budget). The
+  model is now set to what its blend shapes mix (base plus each weighted target), so a later model.target.mix moves
+  only the corners of the targets it changes: the horse's one tail edit had moved two legs by rounding (kept 0.91).
+- Fitted clothing: each garment corner also stops short of the body face that a ray along its push meets (creases
+  where the smoothed normals no longer face each other), and a shell that still crosses itself is joined by the exact
+  union when that leaves it closed. Trousers and shorts: 119 crossing faces -> 0. Long sleeves and jacket: 423 -> 212
+  (the union could not place every cut under the arms, so they keep their crossings; not done).
+- Grown tree: each branch is one lofted tube from its fork to its tip (side branches start inside their parent), and
+  the tubes are joined by the exact union when that leaves the surface closed. It does in 4 of the 48 trees of the
+  template test; in the others (and the benchmark oak) the cuts at the twig forks cannot all be placed, so the tubes
+  are kept crossing (integrity unchanged; not done).
+- Palm: fronds arch up from the crown and droop to their tips as lofted blades with depth (were flat boxes pointing
+  down), placed between the axes; the recipe is at the reference's size (12 m, trunk 0.25 m, lean 0.05). Outlines
+  0.36 -> 0.65 (fails: front 0.60, side 0.49).
+- Bus: a `folded` mirror design (folded flat against the side, within 4 cm of it), the recipe at 2.45 m wide: 2.56 m
+  with mirrors, inside 2.4 to 2.6 (was 2.75); it now fails only integrity (571 crossing faces model.fix cannot cut).
+- Bicycle: rebuilt from a road bike's usual geometry (0.65 m wheels drawn round, 0.41 m chainstays, 73.5 and 72.5
+  degree seat and head tubes, each tube its own part): integrity passes (it had two zero-area faces), outlines 0.57 ->
+  0.52 (thin tubes a cell off the reference's own layout score near nothing; not done).
+- Harness: `OKAY_BENCH_WHERE=1` prints which parts the crossing faces belong to, which parts an edit moved and, when
+  the pivot is off, where the model and its parts stand.
+- The lathe's "pivot off" after model.fix: no state leaked from the fan or the gear box. The lathe's middle is exactly
+  5% of its depth off its centre (the carriage stands 5 cm forward), the limit of the pivot check; built third, its
+  root stands on free ground away from the origin (z -1.8 m, the earlier models hold the first spots), and the rounding
+  of moving its parts into the root's space tipped 0.025 over 0.025. The check now allows a millionth of the size for
+  that rounding; the lathe scores "foot" in both runs.
+- Eagle: broader feathered thighs (volume change of the thighs 26% -> 23%); still 7 of 14 joints (not done).
+
+Not done in this round: the child (front outline 0.61: the reference gives a six-year-old arms 3.5 of its heads long,
+0.70 m, an adult's proportion; a real six-year-old's are about 0.45 m, so the model keeps real arms; flagged, the
+reference is not changed here), the heavy adult (0.77 / 0.76 / 0.80), the soldier (outline front 0.74, 55 of 56
+joints, slivers 1.5% at low detail), the eagle's rig (7 of 14: moving its leg and wing joints off the body did not help), the
+dog, horse, cat and fish outlines (0.77, 0.76, 0.59, 0.78), the bus's crossings, the oak's crossings.
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45
@@ -193,5 +401,5 @@ it; not run for this table), so the many integrity failures from parts passing t
 
 ## Not done yet
 
-model.inspect (MV-14), model.fix (MV-15), the new check rows (MV-16), answer bytes per model
-are recorded but not gated, and the benchmark is not yet the gate for any tracker row turning Tested.
+Answer bytes per model are recorded but not gated, and the benchmark is not yet the gate for any tracker row turning
+Tested.

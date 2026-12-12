@@ -1,0 +1,29 @@
+// A switch compares whole numbers exactly in a script too, the longs' and unsigned longs' ends included (once the VM
+// compared them as floats, so -9223372036854775807 took the case of -9223372036854775808; design note 242).
+function Signed(long x) -> long {
+    switch (x) {
+    case -9223372036854775807 - 1: return 1
+    case -1000: return 2
+    case 1, 2: return 5
+    case 9223372036854775807: return 9
+    default: return 0
+    }
+}
+function Unsigned(unsigned long x) -> long {
+    switch (x) {
+    case 0: return 1
+    case 9223372036854775808: return 5
+    case 18446744073709551615: return 6
+    }
+    return 0
+}
+long m = -9223372036854775807 - 1
+print(Signed(m))
+print(Signed(m + 1))
+print(Signed(2))
+print(Signed(9223372036854775807))
+print(Signed(9223372036854775806))
+print(Unsigned(9223372036854775808))
+print(Unsigned(9223372036854775807))
+print(Unsigned(18446744073709551615))
+print(Unsigned(18446744073709551614))

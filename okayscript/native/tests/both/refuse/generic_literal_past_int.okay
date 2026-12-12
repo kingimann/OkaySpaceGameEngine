@@ -1,0 +1,5 @@
+// A generic call whose T only literals decide, with nowhere for its value to go: the literals are ints, so a whole
+// literal past int is OS2003, as natively (design note 241).
+import okay.math
+print(math.SaturatingAdd(1, 5))
+print(math.SaturatingAdd(9223372036854775807, 5))

@@ -329,14 +329,14 @@ Back to the [code index](../code_index.md). 36 headers, 410 names.
 - `PresetsOf` function, line 44
 - `ShapeTarget` struct, line 47: One shape target: an offset per base corner (and per joint head and tail of the plan's skeleton).
 - `BodyBase` struct, line 54: A body plan's base mesh (the neutral shape), its skeleton and its targets. Built once per plan and kept.
-- `BaseOf` function, line 61
-- `TargetWeights` function, line 65: The target weights that slider values give (sliders not named take their default). Unknown slider names and values
-- `MixTargets` function, line 67: The base with the targets mixed in (unknown target names are skipped), the skeleton moved the same way.
-- `Character` struct, line 71: A body from slider values: the targets mixed, then scaled evenly so its height (human) or its size slider is met,
-- `MakeCharacter` function, line 77
-- `GarmentInfo` struct, line 82: The garments FitClothing knows, and the body parts each covers (on a human).
-- `Garments` function, line 83
-- `ClothingOptions` struct, line 85
+- `BaseOf` function, line 63: 'low': one round of smoothing fewer (about a quarter of the faces: a game character at crowd or mobile detail);
+- `TargetWeights` function, line 67: The target weights that slider values give (sliders not named take their default). Unknown slider names and values
+- `MixTargets` function, line 69: The base with the targets mixed in (unknown target names are skipped), the skeleton moved the same way.
+- `Character` struct, line 73: A body from slider values: the targets mixed, then scaled evenly so its height (human) or its size slider is met,
+- `MakeCharacter` function, line 79
+- `GarmentInfo` struct, line 84: The garments FitClothing knows, and the body parts each covers (on a human).
+- `Garments` function, line 85
+- `ClothingOptions` struct, line 87
 
 ## `engine/include/okay/Modeling/Multires.hpp`
 

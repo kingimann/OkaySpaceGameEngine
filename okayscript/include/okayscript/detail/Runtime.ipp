@@ -475,6 +475,21 @@ template <class V> void BasicRuntime<V>::WriteField(const V& inst, const FieldDe
     auto mp = inst.AsMap();
     if (!mp) throw RuntimeError("can't set '" + f.name + "': the object is null", 0);
     if (f.items) { (*mp)[f.name] = detail::TypedCollection<V>(v, f.items); return; }   // design note 131
+    if constexpr (detail::HasInt<V>::value) {   // a fixed array field (its default made it one) stays one (note 212)
+        auto had = mp->find(f.name);
+        if (had != mp->end())
+            if (auto old = had->second.AsArray(); old && old->fixed)
+                if (auto arr = v.AsArray(); arr && !arr->fixed) {
+                    if (arr->size() != old->size())
+                        throw RuntimeError("error OS2002: `" + f.name + "` holds " + std::to_string(old->size()) +
+                                           " values, found " + std::to_string(arr->size()), 0);
+                    V copy = CopyKept(v);
+                    copy.AsArray()->fixed = true;
+                    copy.AsArray()->itemKind = old->itemKind;
+                    had->second = copy;
+                    return;
+                }
+    }
     (*mp)[f.name] = (f.kind & 0x0F) ? CoerceToKind<V>(f.kind, v, f.name) : v;
 }
 template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string& name, bool external) {
@@ -708,7 +723,7 @@ template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& val
                            "values (make a new object with " + c->name + "(..))", 0);
     V copy = V::MakeMap();
     *copy.AsMap() = *v.AsMap();
-    for (auto& kv : *copy.AsMap()) kv.second = CopyStruct(kv.second);   // its struct fields too (design note 129)
+    for (auto& kv : *copy.AsMap()) kv.second = CopyKept(kv.second);   // its struct fields and fixed arrays too (notes 129, 212)
     std::vector<std::string> seen;
     for (std::size_t i = 0; i + 1 < vals.size(); i += 2) {
         const std::string name = vals[i].AsString();
@@ -747,8 +762,22 @@ template <class V> V BasicRuntime<V>::CopyStruct(const V& v) {
     auto& into = *copy.AsMap();
     into = *m;
     for (auto& kv : into)
-        if (kv.second.IsMap()) kv.second = CopyStruct(kv.second);
+        if (kv.second.IsMap() || kv.second.IsArray()) kv.second = CopyKept(kv.second);
     return copy;
+}
+template <class V> V BasicRuntime<V>::CopyKept(const V& v) {
+    if constexpr (detail::HasInt<V>::value) {
+        if (auto arr = v.AsArray(); arr && arr->fixed) {   // a fixed array is a value (T-29, design note 212)
+            V copy = V::MakeArray();
+            auto& into = *copy.AsArray();
+            into.reserve(arr->size());
+            for (const V& item : *arr) into.push_back(item.IsMap() || item.IsArray() ? CopyKept(item) : item);
+            into.itemKind = arr->itemKind;
+            into.fixed = true;
+            return copy;
+        }
+    }
+    return v.IsMap() ? CopyStruct(v) : v;
 }
 template <class V> bool BasicRuntime<V>::GuardWalk(const std::string& path, int kind, V& obj) {
     std::size_t at = 0, dot = path.find('.');

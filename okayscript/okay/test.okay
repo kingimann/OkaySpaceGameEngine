@@ -58,6 +58,17 @@ public function Near(double got, double want, double within) {
     }
 }
 
+// Used by the program `okayscript test` makes for a test that says `throws E` (design note 211): the error `what`
+// (written "E.Case") left the test, which fails it. One line "check failed: ..." and exit code 1, with no stack trace:
+// the error has left the place it came from, so the test's own line is the place reported.
+public function EndedWithError(string_view what) {
+    string line = string("check failed: the test ended with the error ")
+    line.Append(what)
+    line.Append("\n")
+    os.Write(2, line.AsStr())
+    os.Exit(1)
+}
+
 // Used by the program `okayscript test` makes for one test file: whether the test it was started for (its first
 // argument) is `name`.
 public function RunnerPicked(string_view name) -> bool {

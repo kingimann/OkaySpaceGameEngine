@@ -1,0 +1,29 @@
+// `const T[]` as a field's type and a result's type (design note 212): a struct keeps a read-only view of a table, and
+// a function gives one back.
+const double[4] kTable = [1.0, 2.0, 4.0, 8.0]
+
+struct Window {
+    public const double[] items
+    public long at
+}
+
+function Pick(const double[] a, const double[] b, bool first) -> const double[] {
+    if (first) {
+        return a
+    }
+    return b
+}
+
+function Sum(const double[] c) -> double {
+    double s = 0.0
+    foreach (x in c) {
+        s += x
+    }
+    return s
+}
+
+double[2] mine = [0.5, 0.25]
+var w = Window { items = kTable, at = 2 }
+print(w.items[w.at as unsigned long])
+print(Sum(Pick(kTable, mine, true)))
+print(Sum(Pick(kTable, mine, false)))

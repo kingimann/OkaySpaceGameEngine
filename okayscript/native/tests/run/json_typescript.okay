@@ -1,0 +1,53 @@
+module json_typescript
+import okay.json
+import okay.json.typescript as ts
+
+// okay.json.typescript: the TypeScript declarations of a small chat back end's messages, defined once in OkayScript.
+// Expected text worked out by hand from okay.json's mapping (json.okay's top comment).
+
+@json(names)
+enum Role { Player, Moderator, Admin }
+
+enum Channel { General, Team }
+
+struct Position : json.Fields {
+    public double x
+    public double y
+}
+
+struct Member : json.Fields {
+    public long id
+    @json("display_name") public string name
+    public Role role
+    public Position? at
+    @json(skip) public string passwordHash
+}
+
+struct ChatMessage : json.Fields {
+    public Member author
+    public string text
+    public Channel channel
+    public List<string> mentions
+    public Map<string, long> reactions
+    public List<Position?> trail
+    public bool pinned
+    public char mark
+    public dynamic extra
+    @json("1st") public int first
+}
+
+struct Hello : json.Fields {
+    public unsigned char version
+}
+
+function main() {
+    ts.Contract c = ts.Contract()
+    ts.Declare<ChatMessage>(ref c)
+    ts.Declare<Member>(ref c)
+    ts.Declare<Hello>(ref c)
+    print(c.Text().AsStr())
+    print(c.Count())
+    string t = string("")
+    ts.TypeOf<List<List<Role>>>(ref t, ref c)
+    print(t.AsStr())
+}

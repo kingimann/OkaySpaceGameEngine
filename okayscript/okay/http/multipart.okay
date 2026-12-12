@@ -1,0 +1,293 @@
+module okay.http.multipart
+import okay.http
+import okay.text
+
+// okay.http.multipart: file uploads (HTML forms with enctype="multipart/form-data") read, and the Content-Disposition
+// field of a download written. For a server:
+//
+//   multipart.Form f = try multipart.Read(q)                 the parts of an upload
+//   multipart.Part? file = f.Get("photo")                     its name, filename, content type and bytes
+//   r.headers.Add("Content-Disposition", multipart.Attachment("report é.pdf").AsStr())   a download with its name
+//
+// What it does: RFC 7578 (multipart/form-data: one part per field, each with a Content-Disposition "form-data" naming
+// the field and, for a file, its filename; a part's own Content-Type, text/plain when it has none) on the multipart
+// syntax of RFC 2046 section 5.1.1 (the boundary from the Content-Type parameter, 1 to 70 characters; a part starts
+// after "--boundary" and CRLF, its header fields end with an empty line, and its body ends at CRLF "--boundary"; the
+// last one is "--boundary--"; text before the first boundary and after the last is ignored). The filename is the
+// field as sent, with any folder part taken off (RFC 7578 4.2: a receiver must not use a path from it), and never
+// trusted for a path on disk. Limits keep a hostile client from taking memory or time: at most kMaxParts parts and
+// kMaxPartHead bytes of header fields per part; the body itself is limited by http.Connection.maxBody. Refused
+// (BadMessage): no boundary, a boundary that is not there, a part with no Content-Disposition name, too many parts.
+// Downloads: RFC 6266 (Content-Disposition: attachment, an ASCII filename="..." and, when the name is not plain ASCII,
+// filename*=UTF-8''... percent-encoded as RFC 8187 says).
+//
+// Our own code, written from RFC 7578, RFC 2046 5.1.1, RFC 6266 and RFC 8187. No other project's code was read or
+// followed.
+
+public const unsigned long kMaxParts = 100
+public const unsigned long kMaxPartHead = 8192
+
+// One part of an upload.
+public struct Part {
+    public string name          // the form field's name
+    public string filename      // the file's name without any folder ("" for a plain field)
+    public bool isFile          // the part had a filename parameter (even an empty one: no file chosen)
+    public string contentType   // "text/plain" when the part named none
+    public string body
+}
+
+// The parts of one upload, in order.
+public struct Form {
+    public List<Part> parts
+
+    public constructor() {
+        parts = List<Part>()
+    }
+    public function Count(this) -> unsigned long {
+        return parts.Length()
+    }
+    // The first part named `name`, or None.
+    public function Get(this, string_view name) -> Part? {
+        foreach (p in parts) {
+            if (p.name.AsStr() == name) {
+                return Part { name = string(p.name.AsStr()), filename = string(p.filename.AsStr()), isFile = p.isFile,
+                              contentType = string(p.contentType.AsStr()), body = string(p.body.AsStr()) }
+            }
+        }
+        return None
+    }
+    // The text of the first plain field `name`, or `fallback`.
+    public function Value(this, string_view name, string_view fallback) -> string {
+        foreach (p in parts) {
+            if (p.name.AsStr() == name && !p.isFile) {
+                return string(p.body.AsStr())
+            }
+        }
+        return string(fallback)
+    }
+}
+
+// A parameter of a field value ("multipart/form-data; boundary=x", "form-data; name=\"a\""): its value (quotes taken
+// off, backslash escapes undone), or None. Names compare in any case.
+public function Parameter(string_view value, string_view name) -> string? {
+    unsigned long i = 0
+    // skip the first item (the type or disposition)
+    while (i < value.length && value[i] != 59) {
+        if (value[i] == 34) {
+            return None
+        }
+        i++
+    }
+    while (i < value.length) {
+        i++   // the ';'
+        while (i < value.length && (value[i] == 32 || value[i] == 9)) {
+            i++
+        }
+        unsigned long ns = i
+        while (i < value.length && value[i] != 61 && value[i] != 59) {
+            i++
+        }
+        string_view key = text.Trim(value.ByteRange(ns, i))
+        string v = string("")
+        if (i < value.length && value[i] == 61) {
+            i++
+            if (i < value.length && value[i] == 34) {
+                i++
+                while (i < value.length && value[i] != 34) {
+                    if (value[i] == 92 && i + 1 < value.length) {
+                        i++
+                    }
+                    v.PushByte(value[i])
+                    i++
+                }
+                i++   // the closing quote
+                while (i < value.length && value[i] != 59) {
+                    i++
+                }
+            } else {
+                unsigned long vs = i
+                while (i < value.length && value[i] != 59) {
+                    i++
+                }
+                v.Append(text.Trim(value.ByteRange(vs, i)))
+            }
+        }
+        if (http.SameNoCase(key, name)) {
+            return v
+        }
+    }
+    return None
+}
+
+// The parts of `q`'s body; BadMessage when it is not multipart/form-data or is broken (see the top of the file).
+public function Read(http.Request q) -> Form throws http.HttpError {
+    string_view type = q.headers.Get("Content-Type") ?? ""
+    long semi = type.Find(";")
+    string_view main = text.Trim(if (semi < 0) type else type.ByteRange(0, semi as unsigned long))
+    if (!http.SameNoCase(main, "multipart/form-data")) {
+        throw http.HttpError.BadMessage("the body is not multipart/form-data")
+    }
+    string boundary = Parameter(type, "boundary") ?? string("")
+    if (boundary.Length() == 0 || boundary.Length() > 70) {
+        throw http.HttpError.BadMessage("a multipart body needs a boundary of 1 to 70 characters")
+    }
+    return try Parse(q.body.AsStr(), boundary.AsStr())
+}
+
+// The parts of a multipart/form-data `body` with `boundary`.
+public function Parse(string_view body, string_view boundary) -> Form throws http.HttpError {
+    Form f = Form()
+    string dash = string("--")
+    dash.Append(boundary)
+    string delim = string("\r\n")
+    delim.Append(dash.AsStr())
+    // the first boundary: at the start, or after a line break
+    long first = -1
+    if (body.length >= dash.Length() && body.ByteRange(0, dash.Length()) == dash.AsStr()) {
+        first = 0
+    } else {
+        first = Find(body, delim.AsStr(), 0)
+        if (first >= 0) {
+            first = first + 2
+        }
+    }
+    if (first < 0) {
+        throw http.HttpError.BadMessage("the boundary is not in the body")
+    }
+    unsigned long at = (first as unsigned long) + dash.Length()
+    while (true) {
+        // after a boundary: "--" ends the body; else white space to CRLF
+        if (at + 2 <= body.length && body.ByteRange(at, at + 2) == "--") {
+            return f
+        }
+        while (at < body.length && (body[at] == 32 || body[at] == 9)) {
+            at++
+        }
+        if (at + 2 > body.length || body.ByteRange(at, at + 2) != "\r\n") {
+            throw http.HttpError.BadMessage("a boundary line that does not end with CRLF")
+        }
+        at = at + 2
+        if (f.parts.Length() >= kMaxParts) {
+            throw http.HttpError.BadMessage("too many parts")
+        }
+        long headEnd = Find(body, "\r\n\r\n", at)
+        long direct = if (at + 2 <= body.length && body.ByteRange(at, at + 2) == "\r\n") at as long else -1
+        unsigned long fieldsEnd = 0
+        unsigned long bodyStart = 0
+        if (direct >= 0) {
+            fieldsEnd = at
+            bodyStart = at + 2
+        } else {
+            if (headEnd < 0 || (headEnd as unsigned long) - at > kMaxPartHead) {
+                throw http.HttpError.BadMessage("a part's header fields do not end, or are too long")
+            }
+            fieldsEnd = headEnd as unsigned long
+            bodyStart = fieldsEnd + 4
+        }
+        long next = NextDelimiter(body, delim.AsStr(), bodyStart)
+        if (next < 0) {
+            throw http.HttpError.BadMessage("a part does not end with the boundary")
+        }
+        Part p = Part { name = string(""), filename = string(""), isFile = false, contentType = string("text/plain"),
+                        body = string(body.ByteRange(bodyStart, next as unsigned long)) }
+        bool named = false
+        foreach (line in body.ByteRange(at, fieldsEnd).Split("\r\n")) {
+            long colon = line.Find(":")
+            if (colon <= 0) {
+                continue
+            }
+            string_view key = line.ByteRange(0, colon as unsigned long)
+            string_view value = text.Trim(line.ByteRange((colon as unsigned long) + 1, line.length))
+            if (http.SameNoCase(key, "Content-Disposition")) {
+                string? n = Parameter(value, "name")
+                if (!(n is None)) {
+                    p.name = n ?? string("")
+                    named = true
+                }
+                string? fn = Parameter(value, "filename")
+                if (!(fn is None)) {
+                    p.isFile = true
+                    p.filename = string(BaseName((fn ?? string("")).AsStr()))
+                }
+            } else if (http.SameNoCase(key, "Content-Type")) {
+                p.contentType = string(value)
+            }
+        }
+        if (!named) {
+            throw http.HttpError.BadMessage("a part with no Content-Disposition name")
+        }
+        f.parts.Push(p)
+        at = (next as unsigned long) + delim.Length()
+    }
+    return f
+}
+
+// Where the next real delimiter (CRLF "--boundary" followed by "--", or by spaces and tabs and CRLF) starts, from byte
+// `from`; -1 when there is none. A "--boundary" followed by anything else is part of the body (RFC 2046 5.1.1 says a
+// sender never puts one there; read leniently).
+function NextDelimiter(string_view body, string_view delim, unsigned long from) -> long {
+    unsigned long at = from
+    while (true) {
+        long k = Find(body, delim, at)
+        if (k < 0) {
+            return -1
+        }
+        unsigned long after = (k as unsigned long) + delim.length
+        if (after + 2 <= body.length && body.ByteRange(after, after + 2) == "--") {
+            return k
+        }
+        unsigned long j = after
+        while (j < body.length && (body[j] == 32 || body[j] == 9)) {
+            j++
+        }
+        if (j + 2 <= body.length && body.ByteRange(j, j + 2) == "\r\n") {
+            return k
+        }
+        at = (k as unsigned long) + 1
+    }
+    return -1
+}
+
+// `s` from byte `from`: where `t` starts, or -1.
+function Find(string_view s, string_view t, unsigned long from) -> long {
+    if (from > s.length) {
+        return -1
+    }
+    long k = s.ByteRange(from, s.length).Find(t)
+    return if (k < 0) -1 else k + (from as long)
+}
+
+// A filename without any folder part ('/' or '\', RFC 7578 4.2).
+public function BaseName(string_view name) -> string_view {
+    unsigned long start = 0
+    for (unsigned long i = 0; i < name.length; i++) {
+        if (name[i] == 47 || name[i] == 92) {
+            start = i + 1
+        }
+    }
+    return name.ByteRange(start, name.length)
+}
+
+// A Content-Disposition value for a download named `filename` (RFC 6266): attachment; filename="..." with the name's
+// plain ASCII letters ('_' for others, and for '"', '\', control characters), and, when the name is not plain ASCII,
+// filename*=UTF-8'' with the name percent-encoded (RFC 8187).
+public function Attachment(string_view filename) -> string {
+    string_view name = BaseName(filename)
+    string out = string("attachment; filename=\"")
+    bool plain = true
+    for (unsigned long i = 0; i < name.length; i++) {
+        unsigned char c = name[i]
+        if (c < 32 || c >= 127 || c == 34 || c == 92) {
+            out.PushByte(95)
+            plain = false
+        } else {
+            out.PushByte(c)
+        }
+    }
+    out.Append("\"")
+    if (!plain) {
+        out.Append("; filename*=UTF-8''")
+        out.Append(text.PercentEncode(name).AsStr())
+    }
+    return out
+}

@@ -1,0 +1,584 @@
+module okay.http.websocket
+import okay.base64
+import okay.http
+import okay.net
+import okay.text
+
+// okay.http.websocket: the WebSocket protocol (RFC 6455) for a server: the opening handshake checked and answered, and
+// messages read and sent over the connection afterwards. For a server, on a connection it reads requests from by hand:
+//
+//   http.Request q = try c.ReadRequest() ?? http.Request()
+//   string key = try websocket.CheckUpgrade(q)                      a bad upgrade: answer websocket.Refusal(e)
+//   http.Response r = websocket.UpgradeResponse(websocket.AcceptValue(Sha1Of(websocket.AcceptInput(key).AsStr())), "")
+//   try c.WriteResponse(ref r, "GET")
+//   websocket.Socket ws = websocket.Over(c)                         the connection is the socket's now (moved)
+//   websocket.Message m = try ws.Read()                             Text, Binary or Close; pings are answered inside
+//   try ws.SendText("hello")
+//
+// WAITING ON THE CRYPTOGRAPHY MODULE (CLAUDE.md rule 18): the Sec-WebSocket-Accept value is base64(SHA-1(key + GUID))
+// (RFC 6455 4.2.2). SHA-1 is not written here: a SHA-1 comes from the libsodium-based cryptography module another
+// branch is building. Until then the program passes the 20-byte digest of AcceptInput(key) to AcceptValue itself
+// (the hook is that one call). The masking keys a client must use (RFC 6455 5.3) need random bytes from the same
+// module, so EncodeFrame takes the key from the caller and this module has no client yet. No wss:// (TLS is that
+// branch's too).
+//
+// What it does: the handshake request checked as RFC 6455 4.2.1 asks (GET, HTTP/1.1, "Upgrade: websocket",
+// "Connection: Upgrade", Sec-WebSocket-Version 13, a Sec-WebSocket-Key that is base64 of 16 bytes); frames read and
+// written as section 5.2 lays them out (FIN, the three reserved bits, which must be 0 as no extension is agreed, the
+// opcode, the mask bit, a 7-, 16- or 64-bit length in its shortest form, the masking key); a client's frames must be
+// masked and are unmasked (5.3); fragmented messages are joined (5.4), with control frames between fragments; control
+// frames are at most 125 bytes and never fragmented (5.5); a ping is answered with a pong with the same data (5.5.2);
+// a Text message must be UTF-8 (5.6, 8.1); a Close frame's code is checked (7.4) and echoed (5.5.1), and the socket
+// closed. A peer that breaks a rule gets a Close with 1002 (protocol error), 1007 (not UTF-8) or 1009 (too big, over
+// maxMessage) and the connection ends. Limits: maxMessage bytes a message (kDefaultMaxMessage to start).
+//
+// Our own code, written from RFC 6455 (sections 1.3, 4.1, 4.2, 5, 7 and 11.7) and RFC 4648 (base64, through okay.base64).
+// No other project's code was read or followed.
+
+public const unsigned long kDefaultMaxMessage = 16777216   // 16 MiB
+public const string_view kGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"   // RFC 6455 1.3
+
+// Opcodes (RFC 6455 5.2, 11.8).
+public const unsigned char kContinuation = 0
+public const unsigned char kText = 1
+public const unsigned char kBinary = 2
+public const unsigned char kClose = 8
+public const unsigned char kPing = 9
+public const unsigned char kPong = 10
+
+// What went wrong.
+public enum WsError {
+    Net(net.NetError e)          // the connection failed
+    BadHandshake(string_view why)  // CheckUpgrade refused the request (Refusal gives the answer)
+    WrongVersion                 // Sec-WebSocket-Version is not 13 (answered 426 with the version we speak)
+    Protocol(string_view why)    // the peer broke RFC 6455 (closed with 1002)
+    NotUtf8                      // a Text message or Close reason that is not UTF-8 (closed with 1007)
+    TooBig                       // a message over maxMessage (closed with 1009)
+    Closed                       // the socket is closed (a Close was read or sent, or the connection ended)
+}
+
+public function ErrorText(WsError e) -> string {
+    string o = string("")
+    match (e) {
+        Net(n) => {
+            o.Append("network: ")
+            o.Append(net.ErrorText(n))
+        }
+        BadHandshake(why) => {
+            o.Append("bad handshake: ")
+            o.Append(why)
+        }
+        WrongVersion => o.Append("the WebSocket version is not 13")
+        Protocol(why) => {
+            o.Append("protocol error: ")
+            o.Append(why)
+        }
+        NotUtf8 => o.Append("a text message that is not UTF-8")
+        TooBig => o.Append("a message over the size limit")
+        Closed => o.Append("the socket is closed")
+    }
+    return o
+}
+
+// ---- the opening handshake
+
+// The Sec-WebSocket-Key of a handshake request, after checking the request (RFC 6455 4.2.1).
+public function CheckUpgrade(http.Request q) -> string throws WsError {
+    if (q.method.AsStr() != "GET") {
+        throw WsError.BadHandshake("the method is not GET")
+    }
+    if (q.version < 11) {
+        throw WsError.BadHandshake("HTTP/1.1 is needed")
+    }
+    if (!q.headers.HasToken("Upgrade", "websocket")) {
+        throw WsError.BadHandshake("no \"Upgrade: websocket\"")
+    }
+    if (!q.headers.HasToken("Connection", "Upgrade")) {
+        throw WsError.BadHandshake("no \"Connection: Upgrade\"")
+    }
+    if (q.headers.CountOf("Sec-WebSocket-Version") != 1 || (q.headers.Get("Sec-WebSocket-Version") ?? "") != "13") {
+        throw WsError.WrongVersion
+    }
+    if (q.headers.CountOf("Sec-WebSocket-Key") != 1) {
+        throw WsError.BadHandshake("not one Sec-WebSocket-Key")
+    }
+    string_view key = q.headers.Get("Sec-WebSocket-Key") ?? ""
+    string raw = string("")
+    if (key.length != 24 || !base64.DecodeText(key, ref raw) || raw.Length() != 16) {
+        throw WsError.BadHandshake("a Sec-WebSocket-Key that is not base64 of 16 bytes")
+    }
+    return string(key)
+}
+
+// The answer to a handshake CheckUpgrade refused: 426 with "Sec-WebSocket-Version: 13" for a wrong version (RFC 6455
+// 4.4), 400 otherwise.
+public function Refusal(WsError e) -> http.Response {
+    match (e) {
+        WrongVersion => {
+            http.Response r = http.NewResponse(426, "WebSocket version 13 is needed")
+            r.headers.Add("Sec-WebSocket-Version", "13")
+            return r
+        }
+        _ => {}
+    }
+    return http.NewResponse(400, ErrorText(e).AsStr())
+}
+
+// What SHA-1 is taken of for the accept value: the key and the GUID (RFC 6455 4.2.2 step 5.4).
+public function AcceptInput(string_view key) -> string {
+    string s = string(key)
+    s.Append(kGuid)
+    return s
+}
+
+// The Sec-WebSocket-Accept value: base64 of the 20-byte SHA-1 digest of AcceptInput(key). The digest comes from the
+// cryptography module (see the top of the file); "" when `digest` is not 20 bytes.
+public function AcceptValue(string_view digest) -> string {
+    if (digest.length != 20) {
+        return string("")
+    }
+    return base64.EncodeText(digest)
+}
+
+// The 101 Switching Protocols answer, with `accept` (AcceptValue) and, when not "", the subprotocol chosen.
+public function UpgradeResponse(string_view accept, string_view protocol) -> http.Response {
+    http.Response r = http.NewResponse(101, "")
+    r.headers.Add("Upgrade", "websocket")
+    r.headers.Add("Connection", "Upgrade")
+    r.headers.Add("Sec-WebSocket-Accept", accept)
+    if (protocol.length > 0) {
+        r.headers.Add("Sec-WebSocket-Protocol", protocol)
+    }
+    return r
+}
+
+// ---- frames
+
+// One frame, as read (the payload unmasked).
+public struct Frame {
+    public bool fin
+    public unsigned char opcode
+    public string payload
+
+    public constructor() {
+        fin = true
+        opcode = 0
+        payload = string("")
+    }
+}
+
+// A frame added to `out`: FIN when `fin`, the opcode, the length in its shortest form, and, when `masked`, the four
+// bytes of `maskKey` (most significant first) and the payload masked with them (a client's frames, RFC 6455 5.3). A
+// server's frames are not masked.
+public function EncodeFrame(ref string out, unsigned char opcode, string_view payload, bool fin = true, bool masked = false,
+                            unsigned int maskKey = 0) {
+    out.PushByte(((if (fin) 128 as unsigned char else 0 as unsigned char) | (opcode & 15)) as unsigned char)
+    unsigned char mbit = if (masked) 128 as unsigned char else 0 as unsigned char
+    unsigned long n = payload.length
+    if (n < 126) {
+        out.PushByte((mbit | (n as unsigned char)) as unsigned char)
+    } else if (n < 65536) {
+        out.PushByte((mbit | 126) as unsigned char)
+        out.PushByte((n >> 8) as unsigned char)
+        out.PushByte((n & 255) as unsigned char)
+    } else {
+        out.PushByte((mbit | 127) as unsigned char)
+        for (int k = 7; k >= 0; k--) {
+            out.PushByte(((n >> ((k * 8) as unsigned long)) & 255) as unsigned char)
+        }
+    }
+    if (!masked) {
+        out.Append(payload)
+        return
+    }
+    unsigned char[4] key = [(maskKey >> 24) as unsigned char, ((maskKey >> 16) & 255) as unsigned char,
+                            ((maskKey >> 8) & 255) as unsigned char, (maskKey & 255) as unsigned char]
+    foreach (b in key) {
+        out.PushByte(b)
+    }
+    for (unsigned long i = 0; i < n; i++) {
+        out.PushByte(payload[i] ^ key[i & 3])
+    }
+}
+
+// Reads frames from bytes as they come. `fromClient`: frames must be masked (a server reading); otherwise they must not
+// be (a client reading).
+public struct Decoder {
+    internal string buf
+    internal unsigned long at
+    public bool fromClient
+    public unsigned long maxFrame
+
+    public constructor() {
+        buf = string("")
+        at = 0
+        fromClient = true
+        maxFrame = kDefaultMaxMessage
+    }
+    // More bytes.
+    public function Feed(ref this, string_view bytes) {
+        if (at > 0 && at == buf.Length()) {
+            buf.Clear()
+            at = 0
+        } else if (at > 65536 && at * 2 > buf.Length()) {
+            string rest = string(buf.AsStr().ByteRange(at, buf.Length()))
+            buf = rest
+            at = 0
+        }
+        buf.Append(bytes)
+    }
+    // The next whole frame into `f`: true, or false when more bytes are needed. Protocol or TooBig when the frame breaks
+    // a rule.
+    public function Next(ref this, ref Frame f) -> bool throws WsError {
+        string_view b = buf.AsStr().ByteRange(at, buf.Length())
+        if (b.length < 2) {
+            return false
+        }
+        unsigned char b0 = b[0]
+        unsigned char b1 = b[1]
+        if ((b0 & 0x70) != 0) {
+            throw WsError.Protocol("a reserved bit is set")
+        }
+        unsigned char op = b0 & 15
+        if (!(op <= 2 || (op >= 8 && op <= 10))) {
+            throw WsError.Protocol("an unknown opcode")
+        }
+        bool fin = (b0 & 128) != 0
+        bool masked = (b1 & 128) != 0
+        if (masked != fromClient) {
+            throw WsError.Protocol(if (fromClient) "a client frame that is not masked" else "a server frame that is masked")
+        }
+        unsigned long n = (b1 & 127) as unsigned long
+        unsigned long head = 2
+        if (n == 126) {
+            if (b.length < 4) {
+                return false
+            }
+            n = (b[2] as unsigned long) << 8 | (b[3] as unsigned long)
+            head = 4
+            if (n < 126) {
+                throw WsError.Protocol("a length not in its shortest form")
+            }
+        } else if (n == 127) {
+            if (b.length < 10) {
+                return false
+            }
+            if ((b[2] & 128) != 0) {
+                throw WsError.Protocol("a 64-bit length with its top bit set")
+            }
+            n = 0
+            for (unsigned long k = 2; k < 10; k++) {
+                n = (n << 8) | (b[k] as unsigned long)
+            }
+            head = 10
+            if (n < 65536) {
+                throw WsError.Protocol("a length not in its shortest form")
+            }
+        }
+        if (op >= 8 && (n > 125 || !fin)) {
+            throw WsError.Protocol("a control frame over 125 bytes or fragmented")
+        }
+        if (n > maxFrame) {
+            throw WsError.TooBig
+        }
+        unsigned long keyAt = head
+        if (masked) {
+            head = head + 4
+        }
+        if ((b.length as unsigned long) < head + n) {
+            return false
+        }
+        f.fin = fin
+        f.opcode = op
+        f.payload.Clear()
+        for (unsigned long i = 0; i < n; i++) {
+            unsigned char c = b[head + i]
+            f.payload.PushByte(if (masked) c ^ b[keyAt + (i & 3)] else c)
+        }
+        at = at + head + n
+        return true
+    }
+}
+
+// Is `code` a close code a peer may send (RFC 6455 7.4.1, 7.4.2, 11.7)? 1000 to 1003, 1007 to 1014 and 3000 to 4999;
+// not 1004, 1005, 1006 or 1015, which are never sent.
+public function IsSendableCloseCode(int code) -> bool {
+    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999)
+}
+
+// ---- messages
+
+public enum Kind { Text, Binary, Close }
+
+// A whole message. For Close: `code` (1005 when the peer gave none) and `data` its reason.
+public struct Message {
+    public Kind kind
+    public string data
+    public int code
+
+    public constructor() {
+        kind = Kind.Text
+        data = string("")
+        code = 0
+    }
+}
+
+// Frames joined into messages, with the control frames handled, from bytes fed in. `TakePending()` gives the frames this
+// side must send (pongs, the Close echo); a Socket sends them, a program driving an Assembler by itself sends them.
+public struct Assembler {
+    public Decoder decoder
+    public unsigned long maxMessage
+    internal string partial
+    internal unsigned char partialOp   // 0 when no fragmented message is going
+    internal string out
+    internal bool closed
+
+    public constructor() {
+        decoder = Decoder()
+        maxMessage = kDefaultMaxMessage
+        partial = string("")
+        partialOp = 0
+        out = string("")
+        closed = false
+    }
+    public function Feed(ref this, string_view bytes) {
+        decoder.Feed(bytes)
+    }
+    // The frames to send, taken (empty when none).
+    public function TakePending(ref this) -> string {
+        string s = string(out.AsStr())
+        out.Clear()
+        return s
+    }
+    public function IsClosed(this) -> bool {
+        return closed
+    }
+    // The next whole message into `m`: true, or false when more bytes are needed. A rule broken by the peer throws, and
+    // the Close frame that says why (1002, 1007, 1009) is put in Pending first.
+    public function Next(ref this, ref Message m) -> bool throws WsError {
+        if (closed) {
+            throw WsError.Closed
+        }
+        try {
+            return try Step(ref m)
+        } catch (WsError e) {
+            int code = 1002
+            match (e) {
+                NotUtf8 => code = 1007
+                TooBig => code = 1009
+                _ => {}
+            }
+            AppendClose(ref out, code, "")
+            closed = true
+            throw e
+        }
+    }
+    internal function Step(ref this, ref Message m) -> bool throws WsError {
+        decoder.maxFrame = maxMessage
+        Frame f = Frame()
+        while (try decoder.Next(ref f)) {
+            unsigned char op = f.opcode
+            if (op == kPing) {
+                EncodeFrame(ref out, kPong, f.payload.AsStr())
+                continue
+            }
+            if (op == kPong) {
+                continue
+            }
+            if (op == kClose) {
+                string_view p = f.payload.AsStr()
+                if (p.length == 1) {
+                    throw WsError.Protocol("a Close payload of one byte")
+                }
+                int code = 1005
+                if (p.length >= 2) {
+                    code = ((p[0] as int) << 8) | (p[1] as int)
+                    if (!IsSendableCloseCode(code)) {
+                        throw WsError.Protocol("a close code that may not be sent")
+                    }
+                    if (!text.IsValidUtf8(p.ByteRange(2, p.length))) {
+                        throw WsError.NotUtf8
+                    }
+                }
+                AppendClose(ref out, if (code == 1005) 1000 else code, "")
+                closed = true
+                m.kind = Kind.Close
+                m.code = code
+                m.data = string(if (p.length >= 2) p.ByteRange(2, p.length) else p)
+                return true
+            }
+            if (op == kContinuation) {
+                if (partialOp == 0) {
+                    throw WsError.Protocol("a continuation frame with no message going")
+                }
+            } else {
+                if (partialOp != 0) {
+                    throw WsError.Protocol("a new message before the last one ended")
+                }
+                partialOp = op
+                partial.Clear()
+            }
+            if (partial.Length() + f.payload.Length() > maxMessage) {
+                throw WsError.TooBig
+            }
+            partial.Append(f.payload.AsStr())
+            if (!f.fin) {
+                continue
+            }
+            unsigned char whole = partialOp
+            partialOp = 0
+            if (whole == kText && !text.IsValidUtf8(partial.AsStr())) {
+                throw WsError.NotUtf8
+            }
+            m.kind = if (whole == kText) Kind.Text else Kind.Binary
+            m.code = 0
+            m.data = string(partial.AsStr())
+            partial.Clear()
+            return true
+        }
+        return false
+    }
+}
+
+// A Close frame with `code` and `reason` added to `out`.
+public function AppendClose(ref string out, int code, string_view reason) {
+    string p = string("")
+    p.PushByte(((code >> 8) & 255) as unsigned char)
+    p.PushByte((code & 255) as unsigned char)
+    p.Append(reason)
+    EncodeFrame(ref out, kClose, p.AsStr())
+}
+
+// ---- a server's socket
+
+// An HttpError from the connection under a socket, as a WsError.
+function FromHttp(http.HttpError e) -> WsError {
+    match (e) {
+        Net(n) => {
+            return WsError.Net(n)
+        }
+        _ => {}
+    }
+    return WsError.Closed
+}
+
+// A WebSocket on an HTTP connection whose 101 answer was written, the server's side.
+public struct Socket {
+    internal http.Connection conn
+    public Assembler reader
+
+    public constructor() {
+        conn = http.Connection()
+        reader = Assembler()
+    }
+    public function IsOpen(this) -> bool {
+        return conn.IsOpen() && !reader.IsClosed()
+    }
+    // How long each read and write may wait (ms; less than 0: no limit).
+    public function SetTimeout(ref this, long ms) {
+        conn.SetTimeout(ms)
+    }
+    internal function Flush(ref this) throws WsError {
+        string p = reader.TakePending()
+        if (p.Length() > 0) {
+            try {
+                try conn.WriteBytes(p.AsStr())
+            } catch (http.HttpError e) {
+                throw FromHttp(e)
+            }
+        }
+    }
+    // The next message. Pings are answered and pongs skipped on the way. A Close is returned once (its echo sent and
+    // the connection closed); after it, or when the connection ended, Closed is thrown.
+    public function Read(ref this) -> Message throws WsError {
+        Message m = Message()
+        while (true) {
+            bool got = false
+            try {
+                got = try reader.Next(ref m)
+            } catch (WsError e) {
+                try {
+                    try Flush()
+                } catch (WsError w) {
+                }
+                conn.Close()
+                throw e
+            }
+            try Flush()
+            if (got) {
+                if (m.kind == Kind.Close) {
+                    conn.Close()
+                }
+                return m
+            }
+            string more = string("")
+            bool open = false
+            try {
+                open = try conn.ReadBytes(ref more)
+            } catch (http.HttpError e) {
+                conn.Close()
+                throw FromHttp(e)
+            }
+            if (!open) {
+                conn.Close()
+                throw WsError.Closed
+            }
+            reader.Feed(more.AsStr())
+        }
+        return m
+    }
+    internal function Send(ref this, unsigned char op, string_view data) throws WsError {
+        if (!IsOpen()) {
+            throw WsError.Closed
+        }
+        string f = string("")
+        EncodeFrame(ref f, op, data)
+        try {
+            try conn.WriteBytes(f.AsStr())
+        } catch (http.HttpError e) {
+            throw FromHttp(e)
+        }
+    }
+    // A Text message (NotUtf8 when `s` is not UTF-8: a browser would drop the connection).
+    public function SendText(ref this, string_view s) throws WsError {
+        if (!text.IsValidUtf8(s)) {
+            throw WsError.NotUtf8
+        }
+        try Send(kText, s)
+    }
+    public function SendBinary(ref this, string_view bytes) throws WsError {
+        try Send(kBinary, bytes)
+    }
+    // A ping (at most 125 bytes of data); the pong is skipped by Read.
+    public function Ping(ref this, string_view data) throws WsError {
+        if (data.length > 125) {
+            throw WsError.Protocol("ping data over 125 bytes")
+        }
+        try Send(kPing, data)
+    }
+    // A Close with `code` (IsSendableCloseCode) and `reason` (UTF-8, at most 123 bytes), then the connection closed
+    // (RFC 6455 7.1.1: the server closes the TCP connection first).
+    public function Close(ref this, int code = 1000, string_view reason = "") throws WsError {
+        if (!IsSendableCloseCode(code) || reason.length > 123 || !text.IsValidUtf8(reason)) {
+            throw WsError.Protocol("a close code or reason that may not be sent")
+        }
+        if (IsOpen()) {
+            string f = string("")
+            AppendClose(ref f, code, reason)
+            try {
+                try conn.WriteBytes(f.AsStr())
+            } catch (http.HttpError e) {
+            }
+        }
+        reader.closed = true
+        conn.Close()
+    }
+}
+
+// A socket on the connection `c` (which it now owns) after its 101 answer was written; the bytes the connection read
+// ahead are the socket's first frames.
+public function Over(own http.Connection c) -> Socket {
+    Socket s = Socket()
+    s.conn = c
+    return s
+}

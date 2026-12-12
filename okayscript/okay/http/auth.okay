@@ -1,0 +1,104 @@
+module okay.http.auth
+import okay.base64
+import okay.http
+import okay.text
+
+// okay.http.auth: the credentials a request carries, read from its Authorization field, and the challenge a 401 answer
+// sends. For a server: `string_view? token = auth.Bearer(q.headers)`, then look the token up in a session.Store; a
+// request without one gets `auth.Challenge("Bearer", "api")`.
+//
+// What it does: RFC 9110 section 11 (the Authorization field: a scheme name, compared in any case, then its
+// credentials; WWW-Authenticate with a realm), RFC 6750 section 2.1 (Bearer tokens: the b64token characters) and RFC
+// 7617 (Basic: base64 of "user:password", the user without ':'; UTF-8 checked).
+//
+// What it does not do: hash or compare passwords and tokens. Storing a password needs a slow password hash (Argon2id)
+// and comparing secrets needs a constant-time compare; both come from the libsodium-based cryptography module (CLAUDE.md
+// rule 18 and the owner's 2026-12-12 rule: third-party code for cryptography only), which another branch is building.
+// Until it lands, a program keeps no passwords: it signs people in through the engine's account service (C++, over
+// Supabase's web API) or a token it was given.
+//
+// Our own code, written from RFC 9110 (11.1 to 11.6.2), RFC 6750 (2.1, 3) and RFC 7617 (2). No other project's code was
+// read or followed.
+
+// The Authorization field's credentials for `scheme` (any case), after the scheme and one or more spaces; None when the
+// field is missing, appears more than once or is for another scheme.
+public function Credentials(http.Headers h, string_view scheme) -> string_view? {
+    if (h.CountOf("Authorization") != 1) {
+        return None
+    }
+    string_view v = h.Get("Authorization") ?? ""
+    if (v.length <= scheme.length || !http.SameNoCase(v[0..scheme.length], scheme) || v[scheme.length] != 32) {
+        return None
+    }
+    unsigned long at = scheme.length
+    while (at < v.length && v[at] == 32) {
+        at++
+    }
+    return v[at..v.length]
+}
+
+// The Bearer token (RFC 6750 2.1: letters, digits and "-._~+/", then '=' padding only at the end), or None.
+public function Bearer(http.Headers h) -> string_view? {
+    string_view? c = Credentials(h, "Bearer")
+    if (c is None) {
+        return None
+    }
+    string_view t = c ?? ""
+    if (t.length == 0) {
+        return None
+    }
+    unsigned long i = 0
+    while (i < t.length) {
+        unsigned char b = t[i]
+        bool ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 ||
+                  b == 95 || b == 126 || b == 43 || b == 47
+        if (!ok) {
+            break
+        }
+        i++
+    }
+    if (i == 0) {
+        return None
+    }
+    while (i < t.length && t[i] == 61) {
+        i++
+    }
+    return if (i == t.length) t else None
+}
+
+// The user and password of Basic credentials (RFC 7617): false when there are none, the base64 is broken, there is no
+// ':', or the text is not UTF-8.
+public function Basic(http.Headers h, ref string user, ref string password) -> bool {
+    string_view? c = Credentials(h, "Basic")
+    if (c is None) {
+        return false
+    }
+    string raw = string("")
+    if (!base64.DecodeText(c ?? "", ref raw) || !text.IsValidUtf8(raw.AsStr())) {
+        return false
+    }
+    long colon = raw.AsStr().Find(":")
+    if (colon < 0) {
+        return false
+    }
+    user = string(raw.AsStr()[0..(colon as unsigned long)])
+    password = string(raw.AsStr()[((colon as unsigned long) + 1)..raw.Length()])
+    return true
+}
+
+// A 401 answer with the challenge `scheme realm="realm"` (RFC 9110 11.6.1, 15.5.2); BadMessage when the realm holds a
+// '"', '\' or a control character.
+public function Challenge(string_view scheme, string_view realm) -> http.Response throws http.HttpError {
+    if (!http.IsToken(scheme)) {
+        throw http.HttpError.BadMessage("an auth scheme that is not a token")
+    }
+    for (unsigned long i = 0; i < realm.length; i++) {
+        unsigned char b = realm[i]
+        if (b < 32 || b == 127 || b == 34 || b == 92) {
+            throw http.HttpError.BadMessage("a realm with a quote, backslash or control character")
+        }
+    }
+    http.Response r = http.NewResponse(401, "sign in first")
+    r.headers.Add("WWW-Authenticate", $"{scheme} realm=\"{realm}\"".AsStr())
+    return r
+}

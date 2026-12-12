@@ -1,0 +1,13 @@
+import okay.text
+
+// text.PercentDecode's keepBad (WHATWG URL's percent-decode: a '%' without two hex digits stays as it is), the same on
+// both sides. Worked out by hand.
+string a = string("")
+print(text.PercentDecode("100%25+off%zz%4", ref a, true, true))
+print(a)
+string b = string("")
+print(text.PercentDecode("100%zz", ref b))
+print(b)
+string c = string("")
+print(text.PercentDecode("a+b%2", ref c, false, true))
+print(c)

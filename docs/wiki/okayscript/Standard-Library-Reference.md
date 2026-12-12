@@ -5182,10 +5182,14 @@ client (RFC 5321) on okay.net's TCP, tested on linux-x64 and the Windows stand-i
 the extensions; MAIL FROM, RCPT TO (the transaction goes on when one recipient is accepted; refused ones are in
 `refused`; when all are refused it sends RSET and throws), DATA with CRLF line ends and dot-stuffing (RFC 5321 4.5.2),
 QUIT; replies of one or many lines with their code checked; a timeout on every read and write; BODY=8BITMIME for 8-bit
-bodies when offered. AUTH (RFC 4954) with PLAIN (RFC 4616) or LOGIN. **No encryption**: okay.net has no TLS yet, so
-`Login` refuses to send a password (`NeedsEncryption`) unless the program sets `allowPlainAuth` (for a server on the
-same machine or a test); STARTTLS (RFC 3207) is seen in the EHLO reply but cannot be started, and SMTPS (port 465)
-waits on the TLS module too.
+bodies when offered. AUTH (RFC 4954) with PLAIN (RFC 4616) or LOGIN. **Encryption** (2026-12-12, **Implemented** on
+Linux, `tests/tls/smtp_starttls` against real TLS; on Windows it goes through okay.tls's SChannel and compiles, but has
+not been run there yet) is in its own module, `okay.smtps` (`import okay.smtps`), as
+okay.https is, so a program that sends mail without TLS does not load the TLS library: `smtps.StartTls` upgrades the connection with STARTTLS (RFC 3207: then
+EHLO again, the earlier extensions forgotten; bytes the server sends between its 220 and the handshake are refused),
+`smtps.OpenTls` uses TLS from the first byte (port 465, RFC 8314), both through [okay.tls](#okaytls) with the server's
+certificate always verified. `Login` refuses to send a password over a connection that is not encrypted
+(`NeedsEncryption`) unless the program sets `allowPlainAuth` (for a server on the same machine or a test).
 
 | Name | Signature | What it does |
 |---|---|---|
@@ -5193,15 +5197,18 @@ waits on the TLS module too.
 | `Open` | `function Open(ref this, string_view host, unsigned short port, string_view helloName, long ms) throws SmtpError` | connect, read the greeting, EHLO (or HELO); `ms` the timeout of each step |
 | `Start` | `function Start(ref this, own net.TcpStream s, string_view helloName, long ms) throws SmtpError` | the same on a connection made by the caller |
 | `HasExtension`, `OffersAuth`, `OffersStartTls` | `function OffersAuth(this, string_view mechanism) -> bool` | what the EHLO reply listed (without case) |
-| `Login` | `function Login(ref this, string_view user, string_view password) throws SmtpError` | AUTH PLAIN, else AUTH LOGIN; `NeedsEncryption` unless `allowPlainAuth` |
+| `smtps.StartTls` | `function StartTls(ref smtp.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws SmtpError` | STARTTLS, the handshake (certificate verified for `host` against `cfg`'s CAs, the system's by default), EHLO again; `NoStartTls` when not offered or already encrypted; a refused certificate is `Net(Tls)` (`tls.LastError()` says why) |
+| `smtps.OpenTls` | `function OpenTls(ref smtp.Client c, string_view host, unsigned short port, string_view helloName, long ms, tls.ClientConfig cfg = tls.ClientConfig()) throws SmtpError` | `Open` with TLS from the first byte (465) |
+| `IsEncrypted` | `function IsEncrypted(this) -> bool` | after `smtps.StartTls` or `smtps.OpenTls` |
+| `Login` | `function Login(ref this, string_view user, string_view password) throws SmtpError` | AUTH PLAIN, else AUTH LOGIN; `NeedsEncryption` on a connection that is not encrypted unless `allowPlainAuth` |
 | `Send` | `function Send(ref this, string_view from, List<string> to, string_view data) -> unsigned long throws SmtpError` | one message to bare addresses; how many recipients were accepted |
 | `SendMessage` | `function SendMessage(ref this, mime.Message m) -> unsigned long throws SmtpError` | an okay.mime Message to its Recipients(), from its From |
 | `Reset`, `Quit`, `Close` | `function Quit(ref this) throws SmtpError` | RSET; QUIT and close; close without QUIT |
 | `Command`, `ReadReply` | `function Command(ref this, string_view line) throws SmtpError` | one command and its reply, for extensions this client lacks |
 | `Stuffed` | `function Stuffed(string_view data) -> string` | the DATA bytes: CRLF line ends, a `.` before each line starting with `.`, then `.` CRLF |
-| `SmtpError`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `Rejected(int code)`, `NeedsEncryption`, `NoMechanism`, `BadAddress`, `NotOpen` | what went wrong; an address with CR, LF, `<` or `>` is refused before anything is sent |
+| `SmtpError`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `Rejected(int code)`, `NeedsEncryption`, `NoMechanism`, `BadAddress`, `NotOpen`, `NoStartTls` | what went wrong; an address with CR, LF, `<` or `>` is refused before anything is sent |
 
-Not there: STARTTLS and SMTPS (wait on TLS), pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING; reading mail (POP3,
+Not there: pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING; reading mail (POP3,
 IMAP).
 
 ```okayscript run
@@ -5963,8 +5970,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 
 - Windows on macOS, Wayland, a local X server through its Unix socket, notifications, a system tray icon, printing,
   drag and drop and accessibility for okay.window (the capability tracker's section 2).
-- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http and no STARTTLS or SMTPS in
-  okay.smtp; reading mail (POP3, IMAP); kerning and embedded fonts in okay.pdf; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http (okay.compress decodes them; okay.http does not ask for them yet)
+- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http;
+  reading mail (POP3, IMAP); kerning and embedded fonts in okay.pdf; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http (okay.compress decodes them; okay.http does not ask for them yet)
 - Time zones on Windows: okay.zone reads the TZif files Linux and other POSIX systems keep; Windows keeps its zones in
   the registry, which nothing reads yet, so there only a TZ variable holding a POSIX rule works. No time-zone database
   is bundled anywhere (rule 19a). Also not there: leap-second zone files (the `right/` zones), local names of months

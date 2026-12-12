@@ -5969,7 +5969,7 @@ int main() {
                 sc->Screen().antiAliasing = mode;
                 std::vector<int> lastErr;
                 double change = 0; int n = 0;
-                for (int f = 0; f < 16; ++f) {
+                for (int f = 0; f < 8; ++f) {   // (bisect R5a: half the fast turn's draws)
                     Vec3 e3;
                     const Mat4 vp3 = camAt(f, e3);
                     const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp3, e3, W, W, black), W, W);
@@ -9816,6 +9816,22 @@ int main() {
         sc->Screen() = keep;
     }
 
+    // PR 1720's WARP bisect: BISECT_EXTRA_FRAMES plain frames of a small scene before the water step (the water's traced
+    // reflection came and went with the frames drawn before it), and the frame count printed.
+    if (SceneRenderer* bsc = r->Scene3D()) {
+        const int extra = 0;   // BISECT_EXTRA_FRAMES
+        Scene bs{"bisect frames"};
+        GameObject* bb = bs.CreateGameObject("Box");
+        bb->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.5f);
+        bs.renderSettings.skybox = false;
+        bs.Start(); bs.Update(0.0f); ApplySceneLight(bs);
+        const Vec3 be{0, 0, 4};
+        const Mat4 bvp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(be, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        for (int k = 0; k < extra; ++k) r->RenderScene(bs, bvp, be, 64, 64, clear);
+        std::printf("  [bisect] %d extra frames; before the water step: GPU frames %llu, API frame %llu\n", extra,
+                    (unsigned long long)r->GpuFrames(), (unsigned long long)r->GetDevice()->LastFrame().apiFrame);
+        (void)bsc;
+    }
     TEST_STEP("ray tracing, round 7: water reflects a block above the view by its traced rays (no screen-space hit there)");
     if (SceneRenderer* wsc = r->Scene3D()) {
         // A flat, dark, clear water; a red block that glows (emission: its traced hit is red whatever lights it) above the

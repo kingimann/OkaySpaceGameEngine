@@ -1,0 +1,19 @@
+/// The server's protocol: one request line in, one reply line out. Kept apart from the sockets so tests can check it.
+module protocol
+import okay.text
+
+/// The reply to one request line (without its line end): `ping` gives `pong`, `echo <text>` gives the text back,
+/// `upper <text>` gives it in capitals; anything else gives an error line.
+public function Reply(string_view request) -> string {
+    string_view line = text.Trim(request)
+    if (line == "ping") {
+        return string("pong\n")
+    }
+    if (text.StartsWith(line, "echo ")) {
+        return $"{line[5..]}\n"
+    }
+    if (text.StartsWith(line, "upper ")) {
+        return $"{text.ToUpper(line[6..])}\n"
+    }
+    return $"error: unknown request `{line}` (try ping, echo <text>, upper <text>)\n"
+}

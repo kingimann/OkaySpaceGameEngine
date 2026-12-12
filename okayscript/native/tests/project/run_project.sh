@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# Projects, templates, benchmarks and packages (src/Project.cpp, src/Test.cpp's bench mode, okay.bench;
+# docs/design/okayscript_workflow.md):
+#   bash tests/project/run_project.sh <okayscript>
+#  1. `new`: --list; every template is made, its tests pass and it builds; cli and website run; the server answers
+#     two requests over TCP and the game server sends its state over UDP (both with bash's /dev/tcp and /dev/udp);
+#     the embedded project builds a freestanding ELF and `run` refuses it; a waiting template, a bad name, an unknown
+#     template and a folder that is not empty are refused.
+#  2. `bench`: the library's benchmark runs and reports a time per call; a file outside a project; a failing benchmark.
+#  3. `doc` and `pack`: pages in build/doc; the same files always pack to the same bytes; a non-library is refused.
+#  4. packages: a path dependency; publish (twice is refused); a registry requirement picks the highest allowed version
+#     and the lock keeps it until --update; a dependency of a dependency; requirements no version meets; an archive
+#     that changed since the lock (refused); an archive dependency; `add` leaving okayscript.toml unchanged when the
+#     dependency is bad; an archive naming a file outside its folder (refused).
+# Prints "projects: N passed, M failed" and exits 1 on a failure. Our own code.
+set -uo pipefail
+OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"; [[ -n "${srv:-}" ]] && kill "$srv" 2>/dev/null' EXIT
+pass=0
+fail=0
+
+ok() { pass=$((pass + 1)); }
+bad() {
+  echo "FAIL projects $1"
+  [[ -n "${2:-}" ]] && echo "$2" | head -20
+  fail=$((fail + 1))
+}
+# run <name> <wanted exit code> <text the output must contain or -> <command...>: in the folder $here (under $tmp)
+here=.
+run() {
+  local name="$1" want="$2" has="$3"
+  shift 3
+  local out rc
+  out="$(cd "$tmp/$here" && "$@" 2>&1)"
+  rc=$?
+  if [[ "$rc" != "$want" ]]; then bad "$name: exit code $rc, want $want" "$out"; return; fi
+  if [[ "$has" != "-" && "$out" != *"$has"* ]]; then bad "$name: the output has no \"$has\"" "$out"; return; fi
+  ok
+}
+
+cd "$tmp"
+run "new --list" 0 "game-server" "$OK" new --list
+for t in cli library server game-server website embedded; do
+  run "new $t" 0 "made p_${t//-/_}" "$OK" new "$t" "p_${t//-/_}"
+  here="p_${t//-/_}"
+  run "$t: test" 0 " 0 failed" "$OK" test
+  run "$t: build" 0 "built build/" "$OK" build
+  here=.
+  grep -q "template_project" -r "p_${t//-/_}" && bad "$t: the template's placeholder name is left in a file"
+done
+here=p_cli
+run "cli: run with an argument" 0 "Hello, Ada!" "$OK" run Ada
+here=.
+here=p_cli
+run "cli: the built program" 0 "Hello, world!" ./build/p_cli
+here=.
+here=p_website
+run "website: run writes the pages" 0 "wrote public/index.html" "$OK" run
+run "website: the page" 0 "<title>About - p_website</title>" cat public/about.html
+here=.
+here=p_embedded
+run "embedded: a freestanding ELF" 0 "ELF" head -c 4 build/p_embedded
+run "embedded: run is refused" 64 "freestanding" "$OK" run
+here=.
+
+# the TCP server: two connections, then it stops
+(cd p_server && ./build/p_server 0 --count 2 > "$tmp/server.out" 2>&1) &
+srv=$!
+for _ in $(seq 50); do grep -q "listening on" "$tmp/server.out" 2>/dev/null && break; sleep 0.1; done
+port="$(sed -n 's/^listening on 127\.0\.0\.1:\([0-9]*\)$/\1/p' "$tmp/server.out")"
+if [[ -z "$port" ]]; then
+  bad "server: did not start" "$(cat "$tmp/server.out")"
+else
+  reply1="$(exec 3<>"/dev/tcp/127.0.0.1/$port"; echo "upper hello" >&3; timeout 5 cat <&3)"
+  reply2="$(exec 3<>"/dev/tcp/127.0.0.1/$port"; echo "ping" >&3; timeout 5 cat <&3)"
+  [[ "$reply1" == "HELLO" && "$reply2" == "pong" ]] && ok || bad "server: replies" "$reply1 / $reply2"
+  wait "$srv" && ok || bad "server: did not stop after two connections"
+fi
+srv=""
+
+# the UDP game server: join, move, read a state line
+(cd p_game_server && ./build/p_game_server 0 --ticks 40 > "$tmp/game.out" 2>&1) &
+srv=$!
+for _ in $(seq 50); do grep -q "game server on" "$tmp/game.out" 2>/dev/null && break; sleep 0.1; done
+port="$(sed -n 's/^game server on 127\.0\.0\.1:\([0-9]*\),.*/\1/p' "$tmp/game.out")"
+if [[ -z "$port" ]]; then
+  bad "game-server: did not start" "$(cat "$tmp/game.out")"
+else
+  state="$(exec 3<>"/dev/udp/127.0.0.1/$port"; echo "join ada" >&3; echo "move 1 -1" >&3; timeout 3 head -c 200 <&3 | head -1)"
+  [[ "$state" =~ ^tick\ [0-9]+\ ada@1,-1$ ]] && ok || bad "game-server: state line" "$state"
+  wait "$srv" && grep -q "stopped after 40 ticks" "$tmp/game.out" && ok || bad "game-server: stop" "$(cat "$tmp/game.out")"
+fi
+srv=""
+
+run "new: a waiting template" 64 "waits on" "$OK" new desktop d1
+run "new: an unknown template" 64 "no template" "$OK" new nothing d2
+run "new: a bad name" 64 "project name" "$OK" new cli Bad-Name
+run "new: a folder in use" 73 "not empty" "$OK" new cli p_cli
+
+# 2. bench
+here=p_library
+run "bench: the library's benchmark" 0 "per call" "$OK" bench --time 5 --runs 2
+here=.
+mkdir -p loose
+cat > loose/b.okay <<'EOF'
+module b
+import okay.bench
+
+@bench
+function Adds() {
+    long s = 0
+    for i in 0..100 {
+        s += i
+    }
+    bench.Keep(s)
+}
+
+@bench
+function Breaks() {
+    List<int> xs = []
+    bench.Keep(xs[3] as long)
+}
+EOF
+run "bench: a file outside a project" 1 "bench  Adds" "$OK" bench loose/b.okay --time 5 --runs 1
+run "bench: a failing benchmark" 1 "FAIL  Breaks" "$OK" bench loose/b.okay --time 5 --runs 1 --filter Breaks
+run "bench: a bad --runs" 64 "whole number" "$OK" bench loose/b.okay --runs 0
+
+# 3. doc and pack
+here=p_library
+run "doc: pages" 0 "wrote build/doc/p_library.md" "$OK" doc
+run "doc: the doc comment" 0 "The mean of the numbers" cat build/doc/p_library.md
+here=.
+(cd p_library && "$OK" pack -o ../a.tar > /dev/null && "$OK" pack -o ../b.tar > /dev/null && cmp -s ../a.tar ../b.tar) && ok || \
+  bad "pack: the same files gave different bytes"
+here=p_cli
+run "pack: not a library" 64 "only a library" "$OK" pack
+here=.
+
+# 4. packages
+mkdir reg
+here=p_library
+run "publish 0.1.0" 0 "published p_library 0.1.0" "$OK" publish --registry ../reg
+run "publish again is refused" 73 "never changes" "$OK" publish --registry ../reg
+sed -i 's/^version = "0.1.0"/version = "0.2.0"/' p_library/okayscript.toml
+run "publish 0.2.0" 0 "published p_library 0.2.0" "$OK" publish --registry ../reg
+here=.
+"$OK" new cli app > /dev/null
+cat > app/src/main.okay <<'EOF'
+import p_library
+
+function main() {
+    List<double> v = [2.0, 4.0]
+    print(p_library.Mean(v))
+}
+EOF
+here=app
+run "add --path" 0 "added p_library = { path = \"../p_library\" }" "$OK" add p_library --path ../p_library
+run "a path dependency runs" 0 "3.0" "$OK" run
+run "the lock names it by its relative path" 0 'source = "path:../p_library"' cat okayscript.lock
+here=.
+printf '\n[registry]\nfolder = "../reg"\n' >> app/okayscript.toml
+here=app
+run "add --version ^0.1" 0 'added p_library = "^0.1"' "$OK" add p_library --version "^0.1"
+run "the registry's 0.1.0" 0 'version = "0.1.0"' cat okayscript.lock
+run "a registry dependency runs" 0 "3.0" "$OK" run
+run "the lock has a crc32" 0 'crc32 = "' cat okayscript.lock
+run "add --version >=0.1 keeps the locked 0.1.0" 0 "added" "$OK" add p_library --version ">=0.1"
+run "still 0.1.0" 0 'version = "0.1.0"' cat okayscript.lock
+run "fetch --update takes 0.2.0" 0 "p_library 0.2.0" "$OK" fetch --update
+run "unpacked" 0 "p_library.okay" ls .okayscript/packages/p_library-0.2.0/src
+here=.
+# an archive that changed since the lock
+cp reg/p_library/p_library-0.2.0.tar saved.tar
+printf 'x' >> reg/p_library/p_library-0.2.0.tar
+here=app
+run "a changed archive is refused" 2 "is not the archive okayscript.lock recorded" "$OK" build
+here=.
+cp saved.tar reg/p_library/p_library-0.2.0.tar
+# a dependency of a dependency, through the registry; and requirements no version meets
+"$OK" new library p_mid > /dev/null
+cat > p_mid/src/p_mid.okay <<'EOF'
+module p_mid
+import p_library
+
+public function Twice(List<double> values) -> double {
+    return 2.0 * p_library.Mean(values)
+}
+EOF
+printf 'p_library = "^0.2"\n' >> p_mid/okayscript.toml
+here=p_mid
+run "a library with a registry dependency publishes" 0 "published p_mid" env OKAYSCRIPT_REGISTRY=../reg "$OK" publish
+here=.
+cat > app/src/main.okay <<'EOF'
+import p_mid
+
+function main() {
+    List<double> v = [2.0, 4.0]
+    print(p_mid.Twice(v))
+}
+EOF
+here=app
+run "add p_mid" 0 "added" "$OK" add p_mid --version "^0.1"
+run "a dependency of a dependency" 0 "6.0" "$OK" run
+run "the lock lists both" 0 'dependencies = ["p_library"]' cat okayscript.lock
+here=.
+cp app/okayscript.toml app.toml.saved
+here=app
+run "requirements no version meets" 2 "no version of package p_library" "$OK" add p_library --version "=0.1.0"
+run "add left okayscript.toml as it was" 0 "-" cmp okayscript.toml ../app.toml.saved
+here=.
+here=app
+run "add a library that does not exist" 2 "can't read" "$OK" add nothing_here --path ../nothing_here
+run "okayscript.toml still as it was" 0 "-" cmp okayscript.toml ../app.toml.saved
+here=.
+# an archive dependency
+"$OK" new cli app2 > /dev/null
+cp saved.tar app2/lib.tar
+cat > app2/src/main.okay <<'EOF'
+import p_library.stats
+
+function main() {
+    List<double> v = [1.0, 2.0]
+    print(stats.Sum(v))
+}
+EOF
+here=app2
+run "an archive dependency" 0 "added" "$OK" add p_library --archive lib.tar
+run "it runs" 0 "3.0" "$OK" run
+here=.
+# an archive that names a file outside its folder
+python3 - "$tmp/evil.tar" <<'EOF'
+import sys
+def header(name, size):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    for off, width, val in ((100, 8, 0o644), (108, 8, 0), (116, 8, 0), (124, 12, size), (136, 12, 0)):
+        h[off:off + width - 1] = format(val, "0%do" % (width - 1)).encode()
+    h[156:157] = b"0"
+    h[257:263] = b"ustar\0"
+    h[263:265] = b"00"
+    h[148:156] = b" " * 8
+    h[148:154] = format(sum(h), "06o").encode()
+    h[154] = 0
+    return bytes(h)
+manifest = b'[project]\nname = "evil"\nversion = "1.0.0"\nkind = "library"\n'
+out = header("okayscript.toml", len(manifest)) + manifest + b"\0" * (512 - len(manifest))
+out += header("../outside.txt", 2) + b"hi" + b"\0" * 510 + b"\0" * 1024
+open(sys.argv[1], "wb").write(out)
+EOF
+"$OK" new cli app3 > /dev/null
+here=app3
+run "an archive naming ../ is refused" 2 "outside its folder" "$OK" add evil --archive ../evil.tar
+here=.
+[[ -e "$tmp/outside.txt" || -e "$tmp/app3/.okayscript/outside.txt" ]] && bad "the ../ file was written"
+
+echo "projects: $pass passed, $fail failed"
+[[ $fail == 0 ]]

@@ -35,6 +35,7 @@
 #include "Lsp.hpp"
 #include "SharedRuntime.hpp"
 #include "Profile.hpp"
+#include "Project.hpp"
 #include "StdFiles.hpp"
 #include "Target.hpp"
 #include "Test.hpp"
@@ -148,6 +149,7 @@ int Help(bool asked) {
          "  test   [files|folder] run the @test functions of module files that import okay.test ([--filter text] [--release])\n"
          "  doc    <files|folder> internal reference pages (Markdown) from `///` comments on public declarations ([-o <folder>])\n"
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
+      << ProjectHelp() <<
          "build, check, run, profile and debug print every mistake they find and the warnings (codes OS3xxx):\n"
          "  --warnings-as-errors makes a warning stop the build (exit code 2), --no-warnings prints none.\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
@@ -777,7 +779,23 @@ std::vector<okayscript::migrate::VisibilityMark> MigrateVisibility(const std::st
     return out;
 }
 
+// A command line given as words, run as if typed (Project.cpp's project commands).
+int RunWords(std::vector<std::string>& words, int (*command)(int, char**)) {
+    std::vector<char*> argv;
+    for (std::string& w : words) argv.push_back(&w[0]);
+    argv.push_back(nullptr);
+    return command(static_cast<int>(words.size()), argv.data());
+}
+
 int main(int argc, char** argv) {
+    {
+        okayscript::native::ProjectTools tools;
+        tools.native = [](std::vector<std::string>& w) { return RunWords(w, okayscript::native::NativeMain); };
+        tools.test = [](std::vector<std::string>& w) { return RunWords(w, okayscript::native::TestCommandHere); };
+        tools.doc = [](std::vector<std::string>& w) { return RunWords(w, okayscript::native::DocCommand); };
+        const int rc = okayscript::native::ProjectCommand(argc, argv, tools);
+        if (rc >= 0) return rc;
+    }
     if (argc >= 2 && std::strcmp(argv[1], "migrate") == 0) {
         okayscript::migrate::SetModuleChecker(MigrateCheck);
         okayscript::migrate::SetVisibilityLister(MigrateVisibility);
@@ -787,7 +805,8 @@ int main(int argc, char** argv) {
                       std::strcmp(argv[1], "debug") == 0))
         return okayscript::native::NativeMain(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "fmt") == 0) return okayscript::native::FormatCommand(argc, argv);
-    if (argc >= 2 && std::strcmp(argv[1], "test") == 0) return okayscript::native::TestCommandHere(argc, argv);
+    if (argc >= 2 && (std::strcmp(argv[1], "test") == 0 || std::strcmp(argv[1], "bench") == 0))
+        return okayscript::native::TestCommandHere(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "doc") == 0) return okayscript::native::DocCommand(argc, argv);
     if (argc == 2 && std::strcmp(argv[1], "lsp") == 0) return okayscript::native::RunLanguageServer();
     if (argc == 1) return okayscript::native::Help(false);

@@ -1,0 +1,9 @@
+// Text and a dynamic with `+`: okay.dynamic's `+` (a dynamic string), on either side (design note 241).
+dynamic d = "a"
+dynamic e = "x" + d
+print(e)
+print("x" + d)
+print(d + "y")
+string_view v = "q"
+print(v + d)
+print(d < "b")

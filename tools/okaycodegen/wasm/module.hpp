@@ -46,7 +46,14 @@ struct WasmOptions {
         std::string name;
         std::string params;
         char result = 'v';
+        // the struct of each 'S' kind, in order (the result's first when it is 'S'), as named in `structs` below
+        std::vector<std::string> structNames;
     };
+    // The structs that cross (an 'S' kind: a struct in C's layout, passed by its address; a result through a hidden
+    // first address): one line each, "struct <name> <size>" and then "<field>:<kind>:<offset>:<count>" for each field
+    // (kind: b/B h/H w/W l/L whole numbers of 1, 2, 4, 8 bytes signed/unsigned, F/D float/double, z bool, p a pointer,
+    // S<name> a struct; count 0 for one value, else the items of an array). Written to the "okay.structs" section.
+    std::string structs;
     // Functions exported for JavaScript to call (a wrapper of the JavaScript-facing type calls each).
     std::vector<Boundary> exports;
     // Threads: a module whose code can start one gets shared, imported memory and runs in the loader's Web Workers.

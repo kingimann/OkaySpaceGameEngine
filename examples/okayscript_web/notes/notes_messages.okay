@@ -1,0 +1,31 @@
+module notes_messages
+import okay.json
+import okay.validate
+
+// The Notes application's messages (docs/design/okayscript_web.md, section 3): the one definition of every message,
+// imported by the back end (server.okay) and by the front end built for wasm32 (client.okay), and written and read by
+// okay.json on both sides, so the two cannot disagree on a message's shape.
+
+public struct Note : json.Fields, Copying {
+    public long id
+    public string title
+    public string text
+    public bool done
+}
+
+// What a client sends to make or change a note (a key it leaves out keeps its value). Its rules are declared here
+// (okay.validate) and checked by the server's ReadInput.
+public struct NoteInput : json.Fields {
+    @length(1, 200) @nonblank public string title
+    @length(0, 2000) public string text
+    public bool done
+}
+
+public struct NoteList : json.Fields {
+    public List<Note> notes
+    public long count
+}
+
+public struct ApiError : json.Fields {
+    public string error
+}

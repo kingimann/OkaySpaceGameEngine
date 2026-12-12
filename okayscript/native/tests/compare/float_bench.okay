@@ -1,0 +1,30 @@
+module float_bench
+import okay.math
+
+// Comparative test (section 22, 32): the same work as float_bench.cpp, same checksums. Float code that converts, as
+// audio and game code does: each step turns an int sample into a float, takes a float square root, widens the result
+// to double for a running sum and narrows a double product back to float for a smoothed level. 40 rounds of 1,000,000
+// steps. It keeps the back end's int-to-float, float-to-double and double-to-float conversions and SQRTSS in a hot
+// loop, where a conversion that waits on its destination's old value would chain every step onto the last.
+
+function main() {
+    double sum = 0.0
+    float level = 0.0
+    float peak = 0.0
+    for (int round = 0; round < 40; round++) {
+        for (int i = 0; i < 1000000; i++) {
+            int sample = ((i * 37 + round * 11) & 65535) - 32768
+            float x = (sample as float) * 0.000030517578125
+            float s = math.Sqrt(x * x + 0.25)
+            double wide = s
+            sum = sum + wide * 0.5
+            level = level * 0.999 + (wide * 0.001) as float
+            if (s > peak) {
+                peak = s
+            }
+        }
+    }
+    print(math.Bits(sum))
+    print(math.Bits(level))
+    print(math.Bits(peak))
+}

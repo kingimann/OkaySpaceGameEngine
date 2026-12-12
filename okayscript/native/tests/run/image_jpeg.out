@@ -1,0 +1,55 @@
+Annex K AC tables hold every AC symbol once: true true
+flat colour 4:4:4, quantisation 1: 16x16x3, 638 bytes, largest difference 0 (limit 1) ok
+flat colour 4:2:0, quantisation 1: 16x16x3, 634 bytes, largest difference 0 (limit 1) ok
+flat colour 4:4:4, Annex K: 16x16x3, 635 bytes, largest difference 2 (limit 3) ok
+flat colour 4:2:0, Annex K: 24x16x3, 636 bytes, largest difference 2 (limit 3) ok
+flat grey, Annex K: 8x8x1, 331 bytes, largest difference 0 (limit 1) ok
+checkerboard 8x8 grey, Annex K: 32x24x1, 346 bytes, largest difference 1 (limit 1) ok
+checkerboard 8x8 colour 4:4:4, Annex K: 32x24x3, 679 bytes, largest difference 3 (limit 3) ok
+checkerboard 1x1 grey, quantisation 1: 16x16x1, 546 bytes, largest difference 0 (limit 1) ok
+checkerboard 1x1 grey, Annex K: 16x16x1, 425 bytes, largest difference 14 (limit 20) ok
+gradient 4:4:4, quantisation 1: 37x29x3, 1110 bytes, largest difference 2 (limit 2) ok
+gradient 4:4:4, Annex K: 37x29x3, 740 bytes, largest difference 6 (limit 12) ok
+gradient 4:2:0, Annex K: 37x29x3, 699 bytes, largest difference 10 (limit 12) ok
+gradient 4:2:2, Annex K: 37x29x3, 723 bytes, largest difference 10 (limit 12) ok
+gradient 4:4:0, Annex K: 37x29x3, 707 bytes, largest difference 8 (limit 12) ok
+gradient grey, Annex K: 37x29x1, 371 bytes, largest difference 3 (limit 6) ok
+curves 4:2:0, Annex K, restart every 3 MCUs: 50x34x3, 857 bytes, largest difference 29 (limit 35) ok
+curves 4:4:4, quantisation 1, progressive: 50x34x3, 3635 bytes, largest difference 2 (limit 2) ok
+curves 4:2:0, Annex K quantisation, progressive: 50x34x3, 1305 bytes, largest difference 29 (limit 35) ok
+curves grey, progressive, restart every 5: 50x34x1, 826 bytes, largest difference 6 (limit 8) ok
+restart every MCU = no restart: 775 and 758 bytes, the same pixels
+progressive = baseline (4:2:0): 1182 and 758 bytes, the same pixels
+progressive with restarts = baseline (4:4:4): 1991 and 1169 bytes, the same pixels
+progressive = baseline (4:2:2, curves): 1772 and 1081 bytes, the same pixels
+one scan per component = interleaved with restarts: the same pixels
+info: 20x10, 3 components, progressive false, orientation 1, JFIF true, Adobe false; read 20x10
+info: 20x10, 3 components, progressive false, orientation 6, JFIF true, Adobe false; read 20x10
+info: 20x10, 3 components, progressive false, orientation 8, JFIF true, Adobe false; read 20x10
+info: 9x9, 1 component, progressive true
+adobe transform 0: 124,86,182
+not jpeg: not a JPEG file
+only SOI: not a JPEG file
+cut in the headers: JPEG: a segment is longer than the file
+cut in the data: JPEG: the compressed data ends early
+12-bit: JPEG: only 8-bit samples are read
+height 0 (DNL): JPEG: a height given by a DNL marker is not read
+huge: the image is larger than MAX_PIXELS
+4 components: JPEG: 4-component (CMYK or YCCK) pictures are not read
+sampling 5: JPEG: sampling factors must be 1 to 4
+arithmetic: JPEG: arithmetic coding is not read
+lossless: JPEG: lossless JPEG is not read
+hierarchical: JPEG: hierarchical JPEG is not read
+unknown marker: JPEG: an unknown marker
+bad Huffman counts: JPEG: a Huffman table whose codes do not fit
+Huffman class 2: JPEG: a Huffman table of an unknown class or number
+quantisation precision 2: JPEG: a quantisation table of an unknown precision or number
+unknown component: JPEG: a scan names a component the frame does not have
+sequential band: JPEG: a sequential scan must cover all 64 coefficients
+missing restart marker: JPEG: a restart marker was expected
+code not in its table: JPEG: a Huffman code that is not in its table
+no scan: JPEG: the file has no scan
+no end-of-image marker: JPEG: the file ends without an end-of-image marker
+data too short for the size: JPEG: the compressed data is too short for the picture
+cuts of a progressive file: 1130 of 1130 refused
+600 changed files: no panic

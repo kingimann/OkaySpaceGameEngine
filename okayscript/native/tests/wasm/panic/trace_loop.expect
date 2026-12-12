@@ -1,0 +1,4 @@
+panic: index out of bounds (index 4, length 4)
+  at trace_loop.okay:10:19
+  at looptracer.Walk
+  at main

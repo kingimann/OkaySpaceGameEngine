@@ -1,0 +1,69 @@
+greeting [CAPABILITY completed]; capabilities IMAP4rev1 IMAP4rev2 STARTTLS; starttls true
+login without permission: a password would be sent unencrypted (StartTls or OpenTls first, or set allowPlainAuth for a local server)
+login [LOGIN completed]; capabilities IMAP4rev1 IMAP4rev2 UTF8=ACCEPT
+mailbox [INBOX] delimiter [/] attributes \HasNoChildren
+mailbox [~peter/mail/台北/日本語] delimiter [/] attributes \HasChildren \Noselect
+mailbox [Entwürfe] delimiter [.] attributes 
+mailbox [] delimiter [] attributes \Noselect
+select: exists 172 recent 1 uidvalidity 3857529045 uidnext 4392 read-only false
+flags \Answered \Flagged \Deleted \Seen \Draft; permanent \Deleted \Seen \*
+uid search: 2 84 882
+fetch 12: uid 2 flags [\Seen] (true) size 44827 header (true) [Subject: Hi|From: a@b.test||]
+fetch 13: uid 84 flags [] (true) size 10 header (true) []
+message 84 read by okay.mime: subject Café, text Hello|
+copy (code TRYCREATE): the server answered NO [no such mailbox] open true
+expunged 3 3 5 8; exists 168
+after noop exists 169
+logout [OK LOGOUT completed], open false
+session sent:
+A1 CAPABILITY|A2 LOGIN {4}|zoë "pa ss\"w"|A3 LIST "" "*"|A4 SELECT Entw&APw-rfe|A5 UID SEARCH CHARSET UTF-8 UNSEEN FROM Smith SINCE 1-Feb-1994 SUBJECT {5}|café|A6 UID FETCH 2,84 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])|A7 UID FETCH 84 (UID BODY.PEEK[])|A8 UID STORE 2,84 +FLAGS.SILENT (\Seen $Forwarded)|A9 COPY 1:3 "Archiv/2024 &APw-"|A10 EXPUNGE|A11 NOOP|A12 CLOSE|A13 LOGOUT|
+preauth true; capabilities IMAP4rev1 AUTH=PLAIN LITERAL+ UTF8=ACCEPT
+authenticate, then capability: OK; enable listed true
+utf8 true
+examine: exists 0 read-only true
+esearch: 1 2 3 5 18446744073709551614 18446744073709551615
+noop: the server answered BAD [what] open true
+fetch 1:x: a sequence set, flag, date or command text that cannot be sent [what] open true
+flag "a b": a sequence set, flag, date or command text that cannot be sent [what] open true
+month 13: a sequence set, flag, date or command text that cannot be sent [what] open true
+logout after BYE: [bye], open false
+second session sent:
+A1 AUTHENTICATE PLAIN|AGFubgBzZWNyZXQ=|A2 CAPABILITY|A3 ENABLE UTF8=ACCEPT|A4 EXAMINE "Entwürfe"|A5 COPY 1 {3+}|a
+b|A6 SEARCH ALL|A7 NOOP|A8 LOGOUT|
+logindisabled: the server allows neither LOGIN nor AUTHENTICATE PLAIN [hi] open true
+logindisabled sent: []
+not IMAP: the server's response is not IMAP [] open false
+greeting BYE: the server said BYE [too busy] open false
+tagged greeting: the server's response is not IMAP [] open false
+silence: network: timed out [] open true
+unended quoted string: the server's response is not IMAP [hi] open false
+bad escape: the server's response is not IMAP [hi] open false
+unended list: the server's response is not IMAP [] open true
+UID not a number: the server's response is not IMAP [] open true
+unmatched bracket: the server's response is not IMAP [hi] open false
+literal cut off: network: timed out [hi] open true
+literal of 99999999999: the server's responses are larger than maxResponse [hi] open false
+literal over maxResponse: the server's responses are larger than maxResponse [hi] open false
+literal size 12a: the server's response is not IMAP [hi] open false
+another tag: the server's response is not IMAP [hi] open false
+unasked continuation: the server's response is not IMAP [hi] open false
+tagged MAYBE: the server's response is not IMAP [hi] open false
+unended code: the server's response is not IMAP [hi] open false
+ESEARCH too many: the server's response is not IMAP [] open true
+FLAGS without a list: the server's response is not IMAP [] open true
+long line: the server's response is not IMAP [] open false
+utf-7 [INBOX] back true same true
+utf-7 [Tom &- Jerry] back true same true
+utf-7 [Entw&APw-rfe] back true same true
+utf-7 [~peter/mail/&U,BTFw-/&ZeVnLIqe-] back true same true
+utf-7 [&2D3eAA- smile] back true same true
+utf-7 [&Jjo-!] back true same true
+utf-7 [tab&AAk-here] back true same true
+decode [&Jjo!]: false [kept]
+decode [a^Ab]: false [kept]
+decode [&AGE-]: false [kept]
+decode [&2D0-]: false [kept]
+decode [&/w-]: false [kept]
+decode [&U,BTFw-&ZeVnLIqe-]: false [kept]
+decode [&-&-]: true [&&]
+decode [&Jjo-!]: true [☺!]

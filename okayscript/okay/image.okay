@@ -5,7 +5,8 @@ import okay.compress  // zlib's DEFLATE of PNG image data
 
 // okay.image: pictures in memory (an Image: width, height, 1 to 4 channels of 8 bits, rows from the top), the
 // everyday changes (pixels, crop, flips, quarter turns, resizing, channel conversion, premultiplied alpha, pasting with
-// alpha blending, filled rectangles), and the Netpbm, BMP and TGA files. Our own code, written from:
+// alpha blending, filled rectangles), and the Netpbm, BMP, TGA and PNG files, with GIF and JPEG read. Our own code,
+// written from:
 //   - Netpbm: the format descriptions of PBM, PGM, PPM and PAM (P1 to P7: whitespace-separated header, `#` comments,
 //     maxval up to 65535, two bytes per sample big-endian above 255, one whitespace byte before a binary raster).
 //   - BMP: Microsoft's documentation of BITMAPFILEHEADER, BITMAPINFOHEADER, BITMAPV4HEADER and BITMAPV5HEADER (rows
@@ -18,6 +19,12 @@ import okay.compress  // zlib's DEFLATE of PNG image data
 //     the signature, chunks with their CRC-32 (section 5), IHDR, PLTE, tRNS, IDAT and IEND (section 11), every colour
 //     type and bit depth, Adam7 interlacing (section 8), with zlib's DEFLATE from okay.compress.
 //   - Grey from colour: ITU-R BT.601's weights 0.299, 0.587, 0.114, as 77, 150 and 29 out of 256.
+//   - GIF (read only, 2026-12-12): the GIF89a specification (CompuServe, 1990): sections 17 to 27 (header, Logical
+//     Screen Descriptor, colour tables, Image Descriptor, Graphic Control Extension, the other extensions, trailer),
+//     section 22 and Appendix F (variable-length-code LZW), Appendix E (interlaced row order).
+//   - JPEG (read only, 2026-12-12): ITU-T T.81 | ISO/IEC 10918-1 (1992): Annex A (DCT and sampling), Annex B (markers
+//     and segments), Annex C (Huffman tables), Annex F (sequential decoding), Annex G (progressive decoding); JFIF 1.02
+//     (YCbCr to RGB); the Adobe APP14 colour transform byte; Exif 2.3 and TIFF 6.0 for the Orientation tag.
 // Input files are untrusted: every size is checked against the bytes there before anything is made from it, images
 // above MAX_PIXELS are refused, and no file makes a reader panic or read outside its bytes.
 
@@ -404,9 +411,11 @@ public function Describe(ImageError e) -> string {
 }
 
 // Any file this module reads, told apart by its first bytes: "BM" is BMP, "P1" to "P7" Netpbm, the PNG signature
-// PNG, and anything else is tried as TGA (which has no signature).
+// PNG, "GIF8" GIF (its first picture), FF D8 FF JPEG, and anything else is tried as TGA (which has no signature).
 public function Read(string_view bytes) -> Image throws ImageError {
     unsigned long n = bytes.length
+    if (n >= 4 && bytes[0] == 71 && bytes[1] == 73 && bytes[2] == 70 && bytes[3] == 56) { return try ReadGif(bytes) }
+    if (n >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) { return try ReadJpeg(bytes) }
     if (n >= 2 && bytes[0] == 66 && bytes[1] == 77) { return try ReadBmp(bytes) }
     if (n >= 2 && bytes[0] == 80 && bytes[1] >= 49 && bytes[1] <= 55) { return try ReadNetpbm(bytes) }
     if (n >= 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71) { return try ReadPng(bytes) }
@@ -1414,4 +1423,1030 @@ function PutChunk(ref string out, string_view type, string_view data) {
     out.Append(type)
     for i in 0..data.length { out.PushByte(data[i]) }
     Put32be(ref out, CrcOf(out.AsStr(), start, out.Length()) as unsigned long)
+}
+
+// ======== GIF files (the GIF89a specification, CompuServe 1990; GIF87a files are read the same way)
+
+// One picture of a GIF file. `image` is the whole canvas (RGBA, the logical screen's size) as it looks once this frame
+// is drawn on what the frames before it left; `delay` is how long it stays, in hundredths of a second (the Graphic
+// Control Extension's Delay Time, 0 when there is none); `disposal` is what happens to the frame's rectangle before the
+// next frame is drawn (the extension's Disposal Method: 0 not given and 1 left as it is, 2 cleared, 3 put back as it was
+// before this frame; 4 to 7 are not defined and are treated as 1). `left`, `top`, `width` and `height` are the frame's
+// rectangle on the canvas (from its Image Descriptor; it may reach past the canvas, which cuts it).
+public struct GifFrame {
+    public Image image
+    public int delay
+    public int disposal
+    public int left
+    public int top
+    public int width
+    public int height
+}
+
+// The first picture of a GIF file, drawn on a transparent canvas of the logical screen's size: RGBA, with alpha 0 where
+// the frame does not reach and where its pixels have the transparent colour index. ReadGifFrames has every frame.
+public function ReadGif(string_view d) -> Image throws ImageError {
+    List<GifFrame> frames = try GifDecode(d, false)
+    return frames.Get(0).image.Copy()
+}
+
+// Every picture of a GIF file in order, each the whole canvas as it looks once that frame is drawn (see GifFrame).
+// The canvas starts transparent; disposal 2 clears the frame's rectangle back to transparent (the specification says
+// "restore to background color"; like most viewers, the background is taken as transparent and the Background Color
+// Index is not used) and disposal 3 puts the canvas back as it was before the frame. All the frames together may hold
+// at most MAX_PIXELS pixels.
+public function ReadGifFrames(string_view d) -> List<GifFrame> throws ImageError {
+    return try GifDecode(d, true)
+}
+
+// The sub-blocks from p (each a size byte and that many bytes, a size of 0 ending them; specification section 15):
+// added to `out` when `keep`, otherwise passed over.
+function GifBlocks(string_view d, ref unsigned long p, ref string out, bool keep) throws ImageError {
+    while (true) {
+        if (p >= d.length) { throw ImageError.Invalid("GIF: the file ends inside a data block") }
+        unsigned long len = d[p] as unsigned long
+        p++
+        if (len == 0) { return }
+        if (d.length - p < len) { throw ImageError.Invalid("GIF: the file ends inside a data block") }
+        if (keep) { AppendBytes(ref out, d, p, p + len) }
+        p += len
+    }
+}
+
+// A colour table (sections 19 and 21): `count` entries of red, green and blue at p.
+function GifTable(string_view d, ref unsigned long p, unsigned long count) -> List<Color> throws ImageError {
+    if (p > d.length || (d.length - p) / 3 < count) { throw ImageError.Invalid("GIF: the colour table is cut short") }
+    List<Color> table = List<Color>()
+    for i in 0..count {
+        unsigned long q = p + 3 * i
+        table.Push(Color { r = d[q], g = d[q + 1], b = d[q + 2], a = 255 })
+    }
+    p += 3 * count
+    return table
+}
+
+// GIF's LZW with variable-length codes (specification section 22 and Appendix F): codes are packed from the lowest bit
+// of each byte up; they start minSize + 1 bits wide; code 2^minSize clears the table and the code after it ends the
+// data; every other code after the first adds one entry (the previous code's string and the first index of this one,
+// or of the previous one when the code is the entry being made), and the width grows by one bit when the next entry
+// would not fit, up to 12 bits (4096 entries; when the table is full no entries are added until a clear code). At most
+// `count` indexes are written to `out` (the frame's pixels; more are dropped); the number written is given back.
+function GifLzw(string_view data, unsigned long minSize, unsigned long count, unsigned char[] out) -> unsigned long throws ImageError {
+    unsigned long clear = (1 as unsigned long) << minSize
+    unsigned long stop = clear + 1
+    List<unsigned short> prefix = ListOf(4096, 0 as unsigned short)
+    List<unsigned char> suffix = ListOf(4096, 0 as unsigned char)
+    List<unsigned char> head = ListOf(4096, 0 as unsigned char)   // the first index of each entry's string
+    List<unsigned short> size = ListOf(4096, 0 as unsigned short) // each entry's length
+    for i in 0..clear {
+        suffix[i] = i as unsigned char
+        head[i] = i as unsigned char
+        size[i] = 1
+    }
+    unsigned long width = minSize + 1
+    unsigned long next = clear + 2
+    long prev = -1
+    unsigned long got = 0
+    unsigned long pos = 0
+    unsigned long buf = 0
+    unsigned long bits = 0
+    while (got < count) {
+        while (bits < width && pos < data.length) {
+            buf = buf | ((data[pos] as unsigned long) << bits)
+            bits += 8
+            pos++
+        }
+        if (bits < width) { break }    // the data ends without an end code
+        unsigned long code = buf & (((1 as unsigned long) << width) - 1)
+        buf = buf >> width
+        bits -= width
+        if (code == clear) {
+            width = minSize + 1
+            next = clear + 2
+            prev = -1
+            continue
+        }
+        if (code == stop) { break }
+        if (prev < 0) {
+            if (code > clear) { throw ImageError.Invalid("GIF: an LZW code out of range") }
+        } else if (code < next || (code == next && next < 4096)) {
+            if (next < 4096) {
+                unsigned long p = prev as unsigned long
+                prefix[next] = p as unsigned short
+                suffix[next] = if (code < next) head.Get(code) else head.Get(p)
+                head[next] = head.Get(p)
+                size[next] = size.Get(p) + 1
+                next++
+                if (next == ((1 as unsigned long) << width) && width < 12) { width++ }
+            }
+        } else {
+            throw ImageError.Invalid("GIF: an LZW code out of range")
+        }
+        // the code's string, written from its last index back to its first
+        unsigned long len = size.Get(code) as unsigned long
+        unsigned long at = got + len
+        unsigned long c = code
+        while (at > got) {
+            at--
+            if (at < count) { out[at] = suffix.Get(c) }
+            c = prefix.Get(c) as unsigned long
+        }
+        got = math.Min(got + len, count)
+        prev = code as long
+    }
+    return got
+}
+
+// The rows of an interlaced frame in the order they are stored (section 20 and Appendix E): every 8th row from 0, every
+// 8th from 4, every 4th from 2, every 2nd from 1.
+function GifRows(unsigned long h, bool interlaced) -> List<unsigned long> {
+    List<unsigned long> rows = List<unsigned long>()
+    if (!interlaced) {
+        for y in 0..h { rows.Push(y) }
+        return rows
+    }
+    unsigned long[4] start = [0, 4, 2, 1]
+    unsigned long[4] step = [8, 8, 4, 2]
+    for (unsigned long k = 0; k < 4; k++) {
+        for (unsigned long y = start[k]; y < h; y += step[k]) { rows.Push(y) }
+    }
+    return rows
+}
+
+// The blocks of a GIF file (sections 17 to 27): the header, the Logical Screen Descriptor and its Global Color Table,
+// then Image Descriptors (each with its Local Color Table and LZW data), extensions and the Trailer. A Graphic Control
+// Extension (section 23) gives the next picture its transparent index, delay and disposal; other extensions (comments,
+// plain text, applications such as the NETSCAPE2.0 loop count) are passed over. Only the first frame when !all.
+function GifDecode(string_view d, bool all) -> List<GifFrame> throws ImageError {
+    unsigned long n = d.length
+    if (n < 13 || d[0] != 71 || d[1] != 73 || d[2] != 70 || d[3] != 56 || (d[4] != 55 && d[4] != 57) || d[5] != 97) {
+        throw ImageError.Invalid("not a GIF file")
+    }
+    long w = U16le(d, 6) as long
+    long h = U16le(d, 8) as long
+    try CheckSize(w, h)
+    unsigned long packed = d[10] as unsigned long
+    unsigned long p = 13
+    List<Color> global = List<Color>()
+    bool hasGlobal = (packed & 0x80) != 0
+    if (hasGlobal) { global = try GifTable(d, ref p, (2 as unsigned long) << (packed & 7)) }
+    unsigned long canvasPixels = (w as unsigned long) * (h as unsigned long)
+    Image canvas = Blank(w as int, h as int, RGBA)
+    List<GifFrame> frames = List<GifFrame>()
+    // the Graphic Control Extension waiting for the next picture
+    bool hasKey = false
+    unsigned long key = 0
+    int delay = 0
+    int disposal = 0
+    bool ended = false
+    while (!ended) {
+        if (p >= n) {
+            // a file whose trailer is missing but whose last block is whole is still read
+            if (frames.Length() > 0) { break }
+            throw ImageError.Invalid("GIF: the file ends before its first picture")
+        }
+        unsigned long kind = d[p] as unsigned long
+        p++
+        if (kind == 0x3B) {
+            ended = true
+        } else if (kind == 0x21) {
+            if (p >= n) { throw ImageError.Invalid("GIF: the file ends inside an extension") }
+            unsigned long label = d[p] as unsigned long
+            p++
+            string unused = string()
+            if (label == 0xF9) {
+                if (n - p < 6 || d[p] != 4) { throw ImageError.Invalid("GIF: a Graphic Control Extension of a wrong size") }
+                unsigned long flags = d[p + 1] as unsigned long
+                disposal = ((flags >> 2) & 7) as int
+                delay = U16le(d, p + 2) as int
+                hasKey = (flags & 1) != 0
+                key = d[p + 4] as unsigned long
+                p += 5
+                try GifBlocks(d, ref p, ref unused, false)
+            } else {
+                try GifBlocks(d, ref p, ref unused, false)
+                if (label == 0x01) {
+                    // a Plain Text Extension is a picture of its own (not drawn here): the control block was for it
+                    hasKey = false
+                    delay = 0
+                    disposal = 0
+                }
+            }
+        } else if (kind == 0x2C) {
+            if (n - p < 9) { throw ImageError.Invalid("GIF: an Image Descriptor is cut short") }
+            unsigned long fx = U16le(d, p)
+            unsigned long fy = U16le(d, p + 2)
+            unsigned long fw = U16le(d, p + 4)
+            unsigned long fh = U16le(d, p + 6)
+            unsigned long fp = d[p + 8] as unsigned long
+            p += 9
+            if (fw * fh > MAX_PIXELS) { throw ImageError.Invalid("GIF: a frame is larger than MAX_PIXELS") }
+            List<Color> local = List<Color>()
+            bool hasLocal = (fp & 0x80) != 0
+            if (hasLocal) { local = try GifTable(d, ref p, (2 as unsigned long) << (fp & 7)) }
+            if (p >= n) { throw ImageError.Invalid("GIF: the file ends before the image data") }
+            unsigned long minSize = d[p] as unsigned long
+            p++
+            // the code size is the bits of a colour index: more than 8 would give indexes no table can hold
+            if (minSize < 1 || minSize > 8) { throw ImageError.Invalid("GIF: the LZW minimum code size must be 1 to 8") }
+            string data = string()
+            try GifBlocks(d, ref p, ref data, true)
+            if (all) {
+                if (frames.Length() + 1 > MAX_PIXELS / canvasPixels) {
+                    throw ImageError.Invalid("GIF: the frames together are larger than MAX_PIXELS")
+                }
+            }
+            unsigned long count = fw * fh
+            List<unsigned char> idx = ListOf(count, 0 as unsigned char)
+            unsigned long got = try GifLzw(data.AsStr(), minSize, count, idx.Items())
+            if (got < count) { throw ImageError.Invalid("GIF: the image data ends before the frame is full") }
+            if (!hasLocal && !hasGlobal) { throw ImageError.Invalid("GIF: a frame has no colour table") }
+            Image before = if (disposal == 3 && all) canvas.Copy() else Blank(0, 0, RGBA)
+            // the frame drawn on the canvas, the part outside cut off
+            List<unsigned long> rows = GifRows(fh, (fp & 0x40) != 0)
+            unsigned long cw = w as unsigned long
+            unsigned long ch = h as unsigned long
+            for r in 0..fh {
+                unsigned long y = fy + rows.Get(r)
+                if (y >= ch) { continue }
+                for c in 0..fw {
+                    unsigned long x = fx + c
+                    if (x >= cw) { continue }
+                    unsigned long v = idx.Get(r * fw + c) as unsigned long
+                    if (hasKey && v == key) { continue }
+                    if (v >= (if (hasLocal) local.Length() else global.Length())) {
+                        throw ImageError.Invalid("GIF: a colour index is past the colour table")
+                    }
+                    Color col = if (hasLocal) local.Get(v) else global.Get(v)
+                    unsigned long o = (y * cw + x) * 4
+                    canvas.pixels[o] = col.r
+                    canvas.pixels[o + 1] = col.g
+                    canvas.pixels[o + 2] = col.b
+                    canvas.pixels[o + 3] = 255
+                }
+            }
+            frames.Push(GifFrame { image = canvas.Copy(), delay = delay, disposal = disposal, left = fx as int,
+                                   top = fy as int, width = fw as int, height = fh as int })
+            if (!all) { break }
+            // the frame's disposal, before the next one is drawn
+            if (disposal == 2) {
+                FillRect(ref canvas, fx as int, fy as int, fw as int, fh as int, Color { r = 0, g = 0, b = 0, a = 0 })
+            } else if (disposal == 3) {
+                canvas = before.Copy()
+            }
+            hasKey = false
+            delay = 0
+            disposal = 0
+        } else {
+            throw ImageError.Invalid("GIF: an unknown block")
+        }
+    }
+    if (frames.Length() == 0) { throw ImageError.Invalid("GIF: the file has no picture") }
+    return frames
+}
+
+// ======== JPEG files (ITU-T T.81 | ISO/IEC 10918-1, 1992; JFIF 1.02; Exif's orientation tag)
+
+// What ReadJpegInfo finds in a JPEG file's headers. `orientation` is the Exif Orientation tag (TIFF 6.0 tag 274: 1 the
+// rows are as stored, 2 mirrored left to right, 3 turned half round, 4 mirrored top to bottom, 5 mirrored along the
+// top-left to bottom-right diagonal, 6 to be turned a quarter clockwise to show it, 7 mirrored along the other diagonal,
+// 8 to be turned a quarter anticlockwise), 1 when the file has none. ReadJpeg does not turn the picture: the caller
+// decides (Rotate90 for 6, Rotate270 for 8, Rotate180 for 3, the flips for the others).
+public struct JpegInfo {
+    public int width
+    public int height
+    public int components      // 1 grey, 3 colour
+    public bool progressive    // SOF2
+    public int orientation
+    public bool jfif           // an APP0 "JFIF" segment
+    public bool adobe          // an APP14 "Adobe" segment
+    public int adobeTransform  // its colour transform: 0 none (RGB), 1 YCbCr, 2 YCCK; -1 with no Adobe segment
+}
+
+// One Huffman table (T.81 Annex C and section F.2.2.3): for each code length l (1 to 16) the largest code of that
+// length (-1 when there is none) and what turns a code of that length into an index into `vals`.
+struct JpegHuff {
+    public bool defined
+    public long[17] maxCode
+    public long[17] offset
+    public unsigned char[256] vals
+}
+
+// One component of the frame (section B.2.2) and, once a scan has it, its coefficients: bw x bh blocks of 64, in
+// natural (row by row) order inside a block, as decoded (not yet multiplied by the quantisation table, which is taken
+// when the component's first scan starts, into q in natural order).
+struct JpegComp {
+    public int id
+    public unsigned long h
+    public unsigned long v
+    public unsigned long tq
+    public unsigned long td
+    public unsigned long ta
+    public long pred
+    public unsigned long bw
+    public unsigned long bh
+    public List<short> coef
+    public List<long> q
+}
+
+// The entropy-coded data being read (sections F.1.2.3 and F.2.2.5): bits from the top of `buf`, a 0xFF byte followed
+// by 0x00 is one 0xFF byte, and a marker (0xFF and anything else) or the end of the file gives zero bits, counted in
+// `fake`: a decoder that needs one of them has found the data cut short. `eobrun` is the progressive end-of-band run.
+struct JpegBits {
+    public unsigned long pos
+    public unsigned long buf
+    public long cnt
+    public long fake
+    public bool atMarker
+    public long eobrun
+}
+
+// Everything a JPEG file has told the reader so far.
+struct JpegState {
+    public JpegInfo info
+    public bool frame
+    public bool scanned
+    public unsigned long hmax
+    public unsigned long vmax
+    public unsigned long mcux
+    public unsigned long mcuy
+    public unsigned long restart
+    public List<JpegComp> comps
+    public List<JpegHuff> huff       // 0 to 3 DC tables, 4 to 7 AC tables
+    public List<long> quant          // 4 tables of 64 values, in zig-zag order
+    public List<bool> quantSet
+}
+
+// The zig-zag order (T.81 Figure 5): kZigzag[k] is the natural index (row * 8 + column) of the k-th coefficient.
+function MakeZigzag() -> unsigned long[64] {
+    unsigned long[64] z
+    unsigned long k = 0
+    for (unsigned long s = 0; s < 15; s++) {
+        // diagonal s: the cells with row + column = s; odd diagonals go down-left, even ones up-right
+        unsigned long lo = if (s > 7) s - 7 else 0
+        unsigned long hi = if (s < 7) s else 7
+        for i in 0..(hi - lo + 1) {
+            unsigned long row = if (s % 2 == 1) lo + i else hi - i
+            z[k] = row * 8 + (s - row)
+            k++
+        }
+    }
+    return z
+}
+unsigned long[64] kZigzag = MakeZigzag()
+
+// The inverse DCT of section A.3.3 split into two passes of eight: kIdct[x * 8 + u] = C(u) / 2 * cos((2x + 1) u pi / 16),
+// with C(0) = 1 / sqrt(2) and C(u) = 1 otherwise, so a block is the columns' sums of the rows' sums.
+function MakeIdct() -> double[64] {
+    double[64] t
+    for (unsigned long x = 0; x < 8; x++) {
+        for (unsigned long u = 0; u < 8; u++) {
+            double cu = if (u == 0) 0.7071067811865476 else 1.0
+            t[x * 8 + u] = cu / 2.0 * math.Cos(((2 * x + 1) * u) as double * math.PI / 16.0)
+        }
+    }
+    return t
+}
+double[64] kIdct = MakeIdct()
+
+function U16be(string_view d, unsigned long p) -> unsigned long {
+    return ((d[p] as unsigned long) << 8) | (d[p + 1] as unsigned long)
+}
+
+// A JPEG file: baseline and extended sequential DCT (SOF0, SOF1) and progressive DCT (SOF2, with spectral selection and
+// successive approximation, Annex G), 8-bit samples, Huffman coding; 1 component (grey) or 3 (YCbCr as JFIF says, or
+// RGB when an Adobe APP14 segment says there is no colour transform), any sampling factors 1 to 4; restart intervals
+// (DRI, RST0 to RST7); 8 and 16-bit quantisation tables. The result is GRAY or RGB. The inverse DCT is the formula of
+// section A.3.3 worked in double precision and rounded once, so a flat block comes back exactly; chroma is spread to
+// the full size by repeating each sample over the pixels it covers. Refused with an ImageError naming what it is:
+// lossless, hierarchical and arithmetic-coded files, 12-bit samples, 2 or 4 components (CMYK, YCCK), and a height given
+// only by a DNL marker. The Exif orientation is not applied (ReadJpegInfo gives it).
+public function ReadJpeg(string_view d) -> Image throws ImageError {
+    JpegState s = NewJpegState()
+    try JpegWalk(d, ref s, true)
+    return try JpegFinish(ref s)
+}
+
+// The headers of a JPEG file up to its first scan: its size, components, whether it is progressive, the Exif
+// orientation and the JFIF and Adobe segments. The scans are not decoded.
+public function ReadJpegInfo(string_view d) -> JpegInfo throws ImageError {
+    JpegState s = NewJpegState()
+    try JpegWalk(d, ref s, false)
+    if (!s.frame) { throw ImageError.Invalid("JPEG: the file has no frame header") }
+    return s.info
+}
+
+function NewJpegState() -> JpegState {
+    List<JpegHuff> huff = List<JpegHuff>()
+    long[17] noCodes
+    for (unsigned long l = 0; l < 17; l++) { noCodes[l] = -1 }
+    long[17] noOffsets
+    unsigned char[256] noVals
+    for (unsigned long i = 0; i < 8; i++) { huff.Push(JpegHuff { defined = false, maxCode = noCodes, offset = noOffsets, vals = noVals }) }
+    return JpegState {
+        info = JpegInfo { width = 0, height = 0, components = 0, progressive = false, orientation = 1, jfif = false,
+                          adobe = false, adobeTransform = -1 },
+        frame = false, scanned = false, hmax = 1, vmax = 1, mcux = 0, mcuy = 0, restart = 0,
+        comps = List<JpegComp>(), huff = huff, quant = ListOf(256, 0 as long), quantSet = ListOf(4, false)
+    }
+}
+
+// The segments of the file (section B.1.1.2 and Table B.1): every marker but SOI, EOI, RSTn and TEM is followed by a
+// two-byte length that counts itself. With !scans the walk stops at the first SOS.
+function JpegWalk(string_view d, ref JpegState s, bool scans) throws ImageError {
+    unsigned long n = d.length
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) { throw ImageError.Invalid("not a JPEG file") }
+    unsigned long p = 2
+    bool afterScan = false
+    while (true) {
+        if (p >= n) {
+            // a file cut short, even between the scans of a progressive picture, is refused
+            if (s.scanned) { throw ImageError.Invalid("JPEG: the file ends without an end-of-image marker") }
+            throw ImageError.Invalid("JPEG: the file ends before its image data")
+        }
+        if (d[p] != 0xFF) {
+            // only the end of an entropy-coded segment may have bytes before the next marker
+            if (afterScan) {
+                p++
+                continue
+            }
+            throw ImageError.Invalid("JPEG: a marker was expected")
+        }
+        while (p < n && d[p] == 0xFF) { p++ }   // fill bytes
+        if (p >= n) { continue }
+        unsigned long m = d[p] as unsigned long
+        p++
+        if (m == 0 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) {
+            if (m == 0 && !afterScan) { throw ImageError.Invalid("JPEG: a marker was expected") }
+            continue      // a stuffed byte or a stray RSTn after a scan, or TEM: nothing follows them
+        }
+        if (m == 0xD9) {
+            if (!s.scanned && scans) { throw ImageError.Invalid("JPEG: the file has no scan") }
+            return
+        }
+        if (m == 0xD8) { throw ImageError.Invalid("JPEG: a second start-of-image marker") }
+        if (n - p < 2) { throw ImageError.Invalid("JPEG: a segment is cut short") }
+        unsigned long len = U16be(d, p)
+        if (len < 2 || n - p < len) { throw ImageError.Invalid("JPEG: a segment is longer than the file") }
+        unsigned long body = p + 2
+        unsigned long blen = len - 2
+        afterScan = false
+        if (m == 0xC0 || m == 0xC1 || m == 0xC2) {
+            try JpegFrame(d, body, blen, m == 0xC2, ref s)
+        } else if (m == 0xC3 || m == 0xC7 || m == 0xCB || m == 0xCF) {
+            throw ImageError.Invalid("JPEG: lossless JPEG is not read")
+        } else if (m == 0xC5 || m == 0xC6 || m == 0xDE || m == 0xDF) {
+            throw ImageError.Invalid("JPEG: hierarchical JPEG is not read")
+        } else if (m == 0xC9 || m == 0xCA || m == 0xCD || m == 0xCE || m == 0xCC) {
+            throw ImageError.Invalid("JPEG: arithmetic coding is not read")
+        } else if (m == 0xC4) {
+            try JpegHuffTables(d, body, blen, ref s)
+        } else if (m == 0xDB) {
+            try JpegQuantTables(d, body, blen, ref s)
+        } else if (m == 0xDD) {
+            if (blen != 2) { throw ImageError.Invalid("JPEG: a DRI segment of a wrong size") }
+            s.restart = U16be(d, body)
+        } else if (m == 0xDA) {
+            if (!scans) {
+                if (!s.frame) { throw ImageError.Invalid("JPEG: a scan before the frame header") }
+                return
+            }
+            p = try JpegScan(d, body, blen, ref s)
+            afterScan = true
+            continue
+        } else if (m == 0xDC) {
+            throw ImageError.Invalid("JPEG: a height given by a DNL marker is not read")
+        } else if (m == 0xE0) {
+            if (blen >= 5 && d[body] == 74 && d[body + 1] == 70 && d[body + 2] == 73 && d[body + 3] == 70 && d[body + 4] == 0) {
+                s.info.jfif = true
+            }
+        } else if (m == 0xE1) {
+            JpegExif(d, body, blen, ref s.info)
+        } else if (m == 0xEE) {
+            if (blen >= 12 && d[body] == 65 && d[body + 1] == 100 && d[body + 2] == 111 && d[body + 3] == 98 && d[body + 4] == 101) {
+                s.info.adobe = true
+                s.info.adobeTransform = d[body + 11] as int
+            }
+        } else if (m >= 0xE0 && m <= 0xEF) {
+            // other application segments: not needed
+        } else if (m == 0xFE) {
+            // a comment
+        } else {
+            throw ImageError.Invalid("JPEG: an unknown marker")
+        }
+        p = body + blen
+    }
+}
+
+// SOF0, SOF1 and SOF2 (section B.2.2): precision, height, width and the components with their sampling factors and
+// quantisation table numbers.
+function JpegFrame(string_view d, unsigned long p, unsigned long len, bool progressive, ref JpegState s) throws ImageError {
+    if (s.frame) { throw ImageError.Invalid("JPEG: a second frame header") }
+    if (len < 6) { throw ImageError.Invalid("JPEG: the frame header is cut short") }
+    if (d[p] != 8) { throw ImageError.Invalid("JPEG: only 8-bit samples are read") }
+    long h = U16be(d, p + 1) as long
+    long w = U16be(d, p + 3) as long
+    unsigned long nc = d[p + 5] as unsigned long
+    if (h == 0) { throw ImageError.Invalid("JPEG: a height given by a DNL marker is not read") }
+    try CheckSize(w, h)
+    if (nc == 4) { throw ImageError.Invalid("JPEG: 4-component (CMYK or YCCK) pictures are not read") }
+    if (nc != 1 && nc != 3) { throw ImageError.Invalid("JPEG: only 1 or 3 components are read") }
+    if (len != 6 + 3 * nc) { throw ImageError.Invalid("JPEG: the frame header has a wrong size") }
+    for i in 0..nc {
+        unsigned long q = p + 6 + 3 * i
+        unsigned long hs = (d[q + 1] as unsigned long) >> 4
+        unsigned long vs = (d[q + 1] as unsigned long) & 15
+        unsigned long tq = d[q + 2] as unsigned long
+        if (hs < 1 || hs > 4 || vs < 1 || vs > 4) { throw ImageError.Invalid("JPEG: sampling factors must be 1 to 4") }
+        if (tq > 3) { throw ImageError.Invalid("JPEG: a quantisation table number above 3") }
+        for j in 0..s.comps.Length() {
+            if (s.comps.Get(j).id == (d[q] as int)) { throw ImageError.Invalid("JPEG: two components with one identifier") }
+        }
+        s.comps.Push(JpegComp { id = d[q] as int, h = hs, v = vs, tq = tq, td = 0, ta = 0, pred = 0, bw = 0, bh = 0,
+                                coef = List<short>(), q = List<long>() })
+        s.hmax = math.Max(s.hmax, hs)
+        s.vmax = math.Max(s.vmax, vs)
+    }
+    unsigned long uw = w as unsigned long
+    unsigned long uh = h as unsigned long
+    s.mcux = (uw + 8 * s.hmax - 1) / (8 * s.hmax)
+    s.mcuy = (uh + 8 * s.vmax - 1) / (8 * s.vmax)
+    for i in 0..nc {
+        ref var c = s.comps.At(i)
+        c.bw = s.mcux * c.h
+        c.bh = s.mcuy * c.v
+    }
+    s.info.width = w as int
+    s.info.height = h as int
+    s.info.components = nc as int
+    s.info.progressive = progressive
+    s.frame = true
+}
+
+// DHT (section B.2.4.2): one or more tables, each its class (0 DC, 1 AC), number, 16 counts of codes by length and its
+// values. The codes are given out as Annex C says: in order of length, each length's codes counting up from the last
+// code of the length before, doubled. A table whose codes do not fit in their lengths is refused.
+function JpegHuffTables(string_view d, unsigned long from, unsigned long len, ref JpegState s) throws ImageError {
+    unsigned long p = from
+    unsigned long end = p + len
+    while (p < end) {
+        if (end - p < 17) { throw ImageError.Invalid("JPEG: a Huffman table is cut short") }
+        unsigned long tc = (d[p] as unsigned long) >> 4
+        unsigned long th = (d[p] as unsigned long) & 15
+        if (tc > 1 || th > 3) { throw ImageError.Invalid("JPEG: a Huffman table of an unknown class or number") }
+        unsigned long total = 0
+        for (unsigned long l = 1; l < 17; l++) { total += d[p + l] as unsigned long }
+        if (total > 256 || end - p - 17 < total) { throw ImageError.Invalid("JPEG: a Huffman table is cut short or too long") }
+        ref var t = s.huff.At(tc * 4 + th)
+        long code = 0
+        long k = 0
+        for (unsigned long l = 1; l < 17; l++) {
+            long count = d[p + l] as long
+            if (count == 0) {
+                t.maxCode[l] = -1
+                t.offset[l] = 0
+            } else {
+                t.offset[l] = k - code
+                code += count
+                k += count
+                t.maxCode[l] = code - 1
+                if (code > ((1 as long) << (l as long))) { throw ImageError.Invalid("JPEG: a Huffman table whose codes do not fit") }
+            }
+            code = code * 2
+        }
+        for i in 0..total { t.vals[i] = d[p + 17 + i] }
+        t.defined = true
+        p += 17 + total
+    }
+}
+
+// DQT (section B.2.4.1): tables of 64 values in zig-zag order, 8 bits (Pq 0) or 16 bits (Pq 1) each.
+function JpegQuantTables(string_view d, unsigned long from, unsigned long len, ref JpegState s) throws ImageError {
+    unsigned long p = from
+    unsigned long end = p + len
+    while (p < end) {
+        unsigned long pq = (d[p] as unsigned long) >> 4
+        unsigned long tq = (d[p] as unsigned long) & 15
+        if (pq > 1 || tq > 3) { throw ImageError.Invalid("JPEG: a quantisation table of an unknown precision or number") }
+        unsigned long size = if (pq == 0) 64 else 128
+        if (end - p - 1 < size) { throw ImageError.Invalid("JPEG: a quantisation table is cut short") }
+        for (unsigned long k = 0; k < 64; k++) {
+            long v = if (pq == 0) d[p + 1 + k] as long else U16be(d, p + 1 + 2 * k) as long
+            s.quant[tq * 64 + k] = v
+        }
+        s.quantSet[tq] = true
+        p += 1 + size
+    }
+}
+
+// The Exif APP1 segment's Orientation (Exif 2.3 section 4.6.4, TIFF 6.0): "Exif" and two zero bytes, then a TIFF
+// header (II or MM byte order, 42, the offset of the first IFD), and in that IFD a tag 274 of type SHORT. A damaged or
+// missing tag leaves the orientation at 1; it never stops the picture from being read.
+function JpegExif(string_view d, unsigned long p, unsigned long len, ref JpegInfo info) {
+    if (len < 14 || d[p] != 69 || d[p + 1] != 120 || d[p + 2] != 105 || d[p + 3] != 102 || d[p + 4] != 0 || d[p + 5] != 0) {
+        return
+    }
+    unsigned long t = p + 6
+    unsigned long tl = len - 6
+    bool little = d[t] == 73 && d[t + 1] == 73
+    bool big = d[t] == 77 && d[t + 1] == 77
+    if (!little && !big) { return }
+    unsigned long magic = if (little) U16le(d, t + 2) else U16be(d, t + 2)
+    if (magic != 42) { return }
+    unsigned long ifd = if (little) U32le(d, t + 4) else U32be(d, t + 4)
+    if (ifd > tl || tl - ifd < 2) { return }
+    unsigned long count = if (little) U16le(d, t + ifd) else U16be(d, t + ifd)
+    for i in 0..count {
+        unsigned long e = ifd + 2 + 12 * i
+        if (e > tl || tl - e < 12) { return }
+        unsigned long tag = if (little) U16le(d, t + e) else U16be(d, t + e)
+        unsigned long type = if (little) U16le(d, t + e + 2) else U16be(d, t + e + 2)
+        if (tag == 274 && type == 3) {
+            unsigned long v = if (little) U16le(d, t + e + 8) else U16be(d, t + e + 8)
+            if (v >= 1 && v <= 8) { info.orientation = v as int }
+            return
+        }
+    }
+}
+
+// n bits (1 to 16) of the entropy-coded data, the first one highest.
+function JpegGet(ref JpegBits br, string_view d, long n) -> unsigned long throws ImageError {
+    if (br.cnt < n) {
+        while (br.cnt <= 56) {
+            unsigned long b = 0
+            bool real = false
+            if (!br.atMarker && br.pos < d.length) {
+                unsigned long c = d[br.pos] as unsigned long
+                if (c != 0xFF) {
+                    b = c
+                    real = true
+                    br.pos++
+                } else if (br.pos + 1 < d.length && d[br.pos + 1] == 0) {
+                    b = 0xFF
+                    real = true
+                    br.pos += 2
+                } else {
+                    br.atMarker = true
+                }
+            }
+            br.buf = br.buf | (b << ((56 - br.cnt) as unsigned long))
+            br.cnt += 8
+            if (!real) { br.fake += 8 }
+        }
+    }
+    if (br.cnt - n < br.fake) { throw ImageError.Invalid("JPEG: the compressed data ends early") }
+    unsigned long v = br.buf >> ((64 - n) as unsigned long)
+    br.buf = br.buf << (n as unsigned long)
+    br.cnt -= n
+    return v
+}
+
+// One Huffman-coded value (section F.2.2.3): a bit at a time until the code is one of its length's codes.
+function JpegDecode(ref JpegBits br, string_view d, JpegHuff t) -> long throws ImageError {
+    long code = 0
+    for (unsigned long l = 1; l < 17; l++) {
+        code = code * 2 + (try JpegGet(ref br, d, 1) as long)
+        if (code <= t.maxCode[l]) { return t.vals[(t.offset[l] + code) as unsigned long] as long }
+    }
+    throw ImageError.Invalid("JPEG: a Huffman code that is not in its table")
+}
+
+// s more bits as a signed value (sections F.2.2.1, RECEIVE and EXTEND): below 2^(s-1) is negative.
+function JpegValue(ref JpegBits br, string_view d, long s) -> long throws ImageError {
+    if (s == 0) { return 0 }
+    long v = try JpegGet(ref br, d, s) as long
+    if (v < ((1 as long) << ((s - 1) as unsigned long))) { v = v - ((1 as long) << (s as unsigned long)) + 1 }
+    return v
+}
+
+function Clamp16(long v) -> short {
+    if (v < -32768) { return -32768 }
+    if (v > 32767) { return 32767 }
+    return v as short
+}
+
+// One 8x8 block of the scan into c's coefficients at `at`. kind: 0 sequential (section F.2.2), 1 DC first, 2 DC
+// refinement, 3 AC first, 4 AC refinement (sections G.1.2.1 to G.1.2.3); ss and se the spectral band, al the bit position.
+function JpegBlock(ref JpegBits br, string_view d, ref JpegComp c, unsigned long at, JpegHuff dc, JpegHuff ac, int kind,
+                   long ss, long se, long al) throws ImageError {
+    short[] blk = c.coef.Items()[at..at + 64]
+    if (kind == 0 || kind == 1) {
+        long t = try JpegDecode(ref br, d, dc)
+        if (t > 15) { throw ImageError.Invalid("JPEG: a DC difference category above 15") }
+        c.pred += try JpegValue(ref br, d, t)
+        blk[0] = Clamp16(c.pred * ((1 as long) << (al as unsigned long)))
+        if (kind == 1) { return }
+        long k = 1
+        while (k < 64) {
+            long rs = try JpegDecode(ref br, d, ac)
+            long r = rs >> 4
+            long sz = rs & 15
+            if (sz == 0) {
+                if (r != 15) { break }
+                k += 16
+                continue
+            }
+            k += r
+            if (k > 63) { throw ImageError.Invalid("JPEG: a run of zeros past the end of a block") }
+            blk[kZigzag[k as unsigned long]] = Clamp16(try JpegValue(ref br, d, sz))
+            k++
+        }
+        return
+    }
+    if (kind == 2) {
+        if ((try JpegGet(ref br, d, 1)) == 1) { blk[0] = Clamp16((blk[0] as long) | ((1 as long) << (al as unsigned long))) }
+        return
+    }
+    if (kind == 3) {
+        if (br.eobrun > 0) {
+            br.eobrun--
+            return
+        }
+        long k = ss
+        while (k <= se) {
+            long rs = try JpegDecode(ref br, d, ac)
+            long r = rs >> 4
+            long sz = rs & 15
+            if (sz == 0) {
+                if (r < 15) {
+                    // EOBr: this block and 2^r - 1 + the next r bits more end here
+                    br.eobrun = ((1 as long) << (r as unsigned long)) - 1
+                    if (r > 0) { br.eobrun += try JpegGet(ref br, d, r) as long }
+                    break
+                }
+                k += 16
+                continue
+            }
+            k += r
+            if (k > se) { throw ImageError.Invalid("JPEG: a run of zeros past the end of the band") }
+            blk[kZigzag[k as unsigned long]] = Clamp16((try JpegValue(ref br, d, sz)) * ((1 as long) << (al as unsigned long)))
+            k++
+        }
+        return
+    }
+    // AC refinement (section G.1.2.3): coefficients that are already non-zero get one correction bit each as they are
+    // passed; a new coefficient (always +-1 at this bit) goes after `r` zero coefficients
+    long one = (1 as long) << (al as unsigned long)
+    long k = ss
+    if (br.eobrun == 0) {
+        while (k <= se) {
+            long rs = try JpegDecode(ref br, d, ac)
+            long r = rs >> 4
+            long sz = rs & 15
+            long value = 0
+            if (sz == 0) {
+                if (r < 15) {
+                    br.eobrun = (1 as long) << (r as unsigned long)
+                    if (r > 0) { br.eobrun += try JpegGet(ref br, d, r) as long }
+                    break
+                }
+                // ZRL: 16 zero coefficients
+            } else {
+                if (sz != 1) { throw ImageError.Invalid("JPEG: a refinement value that is not 1 bit") }
+                value = if ((try JpegGet(ref br, d, 1)) == 1) one else -one
+            }
+            while (k <= se) {
+                unsigned long z = kZigzag[k as unsigned long]
+                long cur = blk[z] as long
+                k++
+                if (cur != 0) {
+                    if ((try JpegGet(ref br, d, 1)) == 1 && (cur & one) == 0) {
+                        blk[z] = Clamp16(if (cur >= 0) cur + one else cur - one)
+                    }
+                } else {
+                    if (r == 0) {
+                        if (value != 0) { blk[z] = Clamp16(value) }
+                        break
+                    }
+                    r--
+                }
+            }
+        }
+    }
+    if (br.eobrun > 0) {
+        // the rest of the band: only correction bits
+        while (k <= se) {
+            unsigned long z = kZigzag[k as unsigned long]
+            long cur = blk[z] as long
+            if (cur != 0 && (try JpegGet(ref br, d, 1)) == 1 && (cur & one) == 0) {
+                blk[z] = Clamp16(if (cur >= 0) cur + one else cur - one)
+            }
+            k++
+        }
+        br.eobrun--
+    }
+}
+
+// After a restart interval: the bits left are dropped and the next marker must be RST0 to RST7 (section F.1.2.3).
+function JpegRestart(ref JpegBits br, string_view d) throws ImageError {
+    unsigned long p = br.pos
+    while (p + 1 < d.length && !(d[p] == 0xFF && d[p + 1] != 0 && d[p + 1] != 0xFF)) { p++ }
+    if (p + 1 >= d.length || d[p + 1] < 0xD0 || d[p + 1] > 0xD7) { throw ImageError.Invalid("JPEG: a restart marker was expected") }
+    br.pos = p + 2
+    br.buf = 0
+    br.cnt = 0
+    br.fake = 0
+    br.atMarker = false
+    br.eobrun = 0
+}
+
+// SOS (section B.2.3) and its entropy-coded data: the components of the scan with their table numbers, the spectral
+// band and the successive-approximation bits. Interleaved scans go MCU by MCU (each component's h x v blocks in turn,
+// section A.2.3); a scan of one component goes block by block over the blocks its own size needs (section A.2.2).
+// Gives the position after the data.
+function JpegScan(string_view d, unsigned long p, unsigned long len, ref JpegState s) -> unsigned long throws ImageError {
+    if (!s.frame) { throw ImageError.Invalid("JPEG: a scan before the frame header") }
+    if (len < 1) { throw ImageError.Invalid("JPEG: the scan header is cut short") }
+    unsigned long ns = d[p] as unsigned long
+    if (ns < 1 || ns > 4 || len != 4 + 2 * ns) { throw ImageError.Invalid("JPEG: the scan header has a wrong size") }
+    List<unsigned long> which = List<unsigned long>()
+    for i in 0..ns {
+        int id = d[p + 1 + 2 * i] as int
+        unsigned long found = s.comps.Length()
+        for j in 0..s.comps.Length() {
+            if (s.comps.Get(j).id == id) { found = j }
+        }
+        if (found == s.comps.Length()) { throw ImageError.Invalid("JPEG: a scan names a component the frame does not have") }
+        ref var c = s.comps.At(found)
+        c.td = (d[p + 2 + 2 * i] as unsigned long) >> 4
+        c.ta = (d[p + 2 + 2 * i] as unsigned long) & 15
+        if (c.td > 3 || c.ta > 3) { throw ImageError.Invalid("JPEG: a Huffman table number above 3") }
+        which.Push(found)
+    }
+    unsigned long q = p + 1 + 2 * ns
+    long ss = d[q] as long
+    long se = d[q + 1] as long
+    long ah = (d[q + 2] as long) >> 4
+    long al = (d[q + 2] as long) & 15
+    int kind = 0
+    if (!s.info.progressive) {
+        if (ss != 0 || se != 63 || ah != 0 || al != 0) { throw ImageError.Invalid("JPEG: a sequential scan must cover all 64 coefficients") }
+    } else {
+        if (ss == 0) {
+            if (se != 0) { throw ImageError.Invalid("JPEG: a progressive DC scan with AC coefficients") }
+            kind = if (ah == 0) 1 else 2
+        } else {
+            if (se < ss || se > 63 || ns != 1) { throw ImageError.Invalid("JPEG: a progressive AC scan of a wrong band or with more than one component") }
+            kind = if (ah == 0) 3 else 4
+        }
+        if (ah > 13 || al > 13) { throw ImageError.Invalid("JPEG: successive approximation past 13 bits") }
+    }
+    // the blocks of the scan; the data must have at least a bit for each (every block codes its DC or a refinement bit)
+    unsigned long blocks = 0
+    if (ns == 1) {
+        blocks = JpegCompBlocksW(s, which.Get(0)) * JpegCompBlocksH(s, which.Get(0))
+    } else {
+        foreach (ci in which.Items()) { blocks += s.mcux * s.mcuy * s.comps.Get(ci).h * s.comps.Get(ci).v }
+    }
+    unsigned long start = p + len
+    foreach (ci in which.Items()) {
+        ref var c = s.comps.At(ci)
+        bool needDc = kind <= 1
+        bool needAc = kind == 0 || kind >= 3
+        if (needDc && !s.huff.Get(c.td).defined) { throw ImageError.Invalid("JPEG: a scan uses a DC Huffman table that is not defined") }
+        if (needAc && !s.huff.Get(4 + c.ta).defined) { throw ImageError.Invalid("JPEG: a scan uses an AC Huffman table that is not defined") }
+        if (c.coef.Length() == 0) {
+            if (kind >= 3) { throw ImageError.Invalid("JPEG: an AC scan before the component's DC scan") }
+            if ((d.length - start) * 8 < blocks) { throw ImageError.Invalid("JPEG: the compressed data is too short for the picture") }
+            if (!s.quantSet.Get(c.tq)) { throw ImageError.Invalid("JPEG: a quantisation table is used before it is defined") }
+            c.coef = ListOf(c.bw * c.bh * 64, 0 as short)
+            c.q = ListOf(64, 0 as long)
+            for (unsigned long k = 0; k < 64; k++) { c.q[kZigzag[k]] = s.quant.Get(c.tq * 64 + k) }
+        }
+        c.pred = 0
+    }
+    var br = JpegBits { pos = start, buf = 0, cnt = 0, fake = 0, atMarker = false, eobrun = 0 }
+    unsigned long done = 0
+    if (ns == 1) {
+        unsigned long ci = which.Get(0)
+        unsigned long bw = JpegCompBlocksW(s, ci)
+        unsigned long bh = JpegCompBlocksH(s, ci)
+        unsigned long td = s.comps.Get(ci).td
+        unsigned long ta = 4 + s.comps.Get(ci).ta
+        for by in 0..bh {
+            for bx in 0..bw {
+                if (s.restart > 0 && done > 0 && done % s.restart == 0) {
+                    try JpegRestart(ref br, d)
+                    s.comps.At(ci).pred = 0
+                }
+                unsigned long at = (by * s.comps.Get(ci).bw + bx) * 64
+                try JpegBlock(ref br, d, ref s.comps.At(ci), at, s.huff.Get(td), s.huff.Get(ta), kind, ss, se, al)
+                done++
+            }
+        }
+    } else {
+        for my in 0..s.mcuy {
+            for mx in 0..s.mcux {
+                if (s.restart > 0 && done > 0 && done % s.restart == 0) {
+                    try JpegRestart(ref br, d)
+                    foreach (ci in which.Items()) { s.comps.At(ci).pred = 0 }
+                }
+                foreach (ci in which.Items()) {
+                    unsigned long hh = s.comps.Get(ci).h
+                    unsigned long vv = s.comps.Get(ci).v
+                    unsigned long td = s.comps.Get(ci).td
+                    unsigned long ta = 4 + s.comps.Get(ci).ta
+                    for by in 0..vv {
+                        for bx in 0..hh {
+                            unsigned long at = ((my * vv + by) * s.comps.Get(ci).bw + mx * hh + bx) * 64
+                            try JpegBlock(ref br, d, ref s.comps.At(ci), at, s.huff.Get(td), s.huff.Get(ta), kind, ss, se, al)
+                        }
+                    }
+                }
+                done++
+            }
+        }
+    }
+    s.scanned = true
+    return br.pos
+}
+
+// The blocks across and down a component needs for its own size (section A.2.2: ceil(ceil(X * h / hmax) / 8)).
+function JpegCompBlocksW(JpegState s, unsigned long ci) -> unsigned long {
+    unsigned long cw = ((s.info.width as unsigned long) * s.comps.Get(ci).h + s.hmax - 1) / s.hmax
+    return (cw + 7) / 8
+}
+function JpegCompBlocksH(JpegState s, unsigned long ci) -> unsigned long {
+    unsigned long ch = ((s.info.height as unsigned long) * s.comps.Get(ci).v + s.vmax - 1) / s.vmax
+    return (ch + 7) / 8
+}
+
+// The picture from the coefficients: each block multiplied by its quantisation table, the inverse DCT (section A.3.3),
+// 128 added back (the level shift of section A.3.1), rounded and kept to 0 .. 255; then the components put together at
+// full size and YCbCr turned into RGB with JFIF 1.02's equations (R = Y + 1.402 (Cr - 128), G = Y - 0.344136 (Cb - 128)
+// - 0.714136 (Cr - 128), B = Y + 1.772 (Cb - 128)), worked in whole numbers scaled by 65536 and rounded.
+function JpegFinish(ref JpegState s) -> Image throws ImageError {
+    if (!s.frame) { throw ImageError.Invalid("JPEG: the file has no frame header") }
+    if (!s.scanned) { throw ImageError.Invalid("JPEG: the file has no scan") }
+    unsigned long nc = s.comps.Length()
+    List<List<unsigned char>> planes = List<List<unsigned char>>()
+    double[64] f
+    double[64] tmp
+    for ci in 0..nc {
+        ref var c = s.comps.At(ci)
+        if (c.coef.Length() == 0) { throw ImageError.Invalid("JPEG: a component has no scan") }
+        unsigned long pw = c.bw * 8
+        List<unsigned char> plane = ListOf(pw * c.bh * 8, 0 as unsigned char)
+        for by in 0..c.bh {
+            for bx in 0..c.bw {
+                unsigned long at = (by * c.bw + bx) * 64
+                for (unsigned long i = 0; i < 64; i++) { f[i] = ((c.coef.Get(at + i) as long) * c.q.Get(i)) as double }
+                // rows: tmp[y * 8 + x] = sum over u of kIdct[x * 8 + u] * f[y * 8 + u]
+                for (unsigned long y = 0; y < 8; y++) {
+                    for (unsigned long x = 0; x < 8; x++) {
+                        double sum = 0.0
+                        for (unsigned long u = 0; u < 8; u++) { sum += kIdct[x * 8 + u] * f[y * 8 + u] }
+                        tmp[y * 8 + x] = sum
+                    }
+                }
+                // columns, then the level shift
+                for (unsigned long x = 0; x < 8; x++) {
+                    for (unsigned long y = 0; y < 8; y++) {
+                        double sum = 0.0
+                        for (unsigned long v = 0; v < 8; v++) { sum += kIdct[y * 8 + v] * tmp[v * 8 + x] }
+                        plane[(by * 8 + y) * pw + bx * 8 + x] = Byte(math.Floor(sum + 128.5) as long)
+                    }
+                }
+            }
+        }
+        planes.Push(plane)
+    }
+    unsigned long w = s.info.width as unsigned long
+    unsigned long h = s.info.height as unsigned long
+    int channels = if (nc == 1) GRAY else RGB
+    Image img = Blank(w as int, h as int, channels)
+    bool ycc = !(s.info.adobe && s.info.adobeTransform == 0)
+    List<unsigned long> pws = List<unsigned long>()
+    List<unsigned long> hs = List<unsigned long>()
+    List<unsigned long> vs = List<unsigned long>()
+    for ci in 0..nc {
+        pws.Push(s.comps.Get(ci).bw * 8)
+        hs.Push(s.comps.Get(ci).h)
+        vs.Push(s.comps.Get(ci).v)
+    }
+    for y in 0..h {
+        for x in 0..w {
+            unsigned long o = (y * w + x) * nc
+            if (nc == 1) {
+                img.pixels[o] = planes.Get(0).Get(y * pws.Get(0) + x)
+                continue
+            }
+            long[3] smp
+            for (unsigned long ci = 0; ci < 3; ci++) {
+                unsigned long cx = x * hs.Get(ci) / s.hmax
+                unsigned long cy = y * vs.Get(ci) / s.vmax
+                smp[ci] = planes.Get(ci).Get(cy * pws.Get(ci) + cx) as long
+            }
+            if (!ycc) {
+                for (unsigned long ci = 0; ci < 3; ci++) { img.pixels[o + ci] = smp[ci] as unsigned char }
+                continue
+            }
+            long cb = smp[1] - 128
+            long cr = smp[2] - 128
+            img.pixels[o] = Byte(smp[0] + ((91881 * cr + 32768) >> 16))
+            img.pixels[o + 1] = Byte(smp[0] + ((-22554 * cb - 46802 * cr + 32768) >> 16))
+            img.pixels[o + 2] = Byte(smp[0] + ((116130 * cb + 32768) >> 16))
+        }
+    }
+    return img
 }

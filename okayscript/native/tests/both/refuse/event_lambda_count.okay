@@ -1,0 +1,3 @@
+// A lambda with another number of parameters than the event gives: OS2002 (design note 241).
+event Tick(int n, string_view s)
+Tick += (int n) => print(n)

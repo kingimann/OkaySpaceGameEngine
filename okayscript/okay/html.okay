@@ -256,6 +256,64 @@ public struct Page {
         return e
     }
 
+    // Keyed lists (W12): `element` marked as the container of list `name` (an identifier: data-okay-list), whose
+    // children are the list's items, each a component root marked with Mark (data-okay-component and data-okay-key, the
+    // key telling one item from another). okay.web.hydrate's Keyed finds the list by its name and, when the list
+    // changes in the browser, adds, removes and moves only the items whose keys came, went or moved; every other item
+    // stays the same element. The container should hold nothing but its items. False when refused.
+    public function KeyedList(ref this, long element, string_view name) -> bool {
+        if (!GoodTag(name)) {
+            refused++
+            return false
+        }
+        return Set(element, "data-okay-list", name)
+    }
+
+    // Reading a page back (what okay.web.hydrate's Build needs to make the same elements in the browser):
+    // the numbers of a node's children, in order (none for a text node or a number that is not a node).
+    public function Children(this, long n) -> List<long> {
+        List<long> out = List<long>()
+        if (n >= 0 && (n as unsigned long) < nodes.Length()) {
+            foreach (c in nodes[n as unsigned long].children) {
+                out.Push(c)
+            }
+        }
+        return out
+    }
+    // An element's tag name; "" for a text node or a number that is not a node.
+    public function TagOf(this, long n) -> string_view {
+        if (!IsElement(n)) {
+            return ""
+        }
+        return nodes[n as unsigned long].name.AsStr()
+    }
+    // A text node's text (raw text of script and style too, as written); "" for an element or a number that is not a node.
+    public function TextOf(this, long n) -> string_view {
+        if (n < 0 || (n as unsigned long) >= nodes.Length() || nodes[n as unsigned long].kind == kElement) {
+            return ""
+        }
+        return nodes[n as unsigned long].name.AsStr()
+    }
+    // An element's attributes: how many, and the name and value of the `i`th, in the order they were set.
+    public function Attributes(this, long n) -> unsigned long {
+        if (!IsElement(n)) {
+            return 0
+        }
+        return nodes[n as unsigned long].attrNames.Length()
+    }
+    public function AttributeName(this, long n, unsigned long i) -> string_view {
+        if (i >= Attributes(n)) {
+            return ""
+        }
+        return nodes[n as unsigned long].attrNames[i].AsStr()
+    }
+    public function AttributeValue(this, long n, unsigned long i) -> string_view {
+        if (i >= Attributes(n)) {
+            return ""
+        }
+        return nodes[n as unsigned long].attrValues[i].AsStr()
+    }
+
     // The page: "<!DOCTYPE html>" and the tree from <html>.
     public function Render(this) -> string {
         string out = string("<!DOCTYPE html>")

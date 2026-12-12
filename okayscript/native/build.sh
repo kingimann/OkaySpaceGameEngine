@@ -133,6 +133,9 @@ fi
 "$CXX" "${FLAGS[@]}" -o "$B/count_insns" tests/bench/count_insns.cpp  # the benchmark check's x86-64 count
 # our own WebAssembly validator for the wasm32 tests (tests/wasm/run_wasm.sh)
 "$CXX" "${FLAGS[@]}" -I "$CG" -o "$B/check_wasm" tests/check_wasm.cpp "$B/obj/tools_okaycodegen_wasm_validate.o"
+# the wasm32 back end on hand-written IR (tests/wasm/ir_programs.cpp: the dispatch loop, switches, every bit operation)
+"$CXX" "${FLAGS[@]}" -I "$CG" -I "$CG/tests" -o "$B/wasm_ir_programs" tests/wasm/ir_programs.cpp \
+  "$B"/obj/tools_okaycodegen_*.o "$B"/obj/tools_okayms_*.o
 # The C++ lexer's token dump, the reference of the OkayScript lexer (self-hosting step 1, design note 27).
 "$CXX" "${FLAGS[@]}" "${INCS[@]}" -o "$B/lexdump_cpp" tests/selfhost/lexdump.cpp "$B/obj/okayscript_src_Lexer.o" \
   "$B/obj/okayscript_native_src_ModuleParser.o"

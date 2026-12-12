@@ -3,6 +3,8 @@
 # `okayscript build --target wasm32`, every module checked by our own validator (check_wasm), then all of them run in
 # the pre-installed headless Chromium (browser_run.js) and their output compared with what the native programs print.
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
+# Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm) and the
+# JavaScript interop test (interop/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
 # is the wasm32 answer where the target shows, as build_values prints os and arch), and panic/ of both/ (exit 70, the
 # output without its "  at" lines = .out).
@@ -101,6 +103,15 @@ for mod in "${progs[@]}"; do
   if cmp -s "$mod.cmp" "${expect[$mod]}"; then result "$id"
   else result "$id" "output differs: $(diff "$mod.cmp" "${expect[$mod]}" | head -n 4 | tr '\n' '|' | cut -c1-300)"; fi
 done
+# the back end on hand-written IR (ir_programs.cpp, built beside check_wasm by build.sh)
+IRP="$(dirname "$CHECK")/wasm_ir_programs"
+if [[ -x "$IRP" && ( -z "$FILTER" || "ir_programs" == *"$FILTER"* ) ]]; then
+  if "$IRP" "$W/ir.wasm" "$W/ir.calls" > /dev/null && timeout 300 node "$HERE/ir_run.js" "$W/ir.wasm" "$W/ir.calls"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm ir_programs"; fail=$((fail + 1))
+  fi
+fi
 # JavaScript interop (interop/): the exports called from JavaScript, the imports given by it
 if [[ -z "$FILTER" || "interop" == *"$FILTER"* ]]; then
   if (cd "$HERE/interop" && "$OK" build --target wasm32 numbers.okay -o "$W/numbers.wasm" > "$W/build.txt" 2>&1) &&

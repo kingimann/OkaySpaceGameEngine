@@ -16,7 +16,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 |---|---|---|
 | `okayscript build --target wasm32` (a `.wasm` and its `.js` loader) | Tested and functional | Every IR operation except the SIMD ones; `--release` and `-O` as for native |
 | wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 540 of the 612 native test programs give the native output; the 72 others are listed with their reason in `tests/wasm/expect_fail.txt` |
-| Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (tested only by construction, see 4) |
+| Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
 | Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
 | Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a busy wait), arguments and environment from the page; no files, processes, sockets or threads |
 | Panics | Tested and functional | Message and the failed check's position; no stack of OkayScript frames yet (no trace table on wasm32; the browser's own trace names the functions from the module's name section) |
@@ -29,7 +29,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | Random numbers from the browser (`crypto.getRandomValues`) | Not implemented | okay.random needs a seed from the program today, as on native |
 | DOM, browser storage, fetch | Not implemented | Step 5 below |
 | Tree shaking | Partially implemented | Unreached functions are dropped (the native executable's pruning, with the exports as roots); unreached data is not yet |
-| Size and speed measured | Tested and functional | Section 5 |
+| Size and speed measured | Tested and functional | Section 7: modules about 60% of the native size; about 1.2x to 5x the native time, 1.8x in the middle |
 
 ## 2. Audit: what the wasm32 target is built on
 
@@ -104,13 +104,47 @@ callback from an export into JavaScript).
   (without the "  at" trace lines) and the exit code with the native expectations; `NAME.out.wasm32` holds the answer
   where the target shows (`os`, `arch`). `expect_fail.txt` lists the programs known not to work yet, with the reason;
   a listed program that starts passing is reported, so the list only shrinks.
+- `tests/wasm/ir_programs.cpp` with `ir_run.js`: the back end on hand-written IR, 5,801 calls checked in Chromium: a
+  loop with two ways in (the dispatch loop), a switch whose index wraps, the branch-free select, and every bit
+  operation and overflow test (signed, unsigned, both rotate widths) against the IR's own constant folding (`foldBit`).
 - `tests/wasm/interop/run_interop.js`: the JavaScript interop test.
 - `okayscript/native/build.sh --test` runs both when `node` and the Playwright driver are there, and says it skipped
   them otherwise.
 
 ## 7. Size and speed
 
-Section filled from the measurements of this change (`okayscript/native/tests/wasm/measure.sh`).
+Measured on 2026-12-12 with `okayscript/native/tests/wasm/measure.sh`: every benchmark of `tests/compare` (threads
+left out) built with `--release` for linux-x64 and for wasm32, the native program timed here (best of 3, wall clock,
+process start included), the module run in the container's headless Chromium (the time of the run, after the module is
+compiled; V8 starts with its baseline compiler and moves hot functions to its optimizing one while the run goes). One
+machine, one run each: the times move by 10 to 30% from run to run. Every output was byte for byte the native one.
+`raster_bench` uses SIMD vectors, which wasm32 does not have yet.
+
+| Benchmark | native bytes | wasm bytes | native ms | wasm ms | wasm / native |
+|---|---|---|---|---|---|
+| crc_bench | 72832 | 46028 | 110.9 | 150.3 | 1.36 |
+| derive_bench | 118024 | 62989 | 190.9 | 278.3 | 1.46 |
+| dispatch_bench | 79768 | 48416 | 58.3 | 157.9 | 2.71 |
+| json_bench | 316248 | 160477 | 152.5 | 273.9 | 1.80 |
+| json_typed_bench | 346192 | 172944 | 100.0 | 197.9 | 1.98 |
+| lexer_bench | 84744 | 50531 | 86.3 | 161.6 | 1.87 |
+| list_bench | 83568 | 49768 | 104.5 | 122.4 | 1.17 |
+| map_bench | 85568 | 50489 | 180.4 | 391.0 | 2.17 |
+| matmul_bench | 76112 | 47100 | 74.5 | 377.0 | 5.06 |
+| noise_bench | 59176 | 38408 | 111.9 | 200.3 | 1.79 |
+| particles_bench | 76704 | 47139 | 78.1 | 195.1 | 2.50 |
+| query_bench | 92624 | 53475 | 583.7 | 1039.9 | 1.78 |
+| scene_bench | 93752 | 57921 | 73.2 | 92.5 | 1.26 |
+| string_bench | 87192 | 51619 | 25.1 | 95.1 | 3.79 |
+| text_bench | 122832 | 67585 | 101.9 | 230.9 | 2.27 |
+| vec3_bench | 59520 | 38060 | 25.3 | 36.3 | 1.43 |
+
+A module is about 55 to 65% of the native program's size (no ELF headers, unwind or debug sections; the code is
+denser). The middle of the speed ratios is about 1.8x native. Before values used only as floats got float locals, the
+float-heavy benchmarks were much slower (vec3 4.3x, particles 3.6x). What is still slow: matmul (5x; its inner loop's
+addresses are 64-bit values wrapped to 32 bits at every access, and the bounds checks stay), string and dispatch (calls
+through function values go through a forwarding function). These are the next speed items; the native compiler's speed
+target (rule 2b) is for native code and is not changed by this target.
 
 ## 8. What is next (in order)
 
@@ -119,7 +153,8 @@ Section filled from the measurements of this change (`okayscript/native/tests/wa
 3. Random numbers from `crypto.getRandomValues` (a GETRANDOM system call in the one table, also for Linux and Windows).
 4. Strings, arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
 5. DOM bindings (our own names, from the WHATWG DOM specification), browser storage, fetch.
-6. Tree shaking of data, and smaller modules (typed locals for floats instead of i64 bits, fewer copies).
+6. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose
+   target is known, tree shaking of data.
 7. A stack trace of OkayScript frames on a panic (a trace table for wasm32).
 
 Sources for every new file: the WebAssembly Core Specification 2.0 and its JavaScript Interface specification; Ramsey,

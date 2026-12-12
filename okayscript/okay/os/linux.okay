@@ -628,19 +628,36 @@ public function Run(string_view program, List<string> args, string_view folder, 
         }
         argv[texts.Length()] = 0
     }
-    // envp: the start environment as it is, or the program's own copy (0-ended texts)
     List<string> vars = List<string>()
+    unsigned long envWords = 0
     bool own = false
+    unsigned long envBlock = EnvBlock(ref vars, ref envWords, ref own)
+    long result = RunWith(path.AsStr(), block, if (own) envBlock else 0, dir.AsStr(), capture, ref output)
     unsafe {
-        own = sys.AtomicLoad(&envTable) != 0
+        Free(block as ptr<unsigned char>, words * 8)
+        Free(envBlock as ptr<unsigned char>, envWords * 8)
+    }
+    return result
+}
+
+// envp for a started program: the start environment as it is (`own` false), or the program's own copy once SetEnv or
+// UnsetEnv changed it (0-ended texts in `vars`, which must outlive the block). A block of `envWords` words to Free.
+// `own` already true on the way in: `vars` holds the environment to give (Spawn's `env`), made 0-ended here.
+function EnvBlock(ref List<string> vars, ref unsigned long envWords, ref bool own) -> unsigned long {
+    if (!own) {
+        unsafe {
+            own = sys.AtomicLoad(&envTable) != 0
+        }
+        if (own) {
+            vars = Environment()
+        }
     }
     if (own) {
-        vars = Environment()
         for i in 0..vars.Length() {
             vars[i].PushByte(0)
         }
     }
-    unsigned long envWords = vars.Length() + 1
+    envWords = vars.Length() + 1
     unsigned long envBlock = 0
     unsafe {
         envBlock = Alloc(envWords * 8) as unsigned long
@@ -650,12 +667,7 @@ public function Run(string_view program, List<string> args, string_view folder, 
         }
         envp[vars.Length()] = 0
     }
-    long result = RunWith(path.AsStr(), block, if (own) envBlock else 0, dir.AsStr(), capture, ref output)
-    unsafe {
-        Free(block as ptr<unsigned char>, words * 8)
-        Free(envBlock as ptr<unsigned char>, envWords * 8)
-    }
-    return result
+    return envBlock
 }
 
 // `envBlock` is execve's envp, or 0 for the start environment; `dir` the folder with its 0 byte, or "".
@@ -780,28 +792,19 @@ public unsafe function Spawn(string_view program, List<string> args, long pipes,
         argv[i] = texts.Get(i).AsStr().Data() as unsigned long
     }
     argv[texts.Length()] = 0
-    // envp: `env`, or the program's own copy once it changed its environment, else the start environment (0)
+    // envp: exactly `env` when `ownEnv`, else the current environment (SetEnv and UnsetEnv's changes included), as Run
     List<string> vars = List<string>()
-    bool given = ownEnv || sys.AtomicLoad(&envTable) != 0
+    bool own = ownEnv
     if (ownEnv) {
         for i in 0..env.Length() {
             vars.Push(string(env.Get(i).AsStr()))
         }
-    } else if (given) {
-        vars = Environment()
     }
-    for i in 0..vars.Length() {
-        vars[i].PushByte(0)
-    }
-    unsigned long envWords = vars.Length() + 1
-    ptr<unsigned long> envp = Alloc(envWords * 8) as ptr<unsigned long>
-    for i in 0..vars.Length() {
-        envp[i] = vars.Get(i).AsStr().Data() as unsigned long
-    }
-    envp[vars.Length()] = 0
-    long r = SpawnWith(path.AsStr(), argv as unsigned long, if (given) envp as unsigned long else 0, dir.AsStr(), pipes, ids)
+    unsigned long envWords = 0
+    unsigned long envBlock = EnvBlock(ref vars, ref envWords, ref own)
+    long r = SpawnWith(path.AsStr(), argv as unsigned long, if (own) envBlock else 0, dir.AsStr(), pipes, ids)
+    Free(envBlock as ptr<unsigned char>, envWords * 8)
     Free(argv as ptr<unsigned char>, words * 8)
-    Free(envp as ptr<unsigned char>, envWords * 8)
     return r
 }
 
@@ -814,10 +817,7 @@ unsafe function SpawnWith(string_view path, unsigned long argv, unsigned long en
     for (unsigned long k = 0; k < 6; k++) {
         ends[k] = -1
     }
-    ptr<unsigned long> env = Envp()
-    if (envBlock != 0) {
-        env = envBlock as ptr<unsigned long>
-    }
+    ptr<unsigned long> env = if (envBlock != 0) envBlock as ptr<unsigned long> else Envp()
     if ((env as unsigned long) == 0) {
         env = &empty
     }

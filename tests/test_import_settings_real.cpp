@@ -256,6 +256,9 @@ int main() {
             if (g) {
                 MeshRenderer* mr = g->gameObject->GetComponent<MeshRenderer>();
                 CHECK(g->levels.size() >= 2 && !g->lodMeshes.empty() && g->cullDistance == 0.0f);
+                // Chosen by the size on screen (an object placed bigger keeps its detail farther), never dropped.
+                CHECK(g->useScreenSize && g->cullScreen == 0.0f);
+                for (std::size_t i = 1; i + 1 < g->levels.size(); ++i) CHECK(g->levels[i].screenSize < g->levels[i - 1].screenSize);
                 CHECK(mr && g->lodMeshes[0].TriangleCount() < mr->mesh.TriangleCount());
                 std::printf("  3,200-triangle grid: %zu levels, the first coarser one %d triangles\n", g->levels.size(),
                             g->lodMeshes.empty() ? 0 : g->lodMeshes[0].TriangleCount());

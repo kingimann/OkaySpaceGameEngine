@@ -44,7 +44,13 @@ function Show(net.NetError e) {
 function main() throws net.NetError {
     string dir = string("")
     os.Env("OKAY_TEST_DIR", ref dir)
-    string path = fs.Join(dir.AsStr(), "s.sock")
+    // a relative path from the test's folder: a socket path has at most 107 bytes, and the folder's may be long
+    try {
+        try os.SetCurrentDir(dir.AsStr())
+    } catch (os.IoError e) {
+        print("could not enter the folder")
+    }
+    string path = string("s.sock")
     try Exchange(path, false)                       // echo:hello, 5
     print(fs.Exists(path))                          // true: the file stays
     try {
@@ -74,7 +80,7 @@ function main() throws net.NetError {
     } catch (net.NetError e) {
         Show(e)                                     // invalid argument
     }
-    string plain = fs.Join(dir.AsStr(), "plain.txt")
+    string plain = string("plain.txt")
     try {
         try fs.WriteAll(plain.AsStr(), "not a socket")
     } catch (os.IoError e) {

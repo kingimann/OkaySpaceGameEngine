@@ -809,7 +809,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Docs:** `docs/engine/optimization_tools.md`
 - **Tests:** `optimize_simplify`, `visibility_lod`
 - **Status:** Partial - `LODGroup` is a component with an Inspector, distances or screen size, Generate LODs and Scene-view rings. OpenGL, Direct3D 11, Direct3D 12 and the software renderer pick the level with `SelectLod`. The mip budget is still unused.
-- **Exists today:** A Mesh Renderer with an LOD Group switches meshes by distance or screen size in every backend. Hysteresis uses the last choice. Skinned meshes stay on the full mesh. Generate builds 100/50/25/10 percent levels.
+- **Exists today:** A Mesh Renderer with an LOD Group switches meshes by distance or screen size in every backend. Hysteresis uses that camera's last choice (one memory per camera). OkayRenderer cross-fades a change of level with a dither ("Smooth detail changes"); the other backends switch in one frame. Skinned meshes stay on the full mesh. Generate builds 100/50/25/10 percent levels. Imported meshes get screen-size groups. The quality level's "Detail of far objects" scales every group's switch points (`visibility::LodBias`).
 - **Work packages:**
   1. M - `LODGroup` component (levels, thresholds, fade) with serializer entry and Inspector. Depends on: #574 (on main).
   2. M - Software, GL and D3D11 visibility passes pick the level with `SelectLod` per camera and shadow pass. Depends on: package 1.

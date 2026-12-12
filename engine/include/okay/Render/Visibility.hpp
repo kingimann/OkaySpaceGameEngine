@@ -24,6 +24,10 @@ struct Item {
     bool batched = false;   ///< mesh is already in world space; model is identity
     std::uint64_t materialKey = 0;   ///< equal for objects that draw with the same material values and pictures
     Bounds box;             ///< world-space bounds (a batch: all its members); the draw order sorts on its centre
+    /// LOD cross-fade (LodFadeFrames): 0 the item draws whole. t in (0, 1): an LOD level arriving, it draws the pixels
+    /// whose dither value (LodDither) is below t. -t: the level leaving (only in Frame::leaving), it draws the others,
+    /// so the two together cover every pixel exactly once and nothing is blended.
+    float fade = 0.0f;
 };
 
 struct Frame {
@@ -32,6 +36,10 @@ struct Frame {
     /// shadows are drawn (shadow maps off) the opaque items keep the scene order, because each ground shadow is
     /// blended right after its object and the picture depends on that order.
     std::vector<Item> items;
+    /// The LOD levels being left during a cross-fade (Item::fade < 0), one per item of `items` with fade > 0. Only a
+    /// renderer that draws the dither draws these (OkayRenderer's colour pass); every other pass and renderer reads
+    /// `items` alone and so draws the arriving level whole: depth, motion and shadows see one mesh per object.
+    std::vector<Item> leaving;
     int frustumCulled = 0;
     int occluded = 0;
     int lodCulled = 0;
@@ -76,11 +84,47 @@ inline bool& OcclusionCullingEnabled() { static bool on = true; return on; }
 /// shadow passes draw every caster once per cascade and tile (docs/rendering/okay_renderer.md, stage 4 part 4). A caster
 /// the camera's frustum dropped (no level chosen this frame) counts as level 0.
 inline int& ShadowLodBias() { static int levels = 1; return levels; }
+/// How much detail LOD Groups keep with distance (the quality level's "Detail of far objects", DisplaySettings
+/// RendererSwitch::ObjectDetail): an object is judged as if it were this many times bigger on screen (screen-size
+/// groups) or this many times closer (distance groups). 1: the groups' own thresholds; 2: every level is left twice
+/// as far away; 0.5: at half the distance. Cull distances scale the same way. Forced levels ignore it.
+inline float& LodBias() { static float bias = 1.0f; return bias; }
+/// Which camera a Build is for. Every LOD Group remembers its level (the hysteresis) and its cross-fade once per view
+/// id, so two cameras on one scene (the editor's Scene and Game views, split screen, the cameras of a stack, a probe's
+/// capture) do not undo each other's choice. A host sets RenderViewId() around each camera's draw (as RenderViewFovY)
+/// and the renderers pass it to Build; ids only need to differ between cameras that draw the same scene.
+enum ViewId : int {
+    kViewMain = 0,          ///< the game's camera (and every host that draws one camera)
+    kViewCapture = 1,       ///< a reflection or light probe's six pictures (no cross-fade: they are drawn once)
+    kViewEditor = 8,        ///< + the editor's view slot (Scene view, Game view, camera preview, animation preview)
+    kViewStack = 16,        ///< + the camera's place in a camera stack or a split screen
+};
+inline int& RenderViewId() { static int v = kViewMain; return v; }
+/// Sets RenderViewId() for one camera's draw and puts the old one back.
+struct ViewIdScope {
+    int before;
+    explicit ViewIdScope(int id) : before(RenderViewId()) { RenderViewId() = id; }
+    ~ViewIdScope() { RenderViewId() = before; }
+    ViewIdScope(const ViewIdScope&) = delete;
+    ViewIdScope& operator=(const ViewIdScope&) = delete;
+};
+/// How many frames a change of LOD level is cross-faded over (the "Smooth detail changes" switch,
+/// RendererSwitch::LodCrossFade: 8 on, 0 off = the level switches in one frame). While it lasts the item of the new
+/// level has Item::fade t = step / (frames + 1) and the old level is in Frame::leaving; both dither with LodDither.
+/// Not faded: a forced level, a level chosen for an object this view did not draw last frame, a see-through or
+/// custom-shader material, a kViewCapture view.
+constexpr int kLodFadeFrames = 8;
+inline int& LodFadeFrames() { static int frames = kLodFadeFrames; return frames; }
+/// The dither value of the pixel (x, y) for the LOD cross-fade: a 4 x 4 ordered dither (Bayer 1973), (rank + 0.5) / 16,
+/// the same for a pixel in every frame (see docs/rendering/okay_renderer.md for why it does not move with the frame).
+/// lit.okayshader computes the same number; the software reference for the tests.
+float LodDither(int x, int y);
 inline bool& StaticBatchingEnabled() { static bool on = true; return on; }
 inline bool& DynamicBatchingEnabled() { static bool on = true; return on; }
 
+/// `viewId`: which camera this is (ViewId; the renderers pass RenderViewId()).
 const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int viewW, int viewH,
-                   float fovY, const GameObject* ignore);
+                   float fovY, const GameObject* ignore, int viewId);
 const Frame& Current();
 
 } // namespace visibility

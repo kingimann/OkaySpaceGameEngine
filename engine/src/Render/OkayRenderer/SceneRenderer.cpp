@@ -2436,6 +2436,9 @@ void SceneRenderer::FollowSettings(bool force) {
     // editor view) does not undo what the process set them to.
     bool chosen = DisplaySettings::QualityChosen();
     for (int i = 0; i < kRendererSwitches && !chosen; ++i) chosen = DisplaySettings::RendererSwitchChosen((RS)i);
+    // The LOD cross-fade's variable works without a chosen level too (comparisons: OKAY_LOD_CROSS_FADE=0).
+    if (std::getenv(DisplaySettings::SwitchInfo(RS::LodCrossFade).env))
+        visibility::LodFadeFrames() = DisplaySettings::EffectiveRendererSwitch(RS::LodCrossFade) != 0 ? visibility::kLodFadeFrames : 0;
     if (force && !chosen) return;
     GpuShadowCulling() = DisplaySettings::EffectiveRendererSwitch(RS::GpuCulling) != 0;
     RayTracedOcclusion() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedOcclusion) != 0 ? 1.0f : 0.0f;
@@ -2445,6 +2448,10 @@ void SceneRenderer::FollowSettings(bool force) {
     DecalBudget() = DisplaySettings::EffectiveRendererSwitch(RS::Decals) != 0 ? 8 : 0;
     if (!force) SetRayTraced(DisplaySettings::EffectiveRendererSwitch(RS::RayTracing) != 0);   // Init builds it itself
     if (!force) SetClustered(m_clusterAllowed && DisplaySettings::EffectiveRendererSwitch(RS::ManyLights) != 0);   // Init builds lit itself
+    visibility::LodBias() = DisplaySettings::LodBiasOf(DisplaySettings::EffectiveRendererSwitch(RS::ObjectDetail));
+    visibility::LodFadeFrames() = DisplaySettings::EffectiveRendererSwitch(RS::LodCrossFade) != 0 ? visibility::kLodFadeFrames : 0;
+    if (!std::getenv("OKAY_MESH_STREAM_MB"))   // the variable sets an exact size (tests, comparisons), as the pictures' does
+        MeshBudgetBytes() = (std::uint64_t)DisplaySettings::MeshBudgetBytes(DisplaySettings::EffectiveRendererSwitch(RS::MeshMemory));
     if (!std::getenv("OKAY_TEXTURE_STREAM_MB"))   // the variable sets an exact size (tests, comparisons)
         m_streamer->GetSettings().plan.budgetBytes = DisplaySettings::TextureBudgetBytes(DisplaySettings::EffectiveRendererSwitch(RS::TextureMemory));
 }
@@ -2790,15 +2797,62 @@ void SceneRenderer::CountMeshUpload(std::uint64_t bytes) {
     m_meshBytes += bytes;
 }
 
+std::uint64_t& SceneRenderer::MeshUploadCapBytes() {
+    static std::uint64_t bytes = (std::uint64_t)EnvMegabytes("OKAY_MESH_STREAM_UPLOAD_MB", 32.0f * 1024.0f * 1024.0f);
+    return bytes;
+}
+
+std::uint64_t& SceneRenderer::MeshBudgetBytes() {
+    static std::uint64_t bytes = (std::uint64_t)EnvMegabytes("OKAY_MESH_STREAM_MB", 512.0f * 1024.0f * 1024.0f);
+    return bytes;
+}
+
+const SceneRenderer::MeshEntry* SceneRenderer::ResidentMesh(const Mesh& mesh) {
+    auto it = m_meshLinks.find(&mesh);
+    if (it == m_meshLinks.end()) return nullptr;
+    MeshLink& l = it->second;
+    if (!l.entry || !l.entry->vb.Valid() || !l.entry->vertexCount) return nullptr;
+    if (l.vp != mesh.vertices.data() || l.vn != mesh.vertices.size() || l.tp != mesh.triangles.data() || l.tn != mesh.triangles.size())
+        return nullptr;   // another mesh at this address, or edited since: not what is on the device
+    l.lastUse = m_frame;
+    l.entry->lastUse = m_frame;
+    return l.entry;
+}
+
+void SceneRenderer::StreamedMeshesOf(const GameObject& go, std::vector<const Mesh*>& order) {
+    order.clear();
+    const MeshRenderer* mr = go.GetComponent<MeshRenderer>();
+    if (!mr || go.GetComponent<SkinnedMesh>() || go.GetComponent<Character>()) return;
+    if (const LODGroup* g = go.GetComponent<LODGroup>()) {
+        for (int lvl = std::min((int)g->levels.size(), LODGroup::kMaxLevels) - 1; lvl >= 1; --lvl)
+            if (const Mesh* m = g->MeshForLevel(lvl, mr)) order.push_back(m);
+    }
+    order.push_back(&mr->DisplayMesh());
+}
+
 const SceneRenderer::MeshEntry* SceneRenderer::MeshForStreamed(const GameObject* go, const Mesh& mesh) {
     const MeshEntry* e = MeshFor(mesh, false);
     if (e || !m_lastDeferred || !go) return e;
     const LODGroup* g = go->GetComponent<LODGroup>();
     const MeshRenderer* mr = go->GetComponent<MeshRenderer>();
     if (!g || !mr || g->levels.empty()) return nullptr;
-    // A coarser level that is on the device, or may go up now: the coarsest first (the smallest upload, like the coarse
-    // mip levels of a streamed picture).
     const int n = std::min((int)g->levels.size(), LODGroup::kMaxLevels);
+    // First a level that is on the device already, the nearest to the one wanted (the coarser one on a tie), finer ones
+    // included: an object whose level changed while the cap was spent keeps the mesh it drew last frame, so it does
+    // not disappear for the frames its new level waits (it used to: only coarser levels were looked at).
+    int want = 0;
+    for (int lvl = 1; lvl < n; ++lvl)
+        if (g->MeshForLevel(lvl, mr) == &mesh) { want = lvl; break; }
+    for (int step = 1; step < n; ++step) {
+        for (int lvl : {want + step, want - step}) {
+            if (lvl < 0 || lvl >= n) continue;
+            const Mesh* m = g->MeshForLevel(lvl, mr);
+            if (!m || m == &mesh || m->vertices.empty()) continue;
+            if (const MeshEntry* c = ResidentMesh(*m)) { ++m_stats.lodFallbacks; m_lastDeferred = true; return c; }
+        }
+    }
+    // Else a coarser level that may go up now: the coarsest first (the smallest upload, like the coarse mip levels of a
+    // streamed picture).
     for (int lvl = n - 1; lvl >= 1; --lvl) {
         const Mesh* m = g->MeshForLevel(lvl, mr);
         if (!m || m == &mesh || m->vertices.empty()) continue;
@@ -2813,7 +2867,30 @@ void SceneRenderer::StreamMeshes() {
     // objects come into view. What does not fit waits for the next frame.
     auto& fresh = WorldStreamer::LoadedCellRoots();
     m_prefetchRoots.insert(m_prefetchRoots.end(), fresh.begin(), fresh.end());
+    m_cellRoots.insert(m_cellRoots.end(), fresh.begin(), fresh.end());
     fresh.clear();
+    std::vector<const Mesh*> order;
+    // A loaded cell's meshes are not forgotten by age while the cell lives (they were, 300 frames after the prefetch, so a
+    // cell loaded behind the camera uploaded again when it was finally looked at). Only the budget drops them, the least
+    // recently drawn first; an unloaded cell's root is gone and its meshes age out like any deleted object's.
+    if ((m_frame % 100u) == 0u) {
+        std::size_t kept = 0;
+        for (std::uint64_t id : m_cellRoots) {
+            GameObject* root = GameObject::FromInstanceId(id);
+            if (!root) continue;
+            m_cellRoots[kept++] = id;
+            auto touch = [&](GameObject& go) {
+                StreamedMeshesOf(go, order);
+                for (const Mesh* m : order) {
+                    auto it = m_meshLinks.find(m);
+                    if (it != m_meshLinks.end()) it->second.lastUse = m_frame;   // the link only: the entry's age is the budget's
+                }
+            };
+            touch(*root);
+            root->ForEachDescendant(touch);
+        }
+        m_cellRoots.resize(kept);
+    }
     std::size_t done = 0;
     for (; done < m_prefetchRoots.size(); ++done) {
         GameObject* root = GameObject::FromInstanceId(m_prefetchRoots[done]);
@@ -2821,14 +2898,7 @@ void SceneRenderer::StreamMeshes() {
         bool full = false;
         auto visit = [&](GameObject& go) {
             if (full) return;
-            const MeshRenderer* mr = go.GetComponent<MeshRenderer>();
-            if (!mr || go.GetComponent<SkinnedMesh>() || go.GetComponent<Character>()) return;
-            std::vector<const Mesh*> order;
-            if (const LODGroup* g = go.GetComponent<LODGroup>()) {
-                for (int lvl = std::min((int)g->levels.size(), LODGroup::kMaxLevels) - 1; lvl >= 1; --lvl)
-                    if (const Mesh* m = g->MeshForLevel(lvl, mr)) order.push_back(m);
-            }
-            order.push_back(&mr->DisplayMesh());
+            StreamedMeshesOf(go, order);
             for (const Mesh* m : order) {
                 if (m->vertices.empty() || m->triangles.size() < 3) continue;
                 const std::uint32_t before = m_stats.meshUploads;
@@ -3129,7 +3199,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
     }
 
-    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
+    // Each camera keeps its own remembered LOD levels (the host's view id); a probe's six pictures share one.
+    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore,
+                      m_bakingProbe ? (int)visibility::kViewCapture : visibility::RenderViewId());
     const visibility::Frame& vis = visibility::Current();
     // Round 11: the frame's see-through shadow casters go into the tint maps (drawn after the depth atlases, below).
     const bool tintMapsOk = ShadowsEnabled() && m_tintOk && caps.backend != Backend::Noop;
@@ -3320,8 +3392,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 m_stats.cascadesDrawn |= 1u << c;
                 m_cascadeKey[c] = key[c];
                 const Mat4 drawToDevice = kept == 0 ? cascadeToDevice : toDevice;
+                // Geometry streaming: a caster whose mesh still waits for the upload cap (left out, or drawn with another
+                // level) makes this cascade's depths provisional: it is not kept, so the shadow appears when the mesh does
+                // (the cache used to keep the cascade without it until something moved).
+                const std::uint32_t waiting = m_stats.meshDeferred + m_stats.lodFallbacks;
                 DrawCasters(cv0, scene, ignore, plan.cascade[c].vp, drawToDevice, nullptr,
                             SmallCasterTexels() * plan.cascade[c].texelWorld);
+                if (m_stats.meshDeferred + m_stats.lodFallbacks != waiting) m_cascadeKey[c] = 0;
                 if (m_cullActive) GpuCastersDraw(cv0, c, drawToDevice * plan.cascade[c].vp);
             }
             m_cullActive = false;
@@ -3421,7 +3498,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     ++m_stats.shadowViewsDrawn;
                     m_stats.localTilesDrawn |= std::uint64_t{1} << t;
                     m_localKey[t] = tileKey[t];
+                    const std::uint32_t waiting = m_stats.meshDeferred + m_stats.lodFallbacks;
                     DrawCasters(view, scene, ignore, ls.vp[f], partial ? toDevice : AtlasTileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
+                    if (m_stats.meshDeferred + m_stats.lodFallbacks != waiting) m_localKey[t] = 0;   // a caster's mesh still waits
                 }
             }
             // Round 11: what the see-through casters let through of each lamp, in the tint map's local region: one view over
@@ -3846,6 +3925,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // these names between the items (the sky draws before, the particles after). Per draw only the object's matrix and its
     // material go up (they were about 4 KB per draw before).
     bool frameUniformsSet = false;
+    static const float kNoLodFade[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     auto setFrameUniforms = [&]() {
         if (frameUniformsSet) return;
         frameUniformsSet = true;
@@ -3856,6 +3936,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_time", timeU);
         Uniform("u_frame", frameU);
         Uniform("u_mipBias", mipBiasU);   // the render scale's mip bias (0 at full scale)
+        Uniform("u_lodFade", kNoLodFade);   // no LOD cross-fade: drawItem sets it around the two draws of a fading object
         Uniform("u_ambientSky", ambSkyU);
         Uniform("u_ambientGround", ambGroundU);
         Uniform("u_skyTop", skyTop);
@@ -4127,6 +4208,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (mr->shader == MeshRenderer::Shader::Custom || mr->Blended()) return false;
         if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) return false;
         if (leftOut(it) || transmissive(it) || waterOf(it)) return false;
+        if (it.fade != 0.0f) return false;   // an LOD cross-fade: its own dither value per draw
         if (it.go->GetComponent<Character>() != nullptr || it.go->GetComponent<SkinnedMesh>() != nullptr) return false;
         const MeshEntry* e = MeshFor(*it.mesh, false);
         if (!e) return false;
@@ -4167,6 +4249,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const bool custBad = mr->shader == MeshRenderer::Shader::Custom && !cust;
         const bool water = !cust && !gpuSkin && waterOf(it) != nullptr;   // lit WATER (Water.hpp)
         if (waterNormalPass && !water) return;
+        // An LOD cross-fade (visibility::Item::fade): the arriving level draws the pixels whose dither value is below
+        // the fade, the leaving one (vis.leaving, fade < 0) the others; lit discards the rest. Only the Standard
+        // program dithers, so any other draws the arriving level whole and the leaving one not at all.
+        const bool fades = it.fade != 0.0f && !cust && !water && !gpuSkin && !transmissive(it);
+        if (it.fade < 0.0f && !fades) return;
         const ProgramHandle waterProg = waterNormalPass ? m_waterNormalProg : m_waterProg;
         const std::unordered_map<std::string, std::uint8_t>& waterStage = waterNormalPass ? m_waterNormalStage : m_waterStage;
         Material mat;
@@ -4178,6 +4265,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         setFrameUniforms();
         Uniform("u_object", model.m);
         setMaterial(mat);
+        if (fades) {
+            const float fadeU[4] = {std::fabs(it.fade), it.fade < 0.0f ? 1.0f : 0.0f, 0.0f, 0.0f};
+            Uniform("u_lodFade", fadeU);
+        }
         if (oitPass || paneCut != 0.0f) {   // (round 14: glass in the sums reads the frame copy, m_refractBound)
             const float rf[4] = {m_refractBound ? 1.0f : 0.0f, (float)oitPass, caps.originBottomLeft ? 0.0f : 1.0f, oitPass ? oitCut : paneCut};
             Uniform("u_refract", rf);
@@ -4251,7 +4342,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         } else {
             drawWith(tex);
         }
+        if (fades) Uniform("u_lodFade", kNoLodFade);   // uniforms keep their value between draws
         if (waterNormalPass || oitPass == 2) return;
+        if (it.fade < 0.0f) { ++m_stats.lodFades; return; }   // the leaving level: not an item of its own, no ground shadow
         ++m_stats.items;
         if (oitPass) return;   // (no ground contact shadow for a see-through item drawn into the sums)
 
@@ -4334,6 +4427,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (splitPanes && it.mr && it.mr->Blended()) { lateBlend.push_back(i - 1); continue; }  // round 16: split by the waters
         drawItem(it, kColorView);
     }
+    // The LOD levels being left (a cross-fade): after the opaque items, with the pixels their new levels left out.
+    for (const visibility::Item& old : vis.leaving)
+        if (!leftOut(old)) drawItem(old, kColorView);
     // ---- round 13: the alpha-blended items mixed in any order (weighted blended OIT, oit.okayshader): their sums against
     // the colour pass's depth (views 77, 78), then the composite over the colour target (view 79). Round 14: the
     // alpha-blended particles go into the sums too (the added-light ones after the composite), and so does glass with

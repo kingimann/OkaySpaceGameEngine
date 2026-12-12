@@ -10027,6 +10027,14 @@ int main() {
             SceneRenderer::Stats stH;
             const std::vector<std::uint8_t> onH = shot(true, 0.0f, &stH);
             SceneRenderer::RayTracedHistory() = histKeep;
+            const AntiAliasing aaWas = wsc->Screen().antiAliasing;
+            wsc->Screen().antiAliasing = AntiAliasing::Off;
+            const std::vector<std::uint8_t> onA = shot(true, 0.0f, nullptr);
+            wsc->Screen().antiAliasing = aaWas;
+            wsc->RestartHistory();
+            const std::vector<std::uint8_t> onR = shot(true, 0.0f, nullptr);
+            std::printf("  without anti-aliasing (it was %s): traced red %d, rows with red %d; after RestartHistory: red %d, rows %d\n",
+                        AntiAliasingName(aaWas), redness(onA, at), redRows(onA), redness(onR, at), redRows(onR));
             std::printf("  with the sun at intensity 1: traced red %d (clustered %d, GI %d, GI probes %u); without the traced GI: red %d"
                         " (clustered %d); without the denoise history (it was %s): red %d\n", redness(onL, at), (int)stL.clustered,
                         (int)stL.rtGI, stL.rtGIProbes, redness(onG, at), (int)stG.clustered, histWas ? "on" : "off", redness(onH, at));

@@ -330,6 +330,11 @@ widened to a 64-bit 0 or 1 in a local (`fused_`, `condition` in FuncWriter): mat
 117 to 90 ms in Node (best of 7, alternating). measure.sh after both: geometric mean **1.27x native**, every
 benchmark under 2x (matmul 1.80, json_typed 1.54, string 1.52), every output the native one.
 
+Bulk memory (same day): okay.mem's `CopyBytes` and `MoveBytes` call `okay_wasm_memory_copy` on wasm32 for 64 bytes or
+more, which OkayCodegen writes as one `memory.copy` (no import; shorter copies stay a loop, since `memory.copy` is a
+call into the engine). A 1 MiB copy loop: about 24 to 14 ms in Node; string_bench 29.5 to 27.3 ms (best of 7); the
+other benchmarks' copies are short, within noise.
+
 Before that change, still slowest: scene_bench and string_bench (about 2 to 3x native in this run), matmul (1.9x: 64-bit addresses wrapped
 to 32 bits at each access), json_typed. Next: fewer frame-memory values (locals instead), `br_table` for dense switches
 (OkayCodegen's Switch already is one), bulk memory (`memory.copy`, `memory.fill`) for copies, and SIMD128 where the x86-64

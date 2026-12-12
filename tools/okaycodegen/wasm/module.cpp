@@ -998,6 +998,23 @@ bool FuncWriter::emitCall(const Inst& in) {
         op(kEnd);
         return true;
     }
+    // okay.mem's copies on wasm32 (okay/mem.okay CopyBytes and MoveBytes call it for longer copies): one memory.copy
+    // (Core Specification 2.0, 4.4.7 Memory Instructions: it copies as if through a temporary buffer, so overlapping
+    // ranges are moved correctly), not a loop; no import
+    if (fn == "okay_wasm_memory_copy") {
+        if (in.args.size() < 3) return refuse("okay_wasm_memory_copy takes three values");
+        address(in.args[0]);
+        address(in.args[1]);
+        address(in.args[2]);
+        op(kPrefixFC);
+        uleb(code_, kMemoryCopy);
+        code_.push_back(0x00);
+        code_.push_back(0x00);
+        i64c(0);
+        i64c(0);
+        results();
+        return true;
+    }
     if (fn == "__okay_rewinding") {  // dst = 1 while the module is rewinding
         op(kGlobalGet);
         u(kAsyncStateGlobal);

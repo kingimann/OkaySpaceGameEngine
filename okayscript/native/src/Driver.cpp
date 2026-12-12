@@ -298,6 +298,7 @@ std::vector<WasmBoundary> WasmBoundaries(const Program& p, bool imports) {
     std::vector<WasmBoundary> out;
     for (const FuncInfo& fi : p.funcs) {
         if (!fi.cAbi || fi.kernel32 || fi.isExtern != imports) continue;
+        if (fi.symbol == "okay_wasm_memory_copy") continue;  // written by OkayCodegen as memory.copy, not imported
         if (!imports && !OwnModule(p, fi)) continue;
         WasmBoundary b;
         b.symbol = fi.symbol;

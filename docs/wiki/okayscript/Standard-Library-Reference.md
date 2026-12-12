@@ -262,8 +262,8 @@ File: `okayscript/okay/mem.okay`. The heap allocator, `Box<T>`, and the live cou
 | `Alloc` | `unsafe function Alloc(unsigned long size) -> ptr<unsigned char>` | `size` bytes (at least 1), 16-byte aligned, not cleared | panic `out of memory` |
 | `Free` | `unsafe function Free(ptr<unsigned char> p, unsigned long size)` | gives back a block with the size it was made with; null does nothing | wrong use is undefined |
 | `Realloc` | `unsafe function Realloc(ptr<unsigned char> p, unsigned long oldSize, unsigned long newSize) -> ptr<unsigned char>` | resizes: the same block when both sizes are in one size class, else a copy | panic `out of memory` |
-| `CopyBytes` | `unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies `n` bytes (not overlapping) | |
-| `MoveBytes` | `unsafe function MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies `n` bytes (may overlap) | |
+| `CopyBytes` | `unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies `n` bytes (not overlapping) | on wasm32, 64 bytes or more are one `memory.copy` (2026-12-12) |
+| `MoveBytes` | `unsafe function MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies `n` bytes (may overlap) | on wasm32, 64 bytes or more are one `memory.copy` |
 | `LiveBlocks` | `function LiveBlocks() -> long` | blocks handed out and not freed | |
 | `LiveObjects` | `function LiveObjects() -> long` | class objects alive (debug builds; 0 in release builds) | |
 | `ShareHeap` | `unsafe function ShareHeap()` | **internal**: called before the first thread starts; from then on the heap takes a lock | |

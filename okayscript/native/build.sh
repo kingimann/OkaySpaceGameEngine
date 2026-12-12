@@ -198,6 +198,7 @@ if [[ "${1:-}" == "--test" ]]; then
   bash tests/fmt/run_fmt.sh "$BP/okayscript" || status=1
   bash tests/testcmd/run_testcmd.sh "$BP/okayscript" || status=1  # `okayscript test` and `okayscript doc` (design note 114)
   bash tests/freestanding/run_freestanding.sh "$BP/okayscript" "$BP/arm64_run" || status=1  # --freestanding (note 123)
+  bash tests/window/run_window.sh "$BP/okayscript" || status=1  # okay.window and its controls on a private Xvfb
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)
   bash tests/tls/run_tls.sh "$BP/okayscript" || status=1  # okay.tls and okay.https against real TLS (design note 198)
   bash tests/both/run_both.sh "$BP/okayscript" || status=1  # run and script agree: one language on both sides (U-18)

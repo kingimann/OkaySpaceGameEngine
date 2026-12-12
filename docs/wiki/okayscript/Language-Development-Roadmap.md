@@ -62,6 +62,7 @@ and `when` on a file's `const bool` flags, and `when` in the VM (design note 157
 - [What merged most recently (2026-12-05 to 10)](#what-merged-most-recently-2026-12-05-to-10)
 - [Coming next (not merged)](#coming-next-not-merged)
 - [Tools](#tools)
+- [Every kind of development (2026-12-12)](#every-kind-of-development-2026-12-12)
 - [Planned and not started](#planned-and-not-started)
 - [Decisions already taken](#decisions-already-taken)
 - [Rules that decide what is built next](#rules-that-decide-what-is-built-next)
@@ -364,6 +365,29 @@ The plan for the `okayscript` command (design note 10):
 | `okayscript profile` | **Done (simple)** 2026-12-05: a sampling profiler on Linux x86-64 (ptrace, the main thread, 1 ms), the busiest functions and lines |
 | `okayscript pkg` (packages on our own server, signatures with libsodium) | **Planned** |
 | The engine's Script Editor with checker errors for module files | **Experimental** 2026-12-08 (`claude/script-editor-both`, not merged yet): programs and module files get the compiler's errors, completion and hover from `okayscript lsp`; game scripts keep the VM's; not yet tried in the real editor window |
+
+## Every kind of development (2026-12-12)
+
+The owner asked for OkayScript to become a general-purpose language for every kind of software. The audit and the one
+capability tracker are the internal record `docs/design/okayscript_capabilities.md`: one row per capability of the
+owner's request (250 rows), each with one of the statuses Not implemented, Partially implemented, Implemented but
+untested, Tested and functional or Production-ready, and the test that proves it. On 2026-12-12: 55 rows Tested and
+functional (command-line tools, automation, concurrency, files, networking, HTTP/1.1, the data formats, the test
+runner, the formatter, the debugger, C interop on linux-x64), none Production-ready (no reference application is
+finished), 120 Not implemented (most of web, mobile, databases, AI and science).
+
+Foundations, each unlocking several kinds of software. All are **Planned** (none is on main):
+
+| Foundation | Unlocks | State |
+|---|---|---|
+| Packages and projects: a project file, dependencies with versions, `okayscript new <template>`, build/run/test/publish | every kind | **Planned**: in progress on `claude/okayscript-workflow` (not merged) |
+| Calling C from programs, `okay.dylib` on Linux, Unix domain sockets, TLS, cryptography over libsodium, HTTP streaming | desktop on Linux, systems, databases, servers | **Planned**: in progress on `local/okayscript-systems` (not merged) |
+| WebAssembly, JavaScript interop, browser and DOM bindings, WebSocket | web | **Planned**: in progress on `local/okayscript-web` (not merged) |
+| One language for game scripts and programs | games, mobile games | **Planned**: in progress (not merged) |
+| Database clients (SQLite file format, PostgreSQL, MySQL, SQL Server, Redis) | databases, backends | **Planned**: in progress on `claude/okayscript-db` (not merged) |
+| `okay.window`: windows, events, pixels, text, clipboard for programs without the engine; then controls and layouts | desktop applications | **Planned**: in progress on `local/okayscript-domains` (not merged) |
+| New targets: android-arm64, windows-arm64 | mobile, Windows on ARM | **Planned**, not started |
+| Freestanding runtime: a heap over a given block, `volatile`, sections, inline assembly | embedded, kernels | **Planned**: `--freestanding` is Experimental; the rest not started |
 
 ## Planned and not started
 

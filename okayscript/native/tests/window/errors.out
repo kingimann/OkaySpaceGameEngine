@@ -1,0 +1,4 @@
+no display: the display name "nocolon" has no ':'
+no display: the display name "host:" has no number
+no display: the display name "127.0.0.1:x" has no number
+no display: display :NUMBER: no server listens on TCP port PORT of this machine (a local X server without TCP needs a Unix domain socket, which okay.net does not have yet)

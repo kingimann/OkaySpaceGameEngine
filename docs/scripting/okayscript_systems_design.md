@@ -13284,3 +13284,17 @@ address, the system store refusing the test CA, chunked over TLS, and openssl's 
 
 **Threads in objects**: already done by design note 96 (`interop/threads_obj`, `net_obj`, `panic_thread_obj`, run by
 run_interop.sh); OpenWar's note predates it. Nothing changed for it here.
+
+**Stripping programs** (2026-12-12, found by OpenWar). `strip` and objcopy keep a segment's bytes only where a section
+covers them, and they write the program header table right after the ELF header. OkayScript's executables had their
+code and data in no section and their table at the end of the payload (when there was more than one header), so a
+stripped program, static or hosted, had zeros for code and crashed at its start. Now the payload starts after room for
+8 program headers (`kPhdrRoom`, payload address 0x400200 instead of 0x400078), the table is always there, and the
+writer adds `.text` and `.data` over the code and data, and for a hosted program `.dynsym`, `.dynstr`, `.hash` and
+`.rela.dyn` with their links. Test: `run/NAME.strip` programs (a static one, the hosted dylib, crypto and Unix socket
+programs) are run again after `strip --strip-all` and must give the same output; OkayCodegen's unit tests follow the
+new layout.
+
+**okay.process.Start's environment** (Linux): Spawn now gives the child the current environment (EnvBlock, shared with
+os.Run), so os.SetEnv and os.UnsetEnv reach a started program; before, it always got the start environment. Test:
+`run/process_env.okay`.

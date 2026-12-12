@@ -627,9 +627,21 @@ public function Run(string_view program, List<string> args, string_view folder, 
         }
         argv[texts.Length()] = 0
     }
-    // envp: the start environment as it is, or the program's own copy (0-ended texts)
     List<string> vars = List<string>()
+    unsigned long envWords = 0
     bool own = false
+    unsigned long envBlock = EnvBlock(ref vars, ref envWords, ref own)
+    long result = RunWith(path.AsStr(), block, if (own) envBlock else 0, dir.AsStr(), capture, ref output)
+    unsafe {
+        Free(block as ptr<unsigned char>, words * 8)
+        Free(envBlock as ptr<unsigned char>, envWords * 8)
+    }
+    return result
+}
+
+// envp for a started program: the start environment as it is (`own` false), or the program's own copy once SetEnv or
+// UnsetEnv changed it (0-ended texts in `vars`, which must outlive the block). A block of `envWords` words to Free.
+function EnvBlock(ref List<string> vars, ref unsigned long envWords, ref bool own) -> unsigned long {
     unsafe {
         own = sys.AtomicLoad(&envTable) != 0
     }
@@ -639,7 +651,7 @@ public function Run(string_view program, List<string> args, string_view folder, 
             vars[i].PushByte(0)
         }
     }
-    unsigned long envWords = vars.Length() + 1
+    envWords = vars.Length() + 1
     unsigned long envBlock = 0
     unsafe {
         envBlock = Alloc(envWords * 8) as unsigned long
@@ -649,12 +661,7 @@ public function Run(string_view program, List<string> args, string_view folder, 
         }
         envp[vars.Length()] = 0
     }
-    long result = RunWith(path.AsStr(), block, if (own) envBlock else 0, dir.AsStr(), capture, ref output)
-    unsafe {
-        Free(block as ptr<unsigned char>, words * 8)
-        Free(envBlock as ptr<unsigned char>, envWords * 8)
-    }
-    return result
+    return envBlock
 }
 
 // `envBlock` is execve's envp, or 0 for the start environment; `dir` the folder with its 0 byte, or "".
@@ -770,19 +777,26 @@ public unsafe function Spawn(string_view program, List<string> args, long pipes,
         argv[i] = texts.Get(i).AsStr().Data() as unsigned long
     }
     argv[texts.Length()] = 0
-    long r = SpawnWith(path.AsStr(), argv as unsigned long, pipes, ids)
+    // the current environment (SetEnv and UnsetEnv's changes included), as Run gives it
+    List<string> vars = List<string>()
+    unsigned long envWords = 0
+    bool own = false
+    unsigned long envBlock = EnvBlock(ref vars, ref envWords, ref own)
+    long r = SpawnWith(path.AsStr(), argv as unsigned long, if (own) envBlock else 0, pipes, ids)
+    Free(envBlock as ptr<unsigned char>, envWords * 8)
     Free(argv as ptr<unsigned char>, words * 8)
     return r
 }
 
-unsafe function SpawnWith(string_view path, unsigned long argv, long pipes, ptr<long> ids) -> long {
+// `envBlock`: execve's envp, or 0 for the start environment.
+unsafe function SpawnWith(string_view path, unsigned long argv, unsigned long envBlock, long pipes, ptr<long> ids) -> long {
     unsigned long empty = 0
     int[6] ends   // stdin's read and write ends, stdout's, stderr's
     int[2] fail
     for (unsigned long k = 0; k < 6; k++) {
         ends[k] = -1
     }
-    ptr<unsigned long> env = Envp()
+    ptr<unsigned long> env = if (envBlock != 0) envBlock as ptr<unsigned long> else Envp()
     if ((env as unsigned long) == 0) {
         env = &empty
     }

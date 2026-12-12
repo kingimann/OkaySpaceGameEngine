@@ -13214,3 +13214,66 @@ operator_compare_shape`, `operator_equals_shape`, `operator_get_shape` (OS2065 o
 **Written from, and IP.** Written from our native compiler's `OperatorCall` and index rules, in our own words.
 **Possible IP conflicts:** none found.
 
+
+## 210. Read-only slices `const T[]`, and the standard library from threads (2026-12-12)
+
+(Numbers 198 to 209 are left to the sessions working on OkayScript beside this one, so two branches do not take the same
+number.) `LANGUAGE_COMPLETENESS.md` T-68 and Q-39. Found by a real program, OpenWar's threaded server: a spawned thread
+could not parse or print a number, call okay.math, read JSON or look up a name, because each of those reads a module
+array, and the race check (OS2084) refused every module array a thread reaches.
+
+**Existing code (rules 19c, 19d).** Branch `claude/okayscript-const-array-threads` (2f9307958, merged here and
+finished): the race check skips constant arrays (design note 82: nothing changes them after the program starts), the
+read-only tables of okay.core, okay.math, okay.net and okay.text were made `const`, and okay.net's DNS query counter
+`threadlocal`. It left five math tables (Erfc's, LogGamma's, Gamma's, SinPi's and CosPi's) plain, because each is lent to
+the helper `Horner(double[] c, ..)` as a slice, and a constant array could not be lent as a slice (a slice can change its
+items) — and it had made others that are lent the same way const (ERF_Q, LGAMMA_G1, LGAMMA_G2, LGAMMA_ZG), so `math.Erfc` and `math.LogGamma` no longer
+compiled. The slice type (`SliceOf`), the constant-array checks (`ConstArrayRoot`, `ConstArrayChanged`) and the one place
+check (`Changeable`) are extended, not copied.
+
+**The spelling.** The owner asked for no new syntax where an existing spelling can carry it. `const` already means "only
+read" for declarations and constant arrays; written before a parameter's slice type, `const T[] xs`, it says the
+function only reads the items. Nothing else was added: no new word, no new operator, and `const T[] NAME = [..]` at a
+declaration stays a constant array (only a parameter list reads `const` as part of the type).
+
+**What changed (native).**
+- The parameter reader takes `const` before a slice type (`TypeRef::readOnly`); before any other type it is OS2002 (a
+  parameter is already read-only).
+- `ReadOnlySliceOf(T)` is a second slice type with `Type::readOnly`, named `const T[]`, laid out and lowered as `T[]`
+  (no change in the code made). `Require` lends an array, a constant array and a plain slice to it; it goes on only
+  where a read-only slice is wanted (a `const long[]` for a `long[]` is "expected long[], found const long[]").
+- Refused through it (OS2019): changing an item or a field of one (`Changeable`), `foreach (ref x in xs)`, and
+  `xs.Data()` outside `unsafe` (a pointer could change the items; `unsafe` code is trusted, as everywhere); `ref var x =
+  xs[i]` is a read-only place (OS2006 on the change).
+- `K[a..b]` of a constant array and `xs[a..b]` of a read-only slice are read-only slices (before, the first was OS2022).
+- okay.math: `Horner(const double[] c, ..)`; ERFC_X, ERFC_W, SINPI_P, COSPI_Q and STIRLING are `const`; the two table
+  generators (`tests/math/gen_math_tables.py`, `fit_special.py`) write `const` so a regenerated file keeps it.
+- okay.base64's two decoding tables and okay.checksum's CRC-32 table (both made while compiling) are `const`; the
+  decoders pick theirs as `var tab = if (alphabet == URL) urlTable[..] else stdTable[..]`, a read-only slice (their
+  fast path still reads it through `Data()` in `unsafe`). These were found after the first list (OpenWar's own
+  table-free Base64 was the workaround); every module array of `okayscript/okay/` was searched again: the ones left
+  are locals and `panicHandlerBits` (`--freestanding` only, written by `SetPanicHandler`).
+
+**What changed (script VM, `okayscript script`).** The file's first scan records each function's plain `T[]`
+parameters (`m_sliceParams`); a constant array given to one is OS2022 with the native words, and a `const T[]`
+parameter given to one is OS2002, both while reading; `const` on a parameter that is no slice is OS2002. A change
+through a slice parameter was already refused while running at the same line (OS2006). Under the engine's rules
+nothing changes.
+
+**Not done.** `const T[]` written as the type of a local, a field or a result, or inside a function type. The VM's
+refusal of every change through a *plain* slice parameter (natively allowed) is a separate gap, not changed here.
+
+**Speed (rule 2b).** No code changes: a read-only slice is the same 16 bytes and the same loads; the math functions are
+the same instructions (the benchmark check, below in the report, runs the compiled programs).
+
+**Tests.** `run/readonly_slice`, `run/thread_stdlib_shared` (four threads: ParseF64 and ParseF64Status (what
+okay.db.postgres reads float8 and numeric with), float printing, okay.math's Log, Exp, Sin, Erfc, LogGamma, Gamma below
+0, Pow, Atan, okay.json Read and Write, base64 EncodeText and DecodeText, Crc32Str, net.Lookup("localhost")),
+`run/thread_const_array_shared` (from the branch); `bad/readonly_slice_write`, `readonly_slice_to_slice`,
+`readonly_slice_foreach_ref`, `readonly_slice_data`, `readonly_slice_ref_local`, `readonly_param_not_slice`,
+`const_array_slicing` (now the change through the part is refused), `const_array_slice_arg` (new words);
+`both/agree/readonly_slice`; `both/refuse/readonly_slice_write`, `readonly_slice_to_slice`, `const_array_to_slice`,
+`readonly_param_not_slice`.
+
+**Written from, and IP.** Written from our own checker's slice and constant-array rules (design notes 82, 155) and the
+general idea of a read-only view, in our own words. **Possible IP conflicts:** none found.

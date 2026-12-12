@@ -110,6 +110,33 @@ public:
                         own.push_back(moves ? 1 : 0);
                     }
                     if (std::find(own.begin(), own.end(), 1) != own.end()) m_ownParams.emplace(m_toks[i + 1].text, own);
+                    // slice parameters (design note 210): `T[] xs` may change its items, so a constant array is not given
+                    // to one; `const T[] xs` only reads them. Kept: the item type's words of each plain `T[]`, "" else.
+                    std::vector<std::string> slices;
+                    std::size_t segStart = i + 3;
+                    for (std::size_t q = i + 3, depthP = 0; q <= k; ++q) {
+                        const Tok qt = m_toks[q].type;
+                        const bool end = q == k || (qt == Tok::Comma && depthP == 0);
+                        if (!end) {
+                            if (qt == Tok::LParen || qt == Tok::Lt || qt == Tok::LBracket) ++depthP;
+                            else if ((qt == Tok::RParen || qt == Tok::Gt || qt == Tok::RBracket) && depthP > 0) --depthP;
+                            continue;
+                        }
+                        std::string plain;
+                        std::size_t from = segStart;
+                        while (from < q && m_toks[from].type == Tok::Ident && (m_toks[from].text == "ref" || m_toks[from].text == "own")) ++from;
+                        const bool readOnly = m_toks[from].type == Tok::Ident && m_toks[from].text == "const";
+                        for (std::size_t w = from; !readOnly && w + 3 < q; ++w)
+                            if (m_toks[w].type == Tok::Ident && m_toks[w + 1].type == Tok::LBracket &&
+                                m_toks[w + 2].type == Tok::RBracket && m_toks[w + 3].type == Tok::Ident) {
+                                plain = Spell(from, w + 1);
+                                break;
+                            }
+                        slices.push_back(plain);
+                        segStart = q + 1;
+                    }
+                    for (const std::string& sl : slices)
+                        if (!sl.empty()) { m_sliceParams.emplace(m_toks[i + 1].text, slices); break; }
                 }
                 ++k;
                 if (m_toks[k].type != Tok::ResultArrow || m_toks[k + 1].line != m_toks[k].line) continue;
@@ -1525,6 +1552,15 @@ private:
                 std::string p = ConsumeIdentRun("parameter");
                 const Token pAt = Prev();
                 const bool refView = isRef && ViewTypeAt(typeAt, m_pos - 1);
+                bool readOnlySlice = false;   // `const T[] xs` (design note 210): its items are only read
+                if (m_scoped && m_toks[typeAt].type == Tok::Ident && m_toks[typeAt].text == "const") {
+                    for (std::size_t w = typeAt; w + 1 < m_pos; ++w)
+                        readOnlySlice = readOnlySlice || (m_toks[w].type == Tok::LBracket && m_toks[w + 1].type == Tok::RBracket);
+                    if (!readOnlySlice)
+                        throw ScriptError("error OS2002: `const` before a parameter's type is for a slice (`const T[] xs`, a "
+                                          "read-only view of items); a parameter of any other type is already read-only",
+                                          m_toks[typeAt].line, m_toks[typeAt].column);
+                }
                 if (!iface.empty()) {
                     decl.paramIface.resize(decl.params.size());
                     decl.paramIface.push_back(iface);
@@ -1542,7 +1578,8 @@ private:
                         if (m_scoped) throw ScriptError("error OS2004: parameter `" + p + "` is already defined", pAt.line, pAt.column);
                         throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                     }
-                DeclareName(p, pAt.line, pAt.column, true, refView ? kRefViewParam : 0, pk, optType, ClassAt(typeAt));
+                DeclareName(p, pAt.line, pAt.column, true, (refView ? kRefViewParam : 0) | (readOnlySlice ? kReadOnlySlice : 0),
+                            pk, optType, ClassAt(typeAt));
                 SetItemType(p, ItemTypeAt(typeAt));
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
@@ -3924,6 +3961,18 @@ private:
                            const std::vector<Token>& starts) {
         if (!m_scoped || !m_fnNames.count(fn) || SeenLine(fn)) return;
         for (const std::string& n : call.argNames) if (!n.empty()) return;   // named arguments: not checked here
+        if (auto sl = m_sliceParams.find(fn); sl != m_sliceParams.end())   // a constant array to a plain slice (note 210)
+            for (std::size_t i = 0; i < call.args.size() && i < starts.size() && i < sl->second.size(); ++i) {
+                const auto* v = dynamic_cast<const VarExpr*>(call.args[i].get());
+                if (!sl->second[i].empty() && v && !v->dotted)
+                    if (const NameInfo* ni = SeenInfo(v->n); ni && (ni->flags & kReadOnlySlice))
+                        throw ScriptError("error OS2002: expected " + sl->second[i] + "[], found const " + sl->second[i] + "[]",
+                                          starts[i].line, starts[i].column);
+                if (!sl->second[i].empty() && v && !v->dotted && IsConstArray(v->n))
+                    throw ScriptError("error OS2022: `" + v->n + "` is a constant array: it is lent only as a read-only slice, "
+                                      "`const " + sl->second[i] + "[]` (a slice can change its items) (copy it into a "
+                                      "variable to change the copy: `var t = " + v->n + "`)", starts[i].line, starts[i].column);
+            }
         for (std::size_t i = 0; i < call.args.size() && i < starts.size(); ++i) {
             bool isRef = false;
             for (const RefArg& r : refs) isRef = isRef || r.arg == i;
@@ -4488,7 +4537,8 @@ private:
         auto* v = dynamic_cast<const VarExpr*>(subject);
         return v && !v->dotted ? v->n : std::string("a place");
     }
-    std::unordered_map<std::string, std::vector<unsigned char>> m_ownParams;   // function -> 1 for each `own` parameter
+    std::unordered_map<std::string, std::vector<unsigned char>> m_ownParams;
+    std::unordered_map<std::string, std::vector<std::string>> m_sliceParams;   // function -> each plain `T[]`'s T (note 210)   // function -> 1 for each `own` parameter
     /// A name a waiting `defer` uses, while the rest of its block is read (design note 192): moving it is OS2185.
     struct DeferUse { std::string name; int line; std::size_t body; };
     std::vector<DeferUse> m_deferUsed;
@@ -4899,7 +4949,7 @@ private:
     struct ClassDecl { std::string name; int line, column; bool param; };
     /// What a `defer` may not use (design note 146, as natively): a local `string_view` and a local holding a lambda
     /// (OS2186), and a `ref string_view` parameter it uses may not be set again before it runs (OS2185).
-    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4 };
+    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4, kReadOnlySlice = 8 };   // 8: design note 210
     bool m_scoped = false;                   // the typed number model was on when the parser was made
     std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
     std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too

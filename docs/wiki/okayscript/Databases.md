@@ -341,12 +341,25 @@ its text as an unnamed statement (Parse, Bind, Execute in one round trip), so no
 statement. **`sslmode`** sends PostgreSQL's SSLRequest (`pg.AskTls`): a server without TLS answers no, and `prefer`
 goes on without it while `require` is refused; a server that answers yes needs a TLS stream, which **waits for the
 crypto module**, so today `require` against such a server throws `Unsupported` and `prefer` connects again without
-asking. Supabase needs TLS and SCRAM, so it cannot be reached yet.
+asking. Supabase needs TLS and SCRAM, which work on Linux; reaching it from this machine was not tried (no account).
 
-**Sign-in.** Trust and a clear-text password work. **MD5 and SCRAM-SHA-256 throw `Unsupported`**: they need hashing,
-which waits for the engine's crypto module (we do not write cryptography). No TLS for the same reason: use a server on
-the same machine or a trusted network. **Not done:** COPY (refused with `Unsupported`; the connection stays usable),
-LISTEN/NOTIFY (skipped), cancel requests (the key is kept), binary results.
+**Sign-in.** Trust, a clear-text password, **SCRAM-SHA-256** (RFC 5802 and 7677; the hashing is okay.crypto's, and the
+connection is refused if the server never proves it knows the password) and **peer** over a Unix socket (a host that is
+a folder, such as `/var/run/postgresql`: the client connects to `<folder>/.s.PGSQL.<port>`; also `?host=/folder` in an
+address). **MD5 is refused**: okay.crypto has no MD5 (store passwords with `scram-sha-256`, PostgreSQL's default).
+The SCRAM password is used as its UTF-8 bytes (SASLprep is not applied, so a password it would change, some non-ASCII
+ones, does not match). **Not done:** COPY (refused with `Unsupported`; the connection stays usable), LISTEN/NOTIFY
+(skipped), cancel requests (the key is kept), binary results, Kerberos/GSSAPI/SSPI.
+
+**TLS.** `sslmode=prefer` or `require` (`verify-ca` and `verify-full` mean `require` here) sends the SSLRequest and,
+when the server agrees, makes the same connection TLS with okay.tls: the server's certificate is always checked against
+the trusted CAs (`sslrootcert`, a PEM file, or the system's) and the host name, so `require` is as strict as libpq's
+`verify-full`. `require` refuses a server without TLS; `prefer` goes on without it. A Unix socket never uses TLS.
+
+**Where it runs.** okay.crypto and okay.tls load the system's libsodium and libssl while the program runs, so a program
+that imports okay.db.postgres is a hosted linux-x64 program (linked to the C library) or a windows-x64 one (where TLS
+and SCRAM wait for SChannel and the crypto module's Windows side); a linux-arm64 program cannot import it until hosted
+ARM64 programs exist.
 
 | Name | Signature | What it does |
 |---|---|---|
@@ -356,7 +369,8 @@ LISTEN/NOTIFY (skipped), cancel requests (the key is kept), binary results.
 | `ParseUrl` | `function ParseUrl(string_view url) -> Options throws db.DbError` | the Options an address gives (with `sslmode`, `application_name`, `connect_timeout`, `pooled`/`pgbouncer` after `?`) |
 | `ConnectEnv` | `function ConnectEnv(string_view name = "DATABASE_URL") -> Client throws db.DbError` | the same from an environment variable |
 | `AskTls` | `function AskTls(ref net.TcpStream s) -> bool throws db.DbError` | sends the SSLRequest; whether the server is ready for TLS |
-| `Options.sslmode`, `Options.pooled` | `string`, `bool` | see above (`"disable"` and `false` at the start) |
+| `Options.sslmode`, `Options.sslrootcert`, `Options.pooled` | `string`, `string`, `bool` | see above (`"disable"`, empty and `false` at the start); `host` may be a Unix socket's folder |
+| `ScramClientFinal` | `function ScramClientFinal(password, clientFirstBare, clientNonce, serverFirst, ref string serverSignature) -> string throws db.DbError` | the SCRAM-SHA-256 computation (checked against RFC 7677's example) |
 | `Start` | `function Start(own net.TcpStream s, Options o) -> Client throws db.DbError` | the start-up on a stream that is already connected |
 | `Client` | `.Execute`, `.Prepare`, `.Run`, `.Forget`, `.Close`, `.Kind()` (`db.Driver`), `.TransactionStatus() -> char`, `.ServerParameter(name) -> string`, `.BackendPid()`, `.BackendSecret()` | the driver; `TransactionStatus` is `'I'`, `'T'` or `'E'` (a failed transaction) as the last ReadyForQuery said. `Prepare` makes the server-side statement `okay_s<N>`; `Forget` closes it |
 | `Numbered` | `function Numbered(string_view sql) -> string` | the text as sent: `?` numbered, unless it has `$n` marks |
@@ -476,7 +490,7 @@ function main() {
 - **MySQL and MariaDB, Microsoft SQL Server:** not implemented. Their sign-in needs hashing or TLS, which waits for
   the crypto module (cryptography is the one third-party part we use, and we do not write it).
 - **Document and geospatial databases:** not implemented; the plan is in `docs/design/okayscript_db.md`.
-- **TLS** for every client, and PostgreSQL's MD5 and SCRAM-SHA-256 sign-in: wait for the crypto module.
+- **TLS** for SQLite has no meaning; Redis TLS is not done yet. PostgreSQL's MD5 sign-in is refused (no MD5 in okay.crypto).
 - The SQLite gaps listed above; the pool is for one thread.
 - **Threads:** a program that uses a driver on a thread it starts with `spawn` is refused today (OS2084), because the
   number reader the drivers use (okay.text's `ParseF64Status`) is not yet safe to share between threads; that fix is

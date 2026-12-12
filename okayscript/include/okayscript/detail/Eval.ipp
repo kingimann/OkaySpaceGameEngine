@@ -263,6 +263,7 @@ template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string
         if (it != m->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, vals);
     }
     detail::LambdaInvoker<V> inv = [this](const V& f, std::vector<V>& xs) { return CallLambda(f, xs); };
+    if (SortObjects(v, name, vals)) return V{};
     if (detail::CallValueMethod<V>(v, name, vals, out, &inv)) return out;
     if ((v.IsString() || v.IsArray()) && LibraryMethod(v, name, vals, out)) return out;   // the value's own first
     throw RuntimeError("no method '" + name + "' on this value", Ln(line));

@@ -13778,3 +13778,149 @@ OS2012: take `s.AsStr()[a..b]`) is not refused, because the reader does not tell
 
 **Written from, and IP.** Our own native slice rules (okay/core.okay, the checker). **Possible IP conflicts:** none
 found.
+
+## 224. Equality, Hashing, Ordered, Copying and Text from the fields in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-60 (found while checking L-1, print). Natively a struct that lists okay.core's interfaces
+gets their methods made from its fields (round E3, design note 67). In `okayscript script` such a struct was not read as
+a struct at all: `struct P : Text` took the engine's component-class path, its fields became top-level names, and a
+second struct with a field of the same name was "already defined".
+
+**What changed.**
+- The reader knows the five as interfaces in the typed number model (and sets that model before its first scans, so
+  `ScanUserClasses` sees them).
+- `BasicRuntime::DerivedMethod` makes Equals (every field `==`), Compare (the first field that differs; a nested struct
+  by its own Compare), Hash (h * 31 + each field's Hash, wrapping; a List's count then its items, as List.Hash; a plain
+  enum case its index) and Copy (each field copied; a List gets its own items) when the struct lists the interface and
+  does not write the method; `==`, `<` and the others use them, and so does `Sort()` of a List of structs
+  (`SortObjects`). `Text` writes `Name { field = value, .. }`, or calls the struct's own `AppendText(ref out)`.
+- Numbers, bool and char have `Hash()` (okay.hash's HashU64, HashF64, HashF32: `detail::HashU64`, `NumberOrTextHash`; the
+  text hash moved beside them).
+- A field of a struct type that has neither the interface nor the method is OS2132 at the field before the script
+  runs; printing a struct without Text is OS2150 when it is printed (natively OS2002 when compiled; the same line).
+- A struct-typed field with no value starts as that struct's zero value (before: 0, so `u.at.x = 4` was lost).
+- `Sort()` of whole numbers compares them exactly (before: as 32-bit floats, so longs past 2^24 could be misordered).
+
+**Tests.** `both/agree/derive_text`, `derive_methods`, `derive_nested`, `struct_field_zero`, `number_hash`;
+`both/refuse/derive_field_without_equality`, `print_struct_without_text`.
+
+**Not done, unverified.** The Hash of an enum case with data inside such a struct (natively EnumHash over its
+fields) was not tested; Text of a class (not a struct) keeps the VM's older text.
+
+**Written from, and IP.** Our own okay/core.okay (the interfaces' default bodies), okay/hash.okay and
+okay/collections.okay. **Possible IP conflicts:** none found.
+
+## 225. Three gaps closed: `print` of a big literal, a slice of a `string`, the Hash of an enum case with data (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-1, L-28, T-60 (work order step 9; the gaps listed in design notes 223 and 224).
+
+- **`print(2147483648)`.** Natively a whole literal given to `print` is an `int`, so one past its range is OS2003
+  ("does not fit in int"); a script printed it. The reader now refuses it the same way (`as long` writes it).
+- **`s[a..b]` of a `string`.** Natively OS2012 (a slice is of an array, a slice or a `string_view`: take
+  `s.AsStr()[a..b]` or `s.Slice(a, b)`). The reader marks a local declared `string` (kOwnedText) and refuses its slice;
+  a `string_view`, a `var` of text and a literal are sliced as before.
+- **Hash of an enum case with data** inside a struct that lists Hashing: okay.core's EnumHash, the case's index and
+  then h * 31 + each value's Hash, the same numbers as natively.
+
+**Tests.** `both/agree/print_literals`, `derive_enum_hash`; `both/refuse/print_literal_past_int`, `text_slice_of_string`.
+
+**Not done.** A `string` field or parameter sliced is not refused yet (only a local declared `string`). The reader
+takes an enum case value without a name (`Graze(double)`), which natively is OS1002.
+
+**Written from, and IP.** Our own okay/core.okay and the native checker's rules. **Possible IP conflicts:** none found.
+
+## 226. Sorting: the native introsort's order of equal items, StableSort and SortBy in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-55 (work order step 9). Natively `Sort`, `SortBy` and `PartialSort` of everything are
+okay.collections' introsort, which is not stable: items equal by the order end in places the algorithm decides.
+`okayscript script` sorted with the C++ library (std::sort, std::stable_sort), so equal items could end elsewhere, and
+it had no `SortBy`, `StableSort` or `StableSortBy` on a List.
+
+**What changed.** `detail::IntroSort` (Support.hpp) takes the native steps exactly (median of three to the front,
+Hoare's split, insertion sort of 16 or fewer, heapsort past 2 * log2(n) levels), and is what `SortBy`, `PartialSort`
+of everything and `Sort` of a List of structs use. `StableSort` and `StableSortBy` are a stable sort: with equal items
+kept in order there is one answer, so any stable sort gives the native merge sort's.
+
+**Tests.** `both/agree/lib_sorting_ties` (200 numbers by a key with many ties, PartialSortBy of everything, a struct
+whose Compare looks at one field of two).
+
+**Written from, and IP.** Our own okay/collections.okay (SortItems, a textbook introsort). **Possible IP conflicts:**
+none found.
+
+## 227. The two gaps left by design note 225: a `string` field or parameter sliced, an enum value without a name (2026-12-12)
+
+- **`p.name[a..b]` and `s[a..b]` of a `string` parameter** are OS2012 in `okayscript script` as natively: the reader
+  marks a field declared `string` (KnownTy.owned) and a parameter declared `string` (kOwnedText), as design note 225
+  did for locals.
+- **`Graze(double)`**, an enum case value with a type and no name, is OS1002 ("expected a name for the case's value")
+  on both sides; the reader's enum scan took it.
+
+**Tests.** `both/refuse/text_slice_of_string_field`, `text_slice_of_string_param`, `enum_case_value_without_name`.
+
+**Written from, and IP.** The native parser's and checker's rules. **Possible IP conflicts:** none found.
+
+## 228. okay.base64 in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-93 (work order step 9). Both sides had Base64 under different names: programs
+`okay.base64` (design note 120; strict decoders), scripts the lenient `base64_encode`/`base64_decode` builtins, and
+`import okay.base64` was "not in the script VM".
+
+**What changed.** `okayscript script` has `import okay.base64` with `STANDARD`, `URL`, `Value`, `Chars`,
+`EncodedLength`, `DecodedLimit`, `EncodeText(bytes, alphabet, pad)` and `DecodeText(text, ref out, alphabet, pad)`
+with the native strict rules (padded: a length that is a multiple of 4 and at most two '=' at the very end; unpadded:
+no '=', not 1 more than a multiple of 4, the unused bits zero; `out` unchanged when false). The VM's one Base64
+encoder (`detail::Base64Encode`) takes the alphabet and padding now instead of a second copy; the strict decoder is
+`detail::Base64DecodeStrict` beside the lenient one the old builtins keep. okay.text's HexEncode, HexDecode,
+PercentEncode and PercentDecode already agreed.
+
+**Not done.** The slice functions (`Encode`, `DecodeLenient`, `DecodePadded`, `DecodeUnpadded` into a caller's byte
+array) are programs only.
+
+**Tests.** `both/agree/lib_base64_encodings` (RFC 4648's test vectors, both alphabets, with and without padding, bad
+lengths, stray characters, nonzero unused bits, hex and percent decoding of broken text). The VM test of the module list
+in a refusal now names okay.base64.
+
+**Written from, and IP.** RFC 4648 and our own okay/base64.okay. **Possible IP conflicts:** none found.
+
+## 229. okay.random's last functions in scripts, arrays lent to Shuffle, arrays of two-word types (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-94 (work order step 9). Every okay.random function was run on both sides with one seed.
+Found and fixed:
+- `ForkNamedBytes` and `ShuffleI32` were not in the script VM; both are there now (ForkNamed and ForkNamedBytes share
+  one FNV-1a).
+- `r.ShuffleList(ref xs)` was refused in a script (the `ref` mark reached the library function, which gave no `ref`
+  result back); it now shuffles the List.
+- `r.Shuffle(a)` of a fixed array (`long[8] a`) shuffled a copy in a script: the array is now lent, as to a slice
+  parameter of the script's own functions (design note 212).
+- A declaration of an array of a two-word number type (`unsigned char[] b = [..]`, `unsigned long[2] v`) was read as a
+  number in a script ("'b' is an int, so it can't hold a list"): DeclKindAhead now reads it as an array, as `long[]`.
+
+**Tests.** `both/agree/lib_random_all` (every Rng function after one seed), `array_two_word_types`.
+
+**Written from, and IP.** Our own okay/random.okay and okay/hash.okay. **Possible IP conflicts:** none found.
+
+## 230. okay.math's last functions in scripts; the bit operations row (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-45, L-43 (work order step 9). Every public function of okay.math was looked up in the
+script VM: `MinOrFirst`, `MaxOrFirst`, `CheckedAdd`, `CheckedSub`, `CheckedMul`, `CheckedDiv`, `SaturatingAdd`,
+`SaturatingSub`, `SaturatingMul` were missing; they are in `okayscript script` now, with T the arguments' type: the
+checked ones give a `T?` (None when the result does not fit T, the divisor is 0, or the smallest signed value is
+divided by -1), the saturating ones the nearest end (a sum or difference by the sign of the second argument, a product
+by whether the signs differ, as okay.math). Our own overflow tests: exact for 64 bits without wider numbers (MSVC has no
+128-bit type), 64-bit arithmetic and the type's range for 32 bits or fewer. `MinOrFirst(NaN, 1.0)` keeps the NaN.
+
+L-43: the native language has bit operators and checked shifts and no bit library functions; both sides already agree
+on them (design note 160 and the both/ tests). The engine VM's 32-bit `bit_*`, `shl`, `shr` builtins have no native
+counterpart and stay for older scripts.
+
+**Not done.** `math.Narrow<To>(x)` (NarrowFrom, whose From the compiler adds) is programs only.
+
+**Tests.** `both/agree/lib_math_checked` (every function at the ends of long, int, unsigned char, unsigned long and
+short).
+
+**Written from, and IP.** Our own okay/math.okay. **Possible IP conflicts:** none found.
+
+**L-46 checked too (no change).** The transcendental functions were run on both sides for ten doubles and five floats
+(special values, 1e-300, 1e300, past exp's range): every value agrees except `math.Sin(2.5)`, which is 1 ulp apart
+(natively 0.5984721441039564 from okay.math's own Sin, in the script 0.5984721441039565 from the C library the VM
+calls). A bit-for-bit match needs the VM to run okay.math's own algorithms; listed on L-46, not done.

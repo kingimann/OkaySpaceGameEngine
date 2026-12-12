@@ -1,0 +1,3 @@
+// A slice of a `string` (not a string_view) is OS2012 on both sides (design note 225).
+string s = string("hello")
+print(s[1..3])

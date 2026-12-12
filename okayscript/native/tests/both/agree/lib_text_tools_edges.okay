@@ -1,0 +1,18 @@
+// Split, Lines, Join, Replace, Repeat, Trim, the Align functions and ASCII case on both sides (L-32, L-33, L-34).
+import okay.text
+string_view s = "a::b::::c"
+foreach (p in s.Split("::")) { print($"[{p}]") }
+foreach (p in "abc".Split("")) { print($"<{p}>") }
+foreach (p in "".Split(",")) { print($"({p})") }
+foreach (l in "one\r\ntwo\n\nthree\r\n".Lines()) { print($"|{l}|") }
+foreach (l in "".Lines()) { print($"never {l}") }
+List<string_view> parts = ["x", "", "y"]
+print(parts.Join(", "), parts.Join(""))
+List<string> owned = [string("p"), string("q")]
+print(owned.Join("+"))
+print("ÉcoLE ß".ToUpper(), "ÉcoLE ß".ToLower())
+print($"[{"\t a b \n".Trim()}] [{"xxhixx".Replace("x", "")}] [{"ab".Repeat(0)}] [{"é".Repeat(3)}]")
+print("aaa".Replace("aa", "b"), "abc".Replace("", "-"))
+print(text.AlignLeft("é", 3, '.'), text.AlignRight("42", 5, '0'), text.AlignCenter("ab", 5, '*'))
+print("a,b".CountOf(","), "aaaa".CountOf("aa"), "x".Find(""), "abc".FindLast("c"))
+print("  ".Trim().Length(), " x ".TrimStart(), "|", " x ".TrimEnd(), "|")

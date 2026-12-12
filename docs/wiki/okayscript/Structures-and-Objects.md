@@ -1539,6 +1539,12 @@ struct Key : Equality {
 print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
 ```
 
+In `okayscript script` (since 2026-12-12, design note 224) a struct that lists these gets the same methods with the
+same answers: `==`, `<` and `Sort()` use them, a `Map` takes such a struct as a key, `print` and `$"{v}"` write
+`Name { field = value, .. }` (or the struct's own `AppendText`), and a field that cannot take part is OS2132 before the
+script runs. A struct that does not list `Text` and has no `AppendText` cannot be printed in a script either. A field
+whose type is a struct of the file starts as that struct's zero value, as natively.
+
 ## Saving and loading: JSON and binary from the fields
 
 **Status: Implemented** (round E4, 2026-12-05; design note section 68) on linux-x64, linux-arm64 and windows-x64; not

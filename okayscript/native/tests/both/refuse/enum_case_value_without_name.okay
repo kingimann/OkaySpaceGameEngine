@@ -1,0 +1,6 @@
+// An enum case value needs a name after its type (OS1002 on both sides, design note 227).
+enum Shot {
+    Miss,
+    Graze(double)
+}
+print("x")

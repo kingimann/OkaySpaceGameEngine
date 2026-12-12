@@ -807,7 +807,8 @@ File: `okayscript/okay/base64.okay`; `import okay.base64`. **Implemented** (desi
 Base64 of RFC 4648: the standard alphabet with `=` padding (section 4), the URL and file name alphabet (`-` and `_`,
 section 5) and text without padding (section 3.2). Moved here from `engine.core.base64` (the port of the engine's
 `okay::base64`; that module keeps only its C interface, and `base64_compare` still checks every function against the
-C++). `EncodeText` and `DecodeText` work on whole texts; the slice functions write into a buffer the caller gives.
+C++). `EncodeText` and `DecodeText` work on whole texts; the slice functions write into a buffer the caller gives. In `okayscript script` (since 2026-12-12, design note 228) `STANDARD`, `URL`, `Value`, `Chars`, `EncodedLength`,
+`DecodedLimit`, `EncodeText` and `DecodeText` give the same answers; the slice functions are programs only.
 
 | Name | Signature | What it does | Panics |
 |---|---|---|---|
@@ -1498,7 +1499,8 @@ byte 12: a length or count larger than the bytes left
 
 File: `okayscript/okay/math.okay`; `import okay.math`. Floating-point functions written in OkayScript from IEEE 754-2019
 and ISO C Annex F (special values: NaN in gives NaN out, signed zeros kept, the special cases of `Pow` and `Atan2` as
-C defines them). All three targets.
+C defines them). All three targets. In `okayscript script` every function but `Narrow` gives the same answers (design
+notes 178 and 230; `MinOrFirst`, `MaxOrFirst` and the checked and saturating operations since 2026-12-12).
 
 **Names** (round E2, 2026-12-05). Each function has one name for every type it means something for: it is a generic
 function ([Language Reference: constraints](Language-Reference#built-in-constraints)), made for the type of its
@@ -1720,7 +1722,9 @@ id
 
 ## okay.random
 
-File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 118) on all three targets.
+File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 118) on all three targets. In
+`okayscript script` every function gives the same numbers for a seed (design notes 178 and 229; `ForkNamedBytes`
+and `ShuffleI32` since 2026-12-12, and `Shuffle` of a fixed array changes that array, as in programs).
 `random.Rng` is the engine's deterministic generator (`okay::Rng` in `engine/include/okay/Core/Rng.hpp`), moved here
 from `engine.core.rng` so there is one copy (the engine module keeps only its C interface on top of it). PCG32 (M. E.
 O'Neill, 2014): the same sequence on every platform for the same seed and stream; `Rng(42, 54)` gives O'Neill's published

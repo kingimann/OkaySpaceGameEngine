@@ -378,6 +378,12 @@ public:
     bool IsType(const V& v, const std::string& type);
     /// v as text: a class object with a ToString() method prints what it returns.
     std::string Text(const V& v);
+    /// A method a struct has from okay.core's interface it lists (T-60, design note 224): Equals (Equality), Compare
+    /// (Ordered), Hash (Hashing), Copy (Copying), made from its fields as natively; false when it has none.
+    bool DerivedMethod(const V& inst, const UserClass* c, const std::string& method, std::vector<V>& args, V& out);
+    static bool ListsInterface(const UserClass* c, const char* iface);
+    /// `xs.Sort()` of a List of struct values: by their Compare (their own, or the one Ordered makes), as natively.
+    bool SortObjects(const V& v, const std::string& m, std::vector<V>& a);
     /// super(args) / super.Method(args) inside a method or constructor.
     V CallSuper(const std::string& name, std::vector<V>& args, int line);
     UserClass* ClassOf(const V& inst);

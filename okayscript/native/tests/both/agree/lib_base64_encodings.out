@@ -1,0 +1,36 @@
+[] [] 0 0  
+[Zg==] [Zg] 4 2 66 f
+[Zm8=] [Zm8] 4 3 666f fo
+[Zm9v] [Zm9v] 4 4 666f6f foo
+[Zm9vYg==] [Zm9vYg] 8 6 666f6f62 foob
+[Zm9vYmE=] [Zm9vYmE] 8 7 666f6f6261 fooba
+[Zm9vYmFy] [Zm9vYmFy] 8 8 666f6f626172 foobar
+[aMOpbGxvAP/7] [aMOpbGxvAP_7] 12 12 68c3a96c6c6f00fffb h%C3%A9llo%00%FF%FB
+Zm9vYmE=: true [fooba] false [keep]
+Zm9vYmE: false [keep] true [fooba]
+Zm9v YmE=: false [keep] false [keep]
+Zm9vYmE==: false [keep] false [keep]
+Zm9vYg==: true [foob] false [keep]
+Zm9vYh==: true [foob] false [keep]
+@@@@: false [keep] false [keep]
+: true [] true []
+Zg==: true [f] false [keep]
+Zg=: false [keep] false [keep]
+=Zg=: false [keep] false [keep]
+Zm9vYh: false 0
+Zm9vYg: true 4
+-_-_: true 3
++/+/: false 0
+Zm9vY: false 0
+62 62 -1
+ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_ 9
+68656c6c6f: true 5
+6G: false 0
+abc: false 0
+: true 0
+FFff: true 2
+a%20b: true [a b] true [a b]
+a+b: true [a+b] true [a b]
+%zz: false [] false []
+%4: false [] false []
+%C3%A9: true [é] true [é]

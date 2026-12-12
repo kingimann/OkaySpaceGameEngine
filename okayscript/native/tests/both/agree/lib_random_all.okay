@@ -1,0 +1,26 @@
+// okay.random on both sides: the same numbers for a seed, every function (L-94, design note 229)
+import okay.random
+var r = random.Rng(42)
+print(r.NextUInt32(), r.NextUInt64(), r.Below(100), r.Below64(1000000000000), r.RangeI32(-5, 5), r.RangeI64(-9, 9))
+print(r.Between(3, 7), r.Bool(), r.Chance(0.25), r.Value(), r.ValueDouble(), r.RangeF32(1.0 as float, 2.0 as float), r.RangeF64(-1.0, 1.0))
+print(r.Gaussian())
+long[8] xs = [1, 2, 3, 4, 5, 6, 7, 8]
+r.Shuffle(xs)
+print(xs)
+List<string_view> names = ["a", "b", "c", "d"]
+r.ShuffleList(ref names)
+print(names)
+int[4] ys = [10, 20, 30, 40]
+r.ShuffleI32(ys)
+print(ys)
+print(r.Pick(xs))
+float[] w = [0.0 as float, 2.0 as float, -1.0 as float, 1.0 as float]
+print(r.WeightedIndex(w), r.WeightedIndex(w), r.WeightedIndex(w))
+var f = r.Fork(7)
+var g = r.ForkNamed("enemy")
+unsigned char[] nm = [101 as unsigned char, 110 as unsigned char, 101 as unsigned char, 109 as unsigned char, 121 as unsigned char]
+var h = r.ForkNamedBytes(nm)
+print(f.NextUInt32(), g.NextUInt32(), h.NextUInt32(), g.Equals(h))
+var s = random.Rng(1)
+s.Seed(99)
+print(s.Below(1000))

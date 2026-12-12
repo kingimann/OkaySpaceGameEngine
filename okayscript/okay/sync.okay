@@ -774,6 +774,27 @@ public struct Channel<T> {
             return PutLocked(value)
         }
     }
+    // Send without ever waiting (2026-12-12, for Topic): when the channel is full, its oldest item is dropped (cleaned
+    // up) to make room. 1 when the value went in, 2 when it went in and the oldest item was dropped for it, 0 when the
+    // channel is closed (the value is cleaned up then).
+    public function SendDroppingOldest(this, own T value) -> int {
+        unsafe {
+            LockWord(&lock)
+            int result = 1
+            if (count == room && closed == 0) {
+                CleanupAt(items + head)
+                ptr<unsigned long> h = &head  // changed under the lock, as in TakeLocked
+                ptr<unsigned long> c = &count
+                *h = (head + 1) % room
+                *c = count - 1
+                result = 2
+            }
+            if (!PutLocked(value)) {
+                return 0
+            }
+            return result
+        }
+    }
     // With the lock held and room for one: the value in (true), or false when closed; the lock is let go.
     unsafe function PutLocked(this, own T value) -> bool {
         if (closed != 0) {
@@ -878,6 +899,148 @@ public struct Channel<T> {
                 items = 0 as ptr<T>
             }
         }
+    }
+}
+
+// ---- Topic<T>: publish/subscribe between threads (2026-12-12). Each subscriber has a bounded inbox of its own, a
+// Channel<T> (the same queue, no second one); Publish puts a copy of the value into every open inbox and never waits:
+// a full inbox drops its oldest message to take the new one, and counts it (Subscription.Dropped), so a slow
+// subscriber loses old messages instead of holding up the publisher or the other subscribers. T must have Copy()
+// (numbers, bool, char, string, and structs and enums made Copying; okay.core): each subscriber gets its own copy.
+// The list of inboxes is under the Topic's Mutex, so Publish, Subscribe and Subscribers may come from any thread; an
+// inbox whose Subscription was closed (Close, or the Subscription ended) is taken off the list at the next Publish or
+// Subscribers. Share a Topic between threads as a Channel is shared (`sync.Shared<sync.Topic<T>>`, or borrowed by
+// thread.Scope's tasks). Our own design, on the Channel and Mutex above.
+
+// One subscriber's inbox, shared by its Subscription and the Topic's list.
+public struct TopicInbox<T> {
+    internal Channel<T> queue
+    internal Atomic<unsigned long> dropped
+
+    public constructor(unsigned long capacity) {
+        queue = Channel<T>(capacity)
+        dropped = Atomic<unsigned long>(0)
+    }
+}
+
+public struct Topic<T> {
+    Mutex<List<Shared<TopicInbox<T>>>> inboxes
+    Atomic<unsigned long> published
+    Atomic<unsigned int> closed
+
+    public constructor() {
+        inboxes = Mutex<List<Shared<TopicInbox<T>>>>(List<Shared<TopicInbox<T>>>())
+        published = Atomic<unsigned long>(0)
+        closed = Atomic<unsigned int>(0)
+    }
+    // A new subscriber with an inbox of `capacity` messages (a panic for 0): it gets every message published after
+    // this call. On a closed Topic the Subscription's inbox is closed at once (Receive gives false).
+    public function Subscribe(this, unsigned long capacity) -> Subscription<T> {
+        var box = Shared<TopicInbox<T>>(TopicInbox<T>(capacity))
+        Guard<List<Shared<TopicInbox<T>>>> g = inboxes.Lock()
+        if (closed.Load(Order.SeqCst) != 0) {
+            box.Get().queue.Close()
+        } else {
+            g.At().Push(box.Clone())
+        }
+        return Subscription<T> { inbox = box }
+    }
+    // A copy of `value` to every open subscriber, without waiting (a full inbox drops its oldest message); how many
+    // got it. 0 after Close.
+    public function Publish(this, T value) -> unsigned long {
+        Guard<List<Shared<TopicInbox<T>>>> g = inboxes.Lock()
+        if (closed.Load(Order.SeqCst) != 0) {
+            return 0
+        }
+        published.Add(1, Order.Relaxed)
+        unsigned long delivered = 0
+        unsigned long i = 0
+        while (i < g.Get().Length()) {
+            int r = g.Get()[i].Get().queue.SendDroppingOldest(value.Copy())
+            if (r == 0) {
+                g.At().RemoveAt(i)  // its Subscription was closed
+                continue
+            }
+            if (r == 2) {
+                g.Get()[i].Get().dropped.Add(1, Order.Relaxed)
+            }
+            delivered++
+            i++
+        }
+        return delivered
+    }
+    // How many subscribers are open now (closed ones are taken off the list here).
+    public function Subscribers(this) -> unsigned long {
+        Guard<List<Shared<TopicInbox<T>>>> g = inboxes.Lock()
+        unsigned long i = 0
+        while (i < g.Get().Length()) {
+            if (g.Get()[i].Get().queue.Closed()) {
+                g.At().RemoveAt(i)
+            } else {
+                i++
+            }
+        }
+        return g.Get().Length()
+    }
+    // How many times Publish was called while the Topic was open.
+    public function Published(this) -> unsigned long {
+        return published.Load(Order.SeqCst)
+    }
+    // End the Topic: every inbox is closed (its subscriber receives what is left, then false), Publish gives 0 and
+    // Subscribe gives closed subscriptions from now on.
+    public function Close(this) {
+        Guard<List<Shared<TopicInbox<T>>>> g = inboxes.Lock()
+        closed.Store(1, Order.SeqCst)
+        foreach (box in g.Get()) {
+            box.Get().queue.Close()
+        }
+        g.At().Clear()
+    }
+    public function Closed(this) -> bool {
+        return closed.Load(Order.SeqCst) != 0
+    }
+}
+
+// One subscriber's end of a Topic: receive from its inbox as from a Channel. Close (or the end of the Subscription)
+// unsubscribes it. A Subscription may move to the thread that reads it.
+public struct Subscription<T> {
+    internal Shared<TopicInbox<T>> inbox
+
+    // The next message into `out`; waits while the inbox is empty. False once it is closed (Close, or Topic.Close) and
+    // empty.
+    public function Receive(this, ref T out) -> bool {
+        return inbox.Get().queue.Receive(ref out)
+    }
+    // The next message only if one is waiting now.
+    public function TryReceive(this, ref T out) -> bool {
+        return inbox.Get().queue.TryReceive(ref out)
+    }
+    // Receive, waiting at most `ms` milliseconds: false when the time ran out (or closed and empty).
+    public function ReceiveFor(this, ref T out, long ms) -> bool {
+        return inbox.Get().queue.ReceiveFor(ref out, ms)
+    }
+    // How many messages were dropped from this inbox because it was full when they came (the oldest went each time).
+    public function Dropped(this) -> unsigned long {
+        return inbox.Get().dropped.Load(Order.SeqCst)
+    }
+    // How many messages wait in the inbox now.
+    public function Pending(this) -> unsigned long {
+        return inbox.Get().queue.Length()
+    }
+    // The inbox itself, for a Select case (`sel.Receive(sub.Inbox(), ref msg)`).
+    public function Inbox(this) -> ref Channel<T> {
+        return inbox.Get().queue
+    }
+    // Unsubscribe: no message is put in after this; the ones waiting can still be received, then Receive gives false.
+    public function Close(this) {
+        inbox.Get().queue.Close()
+    }
+    // Has this subscription been closed (by Close or by Topic.Close)?
+    public function Closed(this) -> bool {
+        return inbox.Get().queue.Closed()
+    }
+    destructor() {
+        inbox.Get().queue.Close()
     }
 }
 

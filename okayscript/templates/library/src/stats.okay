@@ -1,0 +1,11 @@
+/// Sums and counts: `import template_project.stats`.
+module template_project.stats
+
+/// The sum of the numbers.
+public function Sum(List<double> values) -> double {
+    double total = 0.0
+    for v in values {
+        total += v
+    }
+    return total
+}

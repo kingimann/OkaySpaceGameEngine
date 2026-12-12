@@ -116,7 +116,7 @@
    ],
    "rigged": true,
    "reference": {
-    "from": "A six-year-old, 1.15 m and about 5.75 heads tall (a bigger head for the body); shoulders 0.28 m, hips 0.23 m, waist 0.21 m, chest 0.16 m deep; inside leg 0.44 of the height (shorter legs than an adult's); arms 10 degrees out.",
+    "from": "A six-year-old, 1.15 m and about 5.75 heads tall (a bigger head for the body); shoulders 0.28 m, hips 0.23 m, waist 0.21 m, chest 0.16 m deep; inside leg 0.44 of the height (shorter legs than an adult's); arms 10 degrees out. Limbs from general knowledge of child growth (round I; it had an adult's 3.5-head arms, 0.70 m): shoulder joint to fingertip about 0.41 of the height (0.47 m; an arm span a little under the height, as in young children), and limbs about 0.65 as thick per head as an adult's (a child's head is large for its body while its upper arm is about 17 cm round, thigh 30 cm, calf 22 cm).",
     "plan": "human",
     "height": 1.15,
     "heads": 5.75,
@@ -125,6 +125,8 @@
     "waist": 0.21,
     "depth": 0.16,
     "crotch": 0.44,
+    "reach": 0.47,
+    "limbs": 0.65,
     "arms": 10
    },
    "edit": {

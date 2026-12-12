@@ -1,0 +1,29 @@
+header program 'osm_read test' source '' required [OsmSchema-V0.6, DenseNodes] optional [Sort.Type_then_ID]
+node 1 51500700000 -124600000 51.500700000 -0.124600000 [name=Big Ben] [tourism=attraction]
+node -5 -33856800000 151215300000 -33.856800000 151.215300000 [name=Sydney Opera House]
+node 7 0 0 0.000000000 0.000000000
+node 8 -90000000000 180000000000 -90.000000000 180.000000000 [name:ja=東京] [note=]
+way 100 refs 1 -5 7 8 [highway=residential] [name=Straße]
+way 101 refs
+relation 200 members Node:1:'label' Way:100:'outer' Relation:201:'' [type=multipolygon]
+relation 201 members [type=collection]
+8 elements
+false
+header program 'osm_read test B' source '' required [OsmSchema-V0.6, DenseNodes] optional []
+node 1 10000123456 -20000654321 10.000123456 -20.000654321
+node 2 128456 -654321 0.000128456 -0.000654321
+node 3 120456 -654321 0.000120456 -0.000654321
+3 elements
+false
+header program 'hand' source 'made by hand' required [OsmSchema-V0.6, DenseNodes, HistoricalInformation] optional [Has_Metadata]
+bbox -10000000000 20000000000 55000000000 -5000000000
+replication 1700000123 4242 https://example.org/replication
+node -3 51500700000 -124600000 51.500700000 -0.124600000 [amenity=cafe] info v3 t1700000000000 c42 u7 'alice' visible false
+node 10 10000 0 0.000010000 0.000000000 [name=Café] info v1 t1000000 c5 u7 'alice' visible true
+node 11 5000 700 0.000005000 0.000000700 info v2 t1001000 c5 u0 'bob' visible false
+node 13 -5000 0 -0.000005000 0.000000000 [amenity=cafe] [name=Café] info v3 t1002000 c6 u8 'alice' visible true
+way 300 refs 10 11 13 @10000,0 @5000,700 @-5000,0 [name=Café]
+5 elements
+false
+none
+attraction then Sydney Opera House

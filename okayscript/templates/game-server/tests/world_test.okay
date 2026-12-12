@@ -1,0 +1,24 @@
+module world_test
+import okay.test
+import world
+
+@test
+function JoinMoveLeave() {
+    world.World w = world.World()
+    test.True(w.Apply("1.2.3.4:5", "join ada"))
+    test.True(w.Apply("1.2.3.4:5", "move 1 -1"))
+    w.Step()
+    test.Equal(w.Snapshot().AsStr(), "tick 1 ada@1,-1\n")
+    test.True(w.Apply("1.2.3.4:5", "leave"))
+    test.Equal(w.Snapshot().AsStr(), "tick 1\n")
+}
+
+@test
+function BadMovesChangeNothing() {
+    world.World w = world.World()
+    test.True(w.Apply("a", "join bo"))
+    test.True(!w.Apply("a", "move 5 0"))
+    test.True(!w.Apply("a", "move 1"))
+    test.True(!w.Apply("b", "move 1 1"))
+    test.Equal(w.Snapshot().AsStr(), "tick 0 bo@0,0\n")
+}

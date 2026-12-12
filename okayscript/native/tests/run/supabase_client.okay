@@ -1,0 +1,181 @@
+// okay.supabase's client against a local stand-in server, over loopback (127.0.0.1) only. linux-x64 and windows-x64
+// (the AArch64 simulator runs threads in turns on one host thread, so a server thread blocked in Accept would stop
+// them all). The server thread runs http.Serve for a fixed number of connections (the client opens one per request)
+// and prints each request it gets (method, target, apikey, Authorization, Prefer, Range, Content-Type and body) before
+// it answers, so its lines come before the client's; it answers as the PostgREST and Supabase Auth documentation say
+// those services answer (rows as JSON arrays, Content-Range with the total for count=exact, 201 for inserts, 204 for
+// a delete without return=representation, PostgREST's {"code","details","hint","message"} error body, Auth's session
+// JSON, {"error","error_description"} for a wrong password, {"code","error_code","msg"} and 401 for a bad token, and
+// {"message":"Invalid API key"} with 401 for a wrong key). The server reads no JSON (it compares bodies as text). It is
+// a stand-in written for this test, not PostgREST or Auth; real Supabase needs https, which okay.http does not have.
+import okay.base64
+import okay.http
+import okay.jwt
+import okay.net
+import okay.supabase
+import okay.thread
+
+const string_view kKey = "anon-key"
+
+// The access token the stand-in Auth hands out: a JWT whose signature is the bytes "sig" (not a real signature).
+function AccessToken() -> string {
+    string t = base64.EncodeText("{\"alg\":\"HS256\",\"typ\":\"JWT\"}", base64.URL, false)
+    t.Append(".")
+    t.Append(base64.EncodeText("{\"sub\":\"u-1\",\"role\":\"authenticated\",\"exp\":2000000000}", base64.URL, false).AsStr())
+    t.Append(".")
+    t.Append(base64.EncodeText("sig", base64.URL, false).AsStr())
+    return t
+}
+
+function Json(int status, string_view body) -> http.Response {
+    return http.NewResponse(status, body, "application/json")
+}
+
+function Session(string_view refresh) -> http.Response {
+    string body = string("{\"access_token\":\"")
+    body.Append(AccessToken().AsStr())
+    body.Append($"\",\"token_type\":\"bearer\",\"expires_in\":3600,\"expires_at\":1700003600,\"refresh_token\":\"{refresh}\",\"user\":{{\"id\":\"u-1\",\"aud\":\"authenticated\",\"role\":\"authenticated\",\"email\":\"ada@example.com\"}}}}")
+    return Json(200, body.AsStr())
+}
+
+function Answer(http.Request q) -> http.Response {
+    string_view method = q.method.AsStr()
+    string_view target = q.target.AsStr()
+    print($"server: {method} {target} | apikey {q.headers.Get("apikey") ?? "-"} | {q.headers.Get("Authorization") ?? "-"} | prefer {q.headers.Get("Prefer") ?? "-"} | range {q.headers.Get("Range") ?? "-"} | type {q.headers.Get("Content-Type") ?? "-"} | body {q.body.AsStr()}")
+    if ((q.headers.Get("apikey") ?? "") != kKey) {
+        return Json(401, "{\"message\":\"Invalid API key\"}")
+    }
+    string bearer = string("Bearer ")
+    bearer.Append(AccessToken().AsStr())
+    if (method == "GET" && target == "/rest/v1/people?select=id,name&age=gte.18&order=name.asc&limit=2") {
+        http.Response r = Json(206, "[{\"id\":1,\"name\":\"Ada\"},{\"id\":2,\"name\":\"Bob\"}]")
+        r.headers.Add("Content-Range", "0-1/3")
+        return r
+    }
+    if (method == "POST" && target == "/rest/v1/people") {
+        return Json(201, "[{\"id\":3,\"name\":\"Cy\"}]")
+    }
+    if (method == "POST" && target == "/rest/v1/people?on_conflict=name") {
+        return http.NewResponse(201, "")
+    }
+    if (method == "PATCH" && target == "/rest/v1/people?id=eq.3") {
+        return Json(200, "[{\"id\":3,\"name\":\"Cyrus\"}]")
+    }
+    if (method == "DELETE" && target == "/rest/v1/people?id=eq.3") {
+        return http.NewResponse(204, "")
+    }
+    if (method == "POST" && target == "/rest/v1/rpc/add_them") {
+        return Json(200, "3")
+    }
+    if (target == "/rest/v1/missing") {
+        return Json(404, "{\"code\":\"42P01\",\"details\":null,\"hint\":null,\"message\":\"relation \\\"public.missing\\\" does not exist\"}")
+    }
+    if (method == "POST" && target == "/auth/v1/signup") {
+        return Json(200, "{\"id\":\"u-2\",\"email\":\"cy@example.com\",\"confirmation_sent_at\":\"2016-05-15T20:49:40Z\"}")
+    }
+    if (method == "POST" && target == "/auth/v1/token?grant_type=password") {
+        if (q.body.AsStr() == "{\"email\":\"ada@example.com\",\"password\":\"right\"}") {
+            return Session("r1")
+        }
+        if (q.body.AsStr() == "{\"email\":\"odd@example.com\",\"password\":\"right\"}") {
+            return Json(200, "<html>not json</html>")
+        }
+        return Json(400, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid login credentials\"}")
+    }
+    if (method == "POST" && target == "/auth/v1/token?grant_type=refresh_token" && q.body.AsStr() == "{\"refresh_token\":\"r1\"}") {
+        return Session("r2")
+    }
+    if (method == "GET" && target == "/auth/v1/user") {
+        if ((q.headers.Get("Authorization") ?? "") == bearer.AsStr()) {
+            return Json(200, "{\"id\":\"u-1\",\"aud\":\"authenticated\",\"role\":\"authenticated\",\"email\":\"ada@example.com\",\"phone\":\"\"}")
+        }
+        return Json(401, "{\"code\":401,\"error_code\":\"bad_jwt\",\"msg\":\"invalid JWT: unable to parse or verify signature\"}")
+    }
+    if (method == "POST" && target == "/auth/v1/logout" && (q.headers.Get("Authorization") ?? "") == bearer.AsStr()) {
+        return http.NewResponse(204, "")
+    }
+    if (method == "POST" && target == "/auth/v1/recover") {
+        return Json(200, "{}")
+    }
+    return Json(404, "{\"message\":\"no such route in the stand-in\"}")
+}
+
+function Show(string_view what, supabase.Result r) {
+    print($"{what}: {r.status} ok {r.Ok()} count {r.count} body {r.body.AsStr()} code \"{r.code.AsStr()}\" message \"{r.message.AsStr()}\"")
+}
+
+function Rest(supabase.Client c) throws supabase.SupabaseError {
+    supabase.Result rows = try c.Get(supabase.From("people").Select("id,name").Gte("age", "18").Order("name").Limit(2).Range(0, 1).CountExact())
+    Show("select", rows)
+    dynamic list = try rows.Json()
+    print($"rows {list.Count()}, first {list[0]["name"].AsString()}, second id {list[1]["id"].AsLong()}")
+    Show("insert", try c.Insert(supabase.From("people"), "{\"name\":\"Cy\"}"))
+    Show("upsert", try c.Upsert(supabase.From("people").OnConflict("name"), "[{\"name\":\"Cy\"}]", false))
+    Show("update", try c.Update(supabase.From("people").Eq("id", "3"), "{\"name\":\"Cyrus\"}"))
+    Show("delete", try c.Delete(supabase.From("people").Eq("id", "3")))
+    supabase.Result sum = try c.Rpc("add_them", "{\"a\":1,\"b\":2}")
+    Show("rpc", sum)
+    print($"rpc value {(try sum.Json()).AsLong()}")
+    supabase.Result missing = try c.Get(supabase.From("missing"))
+    Show("missing table", missing)
+    try {
+        try missing.Check()
+    } catch (supabase.SupabaseError e) {
+        print($"check: {supabase.Describe(e).AsStr()}")
+    }
+}
+
+function Auth(ref supabase.Client c) throws supabase.SupabaseError {
+    supabase.Session pending = try c.SignUp("cy@example.com", "pw")
+    print($"sign up: token \"{pending.accessToken.AsStr()}\" user {pending.user.id.AsStr()} {pending.user.email.AsStr()}")
+    try {
+        supabase.Session _s = try c.SignInWithPassword("ada@example.com", "wrong")
+    } catch (supabase.SupabaseError e) {
+        print($"wrong password: {supabase.Describe(e).AsStr()}")
+    }
+    try {
+        supabase.Session _s = try c.SignInWithPassword("odd@example.com", "right")
+    } catch (supabase.SupabaseError e) {
+        print($"odd reply: {supabase.Describe(e).AsStr()}")
+    }
+    supabase.Session s = try c.SignInWithPassword("ada@example.com", "right")
+    print($"sign in: {s.tokenType.AsStr()} expires in {s.expiresIn} at {s.expiresAt} refresh {s.refreshToken.AsStr()} user {s.user.id.AsStr()} {s.user.email.AsStr()} {s.user.role.AsStr()}")
+    try {
+        jwt.Token t = try jwt.Decode(s.accessToken.AsStr())
+        print($"access token (signature not checked): sub {t.Subject() ?? "none"} role {t.Text("role") ?? "none"} exp {t.Expires() ?? 0}")
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+    try {
+        supabase.User _u = try c.GetUser("not-a-token")
+    } catch (supabase.SupabaseError e) {
+        print($"bad token: {supabase.Describe(e).AsStr()}")
+    }
+    c.accessToken = string(s.accessToken.AsStr())
+    supabase.User u = try c.GetUser()
+    print($"user: {u.id.AsStr()} {u.email.AsStr()} phone \"{u.phone.AsStr()}\" aud {u.raw["aud"].AsString()}")
+    supabase.Session next = try c.Refresh(s.refreshToken.AsStr())
+    print($"refresh: {next.refreshToken.AsStr()} same token {next.accessToken.AsStr() == s.accessToken.AsStr()}")
+    try c.SignOut()
+    print("signed out")
+    try c.Recover("ada@example.com")
+    print("recovery mail asked for")
+}
+
+function main() {
+    net.TcpListener server = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    net.Address at = server.LocalAddress() catch net.Any4(0)
+    // connections (one per request): 7 REST, 1 with the wrong key, 9 Auth
+    var h = spawn () => http.Serve(server, Answer, 17, 5000) catch 0
+    try {
+        supabase.Client c = try supabase.NewClient($"http://127.0.0.1:{at.port}/".AsStr(), kKey)
+        c.timeout = 5000
+        try Rest(c)
+        supabase.Client stranger = try supabase.NewClient($"http://127.0.0.1:{at.port}".AsStr(), "wrong-key")
+        Show("wrong key", try stranger.Get(supabase.From("people")))
+        try Auth(ref c)
+    } catch (supabase.SupabaseError e) {
+        print($"unexpected: {supabase.Describe(e).AsStr()}")
+    }
+    print($"server answered {h.Join()} requests")
+}

@@ -138,6 +138,155 @@ public function CommandLine(string_view program, List<string> args) -> string {
     return cmdline.Join(program, args)
 }
 
+// ---- signals (2026-12-12): a graceful end on Ctrl+C or a service manager's "stop". Written from the Linux man pages
+// signal(7) (the numbers, the same on x86-64 and arm64 for these six), rt_sigprocmask(2) and signalfd(2); the work is
+// the layer's (okay/os/linux.okay). WatchSignals blocks the signals asked for, so they no longer end the program, and
+// reads them from a descriptor instead: the program learns of them in plain code, when it asks, on any thread.
+// Blocking is per thread and threads inherit it when they start, so call WatchSignals on the main thread before any
+// thread is started (spawn, thread.Pool, okay.async's workers, net's reactor): a thread started earlier does not block
+// them, and a signal the kernel hands to it still ends the program. Programs started with Run or okay.process get the
+// signals unblocked again. One watcher at a time in a program (a second is InUse until the first is closed); closing it
+// leaves the signals blocked, and ones that came meanwhile wait for the next watcher. Windows: NotSupported for now
+// (its console events need a callback the language cannot hand kernel32 yet).
+
+// The signals a program may watch.
+public enum Signal {
+    Hangup,     // SIGHUP 1: the terminal closed; services use it for "read the settings again"
+    Interrupt,  // SIGINT 2: Ctrl+C
+    Quit,       // SIGQUIT 3: Ctrl+\
+    User1,      // SIGUSR1 10
+    User2,      // SIGUSR2 12
+    Terminate   // SIGTERM 15: the polite "stop" of kill, systemd and container runtimes
+}
+
+// The Linux number of `s`.
+public function SignalNumber(Signal s) -> int {
+    match (s) {
+        Hangup => return 1
+        Interrupt => return 2
+        Quit => return 3
+        User1 => return 10
+        User2 => return 12
+        Terminate => return 15
+    }
+}
+
+// The Signal of a Linux signal number, or None for one that cannot be watched (SIGKILL 9 and SIGSTOP 19 can never be
+// caught; the others are not offered).
+public function SignalFromNumber(long number) -> Signal? {
+    match (number) {
+        1 => return Signal.Hangup
+        2 => return Signal.Interrupt
+        3 => return Signal.Quit
+        10 => return Signal.User1
+        12 => return Signal.User2
+        15 => return Signal.Terminate
+        _ => return None
+    }
+}
+
+// The usual name of `s` ("SIGTERM").
+public function SignalName(Signal s) -> string_view {
+    match (s) {
+        Hangup => return "SIGHUP"
+        Interrupt => return "SIGINT"
+        Quit => return "SIGQUIT"
+        User1 => return "SIGUSR1"
+        User2 => return "SIGUSR2"
+        Terminate => return "SIGTERM"
+    }
+}
+
+unsigned long watcherOpen = 0  // 1 while a SignalWatcher is open (atomic)
+
+// Signals that came, read one at a time (WatchSignals). Wait and WaitFor may be called from any thread (one at a time).
+public struct SignalWatcher {
+    internal long handle
+    internal bool open
+
+    // Wait until one of the watched signals comes: which one. A signal that came before the call is given at once.
+    public function Wait(this) -> Signal throws IoError {
+        while (true) {
+            long n = try Checked(this.Read(-1))
+            if (SignalFromNumber(n) is Has(s)) {
+                return s
+            }
+        }
+        return Signal.Terminate
+    }
+    // Wait at most `ms` milliseconds (0: only look): the signal, or None when the time ran out.
+    public function WaitFor(this, long ms) -> Signal? throws IoError {
+        long n = try Checked(this.Read(if (ms < 0) 0 else ms))
+        if (n == 0) {
+            return None
+        }
+        return SignalFromNumber(n)
+    }
+    function Read(this, long ms) -> long {
+        if (!open) {
+            return -9  // EBADF: NotOpen
+        }
+        return layer.SignalWatchWait(handle, ms)
+    }
+    // The descriptor (Linux), readable while a signal waits: for an okay.net Poller (Add(w.Handle(), token,
+    // net.kReadable)); read it with WaitFor(0). -1 once closed.
+    public function Handle(this) -> long {
+        return if (open) handle else -1
+    }
+    // Stop watching (the signals stay blocked; see above). Then another WatchSignals may be made.
+    public function Close(ref this) {
+        if (open) {
+            open = false
+            layer.SignalWatchClose(handle)
+            unsafe {
+                sys.AtomicStore(&watcherOpen, 0)
+            }
+        }
+    }
+    destructor() {
+        this.Close()
+    }
+}
+
+// Watch `signals`: they no longer end the program and come through the watcher instead. InvalidArgument for an empty
+// list; InUse while another watcher is open; NotSupported on Windows.
+public function WatchSignals(Signal[] signals) -> SignalWatcher throws IoError {
+    if (signals.length == 0) {
+        throw IoError.InvalidArgument
+    }
+    unsigned long set = 0
+    foreach (s in signals) {
+        unsigned long one = 1
+        set = set | (one << ((SignalNumber(s) - 1) as unsigned long))
+    }
+    unsafe {
+        if (sys.AtomicCompareExchange(&watcherOpen, 0, 1) != 0) {
+            throw IoError.InUse
+        }
+    }
+    long h = layer.SignalWatchOpen(set)
+    if (h < 0) {
+        unsafe {
+            sys.AtomicStore(&watcherOpen, 0)
+        }
+        throw ErrorFromNumber(h)
+    }
+    return SignalWatcher { handle = h, open = true }
+}
+
+// This program's process id.
+public function ProcessId() -> long {
+    unsafe {
+        return sys.Syscall0(sys.GETPID)
+    }
+}
+
+// Send `s` to process `pid` (kill(2); ProcessId() for this program itself). Other(3) (ESRCH) when there is no such
+// process, NotAllowed when it is not this user's; NotSupported on Windows.
+public function SendSignal(long pid, Signal s) throws IoError {
+    try Checked(layer.SendSignal(pid, SignalNumber(s) as long))
+}
+
 // ---- errors (design note 35)
 
 // What went wrong in okay.os or okay.fs. okay.os.layer gives a negative Linux error number on every target (Windows error
@@ -160,6 +309,7 @@ public enum IoError {
     TooManyOpen,      // too many open files (Linux 24 and 23; Windows 4)
     PipeClosed,       // the other end of the pipe is closed (Linux 32; Windows 109)
     DeviceFailed,     // an input/output error, or a write that wrote nothing (Linux 5; any other Windows code)
+    NotSupported,     // not supported on this system (Linux 95; signal watching on Windows)
     Other(int number) // any other Linux error number
 }
 
@@ -185,6 +335,7 @@ public function ErrorFromNumber(long number) -> IoError {
         24 => return IoError.TooManyOpen
         32 => return IoError.PipeClosed
         5 => return IoError.DeviceFailed
+        95 => return IoError.NotSupported
         _ => return IoError.Other((-number) as int)
     }
 }
@@ -217,6 +368,7 @@ public function ErrorText(IoError e) -> string_view {
         TooManyOpen => return "too many open files"
         PipeClosed => return "the other end of the pipe is closed"
         DeviceFailed => return "input/output error"
+        NotSupported => return "not supported on this system"
         Other(_) => return "error"
     }
 }

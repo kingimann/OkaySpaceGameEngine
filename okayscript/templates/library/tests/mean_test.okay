@@ -1,0 +1,16 @@
+module mean_test
+import okay.test
+import template_project
+import template_project.stats
+
+@test
+function MeanOfThree() {
+    List<double> values = [1.0, 2.0, 6.0]
+    test.Near(template_project.Mean(values), 3.0, 1e-12)
+}
+
+@test
+function SumOfNone() {
+    List<double> values = []
+    test.Near(stats.Sum(values), 0.0, 0.0)
+}

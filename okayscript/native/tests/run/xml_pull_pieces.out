@@ -1,0 +1,29 @@
+2:1 d0 Comment [ é ]
+3:1 d1 StartElement 名前 属性=[値☺<] b=[x y]
+4:4 d1 Text [テキスト&終わり\n]
+5:1 d1 CData [生 ]] > &amp;]
+5:27 d1 ProcessingInstruction 処理 [データ ]
+5:48 d2 StartElement e
+5:48 d2 EndElement e
+5:52 d1 EndElement 名前
+6:1 d0 EndDocument
+1-byte pieces: same
+7-byte pieces: same
+--
+1:1 d1 StartElement a
+1:4 d2 StartElement b
+1:7 d2 Text [😀😀]
+1:20 d2 EndElement b
+1:24 d1 Text [x\ny]
+1:31 d2 StartElement c d=["']
+1:31 d2 EndElement c
+1:52 d1 EndElement a
+1:56 d0 EndDocument
+1-byte pieces: same
+7-byte pieces: same
+-- a Source that fails after 10 bytes
+1:1 d1 StartElement a
+1:4 d2 StartElement b
+1:4 d2 EndElement b
+1:8 d2 StartElement c
+the input could not be read: DeviceFailed

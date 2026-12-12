@@ -27,13 +27,6 @@ namespace okayscript {
 namespace native {
 namespace {
 
-// The line without the spaces and tabs around it (and without a '\r' at its end).
-std::string Trimmed(const std::string& s) {
-    const std::size_t first = s.find_first_not_of(" \t");
-    if (first == std::string::npos) return {};
-    return s.substr(first, s.find_last_not_of(" \t\r") - first + 1);
-}
-
 // The doc comment of the declaration on line `line` (1-based): the `///` lines right above it, skipping attribute
 // lines (`@name ...`) between; each without its `///` and the one space after it.
 std::string DocAbove(const std::vector<std::string>& lines, int line) {

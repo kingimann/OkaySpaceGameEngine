@@ -1512,7 +1512,8 @@ C defines them). All three targets. In `okayscript script` every function but `N
 notes 178 and 230; `MinOrFirst`, `MaxOrFirst` and the checked and saturating operations since 2026-12-12). Since
 2026-12-12 (design note 235) the transcendental functions (`Sin`, `Exp`, `Pow` and the rest) in `okayscript script` run
 okay.math's own compiled code, so a script gives a program's bits (before, the C library's could be 1 ulp apart:
-`Sin(2.5)`); `Sqrt`, `Floor` and the other exact ones were always the same.
+`Sin(2.5)`); `Sqrt`, `Floor` and the other exact ones were always the same. A build of okayscript or the engine for a
+platform OkayScript does not compile for yet (MSVC, macOS, the web) still uses the C library there.
 
 **Names** (round E2, 2026-12-05). Each function has one name for every type it means something for: it is a generic
 function ([Language Reference: constraints](Language-Reference#built-in-constraints)), made for the type of its

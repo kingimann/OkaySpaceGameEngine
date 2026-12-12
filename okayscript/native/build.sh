@@ -143,10 +143,11 @@ fi
 # into an object, and src/MathKernels.cpp gives the VM its functions' addresses. So a first okayscript (the bootstrap)
 # is linked with MathKernels.cpp compiled under OKAYSCRIPT_NO_MATH_KERNELS (its scripts' math.Sin stops with a message),
 # writes the object, and the real one is linked with it. Done again only when the object is older than its sources or
-# the compiler's. For --windows the object is a COFF one written by a host (linux) okayscript: OKAYSCRIPT_HOST, else one
-# built here with the host's g++ (HOST_CXX) into $B/host.
+# the compiler's. For --windows the object is a COFF one written by a host (linux) okayscript: OKAYSCRIPT_HOST (CI jobs
+# that have built one pass it), else one built here with the host's g++ (HOST_CXX) into $B/host.
 kernels_src="$ROOT/okayscript/src/MathKernels.okay"
 kernels_obj="$B/obj/okayscript_math_kernels.o"
+if [[ "$WINDOWS" == "1" ]]; then kernels_obj="$B/obj/okayscript_math_kernels_windows.o"; fi   # COFF, not the host's ELF
 mk_obj="$B/obj/okayscript_src_MathKernels.o"
 boot_obj="$B/obj/okayscript_src_MathKernels_bootstrap.o"
 link_objs=()

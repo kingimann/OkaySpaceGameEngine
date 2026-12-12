@@ -103,7 +103,7 @@ void InstallMath(Interpreter& in) {
     // The others: okay.math's own compiled code (design note 235), so a script gives a program's bits (a float in
     // okay.math's float algorithm, not the double one rounded); a build without it stops with a message.
     static const char* const unaryNames[] = {
-#define OKAYSCRIPT_NAME(N) #N,
+#define OKAYSCRIPT_NAME(N, C) #N,
         OKAYSCRIPT_MATH_KERNELS_1(OKAYSCRIPT_NAME)
     };
     static const char* const binaryNames[] = {OKAYSCRIPT_MATH_KERNELS_2(OKAYSCRIPT_NAME)};

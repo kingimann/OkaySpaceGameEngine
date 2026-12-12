@@ -13809,3 +13809,22 @@ fields) was not tested; Text of a class (not a struct) keeps the VM's older text
 
 **Written from, and IP.** Our own okay/core.okay (the interfaces' default bodies), okay/hash.okay and
 okay/collections.okay. **Possible IP conflicts:** none found.
+
+## 225. Three gaps closed: `print` of a big literal, a slice of a `string`, the Hash of an enum case with data (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-1, L-28, T-60 (work order step 9; the gaps listed in design notes 223 and 224).
+
+- **`print(2147483648)`.** Natively a whole literal given to `print` is an `int`, so one past its range is OS2003
+  ("does not fit in int"); a script printed it. The reader now refuses it the same way (`as long` writes it).
+- **`s[a..b]` of a `string`.** Natively OS2012 (a slice is of an array, a slice or a `string_view`: take
+  `s.AsStr()[a..b]` or `s.Slice(a, b)`). The reader marks a local declared `string` (kOwnedText) and refuses its slice;
+  a `string_view`, a `var` of text and a literal are sliced as before.
+- **Hash of an enum case with data** inside a struct that lists Hashing: okay.core's EnumHash, the case's index and
+  then h * 31 + each value's Hash, the same numbers as natively.
+
+**Tests.** `both/agree/print_literals`, `derive_enum_hash`; `both/refuse/print_literal_past_int`, `text_slice_of_string`.
+
+**Not done.** A `string` field or parameter sliced is not refused yet (only a local declared `string`). The reader
+takes an enum case value without a name (`Graze(double)`), which natively is OS1002.
+
+**Written from, and IP.** Our own okay/core.okay and the native checker's rules. **Possible IP conflicts:** none found.

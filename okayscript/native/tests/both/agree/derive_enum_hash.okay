@@ -1,0 +1,23 @@
+// The Hash of an enum case with data inside a struct that lists Hashing: okay.core's EnumHash, its index then its
+// values (design note 225)
+enum Shot {
+    Miss,
+    Hit(long damage, string_view where),
+    Graze(double amount)
+}
+struct Turn : Hashing, Equality, Text {
+    public long n
+    public Shot shot
+}
+Turn a = Turn { n = 1, shot = Shot.Hit(7, "leg") }
+Turn b = Turn { n = 1, shot = Shot.Miss }
+Turn c = Turn { n = 2, shot = Shot.Graze(0.5) }
+Turn d = Turn { n = 1, shot = Shot.Hit(7, "leg") }
+print(a.Hash(), b.Hash(), c.Hash())
+print(a.Hash() == d.Hash(), a == d, a == b)
+print(a)
+Map<Turn, long> seen = Map<Turn, long>()
+seen[a] = 1
+seen[d] = 2
+seen[c] = 3
+print(seen.Count(), seen[a])

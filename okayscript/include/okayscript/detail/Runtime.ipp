@@ -1151,9 +1151,18 @@ template <class V> bool BasicRuntime<V>::DerivedMethod(const V& inst, const User
                 out = h;
                 return true;
             }
-            if (auto m = x.AsMap(); m && m->count("__enum") && m->count("value") && !m->count("fields")) {
-                const std::int64_t* p = detail::IntOf(m->at("value"));
-                out = p ? (std::uint64_t)*p : 0;
+            if (auto m = x.AsMap(); m && m->count("__enum")) {   // okay.core's EnumHash: the case's index, then its values
+                std::uint64_t h = 0;
+                if (auto v = m->find("value"); v != m->end())
+                    if (const std::int64_t* p = detail::IntOf(v->second)) h = (std::uint64_t)*p;
+                if (auto items = m->find("items"); items != m->end())
+                    if (auto xs = items->second.AsArray())
+                        for (const V& item : *xs) {
+                            std::uint64_t ih = 0;
+                            if (!hashOf(item, ih)) return false;
+                            h = h * 31 + ih;
+                        }
+                out = h;
                 return true;
             }
             return detail::NumberOrTextHash(x, out);

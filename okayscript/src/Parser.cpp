@@ -3242,6 +3242,8 @@ private:
             std::string name = ConsumeIdentRun("variable name");
             const Token nameAt = Prev();
             const bool isView = !isVar && ViewTypeAt(typeAt, m_pos - 1);
+            const int owned = !isVar && m_toks[typeAt].type == Tok::Ident && m_toks[typeAt].text == "string" &&
+                              SkipTypeSuffix(typeAt + 1) == m_pos - 1 ? kOwnedText : 0;   // `string s` (design note 225)
             CheckNewName(name, nameAt.line, nameAt.column);   // design note 144 (seen after its value)
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
@@ -3293,7 +3295,7 @@ private:
             }
             const KnownTy declared = DeclaredType(isVar, opt, kind, optType, typeAt, init.get());
             AddName(name, nameAt.line, (kind & KConst) != 0,
-                    (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(init.get()) ? kLambdaLocal : 0),
+                    (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(init.get()) ? kLambdaLocal : 0) | owned,
                     declared.kind, declared.opt, declared.cls);
             if (!isVar) SetItemType(name, ItemTypeAt(typeAt));
             if (!declared.en.empty())
@@ -3315,7 +3317,7 @@ private:
                 NoteItems(n2, item, i2.get());
                 const KnownTy declared2 = DeclaredType(isVar, opt, kind, optType, typeAt, i2.get());
                 AddName(n2, n2At.line, (kind & KConst) != 0,
-                        (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(i2.get()) ? kLambdaLocal : 0),
+                        (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(i2.get()) ? kLambdaLocal : 0) | owned,
                         declared2.kind, declared2.opt, declared2.cls);
                 const bool noValue2 = !i2 && !(kind & KStatic);
                 multi->list.push_back(std::make_unique<VarDeclStmt>(n2, std::move(i2), kind));
@@ -3435,8 +3437,26 @@ private:
         }
         const Token stmtAt = Peek();
         auto e = TextAppendStatement(ParseExpression(), stmtAt.column);
+        PrintLiteralsFit(e.get(), stmtAt);
         EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
+    }
+    // `print(123456789012345678)`: natively a whole literal given to `print` is an `int` (L-1, design note 225), so one
+    // past int's range is OS2003; `print(123456789012345678 as long)` writes it.
+    void PrintLiteralsFit(const Expr* e, const Token& at) const {
+        auto* call = dynamic_cast<const CallExpr*>(e);
+        if (!m_scoped || !call || call->name != "print") return;
+        for (const ExprPtr& x : call->args) {
+            const Expr* v = x.get();
+            bool negative = false;
+            if (auto* u = dynamic_cast<const UnaryExpr*>(v); u && u->op == Tok::Minus) { negative = true; v = u->e.get(); }
+            auto* n = dynamic_cast<const NumberExpr*>(v);
+            if (!n || !n->isWhole || n->isInt) continue;
+            const bool fits = n->wholeFits && (negative ? n->whole <= 2147483648ull : n->whole <= 2147483647ull);
+            if (!fits)
+                throw ScriptError("error OS2003: " + std::string(negative ? "-" : "") + std::to_string(n->whole) +
+                                  " does not fit in int (write `as long` after it)", x->line ? x->line : at.line, at.column);
+        }
     }
     // okay.text's string appends as a statement on a `string` in the typed number model (design note 221):
     // `s.AppendI64(v)` is `s += __text_piece("AppendI64", v)` (Append, Push, PushByte, AppendI64, AppendU64,
@@ -4351,6 +4371,10 @@ private:
                               std::to_string((long long)hi->v) + " runs backwards", at.line, at.column);
         const KnownTy k = KnownType(of.get());
         const auto* var = dynamic_cast<const VarExpr*>(of.get());
+        int nameFlags = 0;
+        if (var && !var->dotted && SeenLine(var->n, nullptr, &nameFlags) && (nameFlags & kOwnedText))
+            throw ScriptError("error OS2012: `[a..b]` needs an array, a slice or a string_view, found string (take "
+                              "`" + var->n + ".AsStr()[a..b]` or `" + var->n + ".Slice(a, b)`)", at.line, at.column);
         const bool items = var && !var->dotted && ItemsOfVar(var->n).first != KAny;
         if (k.kind != KString && (k.kind != 0 || !k.cls.empty() || !k.opt.empty() || items))
             throw ScriptError("a slice `x[a..b]` of an array or a List is not in the script VM yet (programs only); a slice "
@@ -5605,7 +5629,7 @@ private:
     struct ClassDecl { std::string name; int line, column; bool param; };
     /// What a `defer` may not use (design note 146, as natively): a local `string_view` and a local holding a lambda
     /// (OS2186), and a `ref string_view` parameter it uses may not be set again before it runs (OS2185).
-    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4, kReadOnlySlice = 8 };   // 8: design note 210
+    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4, kReadOnlySlice = 8, kOwnedText = 16 };   // 8: design note 210; 16: a `string` (note 225)
     bool m_scoped = false;                   // the typed number model was on when the parser was made
     std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
     std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too

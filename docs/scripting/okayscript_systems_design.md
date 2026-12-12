@@ -13919,3 +13919,8 @@ counterpart and stay for older scripts.
 short).
 
 **Written from, and IP.** Our own okay/math.okay. **Possible IP conflicts:** none found.
+
+**L-46 checked too (no change).** The transcendental functions were run on both sides for ten doubles and five floats
+(special values, 1e-300, 1e300, past exp's range): every value agrees except `math.Sin(2.5)`, which is 1 ulp apart
+(natively 0.5984721441039564 from okay.math's own Sin, in the script 0.5984721441039565 from the C library the VM
+calls). A bit-for-bit match needs the VM to run okay.math's own algorithms; listed on L-46, not done.

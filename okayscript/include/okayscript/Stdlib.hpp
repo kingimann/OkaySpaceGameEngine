@@ -34,4 +34,9 @@ void InstallDataModules(Interpreter& interp);
 /// InstallSystemLibrary, so the command line's scripts have them and the engine's never do (design note 182).
 void InstallSystemModules(Interpreter& interp);
 
+/// okay.toml's reader for C++ callers (StdlibData.cpp): `okayscript`'s project file and lock file (okayscript/native/src/
+/// Project.cpp) are read by the same rules as `toml.Read`. A document becomes maps and lists of Values (keys sorted).
+/// False on a document that breaks a rule, with `error` set to "line L, column C: reason".
+bool ReadTomlDocument(const std::string& text, Value& out, std::string& error);
+
 } // namespace okayscript

@@ -339,6 +339,18 @@ void fpWith(Image& im, const char* name, int prefix, int opcode, int reg, const 
     }
 }
 
+// The scalar SSE forms that write only the low lanes of their destination (CVTSI2SS/SD, CVTSS2SD, CVTSD2SS,
+// SQRTSS/SD) keep the rest of the register, so the CPU makes the result wait on the register's previous value; in a
+// loop that chains each step onto the last (Intel's and AMD's optimisation manuals on partial register writes). XORPS
+// of a register with itself is the zeroing idiom both recognise as having no input. Done for a home only (as for
+// CVTSI2SS/SD), and never when the operand is already in that register, whose value the instruction reads. Only the
+// upper lanes change, which no scalar float operation reads, so results stay bit for bit the same.
+void breakFpDep(Image& im, int acc, const Operand& o) {
+    if (acc == 0) return;
+    if (o.kind == Operand::Kind::Reg && fpHome(o.reg) == acc) return;
+    sse(im, "xorps", 0, 0x57, acc, acc);
+}
+
 // The register a float result is computed in: the result's home, or xmm0 when it has none or when the home is also
 // the register of operand b (dst = a - dst), which the first move would overwrite.
 int fpAcc(const Inst& in) {
@@ -1068,6 +1080,8 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             }
             movSlotRax(im, in.dst);
         } else {
+            // CVTSS2SD and CVTSD2SS write only the low lanes too: clear a home the source is not in, as above.
+            if (src != dstW) breakFpDep(im, acc, in.a);
             if (src <= 4 && dstW == 8) fpWith(im, "cvtss2sd", 0xF3, 0x5A, acc, in.a, src);
             else if (src == 8 && dstW <= 4) fpWith(im, "cvtsd2ss", 0xF2, 0x5A, acc, in.a, src);
             else loadXmm(im, in.a, acc, src);
@@ -1080,6 +1094,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     if (in.fp && in.op == Inst::Op::Sqrt) {
         // SQRTSS (F3 0F 51 /r) or SQRTSD (F2 0F 51 /r), Intel SDM vol. 2.
         const int acc = fpHome(in.dst) >= 0 ? fpHome(in.dst) : 0;
+        breakFpDep(im, acc, in.a);  // SQRTSS/SD keep the upper lanes as well
         fpWith(im, single ? "sqrtss" : "sqrtsd", scalarPrefix, 0x51, acc, in.a, in.extra);
         storeXmm(im, acc, in.dst, in.extra);
         return;

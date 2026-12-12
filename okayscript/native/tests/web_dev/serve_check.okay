@@ -1,0 +1,61 @@
+// `okayscript serve <site> --port P --api <server.okay>` from the outside (run_dev.sh starts it): the page with its
+// reload script, /api forwarded to the back end, the back end rebuilt and restarted after its source changed. Arguments:
+// the port and the back end's source file.
+import okay.fs
+import okay.http
+import okay.os
+
+function Put(string_view path, string_view text) {
+    try {
+        try fs.WriteAll(path, text)
+    } catch (os.IoError e) {
+        print($"cannot write {path}")
+    }
+}
+
+// The answer to GET `path`, once there is one (at most 30 s): its status and body.
+function Get(string_view base, string_view path, string_view want) -> string {
+    string url = string(base)
+    url.Append(path)
+    string last = string("no answer")
+    for (int i = 0; i < 600; i++) {
+        try {
+            http.Response r = try http.Get(url.AsStr(), 5000)
+            last = $"{r.status} {r.body.AsStr()}"
+            if (want.length == 0 || r.body.AsStr() == want) {
+                return last
+            }
+        } catch (http.HttpError e) {   // not listening yet
+        }
+        os.SleepMs(50)
+    }
+    return last
+}
+
+// The back end's source: it listens on PORT and answers "<say> METHOD TARGET BODY".
+function Api(string_view say) -> string {
+    string o = string("import okay.http\nimport okay.net\nimport okay.os\nimport okay.text\n")
+    o.Append("function Say(http.Request q) -> http.Response {\n    string o = string(\"")
+    o.Append(say)
+    o.Append(" \")\n    o.Append(q.method.AsStr())\n    o.Append(\" \")\n    o.Append(q.target.AsStr())\n")
+    o.Append("    o.Append(\" \")\n    o.Append(q.body.AsStr())\n    return http.NewResponse(200, o.AsStr())\n}\n")
+    o.Append("string p = string(\"\")\nos.Env(\"PORT\", ref p)\nlong port = 0\ntext.ParseI64(p.AsStr(), ref port)\n")
+    o.Append("net.TcpListener l = net.Listen(net.Loopback4(port as unsigned short)) catch net.TcpListener()\n")
+    o.Append("unsigned long n = http.Serve(l, (http.Request q) => Say(q), 0, 5000) catch 0\n")
+    return o
+}
+
+List<string> args = os.Args()
+if (args.Length() == 3 && args[1].AsStr() == "write") {   // run_dev.sh: the first back end
+    Put(args[2].AsStr(), Api("v1").AsStr())
+    os.Exit(0)
+}
+string base = $"http://127.0.0.1:{args[1].AsStr()}"
+string page = Get(base.AsStr(), "/", "")
+print($"page: {page.AsStr().StartsWith("200 <html>")} reload script: {page.AsStr().Find("/__reload") >= 0}")
+print($"api: {Get(base.AsStr(), "/api/hello?x=1", "v1 GET /api/hello?x=1 ").AsStr()}")
+http.Response post = http.Post($"{base.AsStr()}/api/notes".AsStr(), "text/plain", "a note", 5000) catch http.Response()
+print($"api post: {post.status} {post.body.AsStr()}")
+os.SleepMs(20)
+Put(args[2].AsStr(), Api("v2").AsStr())
+print($"after a change: {Get(base.AsStr(), "/api/hello", "v2 GET /api/hello ").AsStr()}")

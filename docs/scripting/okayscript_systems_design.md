@@ -13276,7 +13276,7 @@ only sockets stays static) and every protocol on a TcpStream gets TLS the same w
 and Read/Write wait on WANT_READ/WANT_WRITE within the timeout. An end without close_notify is NetError.Tls (a body cut
 short must not look complete). NetError.Tls carries no text (a payload would make NetError a value that moves, breaking
 every `last = e`); tls.LastError() keeps the reason per thread. okay.https parses https URLs through http.ParseUrl
-(port 443 when none) and uses http.PrepareRequest, Stream and ServeConnection. Windows (SChannel): not done, NotSupported.
+(port 443 when none) and uses http.PrepareRequest, Stream and ServeConnection. Windows (SChannel): the client and the server since 2026-12-12 (okay.tls's SchStart for the credentials, SCH_CREDENTIALS for TLS 1.3 with SCHANNEL_CRED as the fall back; okay.net's handshake and record layer; the server's certificate from a PFX file); a real-Windows test (run/tls_windows) is in okaycodegen-run, not run yet.
 Test: `tests/tls/run_tls.sh` makes a CA, a server certificate for localhost and 127.0.0.1 and an untrusted CA with the
 openssl program, starts `openssl s_server -WWW`, and runs `tls_client_server.okay` (16 lines: an OkayScript HTTPS
 server and client, POST, a 200,000-byte body streamed, a plain client refused, an untrusted CA, a wrong host, an IP

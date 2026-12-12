@@ -1,0 +1,6 @@
+// A dynamic field moved out: OS2058 (design note 241).
+class Box {
+    public dynamic payload
+}
+Box b = Box()
+dynamic x = b.payload

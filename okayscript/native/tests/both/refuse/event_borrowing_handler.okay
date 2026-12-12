@@ -1,0 +1,6 @@
+// An event keeps its handlers, so a lambda that borrows a variable cannot be one: OS2064 on both sides (design note 237).
+event Tick(int n)
+int total = 0
+Tick += (n) => { total += n }
+emit Tick(2)
+print(total)

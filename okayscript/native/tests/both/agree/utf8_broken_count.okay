@@ -1,0 +1,18 @@
+// A broken UTF-8 sequence is one character (one U+FFFD over its longest valid start) for CharCount and `foreach`
+// alike, as okay.core's Utf8Decode reads it natively (design note 242).
+import okay.text
+string cut = string("")
+cut.PushByte(240)
+cut.PushByte(159)
+cut.PushByte(152)
+print(cut.AsStr().CharCount())
+print(text.CharCount(cut.AsStr()))
+long n = 0
+foreach (c in cut.AsStr()) {
+    n += 1
+}
+print(n)
+string over = string("")
+over.PushByte(192)
+over.PushByte(128)
+print(over.AsStr().CharCount())

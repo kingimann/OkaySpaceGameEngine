@@ -5973,28 +5973,6 @@ int main() {
         sc->Screen() = keep;
     }
 
-    // PR 1720's WARP bisect: BISECT_EXTRA_FRAMES plain frames of a small scene before the water step (the water's traced
-    // reflection came and went with the frames drawn before it), and the frame count printed.
-    if (SceneRenderer* bsc = r->Scene3D()) {
-        const int extra = 32;   // BISECT_EXTRA_FRAMES
-        // (bisect C1: the frames are the TAA step's box exactly: an unlit 1 m cube turned 23 degrees, on opaque black)
-        Scene bs{"taa"};
-        GameObject* bb = bs.CreateGameObject("Box");
-        auto* bmr = bb->AddComponent<MeshRenderer>();
-        bmr->mesh = Mesh::Cube(1.0f);
-        bmr->unlit = true;
-        bmr->color = Color::FromBytes(240, 240, 240);
-        bb->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
-        bs.renderSettings.skybox = false;
-        bs.Start(); bs.Update(0.0f); ApplySceneLight(bs);
-        const Vec3 be{0, 0, 4};
-        const Mat4 bvp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(be, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        const float opaque[4] = {0, 0, 0, 1};
-        for (int k = 0; k < extra; ++k) r->RenderScene(bs, bvp, be, 64, 64, opaque);
-        std::printf("  [bisect] %d extra frames; after the TAA step (bisect C4: these frames moved there): GPU frames %llu, API frame %llu\n", extra,
-                    (unsigned long long)r->GpuFrames(), (unsigned long long)r->GetDevice()->LastFrame().apiFrame);
-        (void)bsc;
-    }
     TEST_STEP("render scale: at 50 % TAA brings the edges close to a full-size frame's; a moving box leaves no trail");
     {
         // A rotated white box and thin bars: the 16-sample reference at 64 x 64, TAA at full size, and TAA drawing a 32 x 32
@@ -9815,10 +9793,7 @@ int main() {
         const int W = 160, H = 120;
         const Vec3 eye{0.0f, 3.0f, 8.0f};
         const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        // The block's mirror image on the water (for the per-frame line).
-        const std::size_t atImage = rtScenePixel(vp, W, H, eye + (Vec3{0.0f, -6.0f, -6.0f} - eye) * (eye.y / (eye.y + 6.0f)));
-        // `log`: a line per frame (PR 1720's WARP bisect).
-        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st, std::string* log = nullptr) {
+        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st) {
             Scene s{"rt water"};
             GameObject* go = s.CreateGameObject("Water");
             auto* w = go->AddComponent<Water>();
@@ -9844,27 +9819,13 @@ int main() {
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             SceneRenderer::RayTracing() = traced;
             std::vector<std::uint8_t> px;
-            for (int f = 0; f < 3; ++f) {
-                px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-                if (!log) continue;
-                const SceneRenderer::Stats& fs = wsc->LastStats();
-                char line[400];
-                std::snprintf(line, sizeof line, "    frame %d (API frame %llu): red %d; traced %d, water traced %d (%u draws), reflectors %u,"
-                              " records sent %u, trees built %u, history %d, SSR mask %d; instances %u, triangles %llu; clustered %d\n", f,
-                              (unsigned long long)r->GetDevice()->LastFrame().apiFrame,
-                              (int)px[atImage] - std::max((int)px[atImage + 1], (int)px[atImage + 2]), (int)fs.rayTraced, (int)fs.rtWater,
-                              fs.rtWaterDraws, fs.rtReflectors, fs.rtUploadRecords, fs.rtMeshesBuilt, (int)fs.rtHistory, (int)fs.rtSsrMask,
-                              fs.rtInstances, (unsigned long long)fs.rtTriangles, (int)fs.clustered);
-                *log += line;
-            }
+            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
             SceneRenderer::RayTracing() = true;
             if (st) *st = wsc->LastStats();
             return px;
         };
         SceneRenderer::Stats stOn, stOff, stRip;
-        std::string logOn;
-        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn, &logOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
-        std::printf("  the flat water, traced, frame by frame:\n%s", logOn.c_str());
+        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
         // The block's centre (0, 6, -6) mirrored in y = 0 is (0, -6, -6): the ray from the eye to it crosses the water at t = 1/3.
         const Vec3 image{0.0f, -6.0f, -6.0f};
         const Vec3 onWater = eye + (image - eye) * (eye.y / (eye.y - image.y));

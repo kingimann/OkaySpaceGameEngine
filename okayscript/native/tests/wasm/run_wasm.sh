@@ -4,8 +4,9 @@
 # the pre-installed headless Chromium (browser_run.js) and their output compared with what the native programs print.
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
-# JavaScript interop test (interop/), the okay.web page test (web/), hydration (hydrate/), client-side routing (route/),
-# the calls that wait (wait/)
+# JavaScript interop test (interop/), the okay.web page test (web/), hydration (hydrate/), keyed lists (keyed/),
+# client-side routing (route/), the Notes application's OkayScript front end (notes/),
+# the calls that wait (wait/), okay.http through the page's fetch (fetch/)
 # TCP sockets (net/), a server run as an Edge Function (edge/), secure random bytes (random/)
 # okay.crypto through Web Crypto (crypto/) and okay.tls through the host's TLS (tls/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
@@ -13,7 +14,8 @@
 # output without its "  at" lines = .out).
 # expect_fail.txt lists the programs that are known not to work on wasm32 yet, each with the reason (threads, files,
 # sockets, SIMD ...): they must still fail (a listed program that passes is reported, so the list only shrinks).
-# WASM_KEEP=<folder> keeps the modules and outputs there. Our own code.
+# WASM_KEEP=<folder> keeps the modules and outputs there. WASM_BUILD_FLAGS adds flags to the programs' builds (for
+# example --no-jspi, to run every program through the stop-and-go-on rewrite). Our own code.
 set -u
 OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 CHECK="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
@@ -36,6 +38,9 @@ add() {  # add <id> <source dir> <file> <expected output file> <expected code> <
   local flags=()
   local base="${file%.okay}"
   [[ -f "$dir/$base.flags" ]] && read -r -a flags < "$dir/$base.flags"
+  local more=()
+  read -r -a more <<< "${WASM_BUILD_FLAGS:-}"
+  flags+=("${more[@]}")
   local mod="$W/${id//\//_}.wasm"
   if ! (cd "$dir" && timeout 120 "$OK" build --target wasm32 "${flags[@]}" "$file" -o "$mod" > "$W/build.txt" 2>&1); then
     result "$id" "build: $(grep -m1 -E 'error|wasm32|could not' "$W/build.txt" | cut -c1-200)"
@@ -133,28 +138,52 @@ page_test() {
 page_test interop interop/numbers "$HERE/interop" numbers.okay numbers "$HERE/interop/run_interop.js" "$HERE/interop/numbers.expect"
 # okay.web on a page (web/): clicks, typing, a timer, frame calls, the title, the page's storage
 page_test web web/counter "$HERE/web" counter.okay counter "$HERE/web/run_web.js" "$HERE/web/counter.expect"
-# hydration (hydrate/, W12): a page made on the server by okay.html (page.okay, built for this machine), hydrated in the
-# browser by the same component module built for wasm32 (client.okay, okay.web.hydrate)
-if [[ -z "$FILTER" || "hydrate" == *"$FILTER"* ]]; then
-  if (cd "$HERE/hydrate" && "$OK" build page.okay -o "$W/hydrate_page" > "$W/build.txt" 2>&1 &&
-      "$W/hydrate_page" > "$W/hydrate_body.html" &&
-      "$OK" build --target wasm32 client.okay -o "$W/hydrate_client.wasm" > "$W/build.txt" 2>&1) &&
-     "$CHECK" "$W/hydrate_client.wasm" > /dev/null &&
-     timeout 300 node "$HERE/hydrate/run_hydrate.js" "$W/hydrate_client.js" "$W/hydrate_client.wasm" \
-       "$W/hydrate_body.html" "$HERE/hydrate/client.expect"; then
+# A page made on the server by okay.html (<folder>/page.okay, built for this machine), then a program built for wasm32
+# (<folder>/client.okay) on it, driven by <folder>/<runner>: server_page_test <name> <folder> <runner.js>
+server_page_test() {
+  local name="$1" dir="$HERE/$2" runner="$3"
+  [[ -n "$FILTER" && "$name" != *"$FILTER"* ]] && return
+  if (cd "$dir" && "$OK" build page.okay -o "$W/${name}_page" > "$W/build.txt" 2>&1 &&
+      "$W/${name}_page" > "$W/${name}_body.html" &&
+      "$OK" build --target wasm32 client.okay -o "$W/${name}_client.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/${name}_client.wasm" > /dev/null &&
+     timeout 300 node "$dir/$runner" "$W/${name}_client.js" "$W/${name}_client.wasm" "$W/${name}_body.html" \
+       "$dir/client.expect"; then
     pass=$((pass + 1))
   else
-    echo "FAIL wasm hydrate: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+    echo "FAIL wasm $name: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
-fi
+}
+# hydration (hydrate/, W12): the same component module renders the page on the server and hydrates it in the browser
+server_page_test hydrate hydrate run_hydrate.js
+# keyed lists (keyed/, W12): hydrate.Keyed adds, removes and moves only the items whose keys changed
+server_page_test keyed keyed run_keyed.js
 # client-side routing (route/, W12): okay.web.route in the browser, links marked data-okay-link, route.Go, Back and
 # Forward
 page_test route route "$HERE/route" client.okay route_client "$HERE/route/run_route.js" "$HERE/route/client.expect"
+# the Notes reference application (examples/okayscript_web/notes, W12's exit check): its back end built for this machine
+# serves the page it makes and the front end client.okay built for wasm32 (--no-threads: a page that is not
+# cross-origin isolated), driven in headless Chromium by notes/run_notes.js. The back end needs libsodium (okay.crypto).
+if [[ -z "$FILTER" || "notes" == *"$FILTER"* ]]; then
+  NOTES="$(cd "$HERE/../../../../examples/okayscript_web/notes" && pwd)"
+  mkdir -p "$W/notes_site"
+  cp "$NOTES/site/style.css" "$W/notes_site/"
+  if (cd "$NOTES" && "$OK" build server.okay -o "$W/notes_server" > "$W/build.txt" 2>&1 &&
+      "$OK" build --target wasm32 --no-threads client.okay -o "$W/notes_site/app.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/notes_site/app.wasm" > /dev/null &&
+     timeout 300 node "$HERE/notes/run_notes.js" "$W/notes_server" "$W/notes_site"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm notes: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 # the reference web application (examples/okayscript_web/todo) with its own page
 TODO="$(cd "$HERE/../../../../examples/okayscript_web/todo" && pwd)"
 page_test todo web/todo "$TODO" todo.okay todo "$HERE/web/run_todo.js" "$TODO/index.html"
 # the calls that wait (wait/): a sleep and standard input given later, with the page running meanwhile (JSPI)
 page_test wait wait "$HERE/wait" wait.okay wait "$HERE/wait/run_wait.js" "$HERE/wait/wait.expect"
+# okay.http and okay.https in a page through its fetch (fetch/): GET, POST, 404, another origin, a closed port
+page_test fetch fetch "$HERE/fetch" fetch.okay fetch "$HERE/fetch/run_fetch.js" "$HERE/fetch/fetch.expect"
 # TCP sockets through the loader's provider (net/): a client, a refused connection, a server, a waiting export
 page_test net net "$HERE/net" tcp.okay tcp "$HERE/net/run_net.js" "$HERE/net/tcp.expect"
 # the same socket program built with --no-threads (net/ again): plain memory (no shared env.memory import, which hosts
@@ -223,6 +252,7 @@ if [[ -z "$FILTER" || "nojspi" == *"$FILTER"* ]]; then
   nojspi net net tcp.okay net/run_net.js net/tcp.expect
   nojspi edge edge server.okay edge/run_edge.js
   nojspi tls tls tls.okay tls/run_tls.js tls/tls.expect
+  nojspi fetch fetch fetch.okay fetch/run_fetch.js fetch/fetch.expect
   if (cd "$HERE/crypto" && "$OK" build --target wasm32 --no-threads --no-jspi crypto.okay -o "$W/nj_crypto.wasm" > "$W/build.txt" 2>&1) &&
      "$CHECK" "$W/nj_crypto.wasm" > /dev/null &&
      timeout 300 node "$HERE/browser_run.js" "$W/nj_crypto.js" "$W/nj_crypto.wasm" &&

@@ -1,0 +1,4 @@
+// An item of a dynamic pushed into it again: Push keeps what it gets, so the item would move (OS2058, design note 241).
+dynamic d = DynamicList()
+d.Push(1)
+d.Push(d[0])

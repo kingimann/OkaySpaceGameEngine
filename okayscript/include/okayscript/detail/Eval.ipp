@@ -107,6 +107,9 @@ template <class V> V Arith(Tok op, const V& a, const V& b) {
             if (TypedBinary(op, a, b, out)) return out;
         }
     }
+    if constexpr (HasInt<V>::value) {   // a dynamic on either side: okay.dynamic's operators (design note 236)
+        if ((dyn::IsDynamic(a) || dyn::IsDynamic(b)) && TypedNumbersOn()) return dyn::Binary(op, a, b);
+    }
     if constexpr (HasInt<V>::value) {   // an Int on either side: whole-number maths when both sides are whole
         if ((IntOf(a) || IntOf(b)) && !a.IsVec3() && !b.IsVec3() && !a.IsString() && !b.IsString()) {
             std::int64_t x = 0, y = 0;
@@ -194,6 +197,9 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
         }
         return GetMember(a, index.AsString(), true);
     }
+    if constexpr (detail::HasInt<V>::value) {   // `d[i]`, `d["key"]` of a dynamic (design note 236)
+        if (dyn::IsDynamic(a) && detail::TypedNumbersOn()) return dyn::IndexRead(a, index);
+    }
     if (auto v = a.AsArray()) {
         if (detail::IsWordKey(index))
             throw RuntimeError("a list's places are numbered, so it has no key \"" + index.AsString() +
@@ -228,6 +234,9 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
 }
 template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, const V& index) {
     using detail::SafeInt;
+    if constexpr (detail::HasInt<V>::value) {   // design note 236
+        if (dyn::IsDynamic(a) && detail::TypedNumbersOn()) { dyn::IndexWrite(a, val, index); return; }
+    }
     if (detail::IsClassInstance(a)) {
         if (detail::TypedNumbersOn() && (FindMethod(ClassOf(a), "At") || FindMethod(ClassOf(a), "Get")))
             throw RuntimeError("`x[i] = v` on " + ClassOf(a)->name + " changes the place its method At gives (a `ref` "
@@ -256,6 +265,9 @@ template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string
     if (QueryMethod(v, name, vals, out)) return out;   // a query step (design note 231)
     if (EventMethod(v, name, vals, out)) return out;   // an event's Count, Subscribe .. (design note 232)
     if (detail::IsClassInstance(v)) return CallMethod(v, name, vals, true);
+    if constexpr (detail::HasInt<V>::value) {   // okay.dynamic's methods (design note 236)
+        if (dyn::IsDynamic(v) && detail::TypedNumbersOn()) return dyn::Method(v, name, vals);
+    }
     if (hooks && hooks->CallMember(*this, v, name, vals, out)) return out;
     if (GeneratorMethod(v, name, vals, out)) return out;
     if (TaskMethod(v, name, vals, out)) return out;
@@ -396,6 +408,8 @@ template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V
     using detail::SafeInt;
     if constexpr (detail::HasInt<V>::value) {   // the typed number model: the native compiler's `as`
         if (detail::TypedNumbersOn()) {
+            if (v.IsMap() && dyn::IsDynamic(v)) return dyn::Cast(v, type);   // design note 236
+            if (type == "dynamic") return dyn::From(v);
             V out;
             if (detail::TypedCast(type, v, out)) return out;
         }
@@ -675,7 +689,10 @@ template <class V> bool BasicRuntime<V>::FireTimers(bool wait) {
     return true;
 }
 template <class V> void BasicRuntime<V>::RunTasksUntil(const V& task, int line) {
-    if (runningTask != 0)
+    // `okayscript script`: t.Wait() in a task runs the other tasks until t ends, as natively a worker sleeps while
+    // another runs them (design note 239); the running task is not in the ready queue, so it is never stepped inside
+    // itself, and a wait for a task that waits for this one ends as "can never end". The engine's rules refuse it.
+    if (runningTask != 0 && !detail::TypedNumbersOn())
         throw RuntimeError("a task cannot wait for another with wait(): write `await` in its async function", line);
     TaskEntry* t = TaskOf(task);
     while (t && !t->done) {
@@ -918,6 +935,11 @@ template <class V> V BasicRuntime<V>::Import(const std::string& path, int line, 
     modules->byId.push_back(&r);
     mod->prog = std::make_unique<Program>();
     try {
+        struct ModuleParse {   // its top-level variables are its own functions' (design note 237)
+            bool saved = ParsingImportedModule();
+            ModuleParse() { ParsingImportedModule() = true; }
+            ~ModuleParse() { ParsingImportedModule() = saved; }
+        } moduleParse;
         LoadProgram(source, *mod->prog);   // a module may be source or a bytecode file
     } catch (const ScriptError& e) {
         modules->byId.back() = nullptr;
@@ -958,6 +980,9 @@ template <class V> V BasicRuntime<V>::Import(const std::string& path, int line, 
 template <class V>
 V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok op) {
     using detail::SafeInt;
+    if constexpr (detail::HasInt<V>::value) {   // design note 236
+        if (dyn::IsDynamic(a) && detail::TypedNumbersOn()) return dyn::IndexCompound(a, index, rhs, op);
+    }
     auto apply = [&](const V& cur) -> V {
         if (detail::IntOf(cur) || detail::IntOf(rhs) || detail::TypedNum(cur) || detail::TypedNum(rhs))
             return detail::Arith<V>(op, cur, rhs);   // whole numbers stay exact; the typed model's rules

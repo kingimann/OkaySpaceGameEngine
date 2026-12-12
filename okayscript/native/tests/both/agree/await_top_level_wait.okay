@@ -1,0 +1,19 @@
+// The top level waits for a task with t.Wait() on both sides; `await` stays inside async functions (design note 238).
+import okay.async
+
+async function Ten(long k) -> long {
+    await async.Delay(1)
+    return 10 * k
+}
+
+async function Both() -> long {
+    var a = Ten(1)
+    var b = Ten(2)
+    long x = await a
+    long y = await b
+    return x + y
+}
+
+print(Both().Wait())
+var t = Ten(5)
+print(t.Wait())

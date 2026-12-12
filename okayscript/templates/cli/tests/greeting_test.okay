@@ -1,0 +1,8 @@
+module greeting_test
+import okay.test
+import greeting
+
+@test
+function SaysHello() {
+    test.Equal(greeting.Hello("Ada").AsStr(), "Hello, Ada!")
+}

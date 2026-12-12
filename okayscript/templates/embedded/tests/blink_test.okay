@@ -1,0 +1,12 @@
+module blink_test
+import okay.test
+import blink
+
+@test
+function BreathesUpAndDown() {
+    test.Equal(blink.Level(0), 0)
+    test.Equal(blink.Level(255), 255)
+    test.Equal(blink.Level(256), 255)
+    test.Equal(blink.Level(511), 0)
+    test.Equal(blink.Level(512), 0)
+}

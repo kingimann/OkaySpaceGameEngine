@@ -1,0 +1,514 @@
+module okay.metrics
+import okay.json
+import okay.math
+import okay.sync
+
+// Metrics and health checks for long-running programs (2026-12-12). Counters, gauges and histograms (with fixed
+// buckets) that many threads update at once with atomic operations (okay.sync's Atomic), with labels, kept in a
+// Registry that writes them in the Prometheus text exposition format, version 0.0.4, for a program's own `/metrics`
+// route; and a Health registry of named checks combined into one status and a JSON body for `/health`.
+// The text format, written from its public description: per metric family `# HELP name text` (in the text `\` is
+// written `\\` and a line break `\n`), `# TYPE name counter|gauge|histogram`, then one line per sample,
+// `name{label="value",...} number` (in a label value `\`, `"` and a line break are written `\\`, `\"` and `\n`; no
+// braces when there are no labels); a histogram writes `name_bucket{...,le="bound"}` with the number of observations
+// at or below each bound (cumulative), the last one `le="+Inf"`, then `name_sum` and `name_count`. Special values are
+// `+Inf`, `-Inf` and `NaN`. Names: a metric name is [a-zA-Z_:][a-zA-Z0-9_:]*, a label name [a-zA-Z_][a-zA-Z0-9_]*, and
+// label names starting with `__` (and `le` for histograms) are kept for the format's own use.
+// Our own code.
+
+// What is wrong with a metric being registered.
+public enum MetricError {
+    BadName,        // not a valid metric name
+    BadLabelName,   // not a valid label name, or a reserved one
+    Duplicate,      // a metric of that name is registered already
+    BadBuckets      // histogram bounds that are not finite and strictly increasing, or none
+}
+
+public function MetricErrorText(MetricError e) -> string_view {
+    match (e) {
+        BadName => return "not a valid metric name ([a-zA-Z_:][a-zA-Z0-9_:]*)"
+        BadLabelName => return "not a valid label name ([a-zA-Z_][a-zA-Z0-9_]*, not starting with __, not le on a histogram)"
+        Duplicate => return "a metric of that name is registered already"
+        BadBuckets => return "histogram bounds must be finite and strictly increasing"
+    }
+}
+
+const int kCounter = 0
+const int kGauge = 1
+const int kHistogram = 2
+
+// The numbers of one sample (one set of label values): a counter's count, a gauge's value (its bits), or a
+// histogram's buckets (not cumulative: each bound counts the observations above the bound before it), count and sum.
+public struct Cell {
+    internal sync.Atomic<unsigned long> value
+    internal sync.Atomic<unsigned long> count
+    internal sync.Atomic<unsigned long> sumBits
+    internal List<sync.Atomic<unsigned long>> buckets
+    internal List<double> bounds
+
+    public constructor(List<double> le) {
+        value = sync.Atomic<unsigned long>(0)
+        count = sync.Atomic<unsigned long>(0)
+        sumBits = sync.Atomic<unsigned long>(math.Bits(0.0))
+        buckets = List<sync.Atomic<unsigned long>>()
+        bounds = List<double>()
+        foreach (b in le) {
+            bounds.Push(b)
+            buckets.Push(sync.Atomic<unsigned long>(0))
+        }
+    }
+}
+
+// Add `v` to the double whose bits are in `a` (a compare-and-exchange loop).
+function AddDouble(sync.Atomic<unsigned long> a, double v) {
+    unsigned long old = a.Load(sync.Order.SeqCst)
+    while (true) {
+        unsigned long seen = a.CompareExchange(old, math.Bits(math.FromBits(old) + v), sync.Order.SeqCst)
+        if (seen == old) {
+            return
+        }
+        old = seen
+    }
+}
+
+// A counter: a whole number that only goes up. Copies of it (to hand to other threads) are the same counter.
+public struct Counter {
+    internal sync.Shared<Cell> cell
+
+    public function Inc(this) {
+        cell.Get().value.Add(1, sync.Order.Relaxed)
+    }
+    public function Add(this, unsigned long n) {
+        cell.Get().value.Add(n, sync.Order.Relaxed)
+    }
+    public function Value(this) -> unsigned long {
+        return cell.Get().value.Load(sync.Order.SeqCst)
+    }
+    public function Clone(this) -> Counter {
+        return Counter { cell = cell.Clone() }
+    }
+}
+
+// A gauge: a number that goes up and down (a double). Copies of it are the same gauge.
+public struct Gauge {
+    internal sync.Shared<Cell> cell
+
+    public function Set(this, double v) {
+        cell.Get().value.Store(math.Bits(v), sync.Order.SeqCst)
+    }
+    public function Add(this, double v) {
+        AddDouble(cell.Get().value, v)
+    }
+    public function Inc(this) {
+        AddDouble(cell.Get().value, 1.0)
+    }
+    public function Dec(this) {
+        AddDouble(cell.Get().value, -1.0)
+    }
+    public function Value(this) -> double {
+        return math.FromBits(cell.Get().value.Load(sync.Order.SeqCst))
+    }
+    public function Clone(this) -> Gauge {
+        return Gauge { cell = cell.Clone() }
+    }
+}
+
+// A histogram: observations counted into fixed buckets (a value equal to a bound goes into that bound's bucket), with
+// their count and sum. Copies of it are the same histogram.
+public struct Histogram {
+    internal sync.Shared<Cell> cell
+
+    public function Observe(this, double v) {
+        unsigned long n = cell.Get().bounds.Length()
+        unsigned long i = 0
+        while (i < n && !(v <= cell.Get().bounds[i])) {
+            i++
+        }
+        if (i < n) {
+            cell.Get().buckets[i].Add(1, sync.Order.Relaxed)
+        }
+        AddDouble(cell.Get().sumBits, v)
+        cell.Get().count.Add(1, sync.Order.SeqCst)
+    }
+    public function Count(this) -> unsigned long {
+        return cell.Get().count.Load(sync.Order.SeqCst)
+    }
+    public function Sum(this) -> double {
+        return math.FromBits(cell.Get().sumBits.Load(sync.Order.SeqCst))
+    }
+    public function Clone(this) -> Histogram {
+        return Histogram { cell = cell.Clone() }
+    }
+}
+
+struct Child {
+    internal List<string> values
+    internal sync.Shared<Cell> cell
+}
+
+// One metric family: its name, help, kind, label names, bounds (histograms) and its samples, one per set of label
+// values (made on first use, under the family's lock).
+public struct FamilyData {
+    internal string name
+    internal string help
+    internal int kind
+    internal List<string> labels
+    internal List<double> bounds
+    internal sync.Mutex<List<Child>> children
+
+    public constructor(string_view n, string_view h, int k) {
+        name = string(n)
+        help = string(h)
+        kind = k
+        labels = List<string>()
+        bounds = List<double>()
+        children = sync.Mutex<List<Child>>(List<Child>())
+    }
+
+    // The cell of `values` (made when new). A panic when the number of values is not the number of label names.
+    internal function CellOf(this, string_view[] values) -> sync.Shared<Cell> {
+        if (values.length != labels.Length()) {
+            panic("metrics: With was given a different number of label values than the metric has label names")
+        }
+        var g = children.Lock()
+        foreach (c in g.Get()) {
+            bool same = true
+            for (unsigned long i = 0; i < values.length; i++) {
+                if (c.values[i].AsStr() != values[i]) {
+                    same = false
+                    break
+                }
+            }
+            if (same) {
+                return c.cell.Clone()
+            }
+        }
+        List<string> vs = List<string>()
+        foreach (v in values) {
+            vs.Push(string(v))
+        }
+        var cell = sync.Shared<Cell>(Cell(bounds))
+        g.At().Push(Child { values = vs, cell = cell.Clone() })
+        return cell
+    }
+}
+
+// A counter with labels: With(values) gives the counter of one set of label values (in the order of the names).
+public struct CounterFamily {
+    internal sync.Shared<FamilyData> data
+    public function With(this, string_view[] values) -> Counter {
+        return Counter { cell = data.Get().CellOf(values) }
+    }
+}
+public struct GaugeFamily {
+    internal sync.Shared<FamilyData> data
+    public function With(this, string_view[] values) -> Gauge {
+        return Gauge { cell = data.Get().CellOf(values) }
+    }
+}
+public struct HistogramFamily {
+    internal sync.Shared<FamilyData> data
+    public function With(this, string_view[] values) -> Histogram {
+        return Histogram { cell = data.Get().CellOf(values) }
+    }
+}
+
+// The metrics of a program. Register them once (usually at the start), hand the Counter, Gauge and Histogram values
+// (or the families) to the threads that update them, and call Text() for the `/metrics` route. Safe from any thread.
+public struct Registry {
+    sync.Mutex<List<sync.Shared<FamilyData>>> families
+
+    public constructor() {
+        families = sync.Mutex<List<sync.Shared<FamilyData>>>(List<sync.Shared<FamilyData>>())
+    }
+
+    public function Counter(this, string_view name, string_view help) -> Counter throws MetricError {
+        List<string_view> none = List<string_view>()
+        List<double> noBounds = List<double>()
+        var f = try this.Register(name, help, kCounter, none.Items(), noBounds.Items())
+        return Counter { cell = f.Get().CellOf(none.Items()) }
+    }
+    public function Gauge(this, string_view name, string_view help) -> Gauge throws MetricError {
+        List<string_view> none = List<string_view>()
+        List<double> noBounds = List<double>()
+        var f = try this.Register(name, help, kGauge, none.Items(), noBounds.Items())
+        return Gauge { cell = f.Get().CellOf(none.Items()) }
+    }
+    // A histogram with the upper bounds `bounds` (finite, strictly increasing; +Inf is added by itself).
+    public function Histogram(this, string_view name, string_view help, double[] bounds) -> Histogram throws MetricError {
+        List<string_view> none = List<string_view>()
+        var f = try this.Register(name, help, kHistogram, none.Items(), bounds)
+        return Histogram { cell = f.Get().CellOf(none.Items()) }
+    }
+    public function CounterFamily(this, string_view name, string_view help, string_view[] labels) -> CounterFamily throws MetricError {
+        List<double> noBounds = List<double>()
+        return CounterFamily { data = try this.Register(name, help, kCounter, labels, noBounds.Items()) }
+    }
+    public function GaugeFamily(this, string_view name, string_view help, string_view[] labels) -> GaugeFamily throws MetricError {
+        List<double> noBounds = List<double>()
+        return GaugeFamily { data = try this.Register(name, help, kGauge, labels, noBounds.Items()) }
+    }
+    public function HistogramFamily(this, string_view name, string_view help, string_view[] labels,
+                                    double[] bounds) -> HistogramFamily throws MetricError {
+        return HistogramFamily { data = try this.Register(name, help, kHistogram, labels, bounds) }
+    }
+
+    function Register(this, string_view name, string_view help, int kind, string_view[] labels,
+                      double[] bounds) -> sync.Shared<FamilyData> throws MetricError {
+        if (!ValidName(name, true)) {
+            throw MetricError.BadName
+        }
+        var data = FamilyData(name, help, kind)
+        foreach (l in labels) {
+            if (!ValidName(l, false) || (l.length >= 2 && l[0] == 95 && l[1] == 95) || (kind == kHistogram && l == "le")) {
+                throw MetricError.BadLabelName
+            }
+            data.labels.Push(string(l))
+        }
+        if (kind == kHistogram) {
+            if (bounds.length == 0) {
+                throw MetricError.BadBuckets
+            }
+            for (unsigned long i = 0; i < bounds.length; i++) {
+                if (!math.IsFinite(bounds[i]) || (i > 0 && !(bounds[i] > bounds[i - 1]))) {
+                    throw MetricError.BadBuckets
+                }
+                data.bounds.Push(bounds[i])
+            }
+        }
+        var shared = sync.Shared<FamilyData>(data)
+        var g = families.Lock()
+        foreach (f in g.Get()) {
+            if (f.Get().name.AsStr() == name) {
+                throw MetricError.Duplicate
+            }
+        }
+        g.At().Push(shared.Clone())
+        return shared
+    }
+
+    // Every metric in the Prometheus text format 0.0.4 (content type `text/plain; version=0.0.4`), in the order
+    // registered, samples in the order first used.
+    public function Text(this) -> string {
+        string out = string("")
+        var g = families.Lock()
+        foreach (f in g.Get()) {
+            WriteFamily(ref out, f.Get())
+        }
+        return out
+    }
+}
+
+function WriteFamily(ref string out, FamilyData f) {
+    out.Append("# HELP ")
+    out.Append(f.name.AsStr())
+    out.PushByte(32)
+    AppendEscaped(ref out, f.help.AsStr(), false)
+    out.Append("\n# TYPE ")
+    out.Append(f.name.AsStr())
+    out.Append(match (f.kind) { 0 => " counter\n", 1 => " gauge\n", _ => " histogram\n" })
+    var g = f.children.Lock()
+    foreach (c in g.Get()) {
+        if (f.kind == kCounter) {
+            out.Append(f.name.AsStr())
+            AppendLabels(ref out, f.labels, c.values, "")
+            out.PushByte(32)
+            out.AppendU64(c.cell.Get().value.Load(sync.Order.SeqCst))
+            out.PushByte(10)
+        } else if (f.kind == kGauge) {
+            out.Append(f.name.AsStr())
+            AppendLabels(ref out, f.labels, c.values, "")
+            out.PushByte(32)
+            AppendNumber(ref out, math.FromBits(c.cell.Get().value.Load(sync.Order.SeqCst)))
+            out.PushByte(10)
+        } else {
+            unsigned long total = c.cell.Get().count.Load(sync.Order.SeqCst)
+            unsigned long running = 0
+            for (unsigned long i = 0; i <= c.cell.Get().bounds.Length(); i++) {
+                string le = string("")
+                if (i < c.cell.Get().bounds.Length()) {
+                    running = running + c.cell.Get().buckets[i].Load(sync.Order.SeqCst)
+                    AppendNumber(ref le, c.cell.Get().bounds[i])
+                } else {
+                    le.Append("+Inf")
+                }
+                out.Append(f.name.AsStr())
+                out.Append("_bucket")
+                AppendLabels(ref out, f.labels, c.values, le.AsStr())
+                out.PushByte(32)
+                // +Inf is the count; a bucket read while others observe is kept at or below it
+                out.AppendU64(if (i == c.cell.Get().bounds.Length() || running > total) total else running)
+                out.PushByte(10)
+            }
+            out.Append(f.name.AsStr())
+            out.Append("_sum")
+            AppendLabels(ref out, f.labels, c.values, "")
+            out.PushByte(32)
+            AppendNumber(ref out, math.FromBits(c.cell.Get().sumBits.Load(sync.Order.SeqCst)))
+            out.PushByte(10)
+            out.Append(f.name.AsStr())
+            out.Append("_count")
+            AppendLabels(ref out, f.labels, c.values, "")
+            out.PushByte(32)
+            out.AppendU64(total)
+            out.PushByte(10)
+        }
+    }
+}
+
+// `{a="x",b="y"}` (and le="..." when `le` is not empty); nothing when there are no labels.
+function AppendLabels(ref string out, List<string> names, List<string> values, string_view le) {
+    if (names.Length() == 0 && le.length == 0) {
+        return
+    }
+    out.PushByte(123)
+    for (unsigned long i = 0; i < names.Length(); i++) {
+        if (i > 0) {
+            out.PushByte(44)
+        }
+        out.Append(names[i].AsStr())
+        out.Append("=\"")
+        AppendEscaped(ref out, values[i].AsStr(), true)
+        out.PushByte(34)
+    }
+    if (le.length > 0) {
+        if (names.Length() > 0) {
+            out.PushByte(44)
+        }
+        out.Append("le=\"")
+        out.Append(le)
+        out.PushByte(34)
+    }
+    out.PushByte(125)
+}
+
+// A label value (`quotes`: `"` escaped too) or help text: `\` as `\\`, a line break as `\n`.
+function AppendEscaped(ref string out, string_view s, bool quotes) {
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 92) {
+            out.Append("\\\\")
+        } else if (c == 10) {
+            out.Append("\\n")
+        } else if (c == 34 && quotes) {
+            out.Append("\\\"")
+        } else {
+            out.PushByte(c)
+        }
+    }
+}
+
+// A sample value: the shortest decimal form, or +Inf, -Inf, NaN.
+function AppendNumber(ref string out, double v) {
+    if (math.IsNan(v)) {
+        out.Append("NaN")
+    } else if (v == math.INF) {
+        out.Append("+Inf")
+    } else if (v == -math.INF) {
+        out.Append("-Inf")
+    } else {
+        out.AppendF64(v)
+    }
+}
+
+// A metric name ([a-zA-Z_:][a-zA-Z0-9_:]*) or, without the colon, a label name.
+function ValidName(string_view s, bool colon) -> bool {
+    if (s.length == 0) {
+        return false
+    }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        bool letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (colon && c == 58)
+        if (!letter && !(i > 0 && c >= 48 && c <= 57)) {
+            return false
+        }
+    }
+    return true
+}
+
+// ---- health checks
+
+// What a check says: ok or not, and a message.
+public struct CheckResult {
+    public bool ok
+    public string message
+}
+
+public function Ok(string_view message = "") -> CheckResult {
+    return CheckResult { ok = true, message = string(message) }
+}
+public function Fail(string_view message) -> CheckResult {
+    return CheckResult { ok = false, message = string(message) }
+}
+
+struct Check {
+    internal string name
+    internal () => CheckResult run
+}
+
+// The results of every check: ok only when all are ok.
+public struct HealthReport {
+    public bool ok
+    public List<string> names
+    public List<CheckResult> results
+
+    // 200 when ok, 503 (Service Unavailable) when not: the status for a `/health` response.
+    public function HttpStatus(this) -> int {
+        return if (ok) 200 else 503
+    }
+    // {"status":"ok"|"fail","checks":{"name":{"status":"ok","message":"..."},...}} (RFC 8259 escaping)
+    public function Json(this) -> string {
+        string out = string("{\"status\":")
+        out.Append(if (ok) "\"ok\"" else "\"fail\"")
+        out.Append(",\"checks\":{")
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (i > 0) {
+                out.PushByte(44)
+            }
+            json.AppendQuoted(ref out, names[i].AsStr())
+            out.Append(":{\"status\":")
+            out.Append(if (results[i].ok) "\"ok\"" else "\"fail\"")
+            out.Append(",\"message\":")
+            json.AppendQuoted(ref out, results[i].message.AsStr())
+            out.PushByte(125)
+        }
+        out.Append("}}")
+        return out
+    }
+}
+
+// Named checks (is the database reachable, is the disk not full ...), run together by Run. A check is a function
+// value that keeps what it uses (`own () => ..`); a Health belongs to the thread that serves `/health`.
+public struct Health {
+    List<Check> checks
+
+    public constructor() {
+        checks = List<Check>()
+    }
+    // Add a check (a name already there is replaced).
+    public function Add(ref this, string_view name, own () => CheckResult check) {
+        for (unsigned long i = 0; i < checks.Length(); i++) {
+            if (checks[i].name.AsStr() == name) {
+                checks.RemoveAt(i)
+                break
+            }
+        }
+        checks.Push(Check { name = string(name), run = check })
+    }
+    // Run every check, in the order added.
+    public function Run(this) -> HealthReport {
+        var r = HealthReport { ok = true, names = List<string>(), results = List<CheckResult>() }
+        foreach (c in checks) {
+            CheckResult one = c.run()
+            if (!one.ok) {
+                r.ok = false
+            }
+            r.names.Push(string(c.name.AsStr()))
+            r.results.Push(one)
+        }
+        return r
+    }
+    public function Length(this) -> unsigned long {
+        return checks.Length()
+    }
+}

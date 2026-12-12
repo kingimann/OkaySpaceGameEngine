@@ -1,0 +1,13 @@
+alg HS256 typ JWT kid none
+header json {"typ":"JWT","alg":"HS256"}
+claims json {"iss":"joe","exp":1300819380,"http://example.com/is_root":true}
+iss joe sub none exp 1300819380 nbf -1
+is_root true
+signing input: 135 bytes, RFC 7515 A.1.1's octets: true
+signature: 32 bytes, RFC 7515 A.1.1's octets: true
+header octets: true
+stand-in check: given the RFC's bytes
+check says no: the signature does not match
+expected RS256: unexpected algorithm HS256
+valid one second before exp
+at exp: the token has expired (exp)

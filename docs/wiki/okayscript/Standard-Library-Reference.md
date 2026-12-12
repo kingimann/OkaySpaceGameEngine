@@ -32,6 +32,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.log](#okaylog)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
+- [okay.jwt](#okayjwt)
 - [okay.binary](#okaybinary)
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
@@ -2790,6 +2791,82 @@ written by a system call
 -9
 ```
 
+## okay.jwt
+
+File: `okayscript/okay/jwt.okay`; `import okay.jwt`. **Implemented** (the format and the claim checks) on linux-x64;
+tests `run/jwt_rfc` and `run/jwt_checks`. **Signature checking needs okay.crypto (not yet in the library)**: this
+module has no cryptography (rule 18), so it cannot check an HS256 signature by itself. A signature is made and checked
+by a function the program passes; until okay.crypto has HMAC-SHA-256, nothing here proves who made a token.
+
+JSON Web Tokens of RFC 7519 in the JWS Compact Serialization of RFC 7515: `header.payload.signature`, each part
+base64url without padding (RFC 4648 section 5, through okay.base64's `URL` alphabet with `pad` false). `Decode`
+checks the shape and the JSON and keeps the exact signing input; `Verify` runs the caller's check; `Validate` checks
+`exp`, `nbf`, `iss` and `aud`; `Encode` builds a token with the caller's signer.
+
+**Refused by `Decode`** (`JwtError`): not three parts (five parts, an encrypted JWE, is named as such), an empty
+header, a part that is not strict base64url (`=`, `+`, `/`, a space, a length of 1 more than a multiple of 4, unused
+bits set), a header or claims that are not a JSON object (bad JSON, bad UTF-8, a key twice), no `alg` or a non-string
+one, a `crit` header (no extension is understood, RFC 7515 4.1.11), and registered claims of the wrong type (`iss`,
+`sub`, `jti` not strings; `exp`, `nbf`, `iat` not numbers; `aud` not a string or an array of strings).
+
+**`alg: none`** (an unsigned token) is refused by `Verify` and `Encode`; only `AcceptUnsigned` and `EncodeUnsigned`
+take it, on purpose. `Verify` also wants the algorithm the program expects and refuses any other one, so a token
+cannot choose its own algorithm.
+
+**Times.** `exp`, `nbf` and `iat` are NumericDates: seconds since 1970-01-01T00:00:00Z, maybe with a fraction.
+`Validate` compares them exactly: valid while `now < exp + leeway` and once `now >= nbf - leeway`. The time is the
+program's: `os.UnixTimeNs() / 1000000000`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Decode` | `function Decode(string_view text) -> Token throws JwtError` | takes a token apart and checks it as above; the signature is not checked |
+| `Token` | `struct Token { dynamic header; dynamic claims; string signature; string signingInput }` | `signature` is the signature's bytes; `signingInput` is `header.payload` as it came (what is signed) |
+| `Token` methods | `.Algorithm() -> string_view`, `.HeaderText(name) -> string_view?`, `.Text(name) -> string_view?`, `.Issuer()`, `.Subject()`, `.Id()` | a header parameter or claim that is a string (None when missing or another kind); any claim through `t.claims["name"]` (okay.dynamic) |
+| | `.Seconds(name) -> long?`, `.Expires()`, `.NotBefore()`, `.IssuedAt()` | a NumericDate in whole seconds (a fraction rounded down) |
+| | `.Audience() -> List<string>`, `.HasAudience(string_view a) -> bool` | `aud` as one string or an array |
+| `Verify` | `function Verify<F: (string_view, string_view) => bool>(Token t, string_view algorithm, F check) throws JwtError` | `Unsigned` for `none`, `WrongAlgorithm` when the token names another algorithm, `BadSignature` when `check(signingInput, signature)` is false |
+| `AcceptUnsigned` | `function AcceptUnsigned(Token t) throws JwtError` | accepts `alg: none` with an empty signature, on purpose |
+| `Checks` | `struct Checks { long now; long leeway; string issuer; string audience; bool needExpiry }`, `Checks(long now, long leeway = 0)` | what `Validate` checks; `""` leaves `issuer` or `audience` unchecked; `needExpiry` (true) refuses a token with no `exp` |
+| `Validate` | `function Validate(Token t, Checks c) throws JwtError` | `Expired`, `NotYetValid`, `WrongIssuer`, `WrongAudience`, `MissingClaim(name)` |
+| `Header` | `function Header(string_view algorithm) -> dynamic` | `{"alg":algorithm,"typ":"JWT"}` |
+| `Encode` | `function Encode<F: (string_view) => string>(dynamic header, dynamic claims, F sign) -> string throws JwtError` | header and claims as JSON (no spaces), base64url, then `sign(signingInput)`'s bytes; `Unsigned` for `alg: none` |
+| `EncodeUnsigned` | `function EncodeUnsigned(dynamic claims) -> string throws JwtError` | `{"alg":"none"}` and an empty third part |
+| `JwtError` | `enum JwtError { Malformed(string_view why), BadHeader(string why), BadClaims(string why), Unsigned, WrongAlgorithm(string got), BadSignature, Expired, NotYetValid, WrongIssuer, WrongAudience, MissingClaim(string_view name) }` | what went wrong |
+| `Describe` | `function Describe(JwtError e) -> string` | `"the token has expired (exp)"` |
+
+The example token of RFC 7519 section 3.1 (its HS256 signature is not checked here: that needs okay.crypto):
+
+```okayscript run
+import okay.jwt
+
+function main() {
+    string_view text = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    try {
+        jwt.Token t = try jwt.Decode(text)
+        print($"{t.Algorithm()} {t.Issuer() ?? "none"} {t.Expires() ?? 0} {t.signature.Length()} bytes")
+        print(t.claims["http://example.com/is_root"].AsBool())
+        try jwt.Validate(t, jwt.Checks(1300819380, 60))
+        print("valid within a minute of leeway")
+        try jwt.Validate(t, jwt.Checks(1300819440, 60))
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+    try {
+        jwt.Token _bad = try jwt.Decode("eyJhbGciOiJIUzI1NiJ9.e30")
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+}
+```
+
+```output
+HS256 joe 1300819380 32 bytes
+true
+valid within a minute of leeway
+the token has expired (exp)
+malformed token: two parts (a token has three: header.payload.signature)
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -2844,3 +2921,5 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   okay.binary).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
   `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).
+- `okayscript/okay/jwt.okay`: written from RFC 7519 (JWT), RFC 7515 (JWS, sections 2, 4.1, 5 and 7.1, appendix A.1)
+  and RFC 4648 section 5; tests `run/jwt_rfc`, `run/jwt_checks`.

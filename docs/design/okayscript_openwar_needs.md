@@ -121,5 +121,5 @@ module is kept in the table below.
 | `okay.cache` | Not implemented | — | our design (LRU with expiry) |
 | `okay.decimal` | Not implemented | — | IEEE 754-2008 rounding directions for decimal; our design |
 | `okay.bigint` | Not implemented | — | Knuth TAOCP vol. 2, 4.3.1 (algorithms A, S, M, D) |
-| `okay.jwt` | Not implemented | — | RFC 7519, RFC 7515, RFC 4648 section 5 |
+| `okay.jwt` | Tested and functional (format and claim checks; signatures need `okay.crypto`) | `run/jwt_rfc`, `run/jwt_checks` | RFC 7519, RFC 7515, RFC 4648 section 5 |
 | `okay.supabase` | Not implemented | — | PostgREST API documentation; Supabase Auth (GoTrue) HTTP API documentation |

@@ -1,0 +1,39 @@
+// okay.sync's Atomic<T>, Order and Fence in scripts (design note 239): each operation gives the value from before, Add and
+// Sub wrap in T's width, And/Or/Xor act on the bits, CompareExchange stores only when it saw what was expected, and a
+// task may Wait() for another, as natively.
+import okay.async
+import okay.sync
+
+async function Later(long v) -> long {
+    await async.Delay(1)
+    return v
+}
+
+async function Waits() -> long {
+    long a = Later(4).Wait()
+    return a + 1
+}
+
+var n = sync.Atomic<long>(5)
+print(n.Add(10, sync.Order.Relaxed))
+print(n.Sub(3, sync.Order.SeqCst))
+print(n.Load(sync.Order.Acquire))
+print(n.Exchange(100, sync.Order.AcqRel))
+print(n.CompareExchange(99, 1, sync.Order.SeqCst))
+print(n.CompareExchange(100, 1, sync.Order.SeqCst))
+print(n.Load(sync.Order.SeqCst))
+var b = sync.Atomic<int>(2147483647)
+print(b.Add(1, sync.Order.Relaxed))
+print(b.Load(sync.Order.Relaxed))
+var bits = sync.Atomic<long>(12)
+print(bits.And(10, sync.Order.SeqCst))
+print(bits.Or(1, sync.Order.SeqCst))
+print(bits.Xor(15, sync.Order.SeqCst))
+print(bits.Load(sync.Order.SeqCst))
+bits.Store(7, sync.Order.Release)
+print(bits.Load(sync.Order.SeqCst))
+var flag = sync.Atomic<bool>(false)
+print(flag.Exchange(true, sync.Order.SeqCst))
+print(flag.Load(sync.Order.SeqCst))
+sync.Fence(sync.Order.SeqCst)
+print(Waits().Wait())

@@ -1,0 +1,31 @@
+// A `List<dynamic>`'s items and a `Map<string, dynamic>`'s values are dynamics in a script too (design note 241):
+// what is pushed or set becomes one, as natively.
+List<dynamic> xs = List<dynamic>()
+xs.Push(1)
+xs.Push("a")
+xs.Add(2.5)
+print(xs[1])
+print(xs[0] + 1)
+print(xs[2])
+foreach (x in xs) {
+    print(x.Kind() == DynamicKind.Long)
+}
+Map<string, dynamic> m = Map<string, dynamic>()
+m["k"] = true
+m["s"] = "t"
+print(m["k"])
+print(m["s"])
+dynamic c = xs[1].Copy()
+print(c)
+
+function Sum(List<dynamic> ys) -> long {
+    long s = 0
+    foreach (y in ys) {
+        s += y as long
+    }
+    return s
+}
+List<dynamic> zs = List<dynamic>()
+zs.Push(3)
+zs.Push(4)
+print(Sum(zs))

@@ -19,6 +19,7 @@ is done, is [Faster Than C++](Faster-Than-Cpp).
 - [Debug builds and release builds](#debug-builds-and-release-builds)
 - [Compile time](#compile-time)
 - [Writing fast OkayScript](#writing-fast-okayscript)
+- [WebAssembly (wasm32)](#webassembly-wasm32)
 - [What is still slow, and why](#what-is-still-slow-and-why)
 - [How to run the measurements](#how-to-run-the-measurements)
 - [Sources](#sources)
@@ -68,6 +69,7 @@ the executed instructions (arm64) fell 46.5% and 53.7%.
 |---|---|
 | `crc_bench` | CRC-32 over a buffer, table driven |
 | `dispatch_bench` | calls through function values and a `switch` dispatch |
+| `float_bench` | int-to-float, float-to-double and double-to-float conversions and a float square root in a hot loop (added 2026-12-12) |
 | `lexer_bench` | the OkayScript lexer's byte classification over 2 MB of text |
 | `list_bench` | `List<T>`: push, index, sort with a comparator |
 | `map_bench` | `Map<K, V>`: one million inserts, lookups, removals |
@@ -209,6 +211,15 @@ for their last bit, and the copies of two-address SSE code.
 | The self-hosted lexer against the C++ lexer | 11 to 23 times slower | design note 27, 2026-12-03 |
 | A program with no threads, after threads were added | not slower (the thread support costs nothing until used) | design note 30.4 |
 | Typed errors on the path that works | no measurable cost (the error comes back in a register) | design note 35.5 |
+| Float conversions in a loop (2026-12-12, in review on `claude/okayscript-codegen-float`) | `float_bench`: 1.76x of `g++ -O2` before, 1.22x after (0.130 s to 0.090 s); a loop of `int` to `float`, `float` to `double`, a `double` product and back to `float`: 4.6 to 1.2 ns a step. The same output bits before and after | measured 2026-12-12, best of 5 (compare) and of 7, CPU seconds, machine loaded |
+
+The float change (2026-12-12): CVTSS2SD, CVTSD2SS and SQRTSS/SQRTSD, like CVTSI2SS/SD, write only the low lanes of
+their xmm register and keep the rest, so the CPU makes them wait for the register's previous value; in a loop that
+chained each step's conversion onto the last step's sum. OkayCodegen now clears the destination first with XORPS of
+the register with itself (the zeroing idiom, which waits on nothing), unless the operand is already in that register.
+Only the unused upper lanes change, so every result is the same bits. Plain float loops (`acc = acc + x`, `x = x * k`)
+and `math.Log` on a float were measured too and were already as fast as their `double` versions; earlier reports of
+float loops 2.7x slower came from values near the float range's end, not from the code.
 
 The fib program (it prints the 30th Fibonacci number):
 
@@ -386,6 +397,44 @@ Two counts rose by a negligible amount: thread_scope_bench (+3,988 instructions,
 thread handle's destructor, which has a path without a call, is now inlined inside a loop where that path is the rare
 one. The goal of 0.90x against fully optimized C++ is **not reached** by this round (geometric mean about 1.05 in
 these runs); see [What is still slow](#what-is-still-slow-and-why).
+
+## WebAssembly (wasm32)
+
+The same benchmarks built with `okayscript build --release --target wasm32` and run in headless Chromium, against the
+native linux-x64 program (`okayscript/native/tests/wasm/measure.sh`; 2026-12-12, one run each on the shared machine,
+so single numbers move by 10 to 30%). Every output is byte for byte the native one. **Geometric mean: 1.27x native**
+(was 2.06x the same day, before the two changes below). The native speed rule (rule 2b) is for native code; wasm32 has no
+target of its own yet.
+
+| Benchmark | wasm ms | native ms | wasm / native |
+|---|---|---|---|
+| crc_bench | 134 | 93 | 1.45 |
+| derive_bench | 190 | 174 | 1.09 |
+| dispatch_bench | 65 | 52 | 1.23 |
+| float_bench | 110 | 97 | 1.13 |
+| json_bench | 172 | 130 | 1.32 |
+| json_typed_bench | 142 | 92 | 1.54 |
+| lexer_bench | 90 | 71 | 1.27 |
+| list_bench | 100 | 89 | 1.12 |
+| map_bench | 213 | 194 | 1.10 |
+| matmul_bench | 117 | 65 | 1.80 |
+| noise_bench | 125 | 95 | 1.31 |
+| particles_bench | 81 | 62 | 1.31 |
+| query_bench | 786 | 672 | 1.17 |
+| raster_bench | 1066 | 1050 | 1.02 |
+| scene_bench | 90 | 68 | 1.32 |
+| string_bench | 39 | 26 | 1.52 |
+| text_bench | 134 | 100 | 1.34 |
+| vec3_bench | 25 | 24 | 1.05 |
+
+Why it was slower, and what changed: V8 runs a WebAssembly function first with its quick baseline compiler and uses
+its optimizing compiler only from the function's next call; a loop that is already running keeps its code. The loops
+of `main` (called once) therefore never ran optimized. Since 2026-12-12 the wasm32 back end moves the outer loops of
+functions that run once into functions of their own that give control back now and then, so they are called again
+and run optimized (matmul 326 to 129 ms, dispatch 143 to 71, map 498 to 268). Design and checks:
+`docs/design/okayscript_wasm.md` section 7.1. Then a compare that only feeds the branch after it is tested by the branch directly, not widened to a
+64-bit 0 or 1 and kept in a local (matmul about 117 to 90 ms in Node). Writing advice: hot work in a function that is called many times is
+optimized soonest in a browser.
 
 ## What is still slow, and why
 

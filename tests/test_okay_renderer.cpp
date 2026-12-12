@@ -995,6 +995,20 @@ int main() {
                     CHECK(st.instances >= 24 + 24);
                     CHECK(st.shadowDraws >= 1 && st.shadowDraws <= st.cascades);   // at most one draw per cascade
                 }
+                // The device's own count of the frame (every pass): printed with what makes it up, so a run that goes past 24
+                // says which pass grew (Direct3D 11 job 150576790946 failed here once with the same sources as a run that passed).
+                {
+                    const okr::FrameStats& fs = dev->LastFrame();
+                    std::printf("  device draws %u in %u views (API frame %llu, %u read-backs, %u uploads)", fs.draws, fs.views,
+                                (unsigned long long)fs.apiFrame, fs.readbacks, fs.uploads);
+                    if (sc) {
+                        const SceneRenderer::Stats& st = sc->LastStats();
+                        std::printf("; distance draws %u, motion draws %u, screen passes %u, post passes %u, occlusion ready %d"
+                                    " culled %u", st.distanceDraws, st.motionDraws, st.screenPasses, st.postPasses,
+                                    (int)st.occlusionReady, st.occlusionCulled);
+                    }
+                    std::printf("\n");
+                }
                 CHECK(dev->LastFrame().draws < 24);
             }
 

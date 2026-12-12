@@ -271,6 +271,8 @@ public:
         bool rtHistory = false;                  ///< the temporal denoise had last frame's results to blend in
         std::uint64_t rtHistoryBytes = 0;        ///< the denoise history's two buffers (16 bytes a pixel each; 0 off)
         bool rtSsrMask = false;                  ///< the reflection pass skipped last frame's SSR hits
+        std::uint32_t rtHistWrite = 0;           ///< which of the denoise history's two buffers this frame wrote (0 or 1)
+        std::uint64_t sequenceFrame = 0;         ///< SequenceFrame() of this frame (the jitter and the rays' noise turn by it)
         std::uint32_t decals = 0;                ///< decals projected this frame (the ranked uniforms, or all in the clusters)
         bool decalsClustered = false;            ///< the decals went through the light clusters (lit CLUSTERED)
         std::uint32_t transmissive = 0;          ///< see-through items (MeshRenderer::transmission) drawn after the copy
@@ -378,6 +380,8 @@ public:
     static constexpr int kRayTracedGIRays = 64, kRayTracedGITexels = 8;
     /// The ray-traced programs were built (the device has compute and the driver took them).
     bool RayTracingReady() const { return m_rtOn; }
+    /// The frame's ray-traced scene (null before the first traced frame), for tests that check what the rays can hit.
+    const RayScene* RayTracingScene() const { return m_rt.get(); }
     // ---- end of the ray tracing block ----
     /// Water surfaces drawn by lit WATER (Water.hpp: the waves per pixel, refraction, absorption, reflections, foam,
     /// caustics and the underwater view). Off (this switch, or OKAY_WATER=0 when the program starts): the Water's mesh drawn
@@ -1075,6 +1079,7 @@ private:
     TextureHandle m_rtBlack;                   // a 1 x 1 picture of 0 (no SSR mask)
     const Scene* m_rtLastScene = nullptr;      // the scene the history and the probes belong to
     std::uint64_t m_rtLastSceneKey = 0;
+    bool m_rtUploadAll = true;                 // the next traced frame sends the whole hierarchy (a new scene)
     RenderTargetHandle m_rtLocalRt, m_rtClearRt;
     TextureHandle m_rtAtlas;                   // base-colour pictures, 64 x 64 tiles in 1024 x 1024 (reflected hits)
     std::vector<std::uint8_t> m_rtAtlasPixels;

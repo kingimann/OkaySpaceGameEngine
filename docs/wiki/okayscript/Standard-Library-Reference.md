@@ -1701,7 +1701,8 @@ use. All three targets; the work is done by `okay.os.layer` (one file per system
 empty", `InUse` "in use", `InvalidArgument` "invalid argument" (for example a path with a 0 byte), `NameTooLong` "name
 too long", `NotOpen` "not an open file", `NotAProgram` "not a program that can be run", `OtherDrive` "on another drive
 or file system", `NoSpace` "no space left", `OutOfMemory` "out of memory", `TooManyOpen` "too many open files",
-`PipeClosed` "the other end of the pipe is closed", `DeviceFailed` "input/output error", and `Other(int number)`
+`PipeClosed` "the other end of the pipe is closed", `DeviceFailed` "input/output error", `NotSupported` "not supported
+on this system" (Linux 95; signal watching on Windows), and `Other(int number)`
 "error" (any other Linux error number). Windows error codes are turned into these first.
 
 ```okayscript run
@@ -1736,6 +1737,59 @@ true
 no newline, then one
 no such file or folder
 ```
+
+### Signals: a graceful end (2026-12-12)
+
+Status: **Implemented** on linux-x64 and linux-arm64 (tested on linux-x64: `run/os_signals`; the arm64 simulator of the
+test run does not pass these system calls through, so arm64 is built but unverified); **not supported on Windows yet**
+(every call gives `NotSupported`, `run/os_signals_windows`: Windows' console events come to a handler that
+`SetConsoleCtrlHandler` registers and Windows calls on a thread of its own, and the language cannot hand kernel32 such a
+callback yet).
+
+`WatchSignals` blocks the signals asked for (`rt_sigprocmask`), so they no longer end the program, and reads them from a
+descriptor (`signalfd`) instead: the program learns of them when it asks, in plain code. **Call it on the main thread
+before any thread is started** (`spawn`, `thread.Pool`, okay.async's workers, okay.net's reactor): blocking is per
+thread and a thread inherits it when it starts, so a thread started earlier does not block the signals, and one the
+kernel hands to it still ends the program. Programs started with `Run` or okay.process get them unblocked again. One
+watcher at a time; closing it leaves the signals blocked, and those that come meanwhile wait for the next watcher. As
+signal(7) says, a signal that is sent again before it was read is one signal, not two.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Signal` | `public enum Signal { Hangup, Interrupt, Quit, User1, User2, Terminate }` | SIGHUP 1, SIGINT 2 (Ctrl+C), SIGQUIT 3, SIGUSR1 10, SIGUSR2 12, SIGTERM 15 (the "stop" of kill, systemd and container runtimes); the numbers are the same on x86-64 and arm64 | |
+| `SignalNumber` | `function SignalNumber(Signal s) -> int` | its Linux number | |
+| `SignalFromNumber` | `function SignalFromNumber(long number) -> Signal?` | the Signal of a number; `None` for one that cannot be watched (SIGKILL 9 and SIGSTOP 19 can never be caught) | |
+| `SignalName` | `function SignalName(Signal s) -> string_view` | `"SIGTERM"` and so on | |
+| `WatchSignals` | `function WatchSignals(Signal[] signals) -> SignalWatcher throws IoError` | blocks `signals` in this thread and opens the watcher | `InvalidArgument` (empty list), `InUse` (another watcher is open), `NotSupported` (Windows) |
+| `SignalWatcher.Wait` | `function Wait(this) -> Signal throws IoError` | waits for a watched signal (one that came before is given at once) | `NotOpen` after Close |
+| `SignalWatcher.WaitFor` | `function WaitFor(this, long ms) -> Signal? throws IoError` | waits at most `ms` milliseconds (0, or less: only looks); `None` when the time ran out | `NotOpen` |
+| `SignalWatcher.Handle` | `function Handle(this) -> long` | the descriptor, readable while a signal waits: add it to an okay.net `Poller` (`p.Add(w.Handle(), token, net.kReadable)`) and read it with `WaitFor(0)`; -1 once closed | |
+| `SignalWatcher.Close` | `function Close(ref this)` | stops watching (also when the watcher ends); another `WatchSignals` may follow | |
+| `ProcessId` | `function ProcessId() -> long` | this program's process id | |
+| `SendSignal` | `function SendSignal(long pid, Signal s) throws IoError` | sends `s` to process `pid` (`kill`) | `Other(3)` no such process, `NotAllowed`, `NotSupported` (Windows) |
+
+```okayscript run
+import okay.os
+
+try {
+    var w = try os.WatchSignals([os.Signal.Interrupt, os.Signal.Terminate])
+    try os.SendSignal(os.ProcessId(), os.Signal.Terminate)
+    os.Signal s = try w.Wait()
+    print(os.SignalName(s))
+    os.Signal? none = try w.WaitFor(10)
+    print(none is None)
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+SIGTERM
+true
+```
+
+A server's main thread usually waits for the signal and then tells the other threads to stop
+(`os.Signal s = try w.Wait()`, then close the listening socket or a `sync.Channel`).
 
 Running another program (`Run`, `RunCapture`) is shown as a compiled-only example, because the wiki checker does not
 start other programs:
@@ -2727,6 +2781,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
 | `Run(program, args, folder, capture, ref output)` | `pipe2`, `clone`, `dup3`, `chdir`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
 | `Spawn(program, args, pipes, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildKill`, `ChildRelease` (okay.process) | `pipe2`, `clone`, `dup3`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |
+| `SignalWatchOpen(set)`, `SignalWatchWait(handle, ms)`, `SignalWatchClose(handle)`, `SendSignal(pid, number)` (okay.os signals) | `rt_sigprocmask` (SIG_BLOCK; the started copy of `Run` and `Spawn` unblocks them), `signalfd4`, `read`, `ppoll`, `close`, `kill` | not supported: -95 |
 
 ## okay.net.layer (internal)
 
@@ -2762,7 +2817,8 @@ use `okay.os` and `okay.fs`.
   `UNLINKAT`, `RENAMEAT2`, `GETCWD`, `CLOCK_GETTIME`, `NANOSLEEP`, `SCHED_GETAFFINITY`, `PIPE2`, `DUP3`, `CLONE`,
   `EXECVE`, `WAIT4`, `LSEEK`, `PREAD64`, `PWRITE64`, `CHDIR`, and for `okay.net`: `SOCKET`, `CONNECT`, `ACCEPT4`, `SENDTO`, `RECVFROM`, `SHUTDOWN`, `BIND`,
   `LISTEN`, `GETSOCKNAME`, `GETPEERNAME`, `SETSOCKOPT`, `GETSOCKOPT`, `FCNTL`, `PPOLL`, `EPOLL_CREATE1`, `EPOLL_CTL`,
-  `EPOLL_PWAIT`, `EVENTFD2`, and for `okay.process`: `PIDFD_OPEN`, `PIDFD_SEND_SIGNAL`.
+  `EPOLL_PWAIT`, `EVENTFD2`, for `okay.process`: `PIDFD_OPEN`, `PIDFD_SEND_SIGNAL`, and for okay.os signals:
+  `RT_SIGPROCMASK` (x86-64 14, arm64 135), `SIGNALFD4` (x86-64 289, arm64 74), `KILL`.
 - **Targets.** On linux-x64 any number works. On linux-arm64 the number must be one of these constants (the compiler
   turns it into the ARM64 number; `OPEN` does not exist there, OS2031). On windows-x64 only `READ`, `WRITE`, `WRITEV`,
   `GETPID`, `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD` and `MPROTECT` work, through kernel32

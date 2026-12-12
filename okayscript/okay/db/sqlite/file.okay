@@ -1,0 +1,2073 @@
+module okay.db.sqlite.file
+import okay.db
+import okay.fs
+import okay.os
+import okay.math
+
+// The SQLite database file format, read and written by our own code from its public description ("Database File
+// Format", sqlite.org/fileformat.html; no SQLite source was read or used): the 100-byte header, pages, the freelist,
+// table and index B-trees with their cells and overflow pages, records and their serial types, the schema table on
+// page 1, and atomic commits with a rollback journal (section 1.4 and "Atomic Commit In SQLite"'s journal layout).
+// okay.db.sqlite runs SQL on top of it.
+//
+// What this layer does not do (docs/design/okayscript_db.md): WAL mode (a file in WAL mode is refused), text encodings
+// other than UTF-8, auto-vacuum, WITHOUT ROWID tables, file locking against other programs (one program at a time may
+// use a file), and pages bigger than 65536 bytes.
+
+// ---- bytes
+
+public function Get8(string_view p, unsigned long at) -> unsigned long {
+    return p[at] as unsigned long
+}
+public function Get16(string_view p, unsigned long at) -> unsigned long {
+    return ((p[at] as unsigned long) << 8) | (p[at + 1] as unsigned long)
+}
+public function Get32(string_view p, unsigned long at) -> unsigned long {
+    return ((p[at] as unsigned long) << 24) | ((p[at + 1] as unsigned long) << 16) | ((p[at + 2] as unsigned long) << 8) | (p[at + 3] as unsigned long)
+}
+public function SetByte(ref string p, unsigned long at, unsigned long b) {
+    if (at >= p.Length()) {
+        panic("sqlite file: a byte written past the end of a page")
+    }
+    unsafe {
+        ptr<unsigned char> d = p.AsStr().Data()
+        d[at] = (b & 255) as unsigned char
+    }
+}
+public function Put16(ref string p, unsigned long at, unsigned long v) {
+    SetByte(ref p, at, v >> 8)
+    SetByte(ref p, at + 1, v)
+}
+public function Put32(ref string p, unsigned long at, unsigned long v) {
+    SetByte(ref p, at, v >> 24)
+    SetByte(ref p, at + 1, v >> 16)
+    SetByte(ref p, at + 2, v >> 8)
+    SetByte(ref p, at + 3, v)
+}
+public function Append32(ref string out, unsigned long v) {
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+public function Zeros(unsigned long n) -> string {
+    string s = string("")
+    s.Reserve(n)
+    for (unsigned long i = 0; i < n; i++) {
+        s.PushByte(0)
+    }
+    return s
+}
+// Bytes a to b of p (any bytes; no UTF-8 check).
+public function Bytes(string_view p, unsigned long a, unsigned long b) -> string_view {
+    return ByteRange(p, a, b)
+}
+
+// A varint (fileformat.html section 2.6): 1 to 9 bytes, big-endian groups of 7 bits with the high bit set on every
+// byte but the last; the ninth byte, if reached, gives all 8 of its bits.
+public function GetVarint(string_view p, unsigned long at, ref unsigned long used) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long i = 0; i < 9; i++) {
+        if (at + i >= p.length) {
+            used = 0
+            return 0
+        }
+        unsigned long b = p[at + i] as unsigned long
+        if (i == 8) {
+            used = 9
+            return (v << 8) | b
+        }
+        v = (v << 7) | (b & 127)
+        if (b < 128) {
+            used = i + 1
+            return v
+        }
+    }
+    used = 0
+    return 0
+}
+public function VarintLength(unsigned long v) -> unsigned long {
+    if ((v >> 56) != 0) {
+        return 9
+    }
+    unsigned long n = 1
+    unsigned long w = v
+    while (w > 127) {
+        w = w >> 7
+        n++
+    }
+    return n
+}
+public function PutVarint(ref string out, unsigned long v) {
+    if ((v >> 56) != 0) {
+        unsigned char[9] b
+        b[8] = (v & 255) as unsigned char
+        unsigned long w = v >> 8
+        for (long i = 7; i >= 0; i--) {
+            b[i as unsigned long] = ((w & 127) | 128) as unsigned char
+            w = w >> 7
+        }
+        for (unsigned long i = 0; i < 9; i++) {
+            out.PushByte(b[i])
+        }
+        return
+    }
+    unsigned char[9] g
+    unsigned long n = 0
+    unsigned long w = v
+    while (true) {
+        g[n] = ((w & 127) | 128) as unsigned char
+        n++
+        w = w >> 7
+        if (w == 0) {
+            break
+        }
+    }
+    g[0] = g[0] & 127
+    for (long i = (n as long) - 1; i >= 0; i--) {
+        out.PushByte(g[i as unsigned long])
+    }
+}
+
+// ---- records (section 2.1)
+
+public function SerialType(db.Value v) -> unsigned long {
+    match (v) {
+        Null => return 0
+        Int(n) => {
+            if (n == 0) {
+                return 8
+            }
+            if (n == 1) {
+                return 9
+            }
+            if (n >= -128 && n <= 127) {
+                return 1
+            }
+            if (n >= -32768 && n <= 32767) {
+                return 2
+            }
+            if (n >= -8388608 && n <= 8388607) {
+                return 3
+            }
+            if (n >= -2147483648 && n <= 2147483647) {
+                return 4
+            }
+            if (n >= -140737488355328 && n <= 140737488355327) {
+                return 5
+            }
+            return 6
+        }
+        Real(_d) => return 7
+        Text(t) => return t.Length() * 2 + 13
+        Blob(b) => return b.Length() * 2 + 12
+    }
+}
+
+public function SerialSize(unsigned long t) -> unsigned long {
+    if (t >= 12) {
+        return (t - 12) / 2
+    }
+    if (t == 5) {
+        return 6
+    }
+    if (t == 6 || t == 7) {
+        return 8
+    }
+    if (t >= 1 && t <= 4) {
+        return t
+    }
+    return 0
+}
+
+// The record of the values: a header (its own size, then each value's serial type) and the values' bytes.
+public function EncodeRecord(List<db.Value> values) -> string {
+    unsigned long typesLength = 0
+    for (unsigned long i = 0; i < values.Length(); i++) {
+        typesLength = typesLength + VarintLength(SerialType(values[i]))
+    }
+    unsigned long n = 1
+    while (VarintLength(typesLength + n) > n) {
+        n++
+    }
+    string out = string("")
+    PutVarint(ref out, typesLength + n)
+    for (unsigned long i = 0; i < values.Length(); i++) {
+        PutVarint(ref out, SerialType(values[i]))
+    }
+    for (unsigned long i = 0; i < values.Length(); i++) {
+        match (values[i]) {
+            Null => {}
+            Int(x) => {
+                unsigned long t = SerialType(values[i])
+                unsigned long size = SerialSize(t)
+                unsigned long u = x as unsigned long
+                for (long k = (size as long) - 1; k >= 0; k--) {
+                    out.PushByte(((u >> ((k as unsigned long) * 8)) & 255) as unsigned char)
+                }
+            }
+            Real(d) => {
+                unsigned long u = math.Bits(d)
+                for (long k = 7; k >= 0; k--) {
+                    out.PushByte(((u >> ((k as unsigned long) * 8)) & 255) as unsigned char)
+                }
+            }
+            Text(t) => out.Append(t.AsStr())
+            Blob(b) => out.Append(b.AsStr())
+        }
+    }
+    return out
+}
+
+// The values of a record. A record with fewer values than a table has columns is allowed (ALTER TABLE ADD COLUMN
+// leaves old rows short): the caller fills the rest with the columns' defaults.
+public function DecodeRecord(string_view p) -> List<db.Value> throws db.DbError {
+    List<db.Value> out = List<db.Value>()
+    unsigned long used = 0
+    unsigned long headerSize = GetVarint(p, 0, ref used)
+    if (used == 0 || headerSize > p.length || headerSize < used) {
+        throw Corrupt("a record's header is cut short")
+    }
+    unsigned long h = used
+    unsigned long body = headerSize
+    while (h < headerSize) {
+        unsigned long t = GetVarint(p, h, ref used)
+        if (used == 0) {
+            throw Corrupt("a record's header is cut short")
+        }
+        h = h + used
+        unsigned long size = SerialSize(t)
+        if (body + size > p.length) {
+            throw Corrupt("a record's value runs past its end")
+        }
+        if (t == 0) {
+            out.Push(db.Value.Null)
+        } else if (t == 8) {
+            out.Push(db.Value.Int(0))
+        } else if (t == 9) {
+            out.Push(db.Value.Int(1))
+        } else if (t >= 1 && t <= 6) {
+            unsigned long u = 0
+            for (unsigned long k = 0; k < size; k++) {
+                u = (u << 8) | (p[body + k] as unsigned long)
+            }
+            unsigned long bits = size * 8
+            if (bits < 64 && (u >> (bits - 1)) != 0) {
+                u = u | (18446744073709551615 << bits)  // sign extended
+            }
+            out.Push(db.Value.Int(u as long))
+        } else if (t == 7) {
+            unsigned long u = 0
+            for (unsigned long k = 0; k < 8; k++) {
+                u = (u << 8) | (p[body + k] as unsigned long)
+            }
+            out.Push(db.Value.Real(math.FromBits(u)))
+        } else if (t >= 12 && t % 2 == 0) {
+            out.Push(db.Value.Blob(string(Bytes(p, body, body + size))))
+        } else if (t >= 13) {
+            out.Push(db.Value.Text(string(Bytes(p, body, body + size))))
+        } else {
+            throw Corrupt("a record has a reserved serial type (10 or 11)")
+        }
+        body = body + size
+    }
+    return out
+}
+
+public function Corrupt(string_view what) -> db.DbError {
+    return db.DbError.Query(string("SQLITE_CORRUPT"), $"the database file is damaged: {what}")
+}
+
+// The order of two values in an index, as the file format defines it for the BINARY collation: NULL first, then
+// numbers (whole and real compared by value), then text (by bytes), then blobs (by bytes).
+public function CompareValues(db.Value a, db.Value b) -> int {
+    int ka = KindRank(a)
+    int kb = KindRank(b)
+    if (ka != kb) {
+        if (ka < kb) {
+            return -1
+        }
+        return 1
+    }
+    match (a) {
+        Null => return 0
+        Int(x) => {
+            match (b) {
+                Int(y) => {
+                    if (x < y) {
+                        return -1
+                    }
+                    if (x > y) {
+                        return 1
+                    }
+                    return 0
+                }
+                Real(y) => return CompareIntReal(x, y)
+                _ => return 0
+            }
+        }
+        Real(x) => {
+            match (b) {
+                Int(y) => return -CompareIntReal(y, x)
+                Real(y) => {
+                    if (x < y) {
+                        return -1
+                    }
+                    if (x > y) {
+                        return 1
+                    }
+                    return 0
+                }
+                _ => return 0
+            }
+        }
+        Text(x) => {
+            match (b) {
+                Text(y) => return CompareBytes(x.AsStr(), y.AsStr())
+                _ => return 0
+            }
+        }
+        Blob(x) => {
+            match (b) {
+                Blob(y) => return CompareBytes(x.AsStr(), y.AsStr())
+                _ => return 0
+            }
+        }
+    }
+}
+
+function KindRank(db.Value v) -> int {
+    match (v) {
+        Null => return 0
+        Int(_x) => return 1
+        Real(_x) => return 1
+        Text(_x) => return 2
+        Blob(_x) => return 3
+    }
+}
+
+// A whole number against a double, exactly (no rounding of large whole numbers through double).
+public function CompareIntReal(long x, double y) -> int {
+    if (math.IsNan(y)) {
+        return 1
+    }
+    if (y >= 9223372036854775808.0) {
+        return -1
+    }
+    if (y < -9223372036854775808.0) {
+        return 1
+    }
+    long whole = y as long
+    if (x < whole) {
+        return -1
+    }
+    if (x > whole) {
+        return 1
+    }
+    double frac = y - (whole as double)
+    if (frac > 0.0) {
+        return -1
+    }
+    if (frac < 0.0) {
+        return 1
+    }
+    return 0
+}
+
+public function CompareBytes(string_view a, string_view b) -> int {
+    unsigned long n = a.length
+    if (b.length < n) {
+        n = b.length
+    }
+    for (unsigned long i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            if (a[i] < b[i]) {
+                return -1
+            }
+            return 1
+        }
+    }
+    if (a.length < b.length) {
+        return -1
+    }
+    if (a.length > b.length) {
+        return 1
+    }
+    return 0
+}
+
+// Two index keys, value by value; when one is the start of the other, the shorter is the smaller, unless `prefix`
+// (then equal: a search for every entry that starts with the shorter key).
+public function CompareKeys(List<db.Value> a, List<db.Value> b, bool prefix) -> int {
+    unsigned long n = a.Length()
+    if (b.Length() < n) {
+        n = b.Length()
+    }
+    for (unsigned long i = 0; i < n; i++) {
+        int c = CompareValues(a[i], b[i])
+        if (c != 0) {
+            return c
+        }
+    }
+    if (prefix || a.Length() == b.Length()) {
+        return 0
+    }
+    if (a.Length() < b.Length()) {
+        return -1
+    }
+    return 1
+}
+
+// ---- the pager: pages in memory, the file, the journal
+
+const unsigned long kHeaderSize = 100
+public const unsigned long kLeafIndex = 10
+public const unsigned long kLeafTable = 13
+public const unsigned long kInteriorIndex = 2
+public const unsigned long kInteriorTable = 5
+
+public struct Pager {
+    internal string path      // "" for a database in memory
+    internal fs.File file
+    internal unsigned long pageSize
+    internal List<string> pages     // page n at n - 1; an empty string is a page not read yet
+    internal List<bool> dirty
+    internal unsigned long count    // pages in the database
+    internal unsigned long startCount
+    internal Map<unsigned long, string> originals  // what each page held when the transaction began
+    internal bool inTransaction
+    internal bool readOnly
+    internal List<Map<unsigned long, string>> marks  // per open savepoint: what each page held when it began
+    internal List<unsigned long> markCounts
+
+    public constructor() {
+        file = fs.File()
+        path = string("")
+        pageSize = 4096
+        count = 0
+        startCount = 0
+        inTransaction = false
+        readOnly = false
+    }
+
+    public function PageSize(this) -> unsigned long {
+        return pageSize
+    }
+    public function Count(this) -> unsigned long {
+        return count
+    }
+    public function InMemory(this) -> bool {
+        return path.Length() == 0
+    }
+    public function InTransaction(this) -> bool {
+        return inTransaction
+    }
+
+    // The bytes of page n (from 1).
+    public function Page(ref this, unsigned long n) -> string_view throws db.DbError {
+        try this.Load(n)
+        return pages[n - 1].AsStr()
+    }
+
+    function Load(ref this, unsigned long n) throws db.DbError {
+        if (n == 0 || n > count) {
+            throw Corrupt($"page {n} is outside the file ({count} pages)")
+        }
+        if (pages[n - 1].Length() == pageSize) {
+            return
+        }
+        string data = string("")
+        if (path.Length() > 0) {
+            try {
+                try file.ReadAt(ref data, pageSize, (n - 1) * pageSize)
+            } catch (os.IoError e) {
+                throw db.DbError.Io($"reading page {n}: {e.Name()}")
+            }
+        }
+        while (data.Length() < pageSize) {
+            data.PushByte(0)
+        }
+        pages.At(n - 1) = data
+    }
+
+    // Page n, to be changed: its first change in a transaction keeps what it held, for a rollback and the journal.
+    public function Write(ref this, unsigned long n) -> ref string throws db.DbError {
+        try this.Load(n)
+        if (!inTransaction) {
+            panic("sqlite file: a page changed outside a transaction")
+        }
+        if (readOnly) {
+            throw db.DbError.Query(string("SQLITE_READONLY"), string("the database was opened to read only"))
+        }
+        if (n <= startCount && !originals.Has(n)) {
+            originals.Set(n, pages[n - 1].Copy())
+        }
+        for (unsigned long m = 0; m < marks.Length(); m++) {
+            if (n <= markCounts[m] && !marks[m].Has(n)) {
+                string old = pages[n - 1].Copy()
+                marks.At(m).Set(n, old)
+            }
+        }
+        dirty.At(n - 1) = true
+        return pages.At(n - 1)
+    }
+
+    // A new page at the end of the file, all zeros (the freelist is the B-tree layer's).
+    public function Grow(ref this) -> unsigned long {
+        count++
+        // the page holding the byte at 1 GiB is SQLite's lock page and is never used (fileformat.html 1.3)
+        if ((count - 1) * pageSize == 1073741824) {
+            pages.Push(Zeros(pageSize))
+            dirty.Push(true)
+            count++
+        }
+        pages.Push(Zeros(pageSize))
+        dirty.Push(true)
+        return count
+    }
+
+    // Removes the last pages so `n` are left (a rollback, a shrink at commit).
+    internal function CutTo(ref this, unsigned long n) {
+        while (count > n) {
+            pages.Pop()
+            dirty.Pop()
+            count--
+        }
+    }
+
+    // Whether another connection changed the file since these pages were read (the header's change counter, offset
+    // 24, is not the one in memory); if so, every cached page is dropped and read again when used. Called before a
+    // transaction begins.
+    public function Refresh(ref this) -> bool throws db.DbError {
+        if (path.Length() == 0 || inTransaction || pages.Length() == 0 || pages[0].Length() != pageSize) {
+            return false
+        }
+        string head = string("")
+        unsigned long size = 0
+        try {
+            try file.ReadAt(ref head, 100, 0)
+            size = try file.Seek(0, fs.SeekFrom.End)
+        } catch (os.IoError e) {
+            throw db.DbError.Io($"reading the header: {e.Name()}")
+        }
+        if (head.Length() < 100) {
+            return false
+        }
+        if (Get32(head.AsStr(), 24) == Get32(pages[0].AsStr(), 24)) {
+            return false
+        }
+        unsigned long n = Get32(head.AsStr(), 28)
+        if (n == 0 || Get32(head.AsStr(), 24) != Get32(head.AsStr(), 92)) {
+            n = size / pageSize
+        }
+        pages.Clear()
+        dirty.Clear()
+        count = n
+        for (unsigned long i = 0; i < n; i++) {
+            pages.Push(string(""))
+            dirty.Push(false)
+        }
+        return true
+    }
+
+    // A savepoint inside the transaction; its level for RollbackToMark and ReleaseMark.
+    public function Mark(ref this) -> unsigned long {
+        marks.Push(Map<unsigned long, string>())
+        markCounts.Push(count)
+        return marks.Length() - 1
+    }
+    // The pages as they were when mark `level` was made (the mark stays open).
+    public function RollbackToMark(ref this, unsigned long level) {
+        for (unsigned long m = marks.Length(); m > level; m--) {
+            unsigned long i = m - 1
+            for (unsigned long s = 0; s < marks[i].Slots(); s++) {
+                if (marks[i].Filled(s)) {
+                    unsigned long n = marks[i].KeyAt(s)
+                    if (n <= count) {
+                        pages.At(n - 1) = marks.At(i).ValueAt(s).Copy()
+                    }
+                }
+            }
+        }
+        if (count > markCounts[level]) {
+            this.CutTo(markCounts[level])
+        }
+        for (unsigned long m = level; m < marks.Length(); m++) {
+            marks.At(m).Clear()
+            markCounts.At(m) = count
+        }
+    }
+    // Forgets marks `level` and above (their changes stay in the transaction).
+    public function ReleaseMark(ref this, unsigned long level) {
+        while (marks.Length() > level) {
+            marks.Pop()
+            markCounts.Pop()
+        }
+    }
+    public function Marks(this) -> unsigned long {
+        return marks.Length()
+    }
+
+    public function Begin(ref this) {
+        if (inTransaction) {
+            panic("sqlite file: Begin inside a transaction")
+        }
+        inTransaction = true
+        startCount = count
+        originals.Clear()
+    }
+
+    public function Rollback(ref this) {
+        if (!inTransaction) {
+            return
+        }
+        for (unsigned long s = 0; s < originals.Slots(); s++) {
+            if (originals.Filled(s)) {
+                unsigned long n = originals.KeyAt(s)
+                pages.At(n - 1) = originals.ValueAt(s).Copy()
+            }
+        }
+        if (count > startCount) {
+            this.CutTo(startCount)
+        }
+        if (count < startCount) {
+            while (count < startCount) {
+                count++
+                pages.Push(string(""))
+                dirty.Push(false)
+            }
+            for (unsigned long s = 0; s < originals.Slots(); s++) {
+                if (originals.Filled(s)) {
+                    unsigned long n = originals.KeyAt(s)
+                    pages.At(n - 1) = originals.ValueAt(s).Copy()
+                }
+            }
+        }
+        for (unsigned long i = 0; i < dirty.Length(); i++) {
+            dirty.At(i) = false
+        }
+        originals.Clear()
+        marks.Clear()
+        markCounts.Clear()
+        inTransaction = false
+    }
+
+    // Makes the transaction's changes lasting: the journal with the pages' old contents is written and synced, then the
+    // pages, then the journal is deleted (the moment of commit). A program that stops in between leaves the journal,
+    // which the next Open plays back.
+    public function Commit(ref this) throws db.DbError {
+        if (!inTransaction) {
+            return
+        }
+        bool changed = false
+        for (unsigned long i = 0; i < dirty.Length(); i++) {
+            if (dirty[i]) {
+                changed = true
+                break
+            }
+        }
+        if (!changed && count == startCount) {
+            originals.Clear()
+            marks.Clear()
+            markCounts.Clear()
+            inTransaction = false
+            return
+        }
+        // the header: the change counter, the size, the version-valid-for number
+        string_view first = try this.Page(1)
+        unsigned long counter = (Get32(first, 24) + 1) & 4294967295
+        ref string one = try this.Write(1)
+        Put32(ref one, 24, counter)
+        Put32(ref one, 28, count)
+        Put32(ref one, 92, counter)
+        Put32(ref one, 96, 3046000)
+        if (path.Length() > 0) {
+            try this.WriteJournal()
+            try {
+                for (unsigned long i = 0; i < count; i++) {
+                    if (dirty[i]) {
+                        try file.WriteAt(pages[i].AsStr(), i * pageSize)
+                    }
+                }
+                if (count < startCount) {
+                    try file.Truncate(count * pageSize)
+                }
+                try file.Sync()
+            } catch (os.IoError e) {
+                throw db.DbError.Io($"writing the database: {e.Name()}")
+            }
+            string journal = this.JournalPath()
+            try {
+                if (fs.Exists(journal.AsStr())) {
+                    try fs.Remove(journal.AsStr())
+                }
+            } catch (os.IoError e) {
+                throw db.DbError.Io($"removing the journal: {e.Name()}")
+            }
+        }
+        for (unsigned long i = 0; i < dirty.Length(); i++) {
+            dirty.At(i) = false
+        }
+        originals.Clear()
+        marks.Clear()
+        markCounts.Clear()
+        inTransaction = false
+    }
+
+    public function JournalPath(this) -> string {
+        return $"{path}-journal"
+    }
+
+    // The rollback journal (fileformat.html section 4.1): a header in the first 512 bytes (the 8 magic bytes, the
+    // number of page records, the checksum nonce, the database's size in pages before the transaction, the sector
+    // size, the page size), then per page its number, its old contents and a checksum of them.
+    function WriteJournal(ref this) throws db.DbError {
+        string j = string("")
+        string_view magic = "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"
+        j.Append(magic)
+        unsigned long records = 0
+        for (unsigned long s = 0; s < originals.Slots(); s++) {
+            if (originals.Filled(s)) {
+                records++
+            }
+        }
+        Append32(ref j, records)
+        unsigned long nonce = 0
+        Append32(ref j, nonce)
+        Append32(ref j, startCount)
+        Append32(ref j, 512)
+        Append32(ref j, pageSize)
+        while (j.Length() < 512) {
+            j.PushByte(0)
+        }
+        for (unsigned long s = 0; s < originals.Slots(); s++) {
+            if (originals.Filled(s)) {
+                unsigned long n = originals.KeyAt(s)
+                Append32(ref j, n)
+                string_view old = originals.ValueAt(s).AsStr()
+                j.Append(old)
+                Append32(ref j, JournalChecksum(old, nonce))
+            }
+        }
+        string jp = this.JournalPath()
+        try {
+            fs.File f = try fs.Create(jp.AsStr())
+            try f.Write(j.AsStr())
+            try f.Sync()
+            try f.Close()
+        } catch (os.IoError e) {
+            throw db.DbError.Io($"writing the journal: {e.Name()}")
+        }
+    }
+}
+
+// The journal's page checksum: the nonce plus the bytes at page size - 200, - 400, ... (each above 0).
+public function JournalChecksum(string_view page, unsigned long nonce) -> unsigned long {
+    unsigned long sum = nonce
+    long i = (page.length as long) - 200
+    while (i > 0) {
+        sum = (sum + (page[i as unsigned long] as unsigned long)) & 4294967295
+        i = i - 200
+    }
+    return sum
+}
+
+// A hot journal left by a commit that did not finish: the old pages go back and the file its old size.
+function PlayBackJournal(ref fs.File f, string_view journalPath) throws db.DbError {
+    string j = string("")
+    try {
+        j = try fs.ReadAll(journalPath)
+    } catch (os.IoError e) {
+        throw db.DbError.Io($"reading the journal: {e.Name()}")
+    }
+    if (j.Length() < 28 || Bytes(j.AsStr(), 0, 8) != "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7") {
+        // not a journal with a header: nothing was promised by it, so it is only removed
+        try RemoveFile(journalPath)
+        return
+    }
+    string_view v = j.AsStr()
+    unsigned long records = Get32(v, 8)
+    unsigned long nonce = Get32(v, 12)
+    unsigned long oldCount = Get32(v, 16)
+    unsigned long sector = Get32(v, 20)
+    unsigned long size = Get32(v, 24)
+    if (sector < 512) {
+        sector = 512
+    }
+    if (size < 512 || size > 65536) {
+        try RemoveFile(journalPath)
+        return
+    }
+    if (records == 4294967295) {
+        records = (j.Length() - sector) / (size + 8)
+    }
+    unsigned long at = sector
+    try {
+        for (unsigned long r = 0; r < records; r++) {
+            if (at + size + 8 > j.Length()) {
+                break
+            }
+            unsigned long n = Get32(v, at)
+            string_view old = Bytes(v, at + 4, at + 4 + size)
+            if (JournalChecksum(old, nonce) != Get32(v, at + 4 + size)) {
+                break  // a record that was being written when the program stopped: the rest never mattered
+            }
+            if (n > 0) {
+                try f.WriteAt(old, (n - 1) * size)
+            }
+            at = at + size + 8
+        }
+        try f.Truncate(oldCount * size)
+        try f.Sync()
+    } catch (os.IoError e) {
+        throw db.DbError.Io($"playing back the journal: {e.Name()}")
+    }
+    try RemoveFile(journalPath)
+}
+
+function RemoveFile(string_view path) throws db.DbError {
+    try {
+        try fs.Remove(path)
+    } catch (os.IoError e) {
+        throw db.DbError.Io($"removing {path}: {e.Name()}")
+    }
+}
+
+// A new database's first page: the header and an empty schema table (a table leaf after the header).
+function FirstPage(unsigned long pageSize) -> string {
+    string p = Zeros(pageSize)
+    string_view magic = "SQLite format 3"
+    for (unsigned long i = 0; i < magic.length; i++) {
+        SetByte(ref p, i, magic[i] as unsigned long)
+    }
+    if (pageSize == 65536) {
+        Put16(ref p, 16, 1)
+    } else {
+        Put16(ref p, 16, pageSize)
+    }
+    SetByte(ref p, 18, 1)   // write version: rollback journal
+    SetByte(ref p, 19, 1)   // read version
+    SetByte(ref p, 20, 0)   // no reserved bytes
+    SetByte(ref p, 21, 64)  // the payload fractions, which must be 64, 32, 32
+    SetByte(ref p, 22, 32)
+    SetByte(ref p, 23, 32)
+    Put32(ref p, 24, 1)     // change counter
+    Put32(ref p, 28, 1)     // pages
+    Put32(ref p, 44, 4)     // schema format 4
+    Put32(ref p, 56, 1)     // UTF-8
+    Put32(ref p, 92, 1)
+    Put32(ref p, 96, 3046000)
+    SetByte(ref p, 100, kLeafTable)
+    Put16(ref p, 105, pageSize & 65535)  // content area starts at the end (65536 is written 0)
+    return p
+}
+
+// A database in memory, gone when the Pager ends.
+public function Memory(unsigned long pageSize = 4096) -> Pager {
+    Pager g = Pager()
+    g.pageSize = pageSize
+    g.count = 1
+    g.pages.Push(FirstPage(pageSize))
+    g.dirty.Push(false)
+    return g
+}
+
+// The database file at `path`, made if missing (a new file stays empty until the first commit writes page 1). A
+// journal left by a commit that did not finish is played back first.
+public function Open(string_view path, bool readOnly = false) -> Pager throws db.DbError {
+    Pager g = Pager()
+    g.path = string(path)
+    g.readOnly = readOnly
+    string journal = g.JournalPath()
+    try {
+        if (readOnly) {
+            g.file = try fs.Open(path)
+        } else {
+            g.file = try fs.OpenReadWrite(path)
+        }
+    } catch (os.IoError e) {
+        throw db.DbError.Connect($"cannot open {path}: {e.Name()}")
+    }
+    if (!readOnly && fs.Exists(journal.AsStr())) {
+        try PlayBackJournal(ref g.file, journal.AsStr())
+    }
+    unsigned long fileSize = 0
+    try {
+        fileSize = try g.file.Seek(0, fs.SeekFrom.End)
+    } catch (os.IoError e) {
+        throw db.DbError.Io($"reading {path}: {e.Name()}")
+    }
+    if (fileSize == 0) {
+        g.pageSize = 4096
+        g.count = 1
+        g.pages.Push(FirstPage(4096))
+        g.dirty.Push(true)
+        g.startCount = 0
+        g.inTransaction = true
+        if (!readOnly) {
+            try g.Commit()
+        } else {
+            g.inTransaction = false
+        }
+        return g
+    }
+    string head = string("")
+    try {
+        try g.file.ReadAt(ref head, 100, 0)
+    } catch (os.IoError e) {
+        throw db.DbError.Io($"reading {path}: {e.Name()}")
+    }
+    string_view h = head.AsStr()
+    if (h.length < 100 || Bytes(h, 0, 16) != "SQLite format 3\x00") {
+        throw db.DbError.Connect($"{path} is not a SQLite database")
+    }
+    unsigned long size = Get16(h, 16)
+    if (size == 1) {
+        size = 65536
+    }
+    if (size < 512 || (size & (size - 1)) != 0) {
+        throw Corrupt("the page size is not a power of two from 512 to 65536")
+    }
+    if (h[18] == 2 || h[19] == 2) {
+        throw db.DbError.Unsupported($"{path} is in WAL mode, which okay.db.sqlite does not read yet (run PRAGMA journal_mode=DELETE on it)")
+    }
+    if (h[19] > 2) {
+        throw db.DbError.Unsupported(string("the file's read version is newer than this reader"))
+    }
+    if (h[20] != 0) {
+        throw db.DbError.Unsupported(string("pages with reserved bytes (used by encryption extensions) are not read"))
+    }
+    unsigned long encoding = Get32(h, 56)
+    if (encoding != 0 && encoding != 1) {
+        throw db.DbError.Unsupported(string("only UTF-8 databases are read (this one is UTF-16)"))
+    }
+    if (Get32(h, 52) != 0) {
+        throw db.DbError.Unsupported(string("auto-vacuum databases are not written yet"))
+    }
+    g.pageSize = size
+    unsigned long pagesInHeader = Get32(h, 28)
+    if (pagesInHeader != 0 && Get32(h, 24) == Get32(h, 92)) {
+        g.count = pagesInHeader
+    } else {
+        g.count = fileSize / size
+    }
+    for (unsigned long i = 0; i < g.count; i++) {
+        g.pages.Push(string(""))
+        g.dirty.Push(false)
+    }
+    return g
+}
+
+// ---- B-trees (fileformat.html section 1.6)
+
+// One page as cells: what the B-tree code changes, then writes back whole.
+public struct Node {
+    public unsigned long kind
+    public List<string> cells   // each cell's bytes as they are on the page
+    public unsigned long right  // an interior page's right-most child
+}
+
+// Where page n's B-tree header starts: after the file header on page 1.
+public function HeaderAt(unsigned long n) -> unsigned long {
+    if (n == 1) {
+        return kHeaderSize
+    }
+    return 0
+}
+
+public function IsLeaf(unsigned long kind) -> bool {
+    return kind == kLeafTable || kind == kLeafIndex
+}
+public function IsTableKind(unsigned long kind) -> bool {
+    return kind == kLeafTable || kind == kInteriorTable
+}
+
+// How much of a payload of P bytes is kept on the page; the rest goes to overflow pages (section 1.6's formulas).
+public function LocalSize(unsigned long payload, unsigned long usable, bool tableLeaf) -> unsigned long {
+    unsigned long x = usable - 35
+    if (!tableLeaf) {
+        x = ((usable - 12) * 64 / 255) - 23
+    }
+    if (payload <= x) {
+        return payload
+    }
+    unsigned long m = ((usable - 12) * 32 / 255) - 23
+    unsigned long k = m + ((payload - m) % (usable - 4))
+    if (k <= x) {
+        return k
+    }
+    return m
+}
+
+// The size in bytes of the cell that starts at `at` on a page of kind `kind`.
+public function CellSize(string_view p, unsigned long at, unsigned long kind, unsigned long usable) -> unsigned long throws db.DbError {
+    unsigned long used = 0
+    if (kind == kInteriorTable) {
+        GetVarint(p, at + 4, ref used)
+        if (used == 0) {
+            throw Corrupt("a cell is cut short")
+        }
+        return 4 + used
+    }
+    unsigned long i = at
+    if (kind == kInteriorIndex) {
+        i = i + 4
+    }
+    unsigned long payload = GetVarint(p, i, ref used)
+    if (used == 0) {
+        throw Corrupt("a cell is cut short")
+    }
+    i = i + used
+    if (kind == kLeafTable) {
+        GetVarint(p, i, ref used)
+        if (used == 0) {
+            throw Corrupt("a cell is cut short")
+        }
+        i = i + used
+    }
+    unsigned long local = LocalSize(payload, usable, kind == kLeafTable)
+    i = i + local
+    if (local < payload) {
+        i = i + 4
+    }
+    if (i > p.length) {
+        throw Corrupt("a cell runs past its page")
+    }
+    return i - at
+}
+
+public function ReadNode(string_view p, unsigned long n, unsigned long usable) -> Node throws db.DbError {
+    unsigned long h = HeaderAt(n)
+    Node node = Node()
+    node.kind = p[h] as unsigned long
+    if (node.kind != kLeafTable && node.kind != kLeafIndex && node.kind != kInteriorTable && node.kind != kInteriorIndex) {
+        throw Corrupt($"page {n} is not a B-tree page (kind {node.kind})")
+    }
+    unsigned long cellCount = Get16(p, h + 3)
+    unsigned long pointers = h + 8
+    if (!IsLeaf(node.kind)) {
+        node.right = Get32(p, h + 8)
+        pointers = h + 12
+    }
+    if (pointers + cellCount * 2 > p.length) {
+        throw Corrupt($"page {n} has more cells than room")
+    }
+    for (unsigned long i = 0; i < cellCount; i++) {
+        unsigned long at = Get16(p, pointers + i * 2)
+        if (at >= p.length) {
+            throw Corrupt($"page {n} points outside itself")
+        }
+        unsigned long size = try CellSize(p, at, node.kind, usable)
+        node.cells.Push(string(Bytes(p, at, at + size)))
+    }
+    return node
+}
+
+// The bytes a node takes on page n.
+public function NodeBytes(Node node, unsigned long n) -> unsigned long {
+    unsigned long total = HeaderAt(n) + 8
+    if (!IsLeaf(node.kind)) {
+        total = total + 4
+    }
+    for (unsigned long i = 0; i < node.cells.Length(); i++) {
+        total = total + 2 + node.cells[i].Length()
+    }
+    return total
+}
+
+// The node written into page n (the cells packed at the page's end, no free blocks); page 1 keeps its file header.
+public function WriteNode(ref string p, Node node, unsigned long n, unsigned long usable) {
+    unsigned long h = HeaderAt(n)
+    for (unsigned long i = h; i < usable; i++) {
+        SetByte(ref p, i, 0)
+    }
+    SetByte(ref p, h, node.kind)
+    Put16(ref p, h + 1, 0)
+    Put16(ref p, h + 3, node.cells.Length())
+    unsigned long pointers = h + 8
+    if (!IsLeaf(node.kind)) {
+        Put32(ref p, h + 8, node.right)
+        pointers = h + 12
+    }
+    unsigned long end = usable
+    for (unsigned long i = 0; i < node.cells.Length(); i++) {
+        string_view c = node.cells[i].AsStr()
+        end = end - c.length
+        for (unsigned long k = 0; k < c.length; k++) {
+            SetByte(ref p, end + k, c[k] as unsigned long)
+        }
+        Put16(ref p, pointers + i * 2, end)
+    }
+    Put16(ref p, h + 5, end & 65535)
+    SetByte(ref p, h + 7, 0)
+}
+
+// A table cell's rowid (leaf or interior).
+public function CellRowid(string_view c, unsigned long kind) -> long {
+    unsigned long used = 0
+    if (kind == kInteriorTable) {
+        return GetVarint(c, 4, ref used) as long
+    }
+    GetVarint(c, 0, ref used)
+    unsigned long u2 = 0
+    return GetVarint(c, used, ref u2) as long
+}
+
+public function CellChild(string_view c) -> unsigned long {
+    return Get32(c, 0)
+}
+
+// The cell `c` with its left-child pointer set (an interior cell) or prefixed (a leaf index cell made interior).
+public function WithChild(string_view c, unsigned long child, bool hasChild) -> string {
+    string out = string("")
+    Append32(ref out, child)
+    if (hasChild) {
+        out.Append(Bytes(c, 4, c.length))
+    } else {
+        out.Append(c)
+    }
+    return out
+}
+
+public struct Frame {
+    public unsigned long page
+    public unsigned long index
+}
+
+// A database: the pager and the B-tree operations on it.
+public struct File {
+    public Pager pager
+
+    public function Usable(this) -> unsigned long {
+        return pager.pageSize
+    }
+
+    public function NodeAt(ref this, unsigned long n) -> Node throws db.DbError {
+        string_view p = try pager.Page(n)
+        return try ReadNode(p, n, pager.pageSize)
+    }
+
+    public function Store(ref this, unsigned long n, Node node) throws db.DbError {
+        unsigned long usable = pager.pageSize
+        ref string p = try pager.Write(n)
+        WriteNode(ref p, node, n, usable)
+    }
+
+    // ---- pages: the freelist (section 1.5)
+
+    public function Allocate(ref this) -> unsigned long throws db.DbError {
+        string_view first = try pager.Page(1)
+        unsigned long trunk = Get32(first, 32)
+        unsigned long free = Get32(first, 36)
+        if (trunk == 0 || free == 0) {
+            return pager.Grow()
+        }
+        string_view t = try pager.Page(trunk)
+        unsigned long leaves = Get32(t, 4)
+        unsigned long next = Get32(t, 0)
+        if (leaves > 0) {
+            unsigned long leaf = Get32(t, 8 + (leaves - 1) * 4)
+            ref string tw = try pager.Write(trunk)
+            Put32(ref tw, 4, leaves - 1)
+            Put32(ref tw, 8 + (leaves - 1) * 4, 0)
+            ref string one = try pager.Write(1)
+            Put32(ref one, 36, free - 1)
+            ref string lp = try pager.Write(leaf)
+            for (unsigned long i = 0; i < lp.Length(); i++) {
+                SetByte(ref lp, i, 0)
+            }
+            return leaf
+        }
+        ref string one2 = try pager.Write(1)
+        Put32(ref one2, 32, next)
+        Put32(ref one2, 36, free - 1)
+        ref string tp = try pager.Write(trunk)
+        for (unsigned long i = 0; i < tp.Length(); i++) {
+            SetByte(ref tp, i, 0)
+        }
+        return trunk
+    }
+
+    public function Free(ref this, unsigned long n) throws db.DbError {
+        string_view first = try pager.Page(1)
+        unsigned long trunk = Get32(first, 32)
+        unsigned long free = Get32(first, 36)
+        unsigned long most = pager.pageSize / 4 - 8
+        if (trunk != 0) {
+            string_view t = try pager.Page(trunk)
+            unsigned long leaves = Get32(t, 4)
+            if (leaves < most) {
+                ref string tw = try pager.Write(trunk)
+                Put32(ref tw, 8 + leaves * 4, n)
+                Put32(ref tw, 4, leaves + 1)
+                ref string one = try pager.Write(1)
+                Put32(ref one, 36, free + 1)
+                return
+            }
+        }
+        ref string np = try pager.Write(n)
+        for (unsigned long i = 0; i < np.Length(); i++) {
+            SetByte(ref np, i, 0)
+        }
+        Put32(ref np, 0, trunk)
+        Put32(ref np, 4, 0)
+        ref string one2 = try pager.Write(1)
+        Put32(ref one2, 32, n)
+        Put32(ref one2, 36, free + 1)
+    }
+
+    // ---- payloads and overflow pages
+
+    // A cell's whole payload: its bytes on the page and those on its overflow pages.
+    public function Payload(ref this, string_view c, unsigned long kind) -> string throws db.DbError {
+        unsigned long used = 0
+        unsigned long i = 0
+        if (kind == kInteriorIndex) {
+            i = 4
+        }
+        unsigned long size = GetVarint(c, i, ref used)
+        i = i + used
+        if (kind == kLeafTable) {
+            GetVarint(c, i, ref used)
+            i = i + used
+        }
+        unsigned long local = LocalSize(size, pager.pageSize, kind == kLeafTable)
+        string out = string(Bytes(c, i, i + local))
+        if (local < size) {
+            unsigned long next = Get32(c, i + local)
+            unsigned long room = pager.pageSize - 4
+            unsigned long guard = 0
+            while (out.Length() < size) {
+                if (next == 0 || guard > pager.count) {
+                    throw Corrupt("an overflow chain ends early")
+                }
+                string_view o = try pager.Page(next)
+                unsigned long take = size - out.Length()
+                if (take > room) {
+                    take = room
+                }
+                out.Append(Bytes(o, 4, 4 + take))
+                next = Get32(o, 0)
+                guard++
+            }
+        }
+        return out
+    }
+
+    // A cell for a payload: the size, the rowid for a table leaf, the part kept on the page, and the first overflow
+    // page (the rest written to new overflow pages).
+    public function MakeCell(ref this, string_view payload, long rowid, unsigned long kind) -> string throws db.DbError {
+        string c = string("")
+        if (kind == kInteriorIndex) {
+            Append32(ref c, 0)
+        }
+        PutVarint(ref c, payload.length)
+        if (kind == kLeafTable) {
+            PutVarint(ref c, rowid as unsigned long)
+        }
+        unsigned long local = LocalSize(payload.length, pager.pageSize, kind == kLeafTable)
+        c.Append(Bytes(payload, 0, local))
+        if (local < payload.length) {
+            unsigned long room = pager.pageSize - 4
+            unsigned long at = local
+            List<unsigned long> chain = List<unsigned long>()
+            while (at < payload.length) {
+                chain.Push(try this.Allocate())
+                at = at + room
+            }
+            Append32(ref c, chain[0])
+            at = local
+            for (unsigned long k = 0; k < chain.Length(); k++) {
+                unsigned long next = 0
+                if (k + 1 < chain.Length()) {
+                    next = chain[k + 1]
+                }
+                unsigned long end = at + room
+                if (end > payload.length) {
+                    end = payload.length
+                }
+                ref string o = try pager.Write(chain[k])
+                Put32(ref o, 0, next)
+                string_view part = Bytes(payload, at, end)
+                for (unsigned long b = 0; b < part.length; b++) {
+                    SetByte(ref o, 4 + b, part[b] as unsigned long)
+                }
+                at = end
+            }
+        }
+        return c
+    }
+
+    // Frees a cell's overflow pages.
+    public function FreeOverflow(ref this, string_view c, unsigned long kind) throws db.DbError {
+        if (kind == kInteriorTable) {
+            return
+        }
+        unsigned long used = 0
+        unsigned long i = 0
+        if (kind == kInteriorIndex) {
+            i = 4
+        }
+        unsigned long size = GetVarint(c, i, ref used)
+        i = i + used
+        if (kind == kLeafTable) {
+            GetVarint(c, i, ref used)
+            i = i + used
+        }
+        unsigned long local = LocalSize(size, pager.pageSize, kind == kLeafTable)
+        if (local >= size) {
+            return
+        }
+        unsigned long next = Get32(c, i + local)
+        unsigned long guard = 0
+        while (next != 0 && guard <= pager.count) {
+            string_view o = try pager.Page(next)
+            unsigned long after = Get32(o, 0)
+            try this.Free(next)
+            next = after
+            guard++
+        }
+    }
+
+    // ---- trees
+
+    // A new empty B-tree; its root page.
+    public function CreateTree(ref this, bool index) -> unsigned long throws db.DbError {
+        unsigned long root = try this.Allocate()
+        Node node = Node()
+        node.kind = kLeafTable
+        if (index) {
+            node.kind = kLeafIndex
+        }
+        try this.Store(root, node)
+        return root
+    }
+
+    // Every page of a tree back to the freelist (the root too).
+    public function DropTree(ref this, unsigned long root) throws db.DbError {
+        Node node = try this.NodeAt(root)
+        for (unsigned long i = 0; i < node.cells.Length(); i++) {
+            if (!IsLeaf(node.kind)) {
+                try this.DropTree(CellChild(node.cells[i].AsStr()))
+            }
+            try this.FreeOverflow(node.cells[i].AsStr(), node.kind)
+        }
+        if (!IsLeaf(node.kind)) {
+            try this.DropTree(node.right)
+        }
+        if (root == 1) {
+            Node empty = Node()
+            empty.kind = kLeafTable
+            try this.Store(1, empty)
+        } else {
+            try this.Free(root)
+        }
+    }
+
+    // Every row out of a table, the root kept (DELETE with no WHERE).
+    public function ClearTree(ref this, unsigned long root) throws db.DbError {
+        Node node = try this.NodeAt(root)
+        bool index = !IsTableKind(node.kind)
+        for (unsigned long i = 0; i < node.cells.Length(); i++) {
+            if (!IsLeaf(node.kind)) {
+                try this.DropTree(CellChild(node.cells[i].AsStr()))
+            }
+            try this.FreeOverflow(node.cells[i].AsStr(), node.kind)
+        }
+        if (!IsLeaf(node.kind)) {
+            try this.DropTree(node.right)
+        }
+        Node empty = Node()
+        empty.kind = kLeafTable
+        if (index) {
+            empty.kind = kLeafIndex
+        }
+        try this.Store(root, empty)
+    }
+
+    // The page's room: what a node may take on page n.
+    function Fits(this, Node node, unsigned long n) -> bool {
+        return NodeBytes(node, n) <= pager.pageSize
+    }
+
+    // Writes `node` into page `n`, splitting it when it does not fit: the parents on `path` get the new pages'
+    // dividers, and a root that splits keeps its page number (its cells move to a new page below it).
+    function Put(ref this, ref List<Frame> path, unsigned long n, own Node node, bool append) throws db.DbError {
+        if (this.Fits(node, n)) {
+            try this.Store(n, node)
+            return
+        }
+        if (path.Length() == 0) {
+            // the root: its cells move to a new child, and the root becomes an interior page with only that child
+            unsigned long child = try this.Allocate()
+            Node top = Node()
+            if (IsTableKind(node.kind)) {
+                top.kind = kInteriorTable
+            } else {
+                top.kind = kInteriorIndex
+            }
+            top.right = child
+            try this.Store(n, top)
+            path.Push(Frame { page = n, index = 0 })
+            try this.Put(ref path, child, node, append)
+            return
+        }
+        // the cells in parts that each fit a page; every part but the last goes to a new page
+        bool leaf = IsLeaf(node.kind)
+        bool table = IsTableKind(node.kind)
+        unsigned long fixedBytes = 8
+        if (!leaf) {
+            fixedBytes = 12
+        }
+        unsigned long cap = pager.pageSize - fixedBytes  // a split part is never page 1 (page 1 is only ever a root)
+        unsigned long total = 0
+        for (unsigned long i = 0; i < node.cells.Length(); i++) {
+            total = total + node.cells[i].Length() + 2
+        }
+        unsigned long parts = (total + cap - 1) / cap
+        if (parts < 2) {
+            parts = 2
+        }
+        List<unsigned long> starts = List<unsigned long>()  // first cell of each part
+        List<unsigned long> divs = List<unsigned long>()    // for index trees and interior table pages: the cell moved up
+        while (true) {
+            starts.Clear()
+            divs.Clear()
+            unsigned long target = total / parts
+            if (append) {
+                target = cap
+            }
+            bool ok = true
+            unsigned long i = 0
+            starts.Push(0)
+            unsigned long fill = 0
+            while (i < node.cells.Length()) {
+                unsigned long size = node.cells[i].Length() + 2
+                bool lastPart = starts.Length() == parts
+                if (fill > 0 && !lastPart && (fill + size > target || fill + size > cap)) {
+                    // part ends before cell i
+                    if (!(leaf && table)) {
+                        // cell i moves up as the divider and the next part starts after it; when i is the last cell,
+                        // the cell before it moves up instead, so the last part is not empty
+                        if (i + 1 >= node.cells.Length()) {
+                            if (i - 1 <= starts[starts.Length() - 1]) {
+                                ok = false
+                                break
+                            }
+                            divs.Push(i - 1)
+                            starts.Push(i)
+                            fill = 0
+                            continue
+                        }
+                        divs.Push(i)
+                        i++
+                        starts.Push(i)
+                    } else {
+                        starts.Push(i)
+                    }
+                    fill = 0
+                    continue
+                }
+                fill = fill + size
+                if (fill > cap) {
+                    ok = false
+                    break
+                }
+                i++
+            }
+            if (ok && starts.Length() >= 2) {
+                break
+            }
+            parts++
+            if (parts > node.cells.Length() + 1) {
+                throw Corrupt("a page cannot be split (a cell larger than a page)")
+            }
+        }
+        unsigned long count = starts.Length()
+        // each part's cells, and the divider cells for the parent
+        List<unsigned long> pagesOf = List<unsigned long>()
+        List<string> dividerCells = List<string>()
+        for (unsigned long k = 0; k < count; k++) {
+            unsigned long from = starts[k]
+            unsigned long to = node.cells.Length()
+            if (k + 1 < count) {
+                if (leaf && table) {
+                    to = starts[k + 1]
+                } else {
+                    to = divs[k]
+                }
+            }
+            Node part = Node()
+            part.kind = node.kind
+            for (unsigned long c = from; c < to; c++) {
+                part.cells.Push(node.cells[c].Copy())
+            }
+            unsigned long page = n
+            if (k + 1 < count) {
+                page = try this.Allocate()
+                if (!leaf) {
+                    // an interior part's right-most child is the left child of the cell that moved up after it
+                    part.right = CellChild(node.cells[divs[k]].AsStr())
+                }
+            } else {
+                part.right = node.right
+            }
+            if (k + 1 < count) {
+                if (table && leaf) {
+                    long top = CellRowid(part.cells[part.cells.Length() - 1].AsStr(), node.kind)
+                    string d = string("")
+                    Append32(ref d, page)
+                    PutVarint(ref d, top as unsigned long)
+                    dividerCells.Push(d)
+                } else if (table) {
+                    long key = CellRowid(node.cells[divs[k]].AsStr(), node.kind)
+                    string d = string("")
+                    Append32(ref d, page)
+                    PutVarint(ref d, key as unsigned long)
+                    dividerCells.Push(d)
+                } else {
+                    dividerCells.Push(WithChild(node.cells[divs[k]].AsStr(), page, !leaf))
+                }
+            }
+            try this.Store(page, part)
+            pagesOf.Push(page)
+        }
+        // the parent: the new pages' dividers go before the pointer to `n`, in order
+        Frame up = path.Pop()
+        Node parent = try this.NodeAt(up.page)
+        for (unsigned long k = 0; k < dividerCells.Length(); k++) {
+            parent.cells.Insert(up.index + k, dividerCells[k].Copy())
+        }
+        bool atEnd = append && up.index == parent.cells.Length() - dividerCells.Length()
+        try this.Put(ref path, up.page, parent, atEnd)
+    }
+
+    // Whether every step of the path took the right-most child (an insert at the end of the tree: the split then
+    // leaves the left page full, as rows added in rowid order want).
+    function AllRight(ref this, List<Frame> path) -> bool throws db.DbError {
+        for (unsigned long i = 0; i < path.Length(); i++) {
+            Node node = try this.NodeAt(path[i].page)
+            if (path[i].index != node.cells.Length()) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // ---- tables: rows by rowid
+
+    // The path from the root to the leaf where `rowid` is or would go, and the position in that leaf.
+    function FindRowid(ref this, unsigned long root, long rowid, ref List<Frame> path, ref unsigned long leafPage) -> unsigned long throws db.DbError {
+        unsigned long n = root
+        unsigned long depth = 0
+        while (true) {
+            Node node = try this.NodeAt(n)
+            if (!IsTableKind(node.kind)) {
+                throw Corrupt("an index page inside a table's tree")
+            }
+            unsigned long lo = 0
+            unsigned long hi = node.cells.Length()
+            while (lo < hi) {
+                unsigned long mid = (lo + hi) / 2
+                if (CellRowid(node.cells[mid].AsStr(), node.kind) < rowid) {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            if (IsLeaf(node.kind)) {
+                leafPage = n
+                return lo
+            }
+            path.Push(Frame { page = n, index = lo })
+            if (lo < node.cells.Length()) {
+                n = CellChild(node.cells[lo].AsStr())
+            } else {
+                n = node.right
+            }
+            depth++
+            if (depth > 64) {
+                throw Corrupt("a table's tree is too deep (a loop)")
+            }
+        }
+    }
+
+    // The row's record, if the table has it.
+    public function TableGet(ref this, unsigned long root, long rowid) -> string? throws db.DbError {
+        List<Frame> path = List<Frame>()
+        unsigned long leaf = 0
+        unsigned long at = try this.FindRowid(root, rowid, ref path, ref leaf)
+        Node node = try this.NodeAt(leaf)
+        if (at < node.cells.Length() && CellRowid(node.cells[at].AsStr(), node.kind) == rowid) {
+            return Optional<string>.Has(try this.Payload(node.cells[at].AsStr(), node.kind))
+        }
+        return Optional<string>.None
+    }
+
+    // Puts a row (its record) in, replacing one with the same rowid.
+    public function TableInsert(ref this, unsigned long root, long rowid, string_view record) throws db.DbError {
+        List<Frame> path = List<Frame>()
+        unsigned long leaf = 0
+        unsigned long at = try this.FindRowid(root, rowid, ref path, ref leaf)
+        Node node = try this.NodeAt(leaf)
+        string cell = try this.MakeCell(record, rowid, kLeafTable)
+        if (at < node.cells.Length() && CellRowid(node.cells[at].AsStr(), node.kind) == rowid) {
+            try this.FreeOverflow(node.cells[at].AsStr(), node.kind)
+            node.cells.At(at) = cell
+        } else {
+            node.cells.Insert(at, cell)
+        }
+        bool append = false
+        if (at + 1 == node.cells.Length()) {
+            append = try this.AllRight(path)
+        }
+        try this.Put(ref path, leaf, node, append)
+    }
+
+    // Takes a row out; whether it was there.
+    public function TableDelete(ref this, unsigned long root, long rowid) -> bool throws db.DbError {
+        List<Frame> path = List<Frame>()
+        unsigned long leaf = 0
+        unsigned long at = try this.FindRowid(root, rowid, ref path, ref leaf)
+        Node node = try this.NodeAt(leaf)
+        if (at >= node.cells.Length() || CellRowid(node.cells[at].AsStr(), node.kind) != rowid) {
+            return false
+        }
+        try this.FreeOverflow(node.cells[at].AsStr(), node.kind)
+        node.cells.RemoveAt(at)
+        if (node.cells.Length() > 0 || path.Length() == 0) {
+            try this.Store(leaf, node)
+            return true
+        }
+        try this.RemoveEmpty(ref path, leaf)
+        return true
+    }
+
+    // Page `n` is empty (and not a root): it leaves its parent and goes to the freelist; a parent left with no cell
+    // gives its place to its only child, and a root left with no cell takes its only child's contents.
+    function RemoveEmpty(ref this, ref List<Frame> path, unsigned long n) throws db.DbError {
+        try this.Free(n)
+        Frame up = path.Pop()
+        Node parent = try this.NodeAt(up.page)
+        if (up.index < parent.cells.Length()) {
+            parent.cells.RemoveAt(up.index)
+        } else {
+            unsigned long last = parent.cells.Length() - 1
+            parent.right = CellChild(parent.cells[last].AsStr())
+            parent.cells.RemoveAt(last)
+        }
+        try this.Shrink(ref path, up.page, parent)
+    }
+
+    // Writes an interior node that may have lost its last cell.
+    function Shrink(ref this, ref List<Frame> path, unsigned long n, own Node node) throws db.DbError {
+        if (node.cells.Length() > 0) {
+            try this.Store(n, node)
+            return
+        }
+        unsigned long only = node.right
+        if (path.Length() == 0) {
+            // the root takes its only child's place (keeping its own page number)
+            Node child = try this.NodeAt(only)
+            if (NodeBytes(child, n) <= pager.pageSize) {
+                try this.Store(n, child)
+                try this.Free(only)
+            } else {
+                try this.Store(n, node)
+            }
+            return
+        }
+        Frame up = path[path.Length() - 1]
+        Node parent = try this.NodeAt(up.page)
+        if (up.index < parent.cells.Length()) {
+            string c = WithChild(parent.cells[up.index].AsStr(), only, true)
+            parent.cells.At(up.index) = c
+        } else {
+            parent.right = only
+        }
+        try this.Store(up.page, parent)
+        try this.Free(n)
+    }
+
+    // The largest rowid in the table (0 when it is empty).
+    public function MaxRowid(ref this, unsigned long root) -> long throws db.DbError {
+        unsigned long n = root
+        while (true) {
+            Node node = try this.NodeAt(n)
+            if (IsLeaf(node.kind)) {
+                if (node.cells.Length() == 0) {
+                    return 0
+                }
+                return CellRowid(node.cells[node.cells.Length() - 1].AsStr(), node.kind)
+            }
+            n = node.right
+        }
+    }
+
+    // ---- indexes: keys (the indexed values, then the rowid)
+
+    // Where `key` is or would go: the path and the position (`found`: an equal key is at that position of the last
+    // page on the path, which may be an interior page).
+    function FindKey(ref this, unsigned long root, List<db.Value> key, ref List<Frame> path, ref bool found) -> unsigned long throws db.DbError {
+        unsigned long n = root
+        unsigned long depth = 0
+        while (true) {
+            Node node = try this.NodeAt(n)
+            if (IsTableKind(node.kind)) {
+                throw Corrupt("a table page inside an index's tree")
+            }
+            unsigned long lo = 0
+            unsigned long hi = node.cells.Length()
+            found = false
+            while (lo < hi) {
+                unsigned long mid = (lo + hi) / 2
+                List<db.Value> k = try DecodeRecord((try this.Payload(node.cells[mid].AsStr(), node.kind)).AsStr())
+                int c = CompareKeys(k, key, false)
+                if (c < 0) {
+                    lo = mid + 1
+                } else {
+                    if (c == 0) {
+                        found = true
+                    }
+                    hi = mid
+                }
+            }
+            if (found) {
+                // the equal key is at lo (binary search ends on the first key not smaller)
+                path.Push(Frame { page = n, index = lo })
+                return lo
+            }
+            path.Push(Frame { page = n, index = lo })
+            if (IsLeaf(node.kind)) {
+                return lo
+            }
+            if (lo < node.cells.Length()) {
+                n = CellChild(node.cells[lo].AsStr())
+            } else {
+                n = node.right
+            }
+            depth++
+            if (depth > 64) {
+                throw Corrupt("an index's tree is too deep (a loop)")
+            }
+        }
+    }
+
+    public function IndexInsert(ref this, unsigned long root, List<db.Value> key) throws db.DbError {
+        List<Frame> path = List<Frame>()
+        bool found = false
+        try this.FindKey(root, key, ref path, ref found)
+        if (found) {
+            return  // the same key (values and rowid) is there already
+        }
+        Frame at = path.Pop()
+        Node node = try this.NodeAt(at.page)
+        string record = EncodeRecord(key)
+        string cell = try this.MakeCell(record.AsStr(), 0, kLeafIndex)
+        node.cells.Insert(at.index, cell)
+        bool append = false
+        if (at.index + 1 == node.cells.Length()) {
+            append = try this.AllRight(path)
+        }
+        try this.Put(ref path, at.page, node, append)
+    }
+
+    // Takes a key out; whether it was there.
+    public function IndexDelete(ref this, unsigned long root, List<db.Value> key) -> bool throws db.DbError {
+        List<Frame> path = List<Frame>()
+        bool found = false
+        try this.FindKey(root, key, ref path, ref found)
+        if (!found) {
+            return false
+        }
+        Frame at = path.Pop()
+        Node node = try this.NodeAt(at.page)
+        try this.FreeOverflow(node.cells[at.index].AsStr(), node.kind)
+        if (IsLeaf(node.kind)) {
+            node.cells.RemoveAt(at.index)
+            if (node.cells.Length() > 0 || path.Length() == 0) {
+                try this.Store(at.page, node)
+                return true
+            }
+            try this.RemoveEmptyIndexLeaf(ref path, at.page)
+            return true
+        }
+        // an interior key: the largest key of its left subtree takes its place
+        unsigned long child = CellChild(node.cells[at.index].AsStr())
+        List<Frame> below = List<Frame>()
+        unsigned long n = child
+        while (true) {
+            Node c = try this.NodeAt(n)
+            if (IsLeaf(c.kind)) {
+                break
+            }
+            below.Push(Frame { page = n, index = c.cells.Length() })
+            n = c.right
+        }
+        Node leaf = try this.NodeAt(n)
+        string moved = leaf.cells.Pop()
+        string up = WithChild(moved.AsStr(), child, false)
+        node.cells.At(at.index) = up
+        try this.Store(at.page, node)
+        if (leaf.cells.Length() > 0) {
+            try this.Store(n, leaf)
+            return true
+        }
+        // the leaf that gave its last key is empty: the path to it is this page, then `below`
+        List<Frame> full = path.Copy()
+        full.Push(at)
+        for (unsigned long i = 0; i < below.Length(); i++) {
+            full.Push(below[i])
+        }
+        try this.RemoveEmptyIndexLeaf(ref full, n)
+        return true
+    }
+
+    // An empty index leaf leaves the tree; the divider key next to it in the parent goes back in through IndexInsert
+    // (in an index every key is in one cell, the interior ones too).
+    function RemoveEmptyIndexLeaf(ref this, ref List<Frame> path, unsigned long n) throws db.DbError {
+        Frame up = path.Pop()
+        Node parent = try this.NodeAt(up.page)
+        string divider = string("")
+        if (up.index < parent.cells.Length()) {
+            divider = parent.cells.RemoveAt(up.index)
+        } else {
+            unsigned long last = parent.cells.Length() - 1
+            divider = parent.cells.RemoveAt(last)
+            parent.right = CellChild(divider.AsStr())
+        }
+        try this.Free(n)
+        List<db.Value> key = try DecodeRecord((try this.Payload(divider.AsStr(), kInteriorIndex)).AsStr())
+        try this.FreeOverflow(divider.AsStr(), kInteriorIndex)
+        unsigned long root = up.page
+        if (path.Length() > 0) {
+            root = path[0].page
+        }
+        try this.Shrink(ref path, up.page, parent)
+        try this.IndexInsert(root, key)
+    }
+}
+
+
+// ---- cursors: the cells of a tree in order
+
+public struct Cursor {
+    public unsigned long root
+    List<Frame> stack
+    List<unsigned long> counts  // the cell count of each page on the stack
+    List<bool> leaves
+    public bool valid
+    bool table
+
+    // The first entry.
+    public function First(ref this, ref File f) throws db.DbError {
+        stack.Clear()
+        counts.Clear()
+        leaves.Clear()
+        try this.DownLeft(ref f, root)
+    }
+
+    function Enter(ref this, ref File f, unsigned long n, unsigned long index) -> Node throws db.DbError {
+        Node node = try f.NodeAt(n)
+        table = IsTableKind(node.kind)
+        stack.Push(Frame { page = n, index = index })
+        counts.Push(node.cells.Length())
+        leaves.Push(IsLeaf(node.kind))
+        return node
+    }
+
+    function DownLeft(ref this, ref File f, unsigned long start) throws db.DbError {
+        unsigned long n = start
+        while (true) {
+            Node node = try this.Enter(ref f, n, 0)
+            if (IsLeaf(node.kind)) {
+                break
+            }
+            if (node.cells.Length() > 0) {
+                n = CellChild(node.cells[0].AsStr())
+            } else {
+                n = node.right
+            }
+            if (stack.Length() > 64) {
+                throw Corrupt("a tree is too deep (a loop)")
+            }
+        }
+        try this.Settle(ref f)
+    }
+
+    // After a move: on an entry, or up to the next one, or past the end.
+    function Settle(ref this, ref File f) throws db.DbError {
+        while (stack.Length() > 0) {
+            unsigned long top = stack.Length() - 1
+            Frame fr = stack[top]
+            if (leaves[top]) {
+                if (fr.index < counts[top]) {
+                    valid = true
+                    return
+                }
+            } else if (!table && fr.index < counts[top]) {
+                // an index's interior cell, reached after its left subtree
+                valid = true
+                return
+            }
+            // done with this page: up to the parent, which moves past the child we came from
+            stack.Pop()
+            counts.Pop()
+            leaves.Pop()
+            if (stack.Length() == 0) {
+                break
+            }
+            unsigned long p = stack.Length() - 1
+            if (table) {
+                unsigned long next = stack[p].index + 1
+                stack.At(p).index = next
+                if (next <= counts[p]) {
+                    Node parent = try f.NodeAt(stack[p].page)
+                    unsigned long child = parent.right
+                    if (next < counts[p]) {
+                        child = CellChild(parent.cells[next].AsStr())
+                    }
+                    try this.DescendLeft(ref f, child)
+                    continue
+                }
+            }
+            // index: the parent now stands on the cell after the child (its index), which Settle shows next
+        }
+        valid = false
+    }
+
+    function DescendLeft(ref this, ref File f, unsigned long start) throws db.DbError {
+        unsigned long n = start
+        while (true) {
+            Node node = try this.Enter(ref f, n, 0)
+            if (IsLeaf(node.kind)) {
+                return
+            }
+            if (node.cells.Length() > 0) {
+                n = CellChild(node.cells[0].AsStr())
+            } else {
+                n = node.right
+            }
+            if (stack.Length() > 64) {
+                throw Corrupt("a tree is too deep (a loop)")
+            }
+        }
+    }
+
+    public function Next(ref this, ref File f) throws db.DbError {
+        if (!valid) {
+            return
+        }
+        unsigned long top = stack.Length() - 1
+        if (leaves[top]) {
+            stack.At(top).index = stack[top].index + 1
+            try this.Settle(ref f)
+            return
+        }
+        // an index's interior cell: next is the leftmost entry of the child after it
+        unsigned long next = stack[top].index + 1
+        stack.At(top).index = next
+        Node node = try f.NodeAt(stack[top].page)
+        unsigned long child = node.right
+        if (next < node.cells.Length()) {
+            child = CellChild(node.cells[next].AsStr())
+        }
+        try this.DescendLeft(ref f, child)
+        try this.Settle(ref f)
+    }
+
+    // The current entry's cell.
+    public function Cell(ref this, ref File f) -> string throws db.DbError {
+        unsigned long top = stack.Length() - 1
+        Node node = try f.NodeAt(stack[top].page)
+        return node.cells[stack[top].index].Copy()
+    }
+    public function Kind(ref this, ref File f) -> unsigned long throws db.DbError {
+        Node node = try f.NodeAt(stack[stack.Length() - 1].page)
+        return node.kind
+    }
+    public function Rowid(ref this, ref File f) -> long throws db.DbError {
+        string c = try this.Cell(ref f)
+        return CellRowid(c.AsStr(), kLeafTable)
+    }
+    public function Record(ref this, ref File f) -> string throws db.DbError {
+        unsigned long top = stack.Length() - 1
+        Node node = try f.NodeAt(stack[top].page)
+        return try f.Payload(node.cells[stack[top].index].AsStr(), node.kind)
+    }
+
+    // An index cursor on the first key not smaller than `key` (compared as a prefix: [5] finds the first [5, rowid]).
+    public function Seek(ref this, ref File f, List<db.Value> key) throws db.DbError {
+        stack.Clear()
+        counts.Clear()
+        leaves.Clear()
+        unsigned long n = root
+        while (true) {
+            Node node = try this.Enter(ref f, n, 0)
+            unsigned long lo = 0
+            unsigned long hi = node.cells.Length()
+            while (lo < hi) {
+                unsigned long mid = (lo + hi) / 2
+                List<db.Value> k = try DecodeRecord((try f.Payload(node.cells[mid].AsStr(), node.kind)).AsStr())
+                if (CompareKeys(k, key, true) < 0) {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            stack.At(stack.Length() - 1).index = lo
+            if (IsLeaf(node.kind)) {
+                break
+            }
+            if (lo < node.cells.Length()) {
+                n = CellChild(node.cells[lo].AsStr())
+            } else {
+                n = node.right
+            }
+            if (stack.Length() > 64) {
+                throw Corrupt("a tree is too deep (a loop)")
+            }
+        }
+        try this.Settle(ref f)
+    }
+
+    // A table cursor on `rowid` or the first row after it.
+    public function SeekRowid(ref this, ref File f, long rowid) throws db.DbError {
+        stack.Clear()
+        counts.Clear()
+        leaves.Clear()
+        unsigned long n = root
+        while (true) {
+            Node node = try this.Enter(ref f, n, 0)
+            unsigned long lo = 0
+            unsigned long hi = node.cells.Length()
+            while (lo < hi) {
+                unsigned long mid = (lo + hi) / 2
+                if (CellRowid(node.cells[mid].AsStr(), node.kind) < rowid) {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            stack.At(stack.Length() - 1).index = lo
+            if (IsLeaf(node.kind)) {
+                break
+            }
+            if (lo < node.cells.Length()) {
+                n = CellChild(node.cells[lo].AsStr())
+            } else {
+                n = node.right
+            }
+            if (stack.Length() > 64) {
+                throw Corrupt("a tree is too deep (a loop)")
+            }
+        }
+        try this.Settle(ref f)
+    }
+}
+
+public function OpenCursor(unsigned long root) -> Cursor {
+    Cursor c = Cursor()
+    c.root = root
+    return c
+}

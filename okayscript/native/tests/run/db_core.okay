@@ -1,0 +1,113 @@
+import okay.db
+
+// A driver that records what it is given and answers from a list.
+struct Fake : db.Driver {
+    public List<string> log
+    public long prepared
+    public function Execute(ref this, string_view sql, List<db.Value> params) -> db.Result throws db.DbError {
+        string line = string(sql)
+        for (unsigned long i = 0; i < params.Length(); i++) {
+            line.Append(" | ")
+            db.AppendShown(ref line, params[i])
+        }
+        log.Push(line)
+        if (sql == "FAIL") {
+            throw db.DbError.Query(string("42000"), string("refused"))
+        }
+        db.Result r = db.Result()
+        r.columns.Push(string("id"))
+        r.columns.Push(string("Name"))
+        r.columns.Push(string("score"))
+        List<db.Value> a = List<db.Value>()
+        a.Push(db.Int(1))
+        a.Push(db.Text("Ann"))
+        a.Push(db.Real(2.5))
+        r.rows.Push(a)
+        List<db.Value> b = List<db.Value>()
+        b.Push(db.Int(2))
+        b.Push(db.Text("Bob"))
+        b.Push(db.Null())
+        r.rows.Push(b)
+        r.affected = 2
+        return r
+    }
+    public function Prepare(ref this, string_view sql) -> long throws db.DbError {
+        prepared++
+        log.Push($"prepare {sql}")
+        return prepared
+    }
+    public function Run(ref this, long statement, List<db.Value> params) -> db.Result throws db.DbError {
+        log.Push($"run {statement} with {params.Length()}")
+        db.Result r = db.Result()
+        r.affected = 1
+        return r
+    }
+    public function Forget(ref this, long statement) throws db.DbError {
+        log.Push($"forget {statement}")
+    }
+    public function Close(ref this) throws db.DbError {
+        log.Push(string("close"))
+    }
+    public function Kind(this) -> db.Dialect {
+        return db.Dialect.Postgres
+    }
+}
+
+struct Player : db.Row {
+    public long id
+    @db("Name") public string name
+    public double? score
+}
+
+function main() -> int {
+    var c = db.Connection<Fake>(Fake())
+    try {
+        db.Result r = try c.Query("SELECT * FROM t WHERE a = ? AND b = ?", db.Args().Int(5).Text("it's"))
+        print(r.Count())
+        print(db.Show(try r.Get(1, "name")))
+        List<Player> ps = try c.Rows<Player>("SELECT 1")
+        foreach (p in ps) {
+            print($"{p.id} {p.name} {p.score is None}")
+        }
+        Player one = try c.One<Player>("SELECT 1")
+        print(one.score ?? -1.0)
+        print(db.Show(try c.Scalar("SELECT 1")))
+        try c.Begin()
+        try c.Begin()
+        try c.Rollback()
+        try c.Commit()
+        db.Statement s = try c.Prepare("INSERT INTO t VALUES (?, ?)")
+        print(s.params)
+        try c.Run(s, db.Args().Int(1).Null())
+        try c.Forget(s)
+        db.Query i = db.InsertInto("players").Fields(one).Build(db.Dialect.MySql)
+        print(i.sql)
+        print(db.Show(i.args.values[2]))
+        try c.Query("SELECT ?", db.Args())
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+    try {
+        try c.Query("FAIL")
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+    print(db.NumberMarks("a = ? AND b = '?' AND c = ? -- ?", "$"))
+    db.Query q = db.From("users").Pick("id").Pick("name").Where("age", ">=", db.Int(18)).OrWhere("name", "LIKE", db.Text("A%")).OrderBy("name", true).Limit(10).Offset(5).Build(db.Dialect.Sqlite)
+    print(q.sql)
+    print(q.args.Length())
+        db.Query u = db.Update("players").Set("name", db.Text("Cy")).Where("id", "=", db.Int(2)).Build(db.Dialect.Postgres)
+    print(u.sql)
+    db.Query d = db.DeleteFrom("players").Where("id", "<", db.Int(2)).Build(db.Dialect.SqlServer)
+    print(d.sql)
+    db.Query t = db.From("players").Limit(3).Build(db.Dialect.SqlServer)
+    print(t.sql)
+    try {
+        try c.Close()
+    } catch (db.DbError e) {
+    }
+    print(db.IsName("ok_1"))
+    print(db.IsName("1x"))
+    print(db.IsName("a b"))
+    return 0
+}

@@ -1,0 +1,23 @@
+import okay.window
+
+// okay.window's Canvas without a display: filling, rectangles clipped at the edges, frames, single pixels.
+window.Canvas c = window.Canvas(8, 4)
+c.Fill(0x111111)
+c.FillRect(-2, -2, 4, 3, 0xff0000)
+c.FillRect(6, 2, 10, 10, 0x00ff00)
+c.SetPixel(3, 3, 0x0000ff)
+c.SetPixel(8, 0, 0xffffff)
+for y in 0..4 {
+    string row = string("")
+    for x in 0..8 {
+        unsigned int p = c.Pixel(x as int, y as int)
+        row.Append(if (p == 0xff0000) "R" else if (p == 0x00ff00) "G" else if (p == 0x0000ff) "B" else ".")
+    }
+    print(row.AsStr())
+}
+print(c.Pixel(-1, 0))
+window.Canvas f = window.Canvas(4, 3)
+f.Frame(0, 0, 4, 3, 0xff0000)
+print(f.Pixel(0, 0) == 0xff0000 && f.Pixel(3, 2) == 0xff0000 && f.Pixel(1, 1) == 0)
+window.Canvas tiny = window.Canvas(0, -5)
+print($"{tiny.width}x{tiny.height}")

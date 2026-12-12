@@ -1,0 +1,68 @@
+import okay.window
+
+// Waits for the next event of `kind`, skipping others; false after 3 seconds.
+function Next(ref window.Display d, window.EventKind kind, ref window.Event e) -> bool throws window.WindowError {
+    for i in 0..200 {
+        if (!try d.Wait(ref e, 3000)) {
+            return false
+        }
+        if (e.kind == kind && !(kind == window.EventKind.KeyDown && e.key == 0xffe1)) {
+            return true
+        }
+    }
+    return false
+}
+
+try {
+    window.Display d = try window.Open()
+    window.Window w = try d.NewWindow("Events", 200, 120)
+    window.Event e = window.Event()
+    print(try Next(ref d, window.EventKind.Redraw, ref e))
+    try d.SimulateMove(30, 40)
+    try d.SimulateButton(1, true)
+    try d.SimulateButton(1, false)
+    print(try Next(ref d, window.EventKind.MouseDown, ref e))
+    print($"{e.button} {e.x} {e.y} {e.window == w.id}")
+    print(try Next(ref d, window.EventKind.MouseUp, ref e))
+    try d.SimulateKey('a' as unsigned int, true)
+    try d.SimulateKey('a' as unsigned int, false)
+    print(try Next(ref d, window.EventKind.KeyDown, ref e))
+    print($"{e.key == 0x61} [{e.text}]")
+    try d.SimulateKey('Q' as unsigned int, true)
+    try d.SimulateKey('Q' as unsigned int, false)
+    print(try Next(ref d, window.EventKind.KeyDown, ref e))
+    print($"[{e.text}] shift {(e.mods & window.MOD_SHIFT) != 0}")
+    try d.SimulateKey(window.KEY_ENTER, true)
+    try d.SimulateKey(window.KEY_ENTER, false)
+    print(try Next(ref d, window.EventKind.KeyDown, ref e))
+    print($"{e.key == window.KEY_ENTER} [{e.text}]")
+    try d.Place(ref w, 0, 0, 150, 90)
+    print(try Next(ref d, window.EventKind.Resize, ref e))
+    print($"{e.width}x{e.height}")
+    window.Window second = try d.NewWindow("Second", 80, 60)
+    try d.RequestClose(second)
+    print(try Next(ref d, window.EventKind.Close, ref e))
+    print(e.window == second.id)
+    try d.SetClipboard(w, "copied text é")
+    string got = try d.Clipboard(second, 3000)
+    print($"[{got}]")
+    try d.CloseWindow(second)
+    window.Canvas c = window.Canvas(150, 90)
+    c.Fill(0x000000)
+    c.Text(4, 4 + d.fontAscent, "Hi", 0xffffff)
+    try d.Show(w, c)
+    window.Canvas back = try d.Capture(w)
+    long lit = 0
+    for y in 0..20 {
+        for x in 0..20 {
+            if (back.Pixel(x as int, y as int) == 0xffffff) {
+                lit++
+            }
+        }
+    }
+    print(lit > 10)
+    print(try d.Wait(ref e, 50) == false || e.kind != window.EventKind.Close)
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}

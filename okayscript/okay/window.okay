@@ -1,0 +1,1218 @@
+module okay.window
+import okay.binary
+import okay.net
+import okay.fs
+import okay.os
+import okay.text
+
+// okay.window: windows for programs, without OkayEngine (capability tracker, section 2: docs/design/okayscript_capabilities.md).
+// A Display is one connection to the system's window server; it makes Windows, gives their Events (keys, mouse,
+// size, close), shows a Canvas (pixels and text) in a window, and reads and writes the clipboard.
+//
+//   window.Display d = try window.Open()                     // $DISPLAY
+//   window.Window w = try d.NewWindow("Hello", 320, 200)
+//   window.Canvas c = window.Canvas(320, 200)
+//   c.Fill(0x202030)  c.FillRect(10, 10, 100, 30, 0x3060c0)  c.Text(16, 30, "OK", 0xffffff)
+//   try d.Show(w, c)
+//   window.Event e
+//   while (try d.Wait(ref e, 1000)) { if (e.kind == window.EventKind.Close) { break } }
+//
+// Linux: the X Window System core protocol, version 11, spoken by our own code over the connection (no Xlib, no xcb).
+// Written from the X Window System Protocol document (X Consortium Standard, X Version 11, Release 7.7: connection
+// setup, the requests CreateWindow, ChangeWindowAttributes, DestroyWindow, MapWindow, ConfigureWindow, InternAtom,
+// ChangeProperty, GetProperty, SetSelectionOwner, ConvertSelection, SendEvent, OpenFont, QueryFont, CreateGC, ChangeGC,
+// PolyText8, PutImage, GetImage, GetInputFocus, QueryExtension, GetKeyboardMapping; the event and error formats; the
+// keysym encoding of its appendix A), the Inter-Client Communication Conventions Manual (ICCCM: WM_NAME, WM_PROTOCOLS
+// and WM_DELETE_WINDOW, the selection conversion protocol with CLIPBOARD, TARGETS and UTF8_STRING), and the XTEST
+// extension protocol (FakeInput) for Simulate*. No other program's code was used.
+// The display name is $DISPLAY: "host:N" connects over TCP to port 6000 + N; ":N" (the local server) needs a Unix
+// domain socket, which okay.net does not have yet (being added on another branch), so ":N" is tried over TCP at
+// 127.0.0.1 and the error says so when the server does not listen there. Authorization: none, or MIT-MAGIC-COOKIE-1
+// read from $XAUTHORITY or ~/.Xauthority (a shared secret sent as it is; not cryptography).
+// Windows: not yet (a Windows program may call kernel32 only; user32 and gdi32 come next). Open throws Unsupported.
+// Pixels: a TrueColor visual of 24 or 32 bits deep with 32 bits per pixel (what X servers give today); other visuals
+// throw Unsupported. Text is drawn by the server with its "fixed" font (Latin-1; other characters show as '?').
+
+public enum WindowError {
+    NoDisplay(string why),      // no display name, or the server could not be reached
+    Refused(string why),        // the server refused the connection (its reason)
+    Lost,                       // the connection closed
+    Protocol(string what),      // the server answered with an error, or sent something we cannot read
+    Unsupported(string what)    // this system, visual or request is not handled yet
+}
+
+public function ErrorText(WindowError e) -> string {
+    match (e) {
+        NoDisplay(why) => return $"no display: {why}"
+        Refused(why) => return $"the window server refused the connection: {why}"
+        Lost => return string("the connection to the window server closed")
+        Protocol(what) => return $"window server: {what}"
+        Unsupported(what) => return $"not supported: {what}"
+    }
+    return string("")
+}
+
+public enum EventKind {
+    None,       // nothing (Wait ran out of time)
+    Redraw,     // part of the window must be drawn again (x, y, width, height)
+    KeyDown,    // key: the key (a keysym, see the Key* constants), text: what it types ("" for none), mods
+    KeyUp,
+    MouseDown,  // button: 1 left, 2 middle, 3 right, 4 and 5 the wheel; x, y in the window; mods
+    MouseUp,
+    MouseMove,  // x, y; mods
+    Resize,     // width, height: the window's new size
+    Close,      // the person asked to close the window (its close button)
+    FocusIn,
+    FocusOut
+}
+
+public struct Event : Copying {
+    public EventKind kind
+    public unsigned int window  // the Window's id
+    public int x
+    public int y
+    public int width
+    public int height
+    public int button
+    public unsigned int key
+    public string text
+    public unsigned int mods    // MOD_SHIFT, MOD_CONTROL, MOD_ALT (bits)
+
+    public constructor() {
+        kind = EventKind.None
+        window = 0
+        x = 0
+        y = 0
+        width = 0
+        height = 0
+        button = 0
+        key = 0
+        text = string("")
+        mods = 0
+    }
+}
+
+public const unsigned int MOD_SHIFT = 1
+public const unsigned int MOD_CONTROL = 4
+public const unsigned int MOD_ALT = 8
+
+// Keys that type nothing, as keysyms (X protocol appendix A); a key that types a character has that character's
+// Latin-1 or Unicode keysym (`'a'` is 0x61).
+public const unsigned int KEY_BACKSPACE = 0xff08
+public const unsigned int KEY_TAB = 0xff09
+public const unsigned int KEY_ENTER = 0xff0d
+public const unsigned int KEY_ESCAPE = 0xff1b
+public const unsigned int KEY_HOME = 0xff50
+public const unsigned int KEY_LEFT = 0xff51
+public const unsigned int KEY_UP = 0xff52
+public const unsigned int KEY_RIGHT = 0xff53
+public const unsigned int KEY_DOWN = 0xff54
+public const unsigned int KEY_END = 0xff57
+public const unsigned int KEY_DELETE = 0xffff
+
+// One window of a Display: a plain value (its id and size when made); the Display does everything with it.
+public struct Window {
+    public unsigned int id
+    public int width
+    public int height
+
+    public constructor() {
+        id = 0
+        width = 0
+        height = 0
+    }
+}
+
+// A line of text a Canvas draws: its left end and baseline.
+struct TextItem {
+    internal int x
+    internal int y
+    internal unsigned int color
+    internal string text
+}
+
+// Pixels to show in a window: width x height colours 0xRRGGBB, row by row from the top left, and text drawn on top
+// of them (by the window server, when shown).
+public struct Canvas {
+    public int width
+    public int height
+    internal List<unsigned int> pixels
+    internal List<TextItem> texts
+
+    public constructor(int w, int h) {
+        width = if (w < 1) 1 else w
+        height = if (h < 1) 1 else h
+        pixels = List<unsigned int>()
+        for i in 0..(width as unsigned long) * (height as unsigned long) {
+            pixels.Add(0)
+        }
+        texts = List<TextItem>()
+    }
+
+    // Every pixel `color`, and no text.
+    public function Fill(ref this, unsigned int color) {
+        for i in 0..pixels.Length() {
+            pixels[i] = color
+        }
+        texts.Clear()
+    }
+    // The part of the rectangle inside the canvas set to `color`.
+    public function FillRect(ref this, int x, int y, int w, int h, unsigned int color) {
+        int x0 = if (x < 0) 0 else x
+        int y0 = if (y < 0) 0 else y
+        int x1 = if (x + w > width) width else x + w
+        int y1 = if (y + h > height) height else y + h
+        int row = y0
+        while (row < y1) {
+            unsigned long at = (row as unsigned long) * (width as unsigned long)
+            int col = x0
+            while (col < x1) {
+                pixels[at + (col as unsigned long)] = color
+                col++
+            }
+            row++
+        }
+    }
+    // A one-pixel frame around the rectangle.
+    public function Frame(ref this, int x, int y, int w, int h, unsigned int color) {
+        FillRect(x, y, w, 1, color)
+        FillRect(x, y + h - 1, w, 1, color)
+        FillRect(x, y, 1, h, color)
+        FillRect(x + w - 1, y, 1, h, color)
+    }
+    public function SetPixel(ref this, int x, int y, unsigned int color) {
+        if (x >= 0 && y >= 0 && x < width && y < height) {
+            pixels[(y as unsigned long) * (width as unsigned long) + (x as unsigned long)] = color
+        }
+    }
+    // The colour at (x, y); 0 outside.
+    public function Pixel(this, int x, int y) -> unsigned int {
+        if (x < 0 || y < 0 || x >= width || y >= height) {
+            return 0
+        }
+        return pixels[(y as unsigned long) * (width as unsigned long) + (x as unsigned long)]
+    }
+    // Text with its left end at x and its baseline at y (the font's ascent is above y, see Display.FontAscent).
+    public function Text(ref this, int x, int y, string_view text, unsigned int color) {
+        texts.Add(TextItem { x = x, y = y, color = color, text = string(text) })
+    }
+}
+
+// What the server said about itself when the connection opened, and what the Display keeps between requests.
+public struct Display {
+    net.TcpStream stream
+    string inbox           // bytes read and not yet used; `used` of them are used
+    unsigned long used
+    unsigned int nextId    // resource ids: base | n
+    unsigned int idBase
+    unsigned int idMask
+    unsigned long maxRequest  // the longest request, in bytes
+    unsigned short sequence   // the last request's number (16 bits, as the server counts)
+    unsigned int root
+    unsigned int visual
+    unsigned int colormap
+    int depth
+    unsigned int redMask
+    unsigned int greenMask
+    unsigned int blueMask
+    public int screenWidth
+    public int screenHeight
+    unsigned int gc
+    unsigned int font
+    public int fontAscent
+    public int fontDescent
+    public int charWidth
+    int minKey
+    int keysPerCode
+    List<unsigned int> keysyms
+    List<Event> queued        // events read while waiting for a reply
+    unsigned int atomProtocols
+    unsigned int atomDelete
+    unsigned int atomClipboard
+    unsigned int atomUtf8
+    unsigned int atomTargets
+    unsigned int atomPaste
+    string clipboard          // what this Display offers as the clipboard
+    unsigned int clipboardOwner
+    int xtest                 // the XTEST extension's request number, 0 when the server has none, -1 not asked yet
+    List<unsigned int> windows
+
+    public constructor() {
+        stream = net.TcpStream()
+        inbox = string("")
+        used = 0
+        nextId = 1
+        idBase = 0
+        idMask = 0
+        maxRequest = 16384
+        sequence = 0
+        root = 0
+        visual = 0
+        colormap = 0
+        depth = 0
+        redMask = 0
+        greenMask = 0
+        blueMask = 0
+        screenWidth = 0
+        screenHeight = 0
+        gc = 0
+        font = 0
+        fontAscent = 0
+        fontDescent = 0
+        charWidth = 0
+        minKey = 0
+        keysPerCode = 0
+        keysyms = List<unsigned int>()
+        queued = List<Event>()
+        atomProtocols = 0
+        atomDelete = 0
+        atomClipboard = 0
+        atomUtf8 = 0
+        atomTargets = 0
+        atomPaste = 0
+        clipboard = string("")
+        clipboardOwner = 0
+        xtest = -1
+        windows = List<unsigned int>()
+    }
+
+    // ---- reading and writing the connection
+
+    function Send(ref this, string_view request) throws WindowError {
+        try {
+            try stream.Write(request)
+        } catch (net.NetError e) {
+            throw WindowError.Lost
+        }
+        sequence = sequence +% 1
+    }
+
+    // At least `n` unused bytes in the inbox; false when `ms` ran out first (ms < 0: wait as long as it takes).
+    function Fill(ref this, unsigned long n, long ms) -> bool throws WindowError {
+        while (inbox.Length() - used < n) {
+            if (used > 0 && used >= inbox.Length() / 2) {
+                inbox = string(text.ByteRange(inbox.AsStr(), used, inbox.Length()))
+                used = 0
+            }
+            stream.SetTimeout(ms)
+            unsigned long got = 0
+            try {
+                got = try stream.Read(ref inbox, 65536)
+            } catch (net.NetError e) {
+                if (e == net.NetError.TimedOut) {
+                    return false
+                }
+                throw WindowError.Lost
+            }
+            if (got == 0) {
+                throw WindowError.Lost
+            }
+        }
+        return true
+    }
+
+    // The next unit the server sent (an event, a reply or an error: 32 bytes, a reply more), or "" when `ms` ran out.
+    function NextUnit(ref this, long ms) -> string throws WindowError {
+        if (!try Fill(32, ms)) {
+            return string("")
+        }
+        unsigned long size = 32
+        if (inbox.AsStr()[used] == 1) {
+            size = 32 + 4 * Get32(inbox.AsStr(), used + 4)
+            try Fill(size, -1)
+        }
+        string unit = string(text.ByteRange(inbox.AsStr(), used, used + size))
+        used = used + size
+        return unit
+    }
+
+    // The reply to the last request sent; events that come first are queued, an error for it is thrown.
+    function Reply(ref this, string_view what) -> string throws WindowError {
+        while (true) {
+            string unit = try NextUnit(-1)
+            string_view u = unit.AsStr()
+            unsigned int seq = Get16(u, 2) as unsigned int
+            if (u[0] == 1 && seq == (sequence as unsigned int)) {
+                return unit
+            }
+            if (u[0] == 0) {
+                if (seq == (sequence as unsigned int)) {
+                    throw WindowError.Protocol($"{what}: error {u[1] as int} ({ErrorName(u[1])})")
+                }
+                continue  // an error of an earlier request: nothing waits for it
+            }
+            try Handle(u)
+        }
+        return string("")
+    }
+
+    // A round trip (GetInputFocus): every request before it has been done, and its errors have arrived.
+    public function Sync(ref this) throws WindowError {
+        string r = string("")
+        AddHead(ref r, 43, 0, 1)
+        try Send(r.AsStr())
+        string unused = try Reply("GetInputFocus")
+    }
+
+    function NewId(ref this) -> unsigned int {
+        unsigned int id = idBase | (nextId & idMask)
+        nextId++
+        return id
+    }
+
+    // ---- connecting
+
+    internal function Connect(ref this, string_view name) throws WindowError {
+        long colon = name.Find(":")
+        if (colon < 0) {
+            throw WindowError.NoDisplay($"the display name \"{name}\" has no ':'")
+        }
+        string host = string(name[0..colon as unsigned long])
+        string_view rest = name[(colon as unsigned long) + 1..]
+        long dot = rest.Find(".")
+        string_view number = if (dot < 0) rest else rest[0..dot as unsigned long]
+        long n = 0
+        if (number.length == 0) {
+            throw WindowError.NoDisplay($"the display name \"{name}\" has no number")
+        }
+        foreach (c in number) {
+            if (c < '0' || c > '9') {
+                throw WindowError.NoDisplay($"the display name \"{name}\" has no number")
+            }
+            n = n * 10 + (((c as unsigned int) as long) - 48)
+        }
+        bool local = host.Length() == 0 || host.AsStr() == "unix"
+        if (local) {
+            host = string("127.0.0.1")
+        }
+        try {
+            stream = try net.ConnectHost(host.AsStr(), (6000 + n) as unsigned short, 5000)
+        } catch (net.NetError e) {
+            if (local) {
+                throw WindowError.NoDisplay($"display {name}: no server listens on TCP port {6000 + n} of this machine (a local X server without TCP needs a Unix domain socket, which okay.net does not have yet)")
+            }
+            throw WindowError.NoDisplay($"display {name}: {net.ErrorText(e)}")
+        }
+        string cookie = string("")
+        FindCookie(n, ref cookie)
+        string hello = string("")
+        hello.PushByte(0x6c)  // 'l': numbers little-endian
+        hello.PushByte(0)
+        binary.PutLittle(ref hello, 11, 2)
+        binary.PutLittle(ref hello, 0, 2)
+        if (cookie.Length() > 0) {
+            binary.PutLittle(ref hello, 18, 2)
+            binary.PutLittle(ref hello, cookie.Length(), 2)
+            binary.PutLittle(ref hello, 0, 2)
+            hello.Append("MIT-MAGIC-COOKIE-1")
+            Pad(ref hello)
+            hello.Append(cookie.AsStr())
+            Pad(ref hello)
+        } else {
+            binary.PutLittle(ref hello, 0, 6)
+        }
+        try {
+            try stream.Write(hello.AsStr())
+        } catch (net.NetError e) {
+            throw WindowError.Lost
+        }
+        try Fill(8, 10000)
+        string_view head = text.ByteRange(inbox.AsStr(), used, inbox.Length())
+        unsigned long more = 4 * Get16(head, 6)
+        try Fill(8 + more, 10000)
+        string setup = string(text.ByteRange(inbox.AsStr(), used, used + 8 + more))
+        used = used + 8 + more
+        string_view s = setup.AsStr()
+        if (s[0] == 0) {
+            unsigned long len = s[1] as unsigned long
+            throw WindowError.Refused(string(text.ByteRange(s, 8, 8 + len)))
+        }
+        if (s[0] != 1) {
+            throw WindowError.Refused(string("the server asks for more authentication than MIT-MAGIC-COOKIE-1"))
+        }
+        try ReadSetup(s)
+    }
+
+    function ReadSetup(ref this, string_view s) throws WindowError {
+        idBase = Get32(s, 12) as unsigned int
+        idMask = Get32(s, 16) as unsigned int
+        unsigned long vendor = Get16(s, 24)
+        maxRequest = 4 * Get16(s, 26)
+        unsigned long screens = s[28] as unsigned long
+        unsigned long formats = s[29] as unsigned long
+        if (s[30] != 0) {
+            throw WindowError.Unsupported(string("a server that sends images with the most significant byte first"))
+        }
+        minKey = s[34] as int
+        int maxKey = s[35] as int
+        unsigned long at = 40 + Padded(vendor)
+        int bitsPerPixel = 0
+        unsigned long fmtAt = at
+        at = at + 8 * formats
+        if (screens == 0) {
+            throw WindowError.Protocol(string("the server has no screen"))
+        }
+        root = Get32(s, at) as unsigned int
+        colormap = Get32(s, at + 4) as unsigned int
+        screenWidth = Get16(s, at + 20) as int
+        screenHeight = Get16(s, at + 22) as int
+        visual = Get32(s, at + 32) as unsigned int
+        depth = s[at + 38] as int
+        unsigned long depths = s[at + 39] as unsigned long
+        for f in 0..formats {
+            if ((s[fmtAt + 8 * f] as int) == depth) {
+                bitsPerPixel = s[fmtAt + 8 * f + 1] as int
+            }
+        }
+        at = at + 40
+        for d in 0..depths {
+            unsigned long count = Get16(s, at + 2)
+            at = at + 8
+            for v in 0..count {
+                if ((Get32(s, at) as unsigned int) == visual) {
+                    if (s[at + 4] != 4) {
+                        throw WindowError.Unsupported(string("a screen whose visual is not TrueColor"))
+                    }
+                    redMask = Get32(s, at + 8) as unsigned int
+                    greenMask = Get32(s, at + 12) as unsigned int
+                    blueMask = Get32(s, at + 16) as unsigned int
+                }
+                at = at + 24
+            }
+        }
+        if (bitsPerPixel != 32 || (depth != 24 && depth != 32) || redMask == 0) {
+            throw WindowError.Unsupported($"a screen {depth} bits deep with {bitsPerPixel} bits per pixel (32 is handled)")
+        }
+        try LoadKeys(maxKey)
+        try LoadFont()
+        atomProtocols = try Atom("WM_PROTOCOLS")
+        atomDelete = try Atom("WM_DELETE_WINDOW")
+        atomClipboard = try Atom("CLIPBOARD")
+        atomUtf8 = try Atom("UTF8_STRING")
+        atomTargets = try Atom("TARGETS")
+        atomPaste = try Atom("OKAY_PASTE")
+    }
+
+    function LoadKeys(ref this, int maxKey) throws WindowError {
+        string r = string("")
+        AddHead(ref r, 101, 0, 2)  // GetKeyboardMapping
+        r.PushByte(minKey as unsigned char)
+        r.PushByte((maxKey - minKey + 1) as unsigned char)
+        binary.PutLittle(ref r, 0, 2)
+        try Send(r.AsStr())
+        string reply = try Reply("GetKeyboardMapping")
+        string_view u = reply.AsStr()
+        keysPerCode = u[1] as int
+        unsigned long count = Get32(u, 4)
+        for i in 0..count {
+            keysyms.Add(Get32(u, 32 + 4 * i) as unsigned int)
+        }
+    }
+
+    function LoadFont(ref this) throws WindowError {
+        font = NewId()
+        string r = string("")
+        AddHead(ref r, 45, 0, 3 + Padded(5) / 4)  // OpenFont
+        binary.PutLittle(ref r, font, 4)
+        binary.PutLittle(ref r, 5, 2)
+        binary.PutLittle(ref r, 0, 2)
+        r.Append("fixed")
+        Pad(ref r)
+        try Send(r.AsStr())
+        string q = string("")
+        AddHead(ref q, 47, 0, 2)  // QueryFont
+        binary.PutLittle(ref q, font, 4)
+        try Send(q.AsStr())
+        string reply = try Reply("QueryFont of the server's \"fixed\" font")
+        string_view u = reply.AsStr()
+        charWidth = Get16(u, 28) as int
+        fontAscent = Get16(u, 52) as int
+        fontDescent = Get16(u, 54) as int
+        gc = NewId()
+        string g = string("")
+        AddHead(ref g, 55, 0, 4 + 3)  // CreateGC: foreground, font, graphics-exposures off
+        binary.PutLittle(ref g, gc, 4)
+        binary.PutLittle(ref g, root, 4)
+        binary.PutLittle(ref g, 0x4 | 0x4000 | 0x10000, 4)
+        binary.PutLittle(ref g, 0, 4)
+        binary.PutLittle(ref g, font, 4)
+        binary.PutLittle(ref g, 0, 4)
+        try Send(g.AsStr())
+    }
+
+    // The number of an atom (a name the server keeps), made when it does not exist.
+    public function Atom(ref this, string_view name) -> unsigned int throws WindowError {
+        string r = string("")
+        AddHead(ref r, 16, 0, 2 + Padded(name.length) / 4)  // InternAtom
+        binary.PutLittle(ref r, name.length, 2)
+        binary.PutLittle(ref r, 0, 2)
+        r.Append(name)
+        Pad(ref r)
+        try Send(r.AsStr())
+        string reply = try Reply("InternAtom")
+        return Get32(reply.AsStr(), 8) as unsigned int
+    }
+
+    // ---- windows
+
+    // A new top-level window of the given size, shown at once, with `title`.
+    public function NewWindow(ref this, string_view title, int width, int height) -> Window throws WindowError {
+        Window w = Window()
+        w.id = NewId()
+        w.width = if (width < 1) 1 else width
+        w.height = if (height < 1) 1 else height
+        string r = string("")
+        AddHead(ref r, 1, depth as unsigned long, 8 + 2)  // CreateWindow, background-pixel and event-mask
+        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, root, 4)
+        binary.PutLittle(ref r, 0, 4)                      // x, y
+        binary.PutLittle(ref r, w.width as unsigned long, 2)
+        binary.PutLittle(ref r, w.height as unsigned long, 2)
+        binary.PutLittle(ref r, 0, 2)                      // border
+        binary.PutLittle(ref r, 1, 2)                      // InputOutput
+        binary.PutLittle(ref r, 0, 4)                      // the parent's visual
+        binary.PutLittle(ref r, 0x2 | 0x800, 4)
+        binary.PutLittle(ref r, 0, 4)                      // black background
+        // KeyPress, KeyRelease, ButtonPress, ButtonRelease, PointerMotion, Exposure, StructureNotify, FocusChange
+        binary.PutLittle(ref r, 0x1 | 0x2 | 0x4 | 0x8 | 0x40 | 0x8000 | 0x20000 | 0x200000, 4)
+        try Send(r.AsStr())
+        try SetTitle(w, title)
+        string p = string("")                              // WM_PROTOCOLS = [WM_DELETE_WINDOW]: Close events
+        AddHead(ref p, 18, 0, 6 + 1)
+        binary.PutLittle(ref p, w.id, 4)
+        binary.PutLittle(ref p, atomProtocols, 4)
+        binary.PutLittle(ref p, 4, 4)                      // ATOM
+        binary.PutLittle(ref p, 32, 4)
+        binary.PutLittle(ref p, 1, 4)
+        binary.PutLittle(ref p, atomDelete, 4)
+        try Send(p.AsStr())
+        string m = string("")
+        AddHead(ref m, 8, 0, 2)                            // MapWindow
+        binary.PutLittle(ref m, w.id, 4)
+        try Send(m.AsStr())
+        windows.Add(w.id)
+        return w
+    }
+
+    // The window's title (WM_NAME as Latin-1 text, and _NET_WM_NAME as UTF-8 for window managers that read it).
+    public function SetTitle(ref this, Window w, string_view title) throws WindowError {
+        try SetProperty(w.id, 39, 31, title)              // WM_NAME, STRING
+        unsigned int netName = try Atom("_NET_WM_NAME")
+        try SetProperty(w.id, netName, atomUtf8, title)
+    }
+
+    function SetProperty(ref this, unsigned int window, unsigned int property, unsigned int type, string_view bytes) throws WindowError {
+        string r = string("")
+        AddHead(ref r, 18, 0, 6 + Padded(bytes.length) / 4)  // ChangeProperty, Replace, format 8
+        binary.PutLittle(ref r, window, 4)
+        binary.PutLittle(ref r, property, 4)
+        binary.PutLittle(ref r, type, 4)
+        binary.PutLittle(ref r, 8, 4)
+        binary.PutLittle(ref r, bytes.length, 4)
+        r.Append(bytes)
+        Pad(ref r)
+        try Send(r.AsStr())
+    }
+
+    // Ask for the window to close, as its close button does (a WM_DELETE_WINDOW message, ICCCM 4.2.8.1): the program
+    // gets a Close event for it. For tests and automation.
+    public function RequestClose(ref this, Window w) throws WindowError {
+        string r = string("")
+        AddHead(ref r, 25, 0, 11)                          // SendEvent of a ClientMessage
+        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, 0, 4)                      // no event mask: to the window's creator
+        r.PushByte(33)
+        r.PushByte(32)                                     // format 32
+        binary.PutLittle(ref r, 0, 2)
+        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, atomProtocols, 4)
+        binary.PutLittle(ref r, atomDelete, 4)
+        binary.PutLittle(ref r, 0, 16)
+        try Send(r.AsStr())
+    }
+
+    // Move and size the window (the window manager may change both).
+    public function Place(ref this, ref Window w, int x, int y, int width, int height) throws WindowError {
+        string r = string("")
+        AddHead(ref r, 12, 0, 3 + 4)                       // ConfigureWindow x, y, width, height
+        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, 0xf, 2)
+        binary.PutLittle(ref r, 0, 2)
+        binary.PutLittle(ref r, (x as long) as unsigned long & 0xffffffff, 4)
+        binary.PutLittle(ref r, (y as long) as unsigned long & 0xffffffff, 4)
+        binary.PutLittle(ref r, width as unsigned long, 4)
+        binary.PutLittle(ref r, height as unsigned long, 4)
+        try Send(r.AsStr())
+        w.width = width
+        w.height = height
+    }
+
+    // Close the window (its id is not used again).
+    public function CloseWindow(ref this, Window w) throws WindowError {
+        string r = string("")
+        AddHead(ref r, 4, 0, 2)                            // DestroyWindow
+        binary.PutLittle(ref r, w.id, 4)
+        try Send(r.AsStr())
+        for i in 0..windows.Length() {
+            if (windows[i] == w.id) {
+                windows.RemoveAt(i)
+                break
+            }
+        }
+    }
+
+    // ---- drawing
+
+    function ServerPixel(this, unsigned int rgb) -> unsigned long {
+        return Channel((rgb >> 16) & 255, redMask) | Channel((rgb >> 8) & 255, greenMask) | Channel(rgb & 255, blueMask)
+    }
+
+    // The canvas in the window, its top left at the window's; the server keeps nothing: show it again after Redraw.
+    public function Show(ref this, Window w, Canvas c) throws WindowError {
+        unsigned long rowBytes = 4 * (c.width as unsigned long)
+        unsigned long rowsPer = (maxRequest - 24) / rowBytes
+        if (rowsPer == 0) {
+            throw WindowError.Unsupported(string("a canvas wider than the server's longest request"))
+        }
+        unsigned long y = 0
+        unsigned long h = c.height as unsigned long
+        while (y < h) {
+            unsigned long rows = if (h - y < rowsPer) h - y else rowsPer
+            string r = string("")
+            r.Reserve(24 + rows * rowBytes)
+            AddHead(ref r, 72, 2, 6 + rows * rowBytes / 4)  // PutImage, ZPixmap
+            binary.PutLittle(ref r, w.id, 4)
+            binary.PutLittle(ref r, gc, 4)
+            binary.PutLittle(ref r, c.width as unsigned long, 2)
+            binary.PutLittle(ref r, rows, 2)
+            binary.PutLittle(ref r, 0, 2)
+            binary.PutLittle(ref r, y, 2)
+            r.PushByte(0)
+            r.PushByte(depth as unsigned char)
+            binary.PutLittle(ref r, 0, 2)
+            unsigned long at = y * (c.width as unsigned long)
+            for i in 0..rows * (c.width as unsigned long) {
+                binary.PutLittle(ref r, ServerPixel(c.pixels[at + i]), 4)
+            }
+            try Send(r.AsStr())
+            y = y + rows
+        }
+        foreach (t in c.texts) {
+            try DrawText(w.id, t.x, t.y, t.text.AsStr(), t.color)
+        }
+    }
+
+    function DrawText(ref this, unsigned int window, int x, int y, string_view line, unsigned int color) throws WindowError {
+        string g = string("")
+        AddHead(ref g, 56, 0, 3 + 1)                       // ChangeGC foreground
+        binary.PutLittle(ref g, gc, 4)
+        binary.PutLittle(ref g, 0x4, 4)
+        binary.PutLittle(ref g, ServerPixel(color), 4)
+        try Send(g.AsStr())
+        string latin = string("")
+        foreach (ch in line) {
+            unsigned int cp = ch as unsigned int
+            latin.PushByte(if (cp < 32 || cp > 255) 63 else cp as unsigned char)
+        }
+        unsigned long at = 0
+        int pen = x
+        while (at < latin.Length()) {                      // PolyText8 takes at most 254 bytes in one item
+            unsigned long n = if (latin.Length() - at > 254) 254 else latin.Length() - at
+            string r = string("")
+            AddHead(ref r, 74, 0, 4 + Padded(2 + n) / 4)
+            binary.PutLittle(ref r, window, 4)
+            binary.PutLittle(ref r, gc, 4)
+            binary.PutLittle(ref r, ((pen as long) as unsigned long) & 0xffff, 2)
+            binary.PutLittle(ref r, ((y as long) as unsigned long) & 0xffff, 2)
+            r.PushByte(n as unsigned char)
+            r.PushByte(0)
+            r.Append(text.ByteRange(latin.AsStr(), at, at + n))
+            Pad(ref r)
+            try Send(r.AsStr())
+            pen = pen + (n as int) * charWidth
+            at = at + n
+        }
+    }
+
+    // How wide `text` is in pixels with the server's font (every character is charWidth wide).
+    public function TextWidth(this, string_view text) -> int {
+        int n = 0
+        foreach (ch in text) {
+            n++
+        }
+        return n * charWidth
+    }
+
+    // What the window shows now, read back from the server (its pixels only; text is in them).
+    public function Capture(ref this, Window w) -> Canvas throws WindowError {
+        Canvas c = Canvas(w.width, w.height)
+        string r = string("")
+        AddHead(ref r, 73, 2, 5)                           // GetImage, ZPixmap
+        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, 0, 4)
+        binary.PutLittle(ref r, w.width as unsigned long, 2)
+        binary.PutLittle(ref r, w.height as unsigned long, 2)
+        binary.PutLittle(ref r, 0xffffffff, 4)
+        try Send(r.AsStr())
+        string reply = try Reply("GetImage")
+        string_view u = reply.AsStr()
+        unsigned long count = (w.width as unsigned long) * (w.height as unsigned long)
+        if (u.length < 32 + 4 * count) {
+            throw WindowError.Protocol(string("GetImage gave fewer pixels than asked"))
+        }
+        for i in 0..count {
+            unsigned int p = Get32(u, 32 + 4 * i) as unsigned int
+            c.pixels[i] = (Unchannel(p, redMask) << 16) | (Unchannel(p, greenMask) << 8) | Unchannel(p, blueMask)
+        }
+        return c
+    }
+
+    // ---- events
+
+    // The next event into `e`: true, or false when `ms` milliseconds passed with none (ms < 0: wait for one).
+    // Clipboard requests from other programs are answered here, so a program that waits for events serves its clipboard.
+    public function Wait(ref this, ref Event e, long ms) -> bool throws WindowError {
+        while (true) {
+            if (queued.Length() > 0) {
+                e = queued[0].Copy()
+                queued.RemoveAt(0)
+                return true
+            }
+            string unit = try NextUnit(ms)
+            if (unit.Length() == 0) {
+                e = Event()
+                return false
+            }
+            try Handle(unit.AsStr())
+        }
+        return false
+    }
+
+    // An event, an error or a stray reply: events go to the queue (or are answered), the rest is dropped.
+    function Handle(ref this, string_view u) throws WindowError {
+        unsigned char code = u[0] & 0x7f
+        Event e = Event()
+        switch (code) {
+        case 2, 3:
+            e.kind = if (code == 2) EventKind.KeyDown else EventKind.KeyUp
+            e.window = Get32(u, 12) as unsigned int
+            e.x = Get16Signed(u, 24)
+            e.y = Get16Signed(u, 26)
+            e.mods = Mods(Get16(u, 28) as unsigned int)
+            e.key = KeysymOf(u[1] as int, e.mods)
+            if (e.kind == EventKind.KeyDown) {
+                e.text = TextOf(e.key, e.mods)
+            }
+        case 4, 5:
+            e.kind = if (code == 4) EventKind.MouseDown else EventKind.MouseUp
+            e.button = u[1] as int
+            e.window = Get32(u, 12) as unsigned int
+            e.x = Get16Signed(u, 24)
+            e.y = Get16Signed(u, 26)
+            e.mods = Mods(Get16(u, 28) as unsigned int)
+        case 6:
+            e.kind = EventKind.MouseMove
+            e.window = Get32(u, 12) as unsigned int
+            e.x = Get16Signed(u, 24)
+            e.y = Get16Signed(u, 26)
+            e.mods = Mods(Get16(u, 28) as unsigned int)
+        case 9, 10:
+            e.kind = if (code == 9) EventKind.FocusIn else EventKind.FocusOut
+            e.window = Get32(u, 4) as unsigned int
+        case 12:
+            e.kind = EventKind.Redraw
+            e.window = Get32(u, 4) as unsigned int
+            e.x = Get16(u, 8) as int
+            e.y = Get16(u, 10) as int
+            e.width = Get16(u, 12) as int
+            e.height = Get16(u, 14) as int
+        case 22:
+            e.window = Get32(u, 8) as unsigned int
+            e.width = Get16(u, 20) as int
+            e.height = Get16(u, 22) as int
+            e.kind = EventKind.Resize
+        case 30:
+            try AnswerSelection(u)
+            return
+        case 33:
+            if ((Get32(u, 8) as unsigned int) == atomProtocols && (Get32(u, 12) as unsigned int) == atomDelete) {
+                e.kind = EventKind.Close
+                e.window = Get32(u, 4) as unsigned int
+            }
+        default:
+            return
+        }
+        if (e.kind != EventKind.None) {
+            queued.Add(e)
+        }
+    }
+
+    function KeysymOf(this, int keycode, unsigned int mods) -> unsigned int {
+        if (keysPerCode == 0 || keycode < minKey) {
+            return 0
+        }
+        unsigned long at = ((keycode - minKey) as unsigned long) * (keysPerCode as unsigned long)
+        if (at >= keysyms.Length()) {
+            return 0
+        }
+        unsigned int plain = keysyms[at]
+        unsigned int shifted = if (keysPerCode > 1) keysyms[at + 1] else 0
+        if ((mods & MOD_SHIFT) != 0 && shifted != 0) {
+            return shifted
+        }
+        return plain
+    }
+
+    // The keycode that types `keysym` (with Shift when `shift` comes back true), or 0.
+    public function KeycodeFor(this, unsigned int keysym, ref bool shift) -> int {
+        for i in 0..keysyms.Length() {
+            if (keysyms[i] == keysym) {
+                shift = keysPerCode > 1 && i % (keysPerCode as unsigned long) == 1
+                return minKey + ((i / (keysPerCode as unsigned long)) as int)
+            }
+        }
+        shift = false
+        return 0
+    }
+
+    // ---- the clipboard (the CLIPBOARD selection, ICCCM section 2)
+
+    // Offer `text` as the clipboard; `w` is the window that owns it (other programs ask that window for it).
+    public function SetClipboard(ref this, Window w, string_view text) throws WindowError {
+        clipboard = string(text)
+        clipboardOwner = w.id
+        string r = string("")
+        AddHead(ref r, 22, 0, 4)                           // SetSelectionOwner
+        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, atomClipboard, 4)
+        binary.PutLittle(ref r, 0, 4)
+        try Send(r.AsStr())
+    }
+
+    // The clipboard's text as UTF-8, asked through the server for `w` (so this program's own clipboard comes the same
+    // way); "" when nobody offers one or it does not come within `ms` milliseconds.
+    public function Clipboard(ref this, Window w, long ms) -> string throws WindowError {
+        string r = string("")
+        AddHead(ref r, 24, 0, 6)                           // ConvertSelection
+        binary.PutLittle(ref r, w.id, 4)
+        binary.PutLittle(ref r, atomClipboard, 4)
+        binary.PutLittle(ref r, atomUtf8, 4)
+        binary.PutLittle(ref r, atomPaste, 4)
+        binary.PutLittle(ref r, 0, 4)
+        try Send(r.AsStr())
+        while (true) {
+            string unit = try NextUnit(ms)
+            if (unit.Length() == 0) {
+                return string("")
+            }
+            string_view u = unit.AsStr()
+            if ((u[0] & 0x7f) == 31 && (Get32(u, 8) as unsigned int) == w.id) {   // SelectionNotify
+                if (Get32(u, 20) == 0) {
+                    return string("")                      // refused: property None
+                }
+                return try TakeProperty(w.id, atomPaste)
+            }
+            try Handle(u)
+        }
+        return string("")
+    }
+
+    function TakeProperty(ref this, unsigned int window, unsigned int property) -> string throws WindowError {
+        string r = string("")
+        AddHead(ref r, 20, 1, 6)                           // GetProperty, delete it after
+        binary.PutLittle(ref r, window, 4)
+        binary.PutLittle(ref r, property, 4)
+        binary.PutLittle(ref r, 0, 4)                      // any type
+        binary.PutLittle(ref r, 0, 4)
+        binary.PutLittle(ref r, 0x1000000, 4)              // up to 64 MiB
+        try Send(r.AsStr())
+        string reply = try Reply("GetProperty")
+        string_view u = reply.AsStr()
+        unsigned long format = u[1] as unsigned long
+        unsigned long n = Get32(u, 16) * (format / 8)
+        return string(text.ByteRange(u, 32, 32 + n))
+    }
+
+    // Another program asks for our clipboard: give it the text (UTF8_STRING or STRING) or the list of TARGETS, or refuse.
+    function AnswerSelection(ref this, string_view u) throws WindowError {
+        unsigned int requestor = Get32(u, 12) as unsigned int
+        unsigned int selection = Get32(u, 16) as unsigned int
+        unsigned int target = Get32(u, 20) as unsigned int
+        unsigned int property = Get32(u, 24) as unsigned int
+        if (property == 0) {
+            property = target
+        }
+        bool done = false
+        if (selection == atomClipboard && Get32(u, 8) == (clipboardOwner as unsigned long)) {
+            if (target == atomUtf8 || target == 31) {
+                string copy = string(clipboard.AsStr())
+                try SetProperty(requestor, property, target, copy.AsStr())
+                done = true
+            } else if (target == atomTargets) {
+                string r = string("")
+                AddHead(ref r, 18, 0, 6 + 3)
+                binary.PutLittle(ref r, requestor, 4)
+                binary.PutLittle(ref r, property, 4)
+                binary.PutLittle(ref r, 4, 4)              // ATOM
+                binary.PutLittle(ref r, 32, 4)
+                binary.PutLittle(ref r, 3, 4)
+                binary.PutLittle(ref r, atomTargets, 4)
+                binary.PutLittle(ref r, atomUtf8, 4)
+                binary.PutLittle(ref r, 31, 4)
+                try Send(r.AsStr())
+                done = true
+            }
+        }
+        string ev = string("")                             // SelectionNotify, through SendEvent
+        AddHead(ref ev, 25, 0, 11)
+        binary.PutLittle(ref ev, requestor, 4)
+        binary.PutLittle(ref ev, 0, 4)
+        ev.PushByte(31)
+        ev.PushByte(0)
+        binary.PutLittle(ref ev, 0, 2)
+        ev.Append(text.ByteRange(u, 4, 8))                                 // time
+        binary.PutLittle(ref ev, requestor, 4)
+        binary.PutLittle(ref ev, selection, 4)
+        binary.PutLittle(ref ev, target, 4)
+        binary.PutLittle(ref ev, if (done) property else 0, 4)
+        binary.PutLittle(ref ev, 0, 8)
+        try Send(ev.AsStr())
+    }
+
+    // ---- simulated input (the XTEST extension), for tests and automation
+
+    function Xtest(ref this) -> int throws WindowError {
+        if (xtest >= 0) {
+            return xtest
+        }
+        string r = string("")
+        AddHead(ref r, 98, 0, 2 + Padded(5) / 4)           // QueryExtension
+        binary.PutLittle(ref r, 5, 2)
+        binary.PutLittle(ref r, 0, 2)
+        r.Append("XTEST")
+        Pad(ref r)
+        try Send(r.AsStr())
+        string reply = try Reply("QueryExtension")
+        xtest = if (reply.AsStr()[8] != 0) reply.AsStr()[9] as int else 0
+        return xtest
+    }
+
+    function Fake(ref this, unsigned char type, unsigned char detail, int x, int y) throws WindowError {
+        int major = try Xtest()
+        if (major == 0) {
+            throw WindowError.Unsupported(string("simulated input: the server has no XTEST extension"))
+        }
+        string r = string("")
+        AddHead(ref r, major as unsigned long, 2, 9)       // FakeInput
+        r.PushByte(type)
+        r.PushByte(detail)
+        binary.PutLittle(ref r, 0, 2)
+        binary.PutLittle(ref r, 0, 4)                      // now
+        binary.PutLittle(ref r, 0, 4)                      // the root of the current screen
+        binary.PutLittle(ref r, 0, 8)
+        binary.PutLittle(ref r, ((x as long) as unsigned long) & 0xffff, 2)
+        binary.PutLittle(ref r, ((y as long) as unsigned long) & 0xffff, 2)
+        binary.PutLittle(ref r, 0, 8)
+        try Send(r.AsStr())
+    }
+
+    // Press (down) or release a key, as if typed; `keysym` as in events.
+    public function SimulateKey(ref this, unsigned int keysym, bool down) throws WindowError {
+        bool shift = false
+        int code = KeycodeFor(keysym, ref shift)
+        if (code == 0) {
+            throw WindowError.Unsupported($"simulated input: no key types keysym {keysym}")
+        }
+        if (shift && down) {
+            bool unused = false
+            try Fake(2, KeycodeFor(0xffe1, ref unused) as unsigned char, 0, 0)  // Shift_L
+        }
+        try Fake(if (down) 2 else 3, code as unsigned char, 0, 0)
+        if (shift && !down) {
+            bool unused = false
+            try Fake(3, KeycodeFor(0xffe1, ref unused) as unsigned char, 0, 0)
+        }
+    }
+    // Move the pointer to (x, y) of the screen.
+    public function SimulateMove(ref this, int x, int y) throws WindowError {
+        try Fake(6, 0, x, y)
+    }
+    // Press (down) or release mouse button `button` (1 left, 2 middle, 3 right).
+    public function SimulateButton(ref this, int button, bool down) throws WindowError {
+        try Fake(if (down) 4 else 5, button as unsigned char, 0, 0)
+    }
+
+    // Close the connection; the server removes this Display's windows.
+    public function Close(ref this) {
+        try {
+            try stream.Close()
+        } catch (net.NetError e) {
+        }
+    }
+}
+
+// The display named by $DISPLAY.
+public function Open() -> Display throws WindowError {
+    string name = string("")
+    if (!os.Env("DISPLAY", ref name) || name.Length() == 0) {
+        throw WindowError.NoDisplay(string("DISPLAY is not set"))
+    }
+    return try OpenNamed(name.AsStr())
+}
+
+// The display `name` ("host:N", ":N").
+public function OpenNamed(string_view name) -> Display throws WindowError {
+    when (os == windows) {
+        throw WindowError.Unsupported(string("windows on Windows (user32 and gdi32 are not reached yet)"))
+    }
+    Display d = Display()
+    try d.Connect(name)
+    return d
+}
+
+// ---- helpers
+
+function Get16(string_view s, unsigned long at) -> unsigned long {
+    return (s[at] as unsigned long) | ((s[at + 1] as unsigned long) << 8)
+}
+
+function Get16Signed(string_view s, unsigned long at) -> int {
+    long v = Get16(s, at) as long
+    return (if (v >= 32768) v - 65536 else v) as int
+}
+
+function Get32(string_view s, unsigned long at) -> unsigned long {
+    return Get16(s, at) | (Get16(s, at + 2) << 16)
+}
+
+// A request's first four bytes: its number, its data byte and its length in 4-byte words.
+function AddHead(ref string r, unsigned long opcode, unsigned long data, unsigned long words) {
+    r.PushByte(opcode as unsigned char)
+    r.PushByte(data as unsigned char)
+    binary.PutLittle(ref r, words, 2)
+}
+
+function Padded(unsigned long n) -> unsigned long {
+    return (n + 3) / 4 * 4
+}
+
+function Pad(ref string r) {
+    while (r.Length() % 4 != 0) {
+        r.PushByte(0)
+    }
+}
+
+// An 8-bit channel value placed in a visual's mask (the mask's lowest set bit is the channel's lowest bit).
+function Channel(unsigned int value, unsigned int mask) -> unsigned long {
+    unsigned int shift = 0
+    while (shift < 32 && ((mask >> shift) & 1) == 0) {
+        shift++
+    }
+    return ((value as unsigned long) << shift) & (mask as unsigned long)
+}
+
+function Unchannel(unsigned int pixel, unsigned int mask) -> unsigned int {
+    unsigned int shift = 0
+    while (shift < 32 && ((mask >> shift) & 1) == 0) {
+        shift++
+    }
+    return ((pixel & mask) >> shift) & 255
+}
+
+// The X key and button state (SETofKEYBUTMASK) as MOD_* bits: Shift 1, Control 4, Mod1 (Alt) 8.
+function Mods(unsigned int state) -> unsigned int {
+    return state & (MOD_SHIFT | MOD_CONTROL | MOD_ALT)
+}
+
+// The text a keysym types: Latin-1 keysyms are their code point, 0x1000000 + cp the Unicode ones (appendix A).
+function TextOf(unsigned int keysym, unsigned int mods) -> string {
+    string out = string("")
+    if ((mods & (MOD_CONTROL | MOD_ALT)) != 0) {
+        return out
+    }
+    unsigned int cp = 0
+    if ((keysym >= 0x20 && keysym <= 0x7e) || (keysym >= 0xa0 && keysym <= 0xff)) {
+        cp = keysym
+    } else if (keysym >= 0x1000100 && keysym <= 0x110ffff) {
+        cp = keysym - 0x1000000
+    }
+    if (cp != 0) {
+        out.Append($"{cp as char}")
+    }
+    return out
+}
+
+// The X protocol's error names (its section 4), for messages.
+function ErrorName(unsigned char code) -> string_view {
+    switch (code as int) {
+    case 1: return "Request"
+    case 2: return "Value"
+    case 3: return "Window"
+    case 4: return "Pixmap"
+    case 5: return "Atom"
+    case 6: return "Cursor"
+    case 7: return "Font"
+    case 8: return "Match"
+    case 9: return "Drawable"
+    case 10: return "Access"
+    case 11: return "Alloc"
+    case 12: return "Colormap"
+    case 13: return "GContext"
+    case 14: return "IDChoice"
+    case 15: return "Name"
+    case 16: return "Length"
+    case 17: return "Implementation"
+    default: return "unknown"
+    }
+    return "unknown"
+}
+
+// The MIT-MAGIC-COOKIE-1 for display `n` of this machine from $XAUTHORITY or ~/.Xauthority ("" when none). The file
+// is a list of entries, each family (2 bytes, big-endian), then address, display number, name and data, each a
+// 2-byte big-endian length and its bytes (the format Xau reads; written here from that description).
+function FindCookie(long n, ref string cookie) {
+    string path = string("")
+    if (!os.Env("XAUTHORITY", ref path) || path.Length() == 0) {
+        string home = string("")
+        if (!os.Env("HOME", ref home)) {
+            return
+        }
+        path = $"{home}/.Xauthority"
+    }
+    string data = string("")
+    try {
+        data = try fs.ReadAll(path.AsStr())
+    } catch (os.IoError e) {
+        return
+    }
+    string want = $"{n}"
+    string_view d = data.AsStr()
+    unsigned long at = 0
+    while (at + 2 <= d.length) {
+        at = at + 2                                        // family: any (local, wild, internet)
+        string_view parts0 = ""
+        string_view number = ""
+        string_view name = ""
+        string_view value = ""
+        for k in 0..4 {
+            if (at + 2 > d.length) {
+                return
+            }
+            unsigned long len = ((d[at] as unsigned long) << 8) | (d[at + 1] as unsigned long)
+            at = at + 2
+            if (at + len > d.length) {
+                return
+            }
+            string_view part = text.ByteRange(d, at, at + len)
+            at = at + len
+            if (k == 0) { parts0 = part }
+            if (k == 1) { number = part }
+            if (k == 2) { name = part }
+            if (k == 3) { value = part }
+        }
+        if (name == "MIT-MAGIC-COOKIE-1" && (number == want.AsStr() || number.length == 0)) {
+            cookie = string(value)
+            return
+        }
+    }
+}

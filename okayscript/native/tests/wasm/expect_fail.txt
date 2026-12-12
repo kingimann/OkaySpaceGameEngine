@@ -1,0 +1,34 @@
+# Programs of the native tests known not to work on wasm32 yet: <test id> <reason>. run_wasm.sh needs them to fail;
+# when one passes, take it off (docs/design/okayscript_wasm.md lists the work). Our own list.
+agree/lib_cmdline_log files: a browser page has no file system (okay.fs answers ENOSYS)
+agree/lib_fs_os files: a browser page has no file system (okay.fs answers ENOSYS)
+run/ctor_field_file files: a browser page has no file system (okay.fs answers ENOSYS)
+run/fs_files files: a browser page has no file system (okay.fs answers ENOSYS)
+run/fs_paths_temp files: a browser page has no file system (okay.fs answers ENOSYS)
+run/fs_seek files: a browser page has no file system (okay.fs answers ENOSYS)
+run/fs_truncate_sync files: a browser page has no file system (okay.fs answers ENOSYS)
+run/io_buffered files: a browser page has no file system (okay.fs answers ENOSYS)
+run/log_rotate files: a browser page has no file system (okay.fs answers ENOSYS)
+run/os_env_change files: the program also makes folders and starts programs, which a page cannot
+run/os_process processes: a page cannot start programs
+run/toplevel_args processes: the program starts itself again
+run/os_set_current_dir environment: run_tests.sh gives it OKAY_TEST_DIR and a folder
+run/os_clock environment: it expects PATH and a current folder with files; a page has neither
+run/deep_recursion stack: 50000 nested calls do not fit the browser's stack (about 1 MB in Chromium)
+run/err_recursion stack: its deepest case does not fit the browser's stack
+run/when_build target: the program defines OsName only for linux and windows, so web is refused at compile time (right)
+run/async_files files: a browser page has no file system (okay.fs answers ENOSYS)
+run/db_sqlite_file files: a browser page has no file system (okay.fs answers ENOSYS)
+run/osm_errors files: a browser page has no file system (okay.fs answers ENOSYS)
+run/osm_stream files: a browser page has no file system (okay.fs answers ENOSYS)
+run/xml_pull_file files: a browser page has no file system (okay.fs answers ENOSYS)
+run/async_process processes: a page cannot start programs
+run/async_net sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/http_messages sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/net_lookup sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/net_poller sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/net_tcp sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/net_udp sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/thread_async_echo sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/db_postgres_protocol sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
+run/db_redis_client sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)

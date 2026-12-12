@@ -652,7 +652,9 @@ library's own start (`__libc_start_main`), so `dlopen` works. Every other progra
 hosted program the standard library's `extern "C"` functions come from the C library (bound when the program loads), the
 threads `spawn` starts are the C library's (`pthread_create`; the thread pointer of OkayScript's own blocks is GS's
 base, as the C library owns FS), and the build constant `hosted` is true in `when` blocks. A program's own `extern "C"`
-declarations are still refused (OS2040); load the library with `okay.dylib`. What a hosted program needs on the machine
+declarations are still refused (OS2040); load the library with `okay.dylib`. A hosted program (and a static one) may be stripped:
+`strip --strip-all` leaves it working (every loaded byte is in a section, and the program header table sits right after
+the ELF header, where strip keeps it; 2026-12-12). What a hosted program needs on the machine
 that runs it: glibc on x86-64 (any distribution of the last decade). Not done: musl-based systems (Alpine), hosted
 linux-arm64 programs, a stack-overflow panic on a hosted program's own threads (a thread that overflows its stack ends
 the process with a plain SIGSEGV).

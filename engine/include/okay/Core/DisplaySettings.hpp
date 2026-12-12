@@ -64,6 +64,10 @@ enum class RendererSwitch : int {
     BlendedTransparency,  ///< see-through surfaces mixed in any order (weighted blended; OKAY_BLENDED_TRANSPARENCY)
     // Round 14: a terrain's painted layers on cliffs read along the world's axes (triplanar; lit.okayshader matLayers.w).
     TerrainCliffs,        ///< painted ground layers on cliffs keep their size instead of stretching (OKAY_TERRAIN_CLIFFS)
+    // Level of detail (visibility::LodBias, read by every renderer's LOD Group choice).
+    ObjectDetail,         ///< how far objects keep their detailed meshes: 0 low (half), 1 medium, 2 high, 3 ultra (twice)
+    LodCrossFade,         ///< a change of LOD level fades over a few frames with a dither (visibility::LodFadeFrames)
+    MeshMemory,           ///< mesh streaming budget: 0 256 MB, 1 512 MB, 2 1 GB, 3 2 GB (SceneRenderer::MeshBudgetBytes)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;
@@ -79,6 +83,19 @@ struct RendererSwitchInfo {
     const char* const* choices;   ///< `values` names; nullptr for off / on
     const char* env;
 };
+
+/// Where a switch stands in a settings list: its group (DisplaySettings::SwitchGroupName) and the switch it works
+/// with, if any (`parent`, RendererSwitch::Count: none): greyed out while the parent is off (`parentNeeds` < 0) or not
+/// at the value `parentNeeds`. DisplaySettings::SwitchRow lists every switch once, in the order the lists show them:
+/// the editor's Graphics features window and the game's Settings screen both draw from it, so a new switch cannot be
+/// in one and missing from the other.
+struct RendererSwitchRow {
+    RendererSwitch s;
+    int group;
+    RendererSwitch parent;
+    int parentNeeds;
+};
+constexpr int kRendererSwitchGroups = 11;
 
 /// What a quality level sets in the renderer's shared switches (declared in
 /// Render/SoftwareRenderer.hpp, read by the software path and by the OpenGL and Direct3D
@@ -258,6 +275,12 @@ struct DisplaySettings {
     // (tests, comparisons), and 0 where the device cannot run the feature. SetRendererSupport is the renderer's report of
     // what the device can run.
     static const RendererSwitchInfo& SwitchInfo(RendererSwitch s);
+    /// The settings lists' rows: row `i` of kRendererSwitches (every switch exactly once, grouped), and a group's
+    /// heading ("Light and shadow"; group in 0 .. kRendererSwitchGroups - 1).
+    static const RendererSwitchRow& SwitchRow(int i);
+    static const char* SwitchGroupName(int group);
+    /// False, with the reason in `why`, while the switch `row` works with is off or not at the value it needs.
+    static bool SwitchRowUsable(const RendererSwitchRow& row, std::string* why = nullptr);
     static int  RendererSwitchValue(RendererSwitch s);
     /// Set a switch (clamped to its values). False, with the reason in `why`, when the device cannot run a value other
     /// than off; nothing changes then. Saves the choice and bumps Generation() when it changes.
@@ -293,6 +316,11 @@ struct DisplaySettings {
     static void ApplyShadowQuality(int level);
     /// Texture streaming budget in bytes for TextureMemory level `level`.
     static float TextureBudgetBytes(int level);
+    /// Mesh streaming budget in bytes for MeshMemory level `level` (the same four sizes).
+    static float MeshBudgetBytes(int level) { return TextureBudgetBytes(level); }
+    /// visibility::LodBias() for ObjectDetail value `value` (0.5, 0.75, 1, 2): how many times farther than its own
+    /// thresholds an LOD Group keeps each level.
+    static float LodBiasOf(int value);
     /// The share of the width and height drawn for RenderScale value `value` (1, 0.85, 0.67, 0.5).
     static float RenderScaleOf(int value);
     /// The frame time in milliseconds DynamicResolution value `value` aims for (0 when off: 33.3, 16.7, 8.3).

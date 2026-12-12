@@ -953,7 +953,7 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
 
     p->PrepareTextures(scene);   // uploads are recorded on this frame's list, before its draws
 
-    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
+    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore, visibility::RenderViewId());
 
     // ---- Shadow-map depth pre-pass (directional cast shadows) -----------------
     // Render scene depth from the sun into the shadow texture, which the main pass

@@ -1546,6 +1546,7 @@ int SceneRenderer::PickViewSlot(const Mat4& vp, int w, int h) {
     m_views[old] = ViewState{};
     m_screenFx.ResetHistory(old);
     m_post.ResetAoHistory(old);
+    m_post.ResetExposure(old);   // a new camera does not start from the last one's adapted exposure
     return old;
 }
 

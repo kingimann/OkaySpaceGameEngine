@@ -6,6 +6,7 @@ import okay.json
 import okay.net
 import okay.sync
 import okay.thread
+import okay.validate
 
 // okay.http.router: requests sent to handlers by method and path, with named parts of the path, and JSON answers. For a
 // server:
@@ -242,6 +243,17 @@ public function JsonError(int status, string_view message) -> http.Response {
     json.AppendQuoted(ref body, message)
     body.Append("}")
     return http.NewResponse(status, body.AsStr(), "application/json")
+}
+
+// A 422 answer for a message whose declared rules failed (okay.validate.Check): {"error": "...", "problems":
+// [{"field", "rule", "message"}, ...]}, so a front end can show each problem by its field.
+public function Invalid(List<validate.Problem> problems) -> http.Response {
+    string body = string("{\"error\":")
+    json.AppendQuoted(ref body, validate.Describe(problems).AsStr())
+    body.Append(",\"problems\":")
+    json.AppendTo(ref body, problems)
+    body.Append("}")
+    return http.NewResponse(422, body.AsStr(), "application/json")
 }
 
 // ---- a threaded server (2026-12-12)

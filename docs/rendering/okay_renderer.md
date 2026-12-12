@@ -466,9 +466,18 @@ fought).
   at its own point (`uv + jitter`), so the part of the new frame blended in each frame does not step back and forth by
   the jitter. Its 3 x 3 neighbourhood (the clamp's box, the sharpening, the motion) stays the drawn pixels read at their
   centres: read at the de-jittered points they are bilinear mixes, the box narrows and clips the history of thin things
-  (a 1-pixel line settled at 0.84 of its 16-sample brightness instead of 1.0, the courtyard's clear coat lost 11 levels;
-  on Direct3D 11 (WARP) the traced reflection on the floor fell from 27 to 15, which this is expected to fix, unverified).
-  The thin line also checks the de-jitter's sign: undone the wrong way in y it settles at 0.89 (and fails 7 other checks). Before, a still edge changed by 10.1 grey levels a
+  (a 1-pixel line settled at 0.84 of its 16-sample brightness instead of 1.0, the courtyard's clear coat lost 11 levels).
+  The thin line also checks the de-jitter's sign: undone the wrong way in y it settles at 0.89 (and fails 7 other checks).
+  **The WARP flip (PR 1720, 2026-12-12):** on Direct3D 11 (WARP) the courtyard's traced mirror image of the sail read 15
+  instead of 27 (`okay_renderer_gl`'s combination step). Not TAA and not a sign or origin error: it was 14 without
+  anti-aliasing and 15 with TAA reading its own texel, and WARP's still-edge, fast-turn and thin-line figures matched
+  OpenGL's to the decimal. A probe that drew the courtyard afresh at points through the run read about 27 or about 15 from
+  one point to the next with the same ray-tracing state, so it followed how many frames ran before (which pair of a
+  frame-to-frame alternation it started on), and the other traced checks that failed in those runs (the denoise at frame
+  11, the glossy reflection, a see-through shadow) moved with it. After main's #1766 (level of detail), which reworked
+  RestartHistory and the per-frame sequence and per-camera state, every probe read 26 to 31 in every variant and the job
+  passed: #1766's reset of that state likely fixed it (not confirmed: the alternating state was not found by name).
+  Before, a still edge changed by 10.1 grey levels a
   frame and, in a fast turn (about 15 pixels a frame, the editor at 12 FPS) where little history is kept, each frame's
   error changed by 110 a frame against 71 without anti-aliasing: TAA made edges flicker more than none. Now 4.9 and 68
   (`okay_renderer_gl`, 64 x 64, llvmpipe). On the owner's own scene (448 objects, the Scene view camera, 640 x 360) the

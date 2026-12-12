@@ -3,6 +3,7 @@
 // winding numbers are written here from the papers named in Boolean.hpp and Predicates.hpp.
 #include "okay/Modeling/Boolean.hpp"
 #include "okay/Modeling/Predicates.hpp"
+#include "okay/Core/StringId.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <functional>
 #include <numeric>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -535,7 +537,26 @@ struct FaceCut {
             return O(a, b, p) * O(a, b, q) < 0 && O(p, q, a) * O(p, q, b) < 0;
         };
         const int limit = 40 * (int)(tris.size() + 8) * (int)(tris.size() + 8);
+        // Rounded places can make the flips go round in a circle: each step picks its flip from the triangles alone, so
+        // once the triangles repeat an earlier step's they cycle until the limit. Then the triangles the limit would
+        // stop on are worked out from the cycle (the same result, without running the circle tens of thousands of times).
+        std::vector<std::vector<std::array<int, 3>>> seen;
+        std::unordered_map<std::uint64_t, std::vector<int>> seenAt;
+        const std::size_t keepStates = std::max<std::size_t>(64, (std::size_t)2000000 / (tris.size() + 1));
         for (int step = 0; step < limit; ++step) {
+            if (seen.size() < keepStates) {
+                const std::uint64_t h = okay::StringId::HashOf(std::string_view(reinterpret_cast<const char*>(tris.data()), tris.size() * sizeof(tris[0])));
+                auto& at = seenAt[h];
+                int was = -1;
+                for (int i : at) if (seen[(std::size_t)i] == tris) { was = i; break; }
+                if (was >= 0) {
+                    const int cycle = step - was;
+                    tris = seen[(std::size_t)(was + (limit - step) % cycle)];
+                    break;
+                }
+                at.push_back((int)seen.size());
+                seen.push_back(tris);
+            }
             std::unordered_map<std::uint64_t, int> owner;
             for (std::size_t i = 0; i < tris.size(); ++i)
                 for (int k = 0; k < 3; ++k) owner[PairKey(tris[i][(std::size_t)k], tris[i][(std::size_t)((k + 1) % 3)])] = (int)i;

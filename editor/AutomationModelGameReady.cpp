@@ -160,15 +160,9 @@ void modelkit::AddModelGameReadyCommands(ModelCommandAdder& r) {
                       shapeVolume = modelVolume;
                   } else {   // parts: one box around each separate part
                       auto* comp = g->AddComponent<okay::CompoundCollider3D>();
-                      const std::vector<std::vector<int>> parts = om::LooseParts(m);
-                      for (const std::vector<int>& part : parts) {
-                          Vec3 a{1e30f, 1e30f, 1e30f}, b{-1e30f, -1e30f, -1e30f};
-                          for (int t : part) for (int k = 0; k < 3; ++k) {
-                              const Vec3 p = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + k]];
-                              a = Vec3{std::min(a.x, p.x), std::min(a.y, p.y), std::min(a.z, p.z)};
-                              b = Vec3{std::max(b.x, p.x), std::max(b.y, p.y), std::max(b.z, p.z)};
-                          }
-                          const Vec3 s = b - a;
+                      const std::vector<std::pair<Vec3, Vec3>> parts = LoosePartBoxes(m);
+                      for (const auto& box : parts) {
+                          const Vec3 a = box.first, b = box.second, s = b - a;
                           comp->AddBox((a + b) * 0.5f, Vec3{std::max(s.x, 1e-3f), std::max(s.y, 1e-3f), std::max(s.z, 1e-3f)});
                           shapeVolume += (double)s.x * s.y * s.z;
                       }

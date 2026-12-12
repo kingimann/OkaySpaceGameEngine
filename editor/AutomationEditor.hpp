@@ -128,6 +128,8 @@ okay::automation::Result TemplateDesign(const okay::json::Value& params, okay::m
 okay::automation::Result TemplateChange(const okay::modeling::guided::Recipe& stored, const okay::json::Value& params, okay::modeling::guided::Recipe& out);
 okay::automation::Result TemplateMesh(const okay::modeling::guided::Recipe& design, okay::Mesh& out);
 okay::automation::Result TemplateCheck(const okay::modeling::guided::Recipe& design);
+/// The objects with a model at or under `g` (active ones, `g` first, then its children in order): a model.build model's parts.
+void MeshParts(okay::GameObject* g, std::vector<okay::GameObject*>& out);
 /// model.repair on `mesh` (fixes in place; the answer lists what was done and what is left).
 okay::automation::Result Repair(okay::Mesh& mesh, const okay::json::Value& params);
 /// model.views on `mesh` (sizes times `scale`): each side's outline as text; the drawn views go to `views` when given.

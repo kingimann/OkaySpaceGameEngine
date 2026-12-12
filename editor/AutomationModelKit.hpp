@@ -561,11 +561,74 @@ inline Result Redesign(Call& c, EditorState& ed) {
 }
 
 
+/// The box (lowest and highest corner) of each separate part of `m` (om::LooseParts): model.collision's per-part boxes
+/// and model.fix's measure of them.
+inline std::vector<std::pair<Vec3, Vec3>> LoosePartBoxes(const Mesh& m) {
+    std::vector<std::pair<Vec3, Vec3>> out;
+    for (const std::vector<int>& part : om::LooseParts(m)) {
+        Vec3 a{1e30f, 1e30f, 1e30f}, b{-1e30f, -1e30f, -1e30f};
+        for (int t : part)
+            for (int k = 0; k < 3; ++k) { const Vec3 p = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + k]]; a = Vec3::Min(a, p); b = Vec3::Max(b, p); }
+        out.push_back({a, b});
+    }
+    return out;
+}
+
+/// A model.* answer in short (the `brief` option every modeling command takes, for AI callers that pay per word):
+/// numbers, true/false and short text stay; a list becomes its length (a list of problems becomes its first three codes
+/// or texts); an object keeps its own short fields one level down. Our own rule, nothing dropped silently: `brief` says
+/// what was shortened.
+inline Value BriefAnswer(const Value& data) {
+    if (!data.IsObject()) return data;
+    Value out = Value::Obj();
+    std::string cut;
+    for (const auto& kv : data.object) {
+        const std::string& k = kv.first;
+        const Value& v = kv.second;
+        if (v.IsNumber() || v.IsBool() || v.IsNull()) out.Set(k, v);
+        else if (v.IsString()) { if (v.string.size() <= 160) out.Set(k, v); else { out.Set(k, Value::Str(v.string.substr(0, 157) + "...")); } }
+        else if (v.IsArray()) {
+            const bool problems = k == "problems" || k == "left" || k == "notDone";
+            if (problems && !v.array.empty()) {
+                Value few = Value::Arr();
+                for (std::size_t i = 0; i < v.array.size() && i < 3; ++i) {
+                    const Value& p = v.array[i];
+                    const Value* code = p.IsObject() ? p.Get("code") : nullptr;
+                    few.Push(code ? *code : p.IsString() ? Value::Str(p.string.substr(0, 120)) : p);
+                }
+                out.Set(k, std::move(few));
+                if (v.array.size() > 3) out.Set(k + "More", Value::Num((double)v.array.size() - 3));
+            } else if (v.array.size() <= 3 && std::all_of(v.array.begin(), v.array.end(), [](const Value& x) { return x.IsNumber(); })) out.Set(k, v);   // a point or a size
+            else { out.Set(k + "Count", Value::Num((double)v.array.size())); cut += (cut.empty() ? "" : ", ") + k; }
+        } else if (v.IsObject()) {
+            Value inner = Value::Obj();
+            for (const auto& ikv : v.object)
+                if (ikv.second.IsNumber() || ikv.second.IsBool() || (ikv.second.IsString() && ikv.second.string.size() <= 80)) inner.Set(ikv.first, ikv.second);
+            const bool whole = inner.object.size() == v.object.size();
+            if (!inner.object.empty()) out.Set(k, std::move(inner));
+            if (!whole) cut += (cut.empty() ? "" : ", ") + k;
+        }
+    }
+    if (!cut.empty()) out.Set("brief", Value::Str("shortened: " + cut + " (ask again without brief for them)"));
+    return out;
+}
+
 /// Adds a modeling command to the table. A name the table refuses (taken, or malformed) must not vanish silently: it is
-/// logged, and counted for the test (ModelingCommandsRefused).
+/// logged, and counted for the test (ModelingCommandsRefused). Every model.* command also takes `brief` (BriefAnswer).
 struct ModelCommandAdder {
     Registry& table;
     void Add(okay::automation::Command c) {
+        bool hasBrief = false;
+        for (const auto& p : c.params) hasBrief |= p.name == "brief";
+        if (!hasBrief && c.name.rfind("model.", 0) == 0) {
+            c.params.push_back(ArgDefault("brief", ParamType::Boolean, "Answer in short: numbers, short text and counts instead of lists.", Value::Boolean(false)));
+            okay::automation::Handler inner = std::move(c.handler);
+            c.handler = [inner](Call& call) {
+                Result r = inner(call);
+                if (r.ok && call.Bool("brief", false)) r.data = BriefAnswer(r.data);
+                return r;
+            };
+        }
         const std::string name = c.name;
         if (table.Add(std::move(c))) return;
         ++ModelingCommandsRefused();

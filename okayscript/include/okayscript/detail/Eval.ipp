@@ -73,8 +73,33 @@ template <class V> inline bool IntArith(Tok op, std::int64_t x, std::int64_t y, 
     }
 }
 
+template <class V> V Arith(Tok op, const V& a, const V& b);
+/// Two tuples in order (T-26, design note 217): the first item that differs decides, then the shorter first; -1, 0, 1.
+template <class V> int TupleOrder(const V& a, const V& b) {
+    auto ta = a.AsArray(), tb = b.AsArray();
+    const std::size_t n = ta->size() < tb->size() ? ta->size() : tb->size();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (ValuesEqual((*ta)[i], (*tb)[i])) continue;
+        return Arith<V>(Tok::Lt, (*ta)[i], (*tb)[i]).AsBool() ? -1 : 1;
+    }
+    return ta->size() < tb->size() ? -1 : ta->size() > tb->size() ? 1 : 0;
+}
 template <class V> V Arith(Tok op, const V& a, const V& b) {
     using Vec = VecOf<V>;
+    if constexpr (HasInt<V>::value) {   // two tuples: `==` and order item by item (design note 217)
+        auto ta = a.AsArray(), tb = b.AsArray();
+        if (ta && tb && (ta->tuple || tb->tuple)) {
+            switch (op) {
+                case Tok::Eq: return V{ValuesEqual(a, b)};
+                case Tok::Ne: return V{!ValuesEqual(a, b)};
+                case Tok::Lt: return V{TupleOrder(a, b) < 0};
+                case Tok::Gt: return V{TupleOrder(a, b) > 0};
+                case Tok::Le: return V{TupleOrder(a, b) <= 0};
+                case Tok::Ge: return V{TupleOrder(a, b) >= 0};
+                default: break;
+            }
+        }
+    }
     if constexpr (HasInt<V>::value) {   // the typed number model (detail/TypedNumbers.hpp): the native compiler's rules
         if (a.IsTypedNumber() || b.IsTypedNumber()) {
             V out;
@@ -187,6 +212,14 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
     if (a.IsString()) {   // "hello"[1] is "e"; outside the text: ""
         const std::string s = a.AsString();
         const int i = SafeInt(index.AsFloat());
+        if constexpr (detail::HasInt<V>::value) {
+            // the typed number model (one language, design note 216): a byte, an `unsigned char`, as natively; past the
+            // end the native panic
+            if (detail::TypedNumbersOn()) {
+                if (i < 0 || i >= (int)s.size()) detail::IndexPanic(index, s.size());
+                return V::Int((std::int64_t)(unsigned char)s[(std::size_t)i], IntKind::U8);
+            }
+        }
         if (i < 0 || i >= (int)s.size()) return V{std::string()};
         return V{std::string(1, s[(std::size_t)i])};
     }
@@ -871,6 +904,8 @@ V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok o
         if (detail::TypedNumbersOn()) detail::IndexPanic(index, v->size());
     } else if (auto m = a.AsMap()) {
         const std::string k = index.AsString();
+        // `m[k] += v` changes a value that must be there, as natively (design note 216)
+        if (!m->count(k) && detail::TypedNumbersOn()) throw PanicError("the Map has no such key", 0);
         V cur = m->count(k) ? (*m)[k] : V{};
         (*m)[k] = detail::ItemFor(a, apply(cur));
         return (*m)[k];

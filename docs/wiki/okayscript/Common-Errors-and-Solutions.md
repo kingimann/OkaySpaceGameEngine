@@ -27,10 +27,13 @@ file.okay:LINE:COLUMN: error CODE: message
 - One run reports **every independent mistake** it finds (since 2026-12-09), each in this form, the first one found
   first and the others in file order; at most 20, then a line that says how many more. A mistake that only follows
   from an earlier one is not reported: a variable whose declaration failed is not "unknown" where it is used. While
-  the file does not parse, only its syntax mistakes are listed. So fix what is listed and compile again; there may be
-  more behind a mistake in a declaration.
+  the file does not parse, only its syntax mistakes are listed (since 2026-12-12 every broken statement of a function,
+  not only the first). So fix what is listed and compile again; there may be more behind a mistake in a declaration.
 - A line `did you mean \`name\`?` under the caret is the compiler's guess for an unknown name, type, field, method,
-  enum case, named argument or module: the one known name that is close to what was written. It is only a guess.
+  enum case, named argument or module, or for a misspelt keyword at the start of a statement or declaration
+  (`retrun`, `whiel`, `strcut`): the one known word that is close to what was written. It is only a guess.
+- `--report json` prints the same as one line of JSON per mistake, for tools
+  ([Compiler Commands and Options](Compiler-Commands-and-Options#how-mistakes-are-reported)).
 - A line with `warning` instead of `error` (codes `OS3xxx`) does not stop the build: see [Warnings](#warnings).
 - `LINE` and `COLUMN` start at 1. The column points at the token the error is about (an operator, a name, the start
   of a value).
@@ -246,6 +249,8 @@ build and does not change the exit code. `--warnings-as-errors` makes a warning 
 | OS3004 | code that is never reached | ``this code is never reached: the `return` before it always leaves`` (also `break`, `continue`, `throw`, `panic`) |
 | OS3005 | a local variable that is given values and never read | ``` `x` is given a value that is never read ``` |
 | OS3006 | a comparison that is always true or always false | `this comparison is always true: an unsigned int is never below 0` |
+| OS3007 | a local or parameter that hides a function, a type or `print` | ``the variable `Count` hides the function `Count` (line 1) here (rename it, or name it `_Count`)`` |
+| OS3008 | a dropped result of a call that changes nothing | ``the result of `Doubled` is not used, and the call changes nothing (`Doubled` only works out a value): use the result, or remove the call`` |
 
 Two ways to say "this is meant": start the name with `_` (variables and parameters), or put the comment
 `// allow(OS3002)` on the line the warning points at (any code; several as `// allow(OS3001, OS3005)`).
@@ -356,6 +361,43 @@ An unsigned value is never below 0, so `u < 0` and `0 > u` are always false, and
 Usually the variable was meant to be signed, or the test was meant to be `> 0`. Only a literal `0` beside a value
 that is not a constant is reported, and not inside a generic function (where the same line is right for signed
 types).
+
+### OS3007: a name that hides a function or a type
+
+```okayscript warning=OS3007
+struct Point {
+    public int x
+}
+
+int Point = 3
+print(Point)
+```
+
+A local variable or a parameter with the name of a function or a type of the module (or of a prelude function, or
+`print`) hides it from there on: `Point { x = 1 }` or `Point(..)` below it would mean the variable, and the error
+would be hard to read. Rename the variable. A local that hides another local, a parameter, a field or a module
+variable is not a warning but a mistake (OS2004).
+
+### OS3008: a result that is dropped
+
+```okayscript warning=OS3008
+struct Money {
+    public long cents
+
+    public function Plus(long more) -> Money {
+        return Money { cents = cents + more }
+    }
+}
+
+Money m = Money { cents = 100 }
+m.Plus(50)
+print(m.cents)
+```
+
+`Plus` gives a new value and cannot change `m`, so the call does nothing: it was meant as `m = m.Plus(50)`. Only
+reported where the compiler can see the call changes nothing (a method of a plain struct that takes `this` to read and
+is one `return` of a value worked out from it); a call that may print, write a file or change memory is never
+reported.
 
 ## Common mistakes and fixes
 
@@ -2312,7 +2354,7 @@ innermost first. Panics cannot be caught.
 | `integer overflow in T addition` (`subtraction`, `multiplication`, `negation`) | `+ - *`, unary `-`, `++`, `--`, `+= -= *=` overflow | no: wraps |
 | `invalid character value (value N)` | `unsigned int as char` with a surrogate or a value above `0x10FFFF` | yes |
 | `Pop on an empty List`, `RemoveLast on an empty List` | `List.Pop()` or `List.RemoveLast()` with no items | yes |
-| `the Map has no such key` | `Map.Get(key)` or `map[key]` for a missing key | yes |
+| `the Map has no such key` | `Map.Get(key)`, `map[key]` or `map[key] += v` for a missing key (`map[key] = v` adds it) | yes |
 | `this slot of the Map is empty` | `KeyAt`/`ValueAt` on an empty slot | yes |
 | `out of memory` | the heap could not get memory from the operating system | yes |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | a class object changed through another reference while it is borrowed | yes |

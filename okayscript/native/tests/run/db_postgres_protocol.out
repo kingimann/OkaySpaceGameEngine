@@ -79,8 +79,8 @@ connection:
   S Sync
   X Terminate
 failures:
-  not supported: the server wants an MD5 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now
-  not supported: the server wants a SCRAM-SHA-256 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now
+  not supported: the server wants an MD5 password, which okay.db.postgres does not do (okay.crypto has no MD5; store the password with scram-sha-256)
+  cannot connect: the server asks for a password and none was given
   cannot connect: 3D000: database "game" does not exist
   cannot connect: the server asks for a password and none was given
   not supported: the server asks for an authentication method okay.db.postgres does not have (number 7: Kerberos, GSSAPI or SSPI)

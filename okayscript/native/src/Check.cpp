@@ -5610,6 +5610,7 @@ private:
         case StmtKind::Assign:
         case StmtKind::IncDec: {
             if (PropertyWrite(s)) return;  // design note 75: a property's `set`
+            if (MapIndexSet(s)) return;    // design note 215: `m[k] = v` adds a missing key, as `m.Set(k, v)`
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             topTarget_ = plain ? &target : nullptr;
@@ -5712,11 +5713,17 @@ private:
                 return;
             }
             if (InterpAppendStmt(s)) return;  // `s.Append($"..")`: the pieces straight into s (round E5)
-            if (s.expr->kind != ExprKind::Call && s.expr->kind != ExprKind::Await && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?."))
+            if (s.expr->kind != ExprKind::Call && s.expr->kind != ExprKind::Await && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?.")) {
+                // a lone word that is a misspelt keyword (`retun`, `brek`): say which (step 13)
+                if (s.expr->kind == ExprKind::Name)
+                    FailMeant("OS2013", s.line, s.col, "this statement does nothing", s.expr->text,
+                              {"return", "break", "continue"});
                 Fail("OS2013", s.line, s.col, "this statement does nothing");
+            }
             Check(*s.expr, nullptr);
             Consume(*s.expr, false);
             if (s.expr->builtin == kPanic) flow.dead = true;  // the program ends there
+            UnusedResult(*s.expr);
             return;
         case StmtKind::If: {
             // `if (x is Circle c)`, `if (x is Has(v) && v > 0)`: the names are in the `then` part only
@@ -7728,6 +7735,71 @@ private:
         d.message = std::string("this comparison is always ") + answer + ": " + A(t->name) + " is never below 0";
         report_->warnings.push_back(std::move(d));
     }
+    // Step 13 (warning OS3008): the result of a call is dropped, and the call can change nothing, so dropping it is a
+    // mistake (`v.Normalized()` written for `v = v.Normalized()`). "Changes nothing" is kept narrow so the warning is
+    // never wrong: a method of a struct (not a class) whose fields hold no pointer, class object, slice or function
+    // value, that takes `this` and every other parameter to read only (none of them such a value either), and whose
+    // body is one `return` of an expression that calls nothing but other such methods (no `unsafe`, no print, no
+    // library call). Only in code a person wrote for one type (not a generic's copy); a call with `try` is left alone.
+    static bool PlainType(const Program& P, const Type* t, int depth = 0) {
+        if (!t || depth > 8) return false;
+        switch (t->kind) {
+        case Type::Kind::Int: case Type::Kind::Bool: case Type::Kind::Float: case Type::Kind::Char: case Type::Kind::Enum:
+            return true;
+        case Type::Kind::Array:
+            return PlainType(P, t->elem, depth + 1);
+        case Type::Kind::Struct: {
+            if (t->isClass) return false;
+            for (const StructInfo& si : P.structs)
+                if (si.type == t) {
+                    for (const FieldInfo& f : si.fields)
+                        if (!PlainType(P, f.type, depth + 1)) return false;
+                    return true;
+                }
+            return false;
+        }
+        default:
+            return false;  // strings, pointers, slices, functions, interfaces, class objects: they reach other memory
+        }
+    }
+    bool PureMethod(int callee, int depth = 0) const {
+        if (callee < 0 || depth > 4) return false;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(callee)];
+        if (g.methodOf < 0 || !g.result || g.result == voidT || g.refResult || g.isUnsafe || !g.decl || !g.decl->body ||
+            g.decl->cExtern || P.structs[static_cast<std::size_t>(g.methodOf)].isClass || !PlainType(P, g.result))
+            return false;
+        for (std::size_t i = 0; i < g.params.size(); ++i)
+            if ((i < g.modes.size() && g.modes[i] != ParamMode::Read) || !PlainType(P, g.params[i])) return false;
+        const Stmt& b = *g.decl->body;
+        if (b.kind != StmtKind::Block || b.body.size() != 1 || !b.body[0] || b.body[0]->kind != StmtKind::Return ||
+            !b.body[0]->expr)
+            return false;
+        return PureExpr(*b.body[0]->expr, depth);
+    }
+    bool PureExpr(const Expr& e, int depth) const {
+        if (e.kind == ExprKind::Call && !PureMethod(e.callee, depth + 1)) return false;
+        if (e.lambda || e.stmt || e.tryKind != 0) return false;
+        for (std::size_t i = e.kind == ExprKind::Call ? 1 : 0; i < e.kids.size(); ++i)
+            if (e.kids[i] && !PureExpr(*e.kids[i], depth)) return false;
+        if (e.kind == ExprKind::Call && !e.kids.empty() && e.kids[0] && e.kids[0]->kind == ExprKind::Field &&
+            !e.kids[0]->kids.empty() && e.kids[0]->kids[0] && !PureExpr(*e.kids[0]->kids[0], depth))
+            return false;
+        return !e.orElse || PureExpr(*e.orElse, depth);
+    }
+    void UnusedResult(const Expr& e) {
+        if (!report_ || !fn || !fn->tbind.empty() || e.kind != ExprKind::Call || e.tryKind != 0) return;
+        if (!PureMethod(e.callee)) return;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        Diagnostic d;
+        d.code = "OS3008";
+        d.file = fn->file;
+        d.line = e.line;
+        d.col = e.col;
+        d.warning = true;
+        d.message = "the result of `" + g.decl->name + "` is not used, and the call changes nothing (`" + g.decl->name +
+                    "` only works out a value): use the result, or remove the call";
+        report_->warnings.push_back(std::move(d));
+    }
     const Type* Binary(Expr& e, const Type* want) {
         Expr& l = *e.kids[0];
         Expr& r = *e.kids[1];
@@ -8563,6 +8635,16 @@ private:
             if (arg.refArg) FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `ref`: leave `ref` out");
             if (arg.ownArg && mode != ParamMode::Own)
                 FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `own`: leave `own` out");
+            // A text literal given to a `Map<string, V>`'s method where a `string` is wanted (a key, or a value of
+            // `Map<string, string>`): the `string` made from it, as `okayscript script` reads `m["key"]` (design note 215)
+            if (!done && arg.kind == ExprKind::Str && IsTextString(pt) && g.methodOf >= 0 &&
+                IsMapStruct(g.methodOf)) {
+                auto lit = std::make_unique<Expr>(std::move(arg));
+                Expr made = MakeNode(ExprKind::Call, lit->line, lit->col);
+                made.kids.push_back(MetaLiteral(ExprKind::Name, *lit, "string"));
+                made.kids.push_back(std::move(lit));
+                arg = std::move(made);
+            }
             Require(arg, done ? done : Check(arg, pt), pt);
             Consume(arg, mode == ParamMode::Own);
         }
@@ -13938,6 +14020,10 @@ private:
         return R;
     }
     // Round E6: 1 for okay.collections' List<T>, 2 for its Map<K, V>, else 0; and their type arguments.
+    bool IsMapStruct(int structId) const {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(structId)];
+        return si.templ >= 0 && si.module == "okay.collections" && P.structs[static_cast<std::size_t>(si.templ)].name == "Map";
+    }
     int CollectionKind(const Type* t) const {
         if (!t || t->kind != Type::Kind::Struct || t->isClass) return 0;
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
@@ -14094,6 +14180,26 @@ private:
     }
     // `s.Append($"..")` as a statement, s a string in a plain place: the pieces are appended to s one by one, the code a
     // person writes by hand (no string in between).
+    // `m[k] = v` on an okay.collections Map (design note 215): `m.Set(k, v)`, which adds the key when it is missing
+    // (it panicked: `At` gives a place only for a key that is there), as the script VM does; one statement, the same
+    // lookup. Only a plain `=`: `m[k] += 1` changes a value that must be there, as before.
+    bool MapIndexSet(Stmt& s) {
+        if (s.kind != StmtKind::Assign || s.op != "=" || !s.target || s.target->kind != ExprKind::Index || !fn) return false;
+        Expr& target = *s.target;
+        std::unique_ptr<Expr> probe = CloneExpr(target.kids[0].get());
+        if (CollectionKind(Check(*probe, nullptr)) != 2) return false;
+        std::vector<std::unique_ptr<Expr>> args;
+        args.push_back(std::move(target.kids[1]));
+        args.push_back(std::move(s.expr));
+        auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, s.line, s.col));
+        ToMethodCall(*call, std::move(target.kids[0]), "Set", std::move(args));
+        s.kind = StmtKind::ExprStmt;
+        s.target.reset();
+        s.op.clear();
+        s.expr = std::move(call);
+        Statement(s);
+        return true;
+    }
     bool InterpAppendStmt(Stmt& s) {
         Expr& c = *s.expr;
         if (c.kind != ExprKind::Call || c.kids.size() != 2 || c.tryKind || c.spawn || c.kids[0]->kind != ExprKind::Field ||

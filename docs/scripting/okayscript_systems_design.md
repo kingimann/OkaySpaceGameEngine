@@ -13556,3 +13556,88 @@ an owner decision (natively a `Map<string_view, V>` or `string("key")`).
 
 **Written from, and IP.** Written from our own `okay.collections` List and the VM's list code, in our own words.
 **Possible IP conflicts:** none found.
+
+## 215. One library surface, second step: Map keys, `m[k] = v`, `m.Get(k)`, text byte methods (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-28, L-31, L-53 (work order step 9). The owner's decision (2026-12-12, through the coordinator): scripts
+are not broken; the compiled side moves toward them. In `okayscript script`, `m["key"]`, `m.Has("a")` and
+`m.Set("c", 3)` on a `Map<string, V>` worked; natively the literal is a `string_view` and each was "expected string,
+found string_view" (OS2002).
+
+**What changed.** When a call of a `Map`'s method (from `okay.collections`, the index operator's `Get`/`At` included)
+is given a text literal where a `string` is wanted (a key, or a value of `Map<string, string>`), the checker makes the
+argument `string("..")` before checking it (`Args`, `IsMapStruct`), so the program reads as written in a script. Only a
+literal: a `string_view` variable is still refused (a view would need a copy the program did not ask for), and the
+message stays. Nothing else changes: a program that compiled before compiles to the same code.
+
+**Speed.** The literal's `string` is made for the call, as `string("..")` written by hand would be; no benchmark uses a
+text-keyed `Map<string, V>` with literal keys (the benchmark check passes unchanged). A lookup that does not allocate (a
+`string_view` key against `string` keys) needs `Map` to compare a view with its keys; left for later.
+
+**`m[k] = v` adds a missing key on both sides** (the owner's choice: as scripts do, if it costs compiled code
+nothing). Natively it was `m.At(k) = v`, and `At` panics for a missing key. The checker now reads a plain `=` to an
+item of an okay.collections Map as `m.Set(k, v)` (`MapIndexSet`), one statement and one lookup as before; `m[k] += 1`
+still changes a value that must be there. The benchmark check is unchanged (no benchmark wrote a Map item with `=`).
+
+**`m.Get(k)` is one API.** Both sides give the value and panic on a missing key ("the Map has no such key"); the
+difference seen was `m.Get(k) ?? d`, which natively is OS2002 (`??` needs a `T?` on its left) and the VM ran. In
+`okayscript script` a `??` whose left side has a known type that is no `T?` is now refused the same way (a declared
+variable, a literal, `m.Get(k)` of a declared Map, a field, a call of the file's function); no tracked script was
+refused by it (every tracked `.okay` file compiled with `okayscript --compile`).
+
+**Text methods.** okay.text's `ByteRange(a, b)` (the bytes, the native panic past the end), `Compare(other)` (-1, 0,
+1) and `IsValidUtf8()` (RFC 3629: no overlong forms, no surrogates, nothing past U+10FFFF) are text methods in the
+script VM too. Still different: `s[i]` of a `string_view` is a byte natively and a one-character text in the VM (a
+script change that would need its own owner decision), and `s.Hash()` is native only.
+
+**Tests.** `both/agree/map_text_keys`, `map_index_adds`, `text_byte_methods`; `both/refuse/map_get_coalesce`,
+`coalesce_not_optional`; `both/panic/text_byte_range_out`; `bad/map_key_view_variable`.
+
+**Written from, and IP.** Written from our own checker and `okay.collections`. **Possible IP conflicts:** none found.
+
+## 216. One library surface, third step: `s[i]` is a byte in scripts, `s.Hash()`, `m[k] += v` (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-27, L-53 (work order step 9). The owner's decisions (2026-12-12, through the
+coordinator): the compiled behaviour is the language.
+
+- **`s[i]` of a `string_view` is a byte** in `okayscript script` as natively: an `unsigned char` (`"hello"[1]` is 101),
+  and an index past the end is the native panic (`index out of bounds (index i, length n)`, exit 70). The VM gave a
+  one-character text and "" past the end, a wrong answer for any program that adds or compares the byte. Every tracked
+  `.okay` script and example (96 outside the native tests and the library) was searched for indexing that used the
+  text, and the VM's own tests and the command-line cases run unchanged: none relied on it. The engine's rules keep the
+  text (their scripts are not typed).
+- **`s.Hash()`** is okay.hash's `HashStr` in the VM too (its byte loop and mixing, written again from our own
+  `hash.okay`), the same number on both sides.
+- **`m[k] += v` of a missing key** panics on both sides ("the Map has no such key"): it changes a value that must be
+  there. The VM added the key with the value treated as nothing; `m[k] = v` adds a key on both sides (design note 215).
+
+**Speed.** The VM's `s[i]` makes a number instead of a text (no allocation); the compiled side is unchanged.
+
+**Tests.** `both/agree/string_view_bytes`; `both/panic/string_view_index_out`, `map_compound_missing`.
+
+**Written from, and IP.** Written from our own `okay.hash` and the VM's index code. **Possible IP conflicts:** none
+found.
+
+## 217. Tuples in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-26 (work order step 8). Natively round E6 gave unnamed tuples (okay.core's Tuple2 to
+Tuple4); `okayscript script` had none (`-> (long, long)` was a parse error).
+
+**Existing code (rules 19c, 19d).** The VM's list value (`ValueList`, marked like a fixed array in design note 212), its
+list unpacking (`var [a, b] = ..`, DestructureStmt), its printing (`Value::AsString`), equality (`ValuesEqual`) and
+operators (`Arith`), and the type readers (`SkipFunctionType`, `ParseResultType`, `SkipTypeSuffix`). Extended in place.
+
+**What changed.** A tuple is a list marked `tuple`: `(a, b)` (two to four items, typed model only) is
+`__tuple(a, b)`; it prints `(a, b)`; `==` and `!=` compare item by item and `< <= > >=` in order (the first item that
+differs decides, `TupleOrder`); `Sort` of a List of tuples uses that order; a Map key is its printed text, so equal
+tuples are one key. `var (a, b) = t` unpacks it as a list (`_` skips), with the count checked against a tuple written
+there (OS2162). The types `(T, U)` are read in a declaration, a parameter, a result and a type argument
+(`List<(string_view, long)>`) and not checked further. Five items or more is OS2162, as natively.
+
+**Not done:** the item types of a tuple are not checked in the VM; an unpack of a tuple a call gives is not counted
+while reading.
+
+**Tests.** `both/agree/tuples` (the native `run/tuples` program); `both/refuse/tuple_too_long`, `tuple_unpack_count`.
+
+**Written from, and IP.** Written from our own round E6 rules and the VM's list code. **Possible IP conflicts:** none
+found.

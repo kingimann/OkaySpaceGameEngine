@@ -1,0 +1,12 @@
+// `m[k] = v` adds a missing key and changes a present one, on both sides (design note 215): natively it is `m.Set(k, v)`.
+Map<string, long> m = {"a": 1}
+m["b"] = 2
+m["a"] = 5
+print(m["a"] + m["b"])
+print(m.Length())
+Map<long, long> c = Map<long, long>()
+for (long i = 0; i < 4; i++) {
+    c[i % 2] = i
+}
+print(c[0] + c[1])
+print(c.Length())

@@ -2,7 +2,8 @@
 // Compile errors of the native compiler (design note section 4.3): a code, a line, a column and a short plain message.
 // The driver prints each as "file:line:col: error CODE: message" with the source line and a caret under the column.
 // Since design note 117 one run reports every independent mistake it can (the parser goes on at the next top-level
-// declaration, the checker at the next statement or function), up to kMaxErrorsShown, and the warnings (Warn.hpp,
+// declaration, and since step 13 at the next statement inside a body; the checker at the next statement or
+// function), up to kMaxErrorsShown, and the warnings (Warn.hpp,
 // OS3xxx). Inside the parser and the checker a mistake is still a thrown CompileError; the places that go on catch it.
 // Our own code.
 #include <stdexcept>

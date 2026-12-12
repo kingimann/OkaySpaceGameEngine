@@ -39,10 +39,18 @@ void Append(PolyMesh& dst, const PolyMesh& src) {
         dst.faces.push_back(std::move(f));
     }
     for (const auto& s : src.seams) dst.SetSeam(s.first + base, s.second + base, true);
+    // Slot colours: a slot the joined model has no colour for yet takes the part's (the first part's wins).
+    for (std::size_t i = dst.slotColors.size(); i < src.slotColors.size(); ++i) dst.slotColors.push_back(src.slotColors[i]);
 }
 
+// Every face takes the slot and the colour; a slot above 0 gets that colour in the slot table too (slots below it that
+// no part named are white), so every slot a model uses has a colour. The faces keep their own colour, so nothing looks
+// different.
 void Paint(PolyMesh& m, int material, const Color& color) {
     for (PolyFace& f : m.faces) { f.material = material; f.hasColor = true; f.color = color; }
+    if (material <= 0) return;   // slot 0 alone is no slot table (as before)
+    if ((int)m.slotColors.size() <= material) m.slotColors.resize((std::size_t)material + 1, Color{1, 1, 1, 1});
+    m.slotColors[(std::size_t)material] = color;
 }
 
 void OrientOutward(PolyMesh& m, const Vec3& centre) {

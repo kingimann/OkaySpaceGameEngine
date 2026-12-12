@@ -13253,3 +13253,27 @@ module arrays read and written with atomics inside `unsafe` (two threads may loa
 crypto functions can be called from spawned threads. Tested on linux-x64 with published vectors
 (`run/crypto_vectors.okay`: FIPS 180-4, RFC 4231, 6455, 7693, 7748, 7914, 8032). Windows: written, not run.
 
+**Streamed HTTP bodies** (`okay.http`): BodyReader (Open, OpenGet, Stream) with the framing rules of ReadBody, which now
+asks Framing (one place for the Content-Length/chunked/to-the-end decision and the smuggling refusals) and ReadChunkSize
+(one chunk-size parser for both); ReadResponse is ReadResponseHead plus the body. Uploads: WriteRequestHead (the head with
+"Transfer-Encoding: chunked"), WriteChunk, EndChunks; WriteRequest shares RequestHead with it. Test:
+`run/http_stream.okay` (3 MB Content-Length, 300 chunks with extensions and a trailer, to-the-end, an early stop, the
+limit, a stalled server, a chunked upload read by ReadRequest).
+
+**TLS** (`okay.tls`, `okay.https`): OpenSSL's libssl loaded with okay.dylib, the engine client's rules (TLS 1.2+, SNI,
+SSL_VERIFY_PEER, SSL_set1_host or X509_VERIFY_PARAM_set1_ip_asc, the CA store order, a verified peer certificate
+required; nothing turns verification off), plus a server (TLS_server_method, a PEM chain and key, checked to match). The
+session is attached to the TcpStream itself (AttachTls: its session and the address of okay.tls's table of SSL_read,
+SSL_write, SSL_get_error, SSL_pending, SSL_shutdown, SSL_free), so okay.net never imports okay.dylib (a program that uses
+only sockets stays static) and every protocol on a TcpStream gets TLS the same way; the socket is non-blocking under TLS
+and Read/Write wait on WANT_READ/WANT_WRITE within the timeout. An end without close_notify is NetError.Tls (a body cut
+short must not look complete). NetError.Tls carries no text (a payload would make NetError a value that moves, breaking
+every `last = e`); tls.LastError() keeps the reason per thread. okay.https parses https URLs through http.ParseUrl
+(port 443 when none) and uses http.PrepareRequest, Stream and ServeConnection. Windows (SChannel): not done, NotSupported.
+Test: `tests/tls/run_tls.sh` makes a CA, a server certificate for localhost and 127.0.0.1 and an untrusted CA with the
+openssl program, starts `openssl s_server -WWW`, and runs `tls_client_server.okay` (16 lines: an OkayScript HTTPS
+server and client, POST, a 200,000-byte body streamed, a plain client refused, an untrusted CA, a wrong host, an IP
+address, the system store refusing the test CA, chunked over TLS, and openssl's server with a trusted and an untrusted CA).
+
+**Threads in objects**: already done by design note 96 (`interop/threads_obj`, `net_obj`, `panic_thread_obj`, run by
+run_interop.sh); OpenWar's note predates it. Nothing changed for it here.

@@ -100,7 +100,7 @@ also in the installer), in every exported desktop game (`editor/BuildGame.cpp`) 
 ## Cryptography libraries OkayScript programs load while running (allowed by the owner, 2026-12-12)
 
 The owner, 2026-12-12: "cryptography you can use third party to add", then "third party only for crpyto". OkayScript's
-`okay.crypto` (`okayscript/okay/crypto.okay`) and its planned TLS call these libraries; none of their code is in the
+`okay.crypto` (`okayscript/okay/crypto.okay`) and `okay.tls` (`okayscript/okay/tls.okay`) call these libraries; none of their code is in the
 repository, linked into the compiler or shipped: a program loads them with `okay.dylib` when it first needs them, from
 the machine it runs on. Nothing of OkayScript writes a cryptographic algorithm itself (CLAUDE.md rule 18).
 
@@ -108,6 +108,7 @@ the machine it runs on. Nothing of OkayScript writes a cryptographic algorithm i
 |---|---|---|---|---|
 | [libsodium](https://libsodium.org) 1.0.15 or later | SHA-256, SHA-512, BLAKE2b, HMAC-SHA-256/512, Argon2id, Ed25519, X25519, XChaCha20-Poly1305, constant-time compare, wiping | ISC | Linux `libsodium.so.26`, `.so.23`, `libsodium.so` (the system's package); Windows `libsodium.dll` beside the program or on `PATH` | those functions throw `CryptoError.Unavailable` naming the files tried |
 | OpenSSL `libcrypto` 1.1 or 3 (Linux) | SHA-1 (only for protocols that need it, such as the WebSocket handshake) and PBKDF2-HMAC-SHA-256 (SCRAM logins) | Apache 2.0 (3.x), OpenSSL/SSLeay (1.1) | `libcrypto.so.3`, then `.so.1.1` (the system's package) | `Sha1` and `Pbkdf2Sha256` throw `Unavailable` |
+| OpenSSL `libssl` 1.1 or 3 (Linux) | TLS 1.2 and 1.3 for `okay.tls` and `okay.https`, client and server (the engine's own HTTP client already loads it the same way) | Apache 2.0 (3.x), OpenSSL/SSLeay (1.1) | `libssl.so.3`, `.so.1.1`, `libssl.so` (the system's package) | `okay.tls` throws `NetError.Tls` with the reason; nothing else changes |
 | Windows `bcrypt.dll` (CNG) | the secure random source (BCryptGenRandom), SHA-1 and PBKDF2 on Windows | part of Windows | the system's own (Windows 10 and later) | as above; unverified, nothing was run on Windows |
 | glibc (`libc.so.6`, `libdl.so.2`, `/lib64/ld-linux-x86-64.so.2`) | the C library a hosted linux-x64 OkayScript program (one that imports okay.dylib) starts through: the loader, dlopen, pthread_create | LGPL 2.1 or later (used as the system's shared library, not copied or linked statically) | the system's | a hosted program does not start (the loader's message); programs that load no library stay static with no C library |
 

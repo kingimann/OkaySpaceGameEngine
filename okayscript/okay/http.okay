@@ -24,11 +24,13 @@ import okay.time
 // a field value, line folding (obs-fold) in a request. Limits keep a hostile peer from taking memory: kMaxLine bytes a
 // line, kMaxHead bytes a head, kMaxFields fields, and Connection.maxBody bytes a body (kDefaultMaxBody to start).
 //
-// Not there: TLS (no https: cryptography is never written by us, and no TLS library is linked), HTTP/2 and HTTP/3,
-// transfer codings other than chunked (gzip and deflate bodies are refused with Unsupported), following redirects (a
-// 3xx is returned as it is), cookies, proxies, a request body sent in chunks (bodies are sent whole, with
-// Content-Length), a client that reuses connections by itself (Connection does that by hand), and a server that serves
-// several connections at once (Serve takes them in turn; ServeConnection on threads does more).
+// https is okay.https (the same messages over okay.tls, 2026-12-12). Streamed bodies (2026-12-12): BodyReader (Open,
+// OpenGet, Stream) hands out a response's body a part at a time, and WriteRequestHead, WriteChunk and EndChunks send a
+// request body in chunks.
+// Not there: HTTP/2 and HTTP/3, transfer codings other than chunked (gzip and deflate bodies are refused with
+// Unsupported), following redirects (a 3xx is returned as it is), cookies, proxies, a client that reuses connections by
+// itself (Connection does that by hand), and a server that serves several connections at once (Serve takes them in
+// turn; ServeConnection on threads does more).
 //
 // Our own code, written from RFC 9112 (sections 2 to 9), RFC 9110 (sections 4.2 http URIs, 5 fields, 6.4.1 and 6.6.1,
 // 7.2 Host, 8.6, 9.3.2 HEAD, 10.1.1 Expect, 15 status codes and their reason phrases), RFC 6585 section 5 (431) and
@@ -38,6 +40,12 @@ public const unsigned long kMaxLine = 8192        // bytes in a start line, a fi
 public const unsigned long kMaxHead = 65536       // bytes in a message's start line and fields together
 public const unsigned long kMaxFields = 100       // field lines in a head (and in a chunked trailer)
 public const unsigned long kDefaultMaxBody = 16777216  // 16 MiB
+
+// How a body is framed (Connection.Framing, RFC 9112 6.3).
+const int kNoBody = 0
+const int kLength = 1
+const int kChunked = 2
+const int kToClose = 3
 
 // ---- errors
 
@@ -444,7 +452,7 @@ function UrlChar(unsigned char c) -> bool {
 }
 
 // "http://host[:port][/path][?query][#fragment]". A name, an IPv4 address or "[IPv6]" as the host. Refused: another
-// scheme (https: Unsupported, there is no TLS), no host, user information ("user@host", RFC 9110 4.2.4), a port over
+// scheme (https: Unsupported here, okay.https has it), no host, user information ("user@host", RFC 9110 4.2.4), a port over
 // 65535, and spaces, control characters or bytes over 127 anywhere.
 public function ParseUrl(string_view text) -> Url throws HttpError {
     long colon = text.Find("://")
@@ -453,7 +461,7 @@ public function ParseUrl(string_view text) -> Url throws HttpError {
     }
     string_view scheme = text[0..(colon as unsigned long)]
     if (SameNoCase(scheme, "https")) {
-        throw HttpError.Unsupported("https (okay.http has no TLS)")
+        throw HttpError.Unsupported("https here: import okay.https (https.Get, https.Send) for TLS")
     }
     if (!SameNoCase(scheme, "http")) {
         throw HttpError.BadUrl("only http URLs")
@@ -712,6 +720,35 @@ public struct Connection {
     // The body of a message whose head is `h` (RFC 9112 6.3), into `body`; true when it ran to the connection's end (a
     // response with neither Content-Length nor chunked: the connection cannot be used again).
     internal function ReadBody(ref this, ref Headers h, int version, bool request, ref string body) -> bool throws HttpError {
+        unsigned long length = 0
+        int framing = try Framing(ref h, version, request, ref length)
+        if (framing == kChunked) {
+            try ReadChunked(ref body)
+            return false
+        }
+        if (framing == kLength) {
+            try Take(ref body, length)
+            return false
+        }
+        if (framing == kNoBody) {
+            return false  // RFC 9112 6.3 point 6: no body
+        }
+        while (true) {  // point 8: up to the end of the connection
+            if (buf.Length() - at > maxBody - body.Length()) {
+                throw HttpError.BodyTooLarge
+            }
+            body.Append(buf.AsStr()[at..buf.Length()])
+            at = buf.Length()
+            if (!try Fill()) {
+                return true
+            }
+        }
+        return true
+    }
+    // How the body of a message whose head is `h` is framed (RFC 9112 6.3): kChunked, kLength (`length` bytes, at most
+    // maxBody), kNoBody (a request with neither field) or kToClose (a response read to the connection's end). The
+    // messages request smuggling depends on are refused here.
+    internal function Framing(ref this, ref Headers h, int version, bool request, ref unsigned long length) -> int throws HttpError {
         bool hasTe = h.Has("Transfer-Encoding")
         bool hasLength = h.Has("Content-Length")
         if (hasTe) {
@@ -742,12 +779,11 @@ public struct Connection {
             if (codings != 1 || !chunked) {
                 throw HttpError.BadMessage("Transfer-Encoding must be chunked, once")
             }
-            try ReadChunked(ref body)
-            return false
+            return kChunked
         }
         if (hasLength) {
             string all = h.GetAll("Content-Length")
-            long length = -1
+            long seen = -1
             unsigned long start = 0
             string_view t = all.AsStr()
             for (unsigned long i = 0; i <= t.length; i++) {
@@ -763,73 +799,28 @@ public struct Connection {
                         }
                         v = v * 10 + (c[k] - 48) as long
                     }
-                    if (length >= 0 && v != length) {
+                    if (seen >= 0 && v != seen) {
                         throw HttpError.BadMessage("Content-Length values that differ")
                     }
-                    length = v
+                    seen = v
                     start = i + 1
                 }
             }
-            if ((length as unsigned long) > maxBody) {
+            if ((seen as unsigned long) > maxBody) {
                 throw HttpError.BodyTooLarge
             }
-            try Take(ref body, length as unsigned long)
-            return false
+            length = seen as unsigned long
+            return kLength
         }
-        if (request) {
-            return false  // RFC 9112 6.3 point 6: no body
-        }
-        while (true) {  // point 8: up to the end of the connection
-            if (buf.Length() - at > maxBody - body.Length()) {
-                throw HttpError.BodyTooLarge
-            }
-            body.Append(buf.AsStr()[at..buf.Length()])
-            at = buf.Length()
-            if (!try Fill()) {
-                return true
-            }
-        }
-        return true
+        return if (request) kNoBody else kToClose
     }
     // A chunked body (RFC 9112 7.1): "size[;extensions]" in hex, the bytes, CRLF; a size of 0, then trailer fields
     // (read with the head's limits and dropped), then an empty line.
     internal function ReadChunked(ref this, ref string body) throws HttpError {
         string line = string("")
         while (true) {
-            try ReadLine(ref line, kMaxLine, false)
-            string_view l = line.AsStr()
-            unsigned long size = 0
-            unsigned long i = 0
-            while (i < l.length) {
-                unsigned char c = l[i]
-                long d = -1
-                if (c >= 48 && c <= 57) {
-                    d = (c - 48) as long
-                } else if (c >= 97 && c <= 102) {
-                    d = (c - 87) as long
-                } else if (c >= 65 && c <= 70) {
-                    d = (c - 55) as long
-                }
-                if (d < 0) {
-                    break
-                }
-                if (i >= 15) {
-                    throw HttpError.BodyTooLarge
-                }
-                size = size * 16 + d as unsigned long
-                i++
-            }
-            if (i == 0) {
-                throw HttpError.BadMessage("a chunk without its size")
-            }
-            string_view after = TrimOws(l[i..l.length])
-            if (after.length > 0 && after[0] != 59) {
-                throw HttpError.BadMessage("text after a chunk's size")
-            }
+            unsigned long size = try ReadChunkSize()
             if (size == 0) {
-                Headers trailer = Headers()
-                unsigned long used = 0
-                try ReadFields(ref trailer, ref used, true)
                 return
             }
             if (size > maxBody - body.Length()) {
@@ -841,6 +832,47 @@ public struct Connection {
                 throw HttpError.BadMessage("a chunk that does not end with CRLF")
             }
         }
+    }
+    // A chunk's size line: the size; at the last chunk (0) its trailer fields too, read with the head's limits and
+    // dropped. Extensions after ';' are skipped.
+    internal function ReadChunkSize(ref this) -> unsigned long throws HttpError {
+        string line = string("")
+        try ReadLine(ref line, kMaxLine, false)
+        string_view l = line.AsStr()
+        unsigned long size = 0
+        unsigned long i = 0
+        while (i < l.length) {
+            unsigned char c = l[i]
+            long d = -1
+            if (c >= 48 && c <= 57) {
+                d = (c - 48) as long
+            } else if (c >= 97 && c <= 102) {
+                d = (c - 87) as long
+            } else if (c >= 65 && c <= 70) {
+                d = (c - 55) as long
+            }
+            if (d < 0) {
+                break
+            }
+            if (i >= 15) {
+                throw HttpError.BodyTooLarge
+            }
+            size = size * 16 + d as unsigned long
+            i++
+        }
+        if (i == 0) {
+            throw HttpError.BadMessage("a chunk without its size")
+        }
+        string_view after = TrimOws(l[i..l.length])
+        if (after.length > 0 && after[0] != 59) {
+            throw HttpError.BadMessage("text after a chunk's size")
+        }
+        if (size == 0) {
+            Headers trailer = Headers()
+            unsigned long used = 0
+            try ReadFields(ref trailer, ref used, true)
+        }
+        return size
     }
 
     // The next request, or none when the client closed the connection before sending one. Empty lines before the
@@ -910,7 +942,22 @@ public struct Connection {
     // 9110 15.2), but 101 Switching Protocols is returned (the connection is then the new protocol's). When the body
     // ran to the connection's end, the response gets "Connection: close" added if it did not say so.
     public function ReadResponse(ref this, string_view method) -> Response throws HttpError {
+        bool hasBody = false
+        Response r = try ReadResponseHead(method, ref hasBody)
+        if (hasBody && try ReadBody(ref r.headers, r.version, false, ref r.body)) {
+            if (!r.headers.HasToken("Connection", "close")) {
+                r.headers.Add("Connection", "close")
+            }
+        }
+        return r
+    }
+
+    // The status line and fields of the response to a request for `method`, as ReadResponse reads them, without the
+    // body; `hasBody` says whether a body follows (not for HEAD, 1xx, 204 and 304). Read the body with ReadResponse's
+    // rules through a BodyReader (Stream), or it is left on the connection.
+    public function ReadResponseHead(ref this, string_view method, ref bool hasBody) -> Response throws HttpError {
         string line = string("")
+        hasBody = false
         while (true) {
             unsigned long used = 0
             try ReadLine(ref line, kMaxLine, false)
@@ -958,14 +1005,23 @@ public struct Connection {
                 r.headers.Remove("Content-Length")   // RFC 9112 6.3 point 3: the coding wins; the connection is not kept
                 r.headers.Set("Connection", "close")
             }
-            if (try ReadBody(ref r.headers, version, false, ref r.body)) {
-                if (!r.headers.HasToken("Connection", "close")) {
-                    r.headers.Add("Connection", "close")
-                }
-            }
+            hasBody = true
             return r
         }
         return Response()
+    }
+
+    // Up to `max` bytes already read from the stream, or else from one read of it, appended to `out`: how many, 0 at
+    // the stream's end.
+    internal function TakeSome(ref this, ref string out, unsigned long max) -> unsigned long throws HttpError {
+        if (at == buf.Length() && !try Fill()) {
+            return 0
+        }
+        unsigned long have = buf.Length() - at
+        unsigned long k = if (have < max) have else max
+        out.Append(buf.AsStr()[at..(at + k)])
+        at = at + k
+        return k
     }
 
     // ---- writing
@@ -983,6 +1039,46 @@ public struct Connection {
     // (bodies go whole). Host is not added (Send adds it). Refused (BadMessage) when the method is not a token, the
     // target has a space or control character, or a field name or value is not allowed.
     public function WriteRequest(ref this, ref Request r) throws HttpError {
+        string out = string("")
+        try RequestHead(ref r, false, ref out)
+        out.Append(r.body.AsStr())
+        try WriteRaw(out.AsStr())
+    }
+
+    // `r`'s head sent with "Transfer-Encoding: chunked" (RFC 9112 7.1), its body to follow by WriteChunk and EndChunks:
+    // a streaming upload of a body whose length is not known first. HTTP/1.1 only (r.version 10 is BadMessage). r.body
+    // is not sent.
+    public function WriteRequestHead(ref this, ref Request r) throws HttpError {
+        if (r.version == 10) {
+            throw HttpError.BadMessage("a chunked body needs HTTP/1.1")
+        }
+        string out = string("")
+        try RequestHead(ref r, true, ref out)
+        try WriteRaw(out.AsStr())
+    }
+
+    // One chunk of a body started by WriteRequestHead: its size in hex, CRLF, the bytes, CRLF. Empty data sends nothing
+    // (an empty chunk would end the body).
+    public function WriteChunk(ref this, string_view data) throws HttpError {
+        if (data.length == 0) {
+            return
+        }
+        string out = string("")
+        out.AppendHex(data.length)
+        out.Append("\r\n")
+        out.Append(data)
+        out.Append("\r\n")
+        try WriteRaw(out.AsStr())
+    }
+
+    // The end of a chunked body: the last chunk (size 0) and no trailer fields.
+    public function EndChunks(ref this) throws HttpError {
+        try WriteRaw("0\r\n\r\n")
+    }
+
+    // The request line and fields of `r` into `out` (WriteRequest's rules; with `chunked` the body's framing is
+    // "Transfer-Encoding: chunked" instead of a Content-Length).
+    internal function RequestHead(ref this, ref Request r, bool chunked, ref string out) throws HttpError {
         if (!IsToken(r.method.AsStr())) {
             throw HttpError.BadMessage("a method that is not a token")
         }
@@ -998,21 +1094,21 @@ public struct Connection {
         r.headers.Remove("Transfer-Encoding")
         string method = string(r.method.AsStr())
         string_view m = method.AsStr()
-        if (r.body.Length() > 0 || m == "POST" || m == "PUT" || m == "PATCH") {
+        if (chunked) {
+            r.headers.Remove("Content-Length")
+            r.headers.Set("Transfer-Encoding", "chunked")
+        } else if (r.body.Length() > 0 || m == "POST" || m == "PUT" || m == "PATCH") {
             string n = string("")
             n.AppendU64(r.body.Length())
             r.headers.Set("Content-Length", n.AsStr())
         } else {
             r.headers.Remove("Content-Length")
         }
-        string out = string("")
         out.Append(m)
         out.Append(" ")
         out.Append(target.AsStr())
         out.Append(if (r.version == 10) " HTTP/1.0\r\n" else " HTTP/1.1\r\n")
         try AppendFields(ref out, ref r.headers)
-        out.Append(r.body.AsStr())
-        try WriteRaw(out.AsStr())
     }
 
     // `r` sent as the answer to a request for `method`: "HTTP/1.1 status reason", its fields, a Date when it has none
@@ -1083,20 +1179,7 @@ public function Over(own net.TcpStream stream) -> Connection {
 // (connecting to each address of the host, each read and write) gives up after `ms` milliseconds (less than 0: no
 // limit). Redirects are not followed.
 public function Send(string_view url, own Request r, long ms = 10000) -> Response throws HttpError {
-    Url u = try ParseUrl(url)
-    r.target = string(u.target.AsStr())
-    if (!r.headers.Has("Host")) {
-        r.headers.Add("Host", u.authority.AsStr())
-    }
-    r.headers.Set("Connection", "close")
-    Connection c = Connection()
-    try {
-        c = Over(try net.ConnectHost(u.host.AsStr(), u.port, ms))
-    } catch (net.NetError e) {
-        throw HttpError.Net(e)
-    }
-    c.SetTimeout(ms)
-    try c.WriteRequest(ref r)
+    Connection c = try SendHead(url, ref r, ms)
     Response resp = try c.ReadResponse(r.method.AsStr())
     c.Close()
     return resp
@@ -1113,6 +1196,164 @@ public function Post(string_view url, string_view contentType, string_view body,
     r.headers.Add("Content-Type", contentType)
     r.body = string(body)
     return try Send(url, r, ms)
+}
+
+// ---- streaming a response body (2026-12-12)
+
+// A response whose body is read a part at a time, as it arrives: `head` holds the status, reason and fields (its body
+// is empty), and Read hands out the body with the framing ReadResponse uses (Content-Length, chunked with its sizes and
+// trailer checked, or up to the connection's end), never holding more than one read of it. The same limits: a
+// Content-Length over maxBody is refused at once, and a chunked or to-the-end body is refused once the bytes handed out
+// pass maxBody (BodyTooLarge; set conn's maxBody through Stream's Connection to allow more). Each wait for bytes ends
+// after the connection's timeout (Net(TimedOut)). Made by Stream (on a Connection kept by hand, which the reader then
+// owns: one streamed response per connection) or Open (one request to a URL). Close stops early (the connection is
+// closed: the rest of the body is still on it).
+public struct BodyReader {
+    public Response head
+    internal Connection conn
+    internal int framing      // kLength, kChunked, kToClose, or kNoBody once there is nothing more
+    internal unsigned long left   // kLength: bytes still to come; kChunked: bytes left in the current chunk
+    internal bool needSize        // kChunked: the next Read starts with a chunk-size line
+    internal unsigned long given  // bytes handed out so far
+
+    public constructor() {
+        head = Response()
+        conn = Connection()
+        framing = kNoBody
+        left = 0
+        needSize = true
+        given = 0
+    }
+
+    // Whether the whole body was read (or there was none, or Close stopped it).
+    public function Done(this) -> bool {
+        return framing == kNoBody
+    }
+
+    // Up to `max` bytes of the body appended to `out`: how many, 0 only at the body's end (or for `max` 0).
+    public function Read(ref this, ref string out, unsigned long max) -> unsigned long throws HttpError {
+        if (max == 0 || framing == kNoBody) {
+            return 0
+        }
+        if (framing == kChunked && needSize) {
+            left = try conn.ReadChunkSize()
+            needSize = false
+            if (left == 0) {
+                framing = kNoBody
+                return 0
+            }
+            if (left > conn.maxBody - given) {
+                throw HttpError.BodyTooLarge
+            }
+        }
+        unsigned long want = if (framing != kToClose && left < max) left else max
+        unsigned long n = try conn.TakeSome(ref out, want)
+        if (n == 0) {
+            if (framing == kToClose) {
+                framing = kNoBody
+                return 0
+            }
+            throw HttpError.BadMessage("the connection closed in the middle of a body")
+        }
+        given = given + n
+        if (framing == kToClose && given > conn.maxBody) {
+            throw HttpError.BodyTooLarge
+        }
+        if (framing == kLength) {
+            left = left - n
+            if (left == 0) {
+                framing = kNoBody
+            }
+        } else if (framing == kChunked) {
+            left = left - n
+            if (left == 0) {  // the chunk's CRLF now; the next chunk's size at the next Read
+                string line = string("")
+                try conn.ReadLine(ref line, kMaxLine, false)
+                if (line.Length() != 0) {
+                    throw HttpError.BadMessage("a chunk that does not end with CRLF")
+                }
+                needSize = true
+            }
+        }
+        return n
+    }
+
+    // The rest of the body appended to `out` (with the same limit, maxBody, in all): the bytes added.
+    public function ReadAll(ref this, ref string out) -> unsigned long throws HttpError {
+        unsigned long total = 0
+        while (true) {
+            unsigned long n = try this.Read(ref out, 65536)
+            if (n == 0) {
+                return total
+            }
+            total = total + n
+        }
+        return total
+    }
+
+    // Stop: the connection is closed (also when the body was not all read).
+    public function Close(ref this) {
+        conn.Close()
+        framing = kNoBody
+    }
+
+}
+
+// The response to a request for `method` on `c` (which the reader now owns), its body to be read with Read.
+public function Stream(own Connection c, string_view method) -> BodyReader throws HttpError {
+    BodyReader b = BodyReader()
+    bool hasBody = false
+    b.head = try c.ReadResponseHead(method, ref hasBody)
+    if (hasBody) {
+        unsigned long length = 0
+        b.framing = try c.Framing(ref b.head.headers, b.head.version, false, ref length)
+        b.left = length
+        if (b.framing == kLength && length == 0) {
+            b.framing = kNoBody
+        }
+        if (b.framing == kToClose && !b.head.headers.HasToken("Connection", "close")) {
+            b.head.headers.Add("Connection", "close")
+        }
+    }
+    b.conn = c
+    return b
+}
+
+// `r` sent to `url` as Send sends it, and the response with its body still to read (BodyReader.Read): for bodies too
+// large to hold, or to use while they arrive. `ms` bounds each wait.
+public function Open(string_view url, own Request r, long ms = 10000) -> BodyReader throws HttpError {
+    Connection c = try SendHead(url, ref r, ms)
+    return try Stream(c, r.method.AsStr())
+}
+
+// GET `url` with the body to read a part at a time.
+public function OpenGet(string_view url, long ms = 10000) -> BodyReader throws HttpError {
+    return try Open(url, NewRequest("GET", "/"), ms)
+}
+
+// `r` sent to `url` on a new connection (Send's rules); the connection, with the response still to read.
+function SendHead(string_view url, ref Request r, long ms) -> Connection throws HttpError {
+    Url u = try ParseUrl(url)
+    PrepareRequest(ref r, u)
+    Connection c = Connection()
+    try {
+        c = Over(try net.ConnectHost(u.host.AsStr(), u.port, ms))
+    } catch (net.NetError e) {
+        throw HttpError.Net(e)
+    }
+    c.SetTimeout(ms)
+    try c.WriteRequest(ref r)
+    return c
+}
+
+// `r` made ready to go to `u` on a connection of its own, as Send does: u's target, a Host field (when it has none),
+// and "Connection: close". For okay.https, which makes the connection itself.
+public function PrepareRequest(ref Request r, Url u) {
+    r.target = string(u.target.AsStr())
+    if (!r.headers.Has("Host")) {
+        r.headers.Add("Host", u.authority.AsStr())
+    }
+    r.headers.Set("Connection", "close")
 }
 
 // ---- server

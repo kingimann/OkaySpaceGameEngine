@@ -13794,7 +13794,7 @@ second struct with a field of the same name was "already defined".
   enum case its index) and Copy (each field copied; a List gets its own items) when the struct lists the interface and
   does not write the method; `==`, `<` and the others use them, and so does `Sort()` of a List of structs
   (`SortObjects`). `Text` writes `Name { field = value, .. }`, or calls the struct's own `AppendText(ref out)`.
-- Numbers, bool and char have `Hash()` (okay.hash's HashU64, HashF64, HashF32: `detail::HashU64`, `ValueHash`; the
+- Numbers, bool and char have `Hash()` (okay.hash's HashU64, HashF64, HashF32: `detail::HashU64`, `NumberOrTextHash`; the
   text hash moved beside them).
 - A field of a struct type that has neither the interface nor the method is OS2132 at the field before the script
   runs; printing a struct without Text is OS2150 when it is printed (natively OS2002 when compiled; the same line).

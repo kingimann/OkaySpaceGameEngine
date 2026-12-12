@@ -854,8 +854,8 @@ public:
                (m_userClasses.count(m_toks[i + 1].text) || m_interfaces.count(m_toks[i + 1].text) ||
                 (m_scoped && IsCoreInterface(m_toks[i + 1].text)));
     }
-    struct StructField { std::string owner, field, type; int line = 0, column = 0; };
-    std::vector<StructField> m_structFields;   // fields whose type is a struct of the file (CheckInterfaces)
+    struct StructTypedField { std::string owner, field, type; int line = 0, column = 0; };
+    std::vector<StructTypedField> m_structFields;   // fields whose type is a struct of the file (CheckInterfaces)
     // `struct Name` is declared in the file (a value type: a field of it starts as its zero value).
     bool IsStructName(const std::string& n) const {
         for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
@@ -1165,7 +1165,7 @@ public:
         // the interface: natively OS2132 at the field (T-60, design note 224)
         static const std::pair<const char*, const char*> kMade[] = {
             {"Equality", "Equals"}, {"Hashing", "Hash"}, {"Ordered", "Compare"}, {"Copying", "Copy"}, {"Text", "AppendText"}};
-        for (const StructField& sf : m_structFields) {
+        for (const StructTypedField& sf : m_structFields) {
             auto owner = m_classes.find(sf.owner);
             auto type = m_classes.find(sf.type);
             if (owner == m_classes.end() || type == m_classes.end()) continue;

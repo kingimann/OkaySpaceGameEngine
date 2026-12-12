@@ -1156,7 +1156,7 @@ template <class V> bool BasicRuntime<V>::DerivedMethod(const V& inst, const User
                 out = p ? (std::uint64_t)*p : 0;
                 return true;
             }
-            return detail::ValueHash(x, out);
+            return detail::NumberOrTextHash(x, out);
         };
         std::uint64_t h = 0;
         for (const FieldDef& f : c->fields) {

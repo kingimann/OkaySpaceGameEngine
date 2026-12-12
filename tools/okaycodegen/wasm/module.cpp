@@ -365,6 +365,16 @@ private:
     bool refuse(const std::string& why) { return ms_.fail(f_.name + ": " + why + " (wasm32 target)"); }
 
     bool emitInst(const Inst& in);
+    // A compare whose only reader is the branch right after it (a block's last two instructions): left for the branch,
+    // which tests its i32 directly instead of a 64-bit 0 or 1 kept in a local (fusedCompare, condition)
+    const Inst* fused_ = nullptr;
+    std::map<int, int> reads_;  // how many operands read each value, in the whole function
+    static bool isCompare(const Inst& in) {
+        return in.op == Op::Ceq || in.op == Op::Cne || in.op == Op::Clt || in.op == Op::Cle || in.op == Op::Cgt ||
+               in.op == Op::Cge;
+    }
+    void compareI32(const Inst& in);  // a compare's result as an i32 on the stack
+    void condition(const Inst& term);  // a branch's test as an i32 (the fused compare, or the value != 0)
     bool emitCall(const Inst& in);
     bool emitBit(const Inst& in);
     bool emitCvt(const Inst& in);
@@ -1155,6 +1165,45 @@ bool FuncWriter::emitCall(const Inst& in) {
     return true;
 }
 
+void FuncWriter::compareI32(const Inst& in) {
+    if (in.fp) {
+        // IEEE 754 compares: with a NaN only != holds (the same as the x86-64 UCOMIS sequences)
+        const bool s = in.extra == 4;
+        fget(in.a, in.extra);
+        fget(in.b, in.extra);
+        switch (in.op) {
+        case Op::Ceq: op(s ? kF32Eq : kF64Eq); break;
+        case Op::Cne: op(s ? kF32Ne : kF64Ne); break;
+        case Op::Clt: op(s ? kF32Lt : kF64Lt); break;
+        case Op::Cle: op(s ? kF32Le : kF64Le); break;
+        case Op::Cgt: op(s ? kF32Gt : kF64Gt); break;
+        default: op(s ? kF32Ge : kF64Ge); break;
+        }
+        return;
+    }
+    get(in.a);
+    get(in.b);
+    switch (in.op) {
+    case Op::Ceq: op(kI64Eq); break;
+    case Op::Cne: op(kI64Ne); break;
+    case Op::Clt: op(in.uns ? kI64LtU : kI64LtS); break;
+    case Op::Cle: op(in.uns ? kI64LeU : kI64LeS); break;
+    case Op::Cgt: op(in.uns ? kI64GtU : kI64GtS); break;
+    default: op(in.uns ? kI64GeU : kI64GeS); break;
+    }
+}
+
+void FuncWriter::condition(const Inst& term) {
+    if (fused_ && term.a.kind == Operand::Kind::Reg && term.a.reg == fused_->dst) {
+        compareI32(*fused_);
+        fused_ = nullptr;
+        return;
+    }
+    get(term.a);
+    i64c(0);
+    op(kI64Ne);
+}
+
 bool FuncWriter::emitInst(const Inst& in) {
     if (in.op == Op::Vec) return emitVec(in);
     if (in.op == Op::Cvt) return emitCvt(in);
@@ -1179,18 +1228,7 @@ bool FuncWriter::emitInst(const Inst& in) {
     }
     if (in.fp && (in.op == Op::Ceq || in.op == Op::Cne || in.op == Op::Clt || in.op == Op::Cle || in.op == Op::Cgt ||
                   in.op == Op::Cge)) {
-        // IEEE 754 compares: with a NaN only != holds (the same as the x86-64 UCOMIS sequences)
-        const bool s = in.extra == 4;
-        fget(in.a, in.extra);
-        fget(in.b, in.extra);
-        switch (in.op) {
-        case Op::Ceq: op(s ? kF32Eq : kF64Eq); break;
-        case Op::Cne: op(s ? kF32Ne : kF64Ne); break;
-        case Op::Clt: op(s ? kF32Lt : kF64Lt); break;
-        case Op::Cle: op(s ? kF32Le : kF64Le); break;
-        case Op::Cgt: op(s ? kF32Gt : kF64Gt); break;
-        default: op(s ? kF32Ge : kF64Ge); break;
-        }
+        compareI32(in);
         op(kI64ExtendI32U);
         set(in.dst);
         return true;
@@ -1265,16 +1303,7 @@ bool FuncWriter::emitInst(const Inst& in) {
         set(in.dst);
         return true;
     case Op::Ceq: case Op::Cne: case Op::Clt: case Op::Cle: case Op::Cgt: case Op::Cge: {
-        get(in.a);
-        get(in.b);
-        switch (in.op) {
-        case Op::Ceq: op(kI64Eq); break;
-        case Op::Cne: op(kI64Ne); break;
-        case Op::Clt: op(in.uns ? kI64LtU : kI64LtS); break;
-        case Op::Cle: op(in.uns ? kI64LeU : kI64LeS); break;
-        case Op::Cgt: op(in.uns ? kI64GtU : kI64GtS); break;
-        default: op(in.uns ? kI64GeU : kI64GeS); break;
-        }
+        compareI32(in);
         op(kI64ExtendI32U);
         set(in.dst);
         return true;
@@ -1481,10 +1510,19 @@ bool FuncWriter::analyze() {
 // x's instructions up to its block end (returned in `term`, nullptr when it falls into the next block).
 bool FuncWriter::emitBlockBody(int x, const Inst*& term) {
     term = nullptr;
-    for (const Inst& in : f_.blocks[static_cast<std::size_t>(x)].code) {
+    fused_ = nullptr;
+    const std::vector<Inst>& code = f_.blocks[static_cast<std::size_t>(x)].code;
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        const Inst& in = code[i];
         if (terminatesBlock(in.op)) {
             term = &in;
             return true;
+        }
+        // the compare the branch after it is the only reader of: the branch tests it directly
+        if (isCompare(in) && i + 1 < code.size() && code[i + 1].op == Op::Br && code[i + 1].a.kind == Operand::Kind::Reg &&
+            code[i + 1].a.reg == in.dst && in.dst >= 0 && reads_[in.dst] == 1) {
+            fused_ = &in;
+            continue;
         }
         if (!emitInst(in)) return false;
     }
@@ -1538,9 +1576,7 @@ bool FuncWriter::nodeWithin(int x, std::vector<int> ys) {
         return doBranch(x, ss[0]);
     case Op::Br:
         if (ss.size() == 1) return doBranch(x, ss[0]);
-        get(term->a);
-        i64c(0);
-        op(kI64Ne);
+        condition(*term);
         op(kIf);
         op(kBlockEmpty);
         ctx_.push_back(Ctx{Ctx::If, -1});
@@ -1637,9 +1673,7 @@ bool FuncWriter::emitDispatch() {
         } else if (term->op == Op::Jmp || ss.size() == 1) {
             go(ss[0], 0);
         } else if (term->op == Op::Br) {
-            get(term->a);
-            i64c(0);
-            op(kI64Ne);
+            condition(*term);
             op(kIf);
             op(kBlockEmpty);
             go(ss[0], 1);
@@ -1853,6 +1887,18 @@ bool FuncWriter::write(Bytes& body) {
             }
         }
     if (f_.varIntNamed >= 0) return refuse("a variadic function");
+    reads_.clear();
+    for (const Block& b : f_.blocks)
+        for (const Inst& in : b.code) {
+            auto r = [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg) ++reads_[o.reg];
+            };
+            r(in.a);
+            if (in.op != Op::Call) r(in.b);
+            for (const Operand& o : in.args) r(o);
+            for (const Operand& o : in.fpArgs) r(o);
+            for (const Operand& o : in.memArgs) r(o);
+        }
     frameSize_ = (cursor + 15) / 16 * 16;
     unwinds_ = ms_.unwinds.count(f_.name) > 0;
     classify();

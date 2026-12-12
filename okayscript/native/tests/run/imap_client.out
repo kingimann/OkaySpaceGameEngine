@@ -21,7 +21,7 @@ preauth true; capabilities IMAP4rev1 AUTH=PLAIN LITERAL+ UTF8=ACCEPT
 authenticate, then capability: OK; enable listed true
 utf8 true
 examine: exists 0 read-only true
-esearch: 1 2 3 5
+esearch: 1 2 3 5 18446744073709551614 18446744073709551615
 noop: the server answered BAD [what] open true
 fetch 1:x: a sequence set, flag, date or command text that cannot be sent [what] open true
 flag "a b": a sequence set, flag, date or command text that cannot be sent [what] open true

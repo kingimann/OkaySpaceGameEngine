@@ -131,6 +131,7 @@ function main() {
         List<string> r1 = Replies(s1.AsStr())
         var h1 = spawn () => Serve(l1, r1) catch string("server failed")
         pop3.Client c = pop3.Client()
+        c.maxResponse = 18446744073709551615  // no limit: the line limit must not wrap
         try {
             try c.Open("127.0.0.1", a1.port, 5000)
             print($"after CAPA [{c.lastText.AsStr()}]; capabilities {c.capabilities.Join(", ").AsStr()}")

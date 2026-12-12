@@ -224,7 +224,7 @@ function main() {
 
         // 2. PREAUTH with capabilities in its code; AUTHENTICATE PLAIN without SASL-IR (the client waits for "+"), then
         //    CAPABILITY (the OK had none); ENABLE UTF8=ACCEPT; EXAMINE with a UTF-8 name; LITERAL+ (no wait); ESEARCH;
-        //    BAD; arguments refused before anything is sent; a LOGOUT answered by BYE and a closed connection
+        //    a range at the largest number (no wrap); BAD; arguments refused before anything is sent; a LOGOUT answered by BYE and a closed connection
         net.TcpListener l2 = try net.Listen(net.Loopback4(0))
         net.Address a2 = try l2.LocalAddress()
         string s2 = string("* PREAUTH [CAPABILITY IMAP4rev1 AUTH=PLAIN LITERAL+ UTF8=ACCEPT] hello\r\n")
@@ -233,7 +233,7 @@ function main() {
         s2.Append("#* ENABLED UTF8=ACCEPT\r\nA3 OK\r\n")
         s2.Append("#* 0 EXISTS\r\nA4 OK [READ-ONLY] EXAMINE completed\r\n")
         s2.Append("##A5 OK copied\r\n")
-        s2.Append("#* ESEARCH (TAG \"A6\") ALL 1:3,5 COUNT 4\r\nA6 OK\r\n")
+        s2.Append("#* ESEARCH (TAG \"A6\") ALL 1:3,5,18446744073709551615:18446744073709551614 COUNT 6\r\nA6 OK\r\n")
         s2.Append("#A7 BAD [CLIENTBUG] what\r\n")
         s2.Append("#* BYE bye\r\n<close>")
         List<string> r2 = Replies(s2.AsStr())

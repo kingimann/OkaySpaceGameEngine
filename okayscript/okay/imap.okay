@@ -294,8 +294,8 @@ function SetNumbers(string_view s, ref List<unsigned long> out) throws ImapError
         if (hi - lo >= MAX_NUMBERS - out.Length()) {
             throw ImapError.BadReply
         }
-        for (unsigned long n = lo; n <= hi; n++) {
-            out.Push(n)
+        for (unsigned long k = 0; k <= hi - lo; k++) {
+            out.Push(lo + k)  // counted from lo, so a range ending at the largest number cannot wrap
         }
     }
 }

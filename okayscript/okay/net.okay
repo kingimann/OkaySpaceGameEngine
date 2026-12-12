@@ -980,8 +980,8 @@ public struct LineBuffer {
                     return true
                 }
             }
-            if (b.length - at > max + 1) {
-                return false
+            if (b.length - at > 1 && b.length - at - 1 > max) {
+                return false  // even a CR as the last byte would leave more than max
             }
             unsigned long seen = b.length - at
             try Fill(s)

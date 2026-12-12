@@ -374,7 +374,8 @@ print(Both().Wait())
 ```
 
 In a script, tasks take turns on the script's own thread. `delay(ms)` needs no import, and `await` may stand inside an
-expression.
+expression. The top level waits with `t.Wait()`, as a program does (`await` there is OS2202 since 2026-12-12, design
+note 238; the engine's game scripts keep `await` at their top level).
 
 ```okayscript vm
 async function Slow(x) {
@@ -386,7 +387,7 @@ async function Both() {
     var b = Slow(2)
     return await a + await b
 }
-print(await Both())
+print(Both().Wait())
 ```
 
 ```output

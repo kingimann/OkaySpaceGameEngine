@@ -671,8 +671,7 @@ ERROR runtime 5: `emit` needs an event (declared with `event Name`), got a numbe
 #### cli:async_yield.okay
 ERROR syntax 3: an async function cannot `yield` values: return its result, and `await` it
 #### cli:await_not_task.okay
-ERROR runtime 3: `await` needs a task (a call of an async function, or delay(ms)), got a number
-[n=5]
+ERROR runtime 4: `await` needs a task (a call of an async function, or delay(ms)), got a number
 #### cli:await_plain_function.okay
 ERROR syntax 6: `await` only works in an `async function` (or at the top level of the script, where it runs the tasks until this one ends)
 #### cli:async_events.okay

@@ -14207,3 +14207,28 @@ before the change and no more.
 
 **Written from, and IP.** The native checker's event and top-level rules (okayscript/native/src/Check.cpp). **Possible IP
 conflicts:** none found.
+
+## 238. `await` only inside an async function in `okayscript script`; the scripts that used it at the top level (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-77 (design note 233 left it as a migration of its own). Natively `await` stands only
+inside an `async function` (OS2202): the top level and a plain function wait with `t.Wait()`, which runs the tasks (in
+a script, on its one thread) until t ends. The script VM took `await t` at a script's top level too, and the CLI case
+`tests/okayscript_cli/async_events.okay`, the example `examples/okayscript_async/async_events_script.okay` and three
+wiki examples used it.
+
+**What changed.**
+- Parser.cpp ParseAwait: in the typed number model (`okayscript script`), `await` outside an async function (the top
+  level, a plain function, a lambda) is OS2202 with the native words. The engine's rules keep `await` at a game script's
+  top level and the older message in a plain function (the engine refuses a top-level wait for a delay on its own,
+  design note 74).
+- Migrated to `t.Wait()`: `tests/okayscript_cli/async_events.okay` (with design note 237's change), `await_not_task.okay`
+  (its `await` is now inside an async function; the recorded VM output in `okayscript/tests/vm_expected.txt` names line
+  4), `examples/okayscript_async/async_events_script.okay` (the same output), and the wiki's Scripts-and-Programs,
+  Multithreading-and-Async and Working-Code-Examples (the game script's functions also take the spawner as a parameter,
+  since a function cannot use a top-level variable, design note 237). `await_plain_function.err` has the native message.
+
+**Speed.** Reading only.
+
+**Tests.** `both/refuse/await_top_level`, `await_in_lambda`; `both/agree/await_top_level_wait`; the CLI cases above.
+
+**Written from, and IP.** The native checker's async rules. **Possible IP conflicts:** none found.

@@ -2185,6 +2185,11 @@ private:
     }
     ExprPtr ParseAwait() {
         const Token& w = m_toks[m_pos++];
+        // `okayscript script`: only in an async function, as natively (design note 238); the top level waits with
+        // t.Wait(). The engine's rules keep `await` at a script's top level.
+        if (m_scoped && m_fnKind != 2)
+            throw ScriptError("error OS2202: `await` is only inside an `async function` (elsewhere `t.Wait()` waits for a "
+                              "task, and this thread sleeps meanwhile)", w.line, w.column);
         if (m_fnKind == 1)
             throw ScriptError("`await` only works in an `async function` (or at the top level of the script, where it "
                               "runs the tasks until this one ends)", w.line, w.column);

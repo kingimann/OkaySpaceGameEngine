@@ -19,6 +19,9 @@ run/err_recursion stack: its deepest case does not fit the browser's stack
 run/when_build target: the program defines OsName only for linux and windows, so web is refused at compile time (right)
 run/async_files files: a browser page has no file system (okay.fs answers ENOSYS)
 run/db_sqlite_file files: a browser page has no file system (okay.fs answers ENOSYS)
+run/osm_errors files: a browser page has no file system (okay.fs answers ENOSYS)
+run/osm_stream files: a browser page has no file system (okay.fs answers ENOSYS)
+run/xml_pull_file files: a browser page has no file system (okay.fs answers ENOSYS)
 run/async_process processes: a page cannot start programs
 run/async_net sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)
 run/http_messages sockets: a page has no TCP or UDP sockets (okay.net answers ENOSYS)

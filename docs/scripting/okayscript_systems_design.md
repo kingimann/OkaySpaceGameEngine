@@ -13603,3 +13603,27 @@ coordinator): the compiled behaviour is the language.
 
 **Written from, and IP.** Written from our own `okay.hash` and the VM's index code. **Possible IP conflicts:** none
 found.
+
+## 217. Tuples in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-26 (work order step 8). Natively round E6 gave unnamed tuples (okay.core's Tuple2 to
+Tuple4); `okayscript script` had none (`-> (long, long)` was a parse error).
+
+**Existing code (rules 19c, 19d).** The VM's list value (`ValueList`, marked like a fixed array in design note 212), its
+list unpacking (`var [a, b] = ..`, DestructureStmt), its printing (`Value::AsString`), equality (`ValuesEqual`) and
+operators (`Arith`), and the type readers (`SkipFunctionType`, `ParseResultType`, `SkipTypeSuffix`). Extended in place.
+
+**What changed.** A tuple is a list marked `tuple`: `(a, b)` (two to four items, typed model only) is
+`__tuple(a, b)`; it prints `(a, b)`; `==` and `!=` compare item by item and `< <= > >=` in order (the first item that
+differs decides, `TupleOrder`); `Sort` of a List of tuples uses that order; a Map key is its printed text, so equal
+tuples are one key. `var (a, b) = t` unpacks it as a list (`_` skips), with the count checked against a tuple written
+there (OS2162). The types `(T, U)` are read in a declaration, a parameter, a result and a type argument
+(`List<(string_view, long)>`) and not checked further. Five items or more is OS2162, as natively.
+
+**Not done:** the item types of a tuple are not checked in the VM; an unpack of a tuple a call gives is not counted
+while reading.
+
+**Tests.** `both/agree/tuples` (the native `run/tuples` program); `both/refuse/tuple_too_long`, `tuple_unpack_count`.
+
+**Written from, and IP.** Written from our own round E6 rules and the VM's list code. **Possible IP conflicts:** none
+found.

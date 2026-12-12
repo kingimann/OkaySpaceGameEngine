@@ -138,12 +138,13 @@ std::string Value::AsString() const {
         if (!*a) return "[]";
         Printing guard(a->get());
         if (guard.cycle) return "[...]";
-        std::string s = "[";
+        const bool tuple = (*a)->tuple;   // `(a, b)` (design note 217)
+        std::string s = tuple ? "(" : "[";
         for (std::size_t i = 0; i < (*a)->size(); ++i) {
             if (i) s += ", ";
             s += (**a)[i].AsString();
         }
-        return s + "]";
+        return s + (tuple ? ")" : "]");
     }
     if (auto* m = std::get_if<MapRef>(&m_data)) {
         if (!*m) return "{}";

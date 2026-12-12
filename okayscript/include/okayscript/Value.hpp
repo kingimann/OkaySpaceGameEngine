@@ -182,6 +182,8 @@ struct ValueList : std::vector<Value> {
     /// A fixed array `T[N]` (T-29, design note 212): a value, copied where it is kept (assigned, passed, returned, a
     /// struct copied), as natively; a List stays shared. Only the typed number model sets it.
     bool fixed = false;
+    /// A tuple `(a, b)` (T-26, design note 217): printed `(a, b)`, compared item by item (`==`, order), as natively.
+    bool tuple = false;
 };
 /// A map's entries. `valueKind` is the type every value must have (`Map<string, int> m = ..`), as ValueList's itemKind.
 struct ValueMap : std::map<std::string, Value> {

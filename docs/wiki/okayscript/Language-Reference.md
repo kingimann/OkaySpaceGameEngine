@@ -998,7 +998,8 @@ Round E6 (X18, owner default 12). `(T, U)` is a value of two items (up to four) 
 back by a function (`-> (long, long)`) and taken apart by `var (a, b) = value` (`_` skips an item; an item that owns
 something, such as a `string`, names its place in the hidden tuple, which cleans it up). `==`, `<`, Hash and Copy come
 from the items, `print` writes `(a, b)`, and a tuple can be a Map key. Its items cannot be read by name (OS2162): take it
-apart, or use a struct, whose fields have names.
+apart, or use a struct, whose fields have names. `okayscript script` has them too since 2026-12-12 (design note 217): the
+same values, unpacking, `==`, order, printing, Map keys and sorting, and the same refusals (OS2162).
 
 ```okayscript run
 function DivMod(long a, long b) -> (long, long) {

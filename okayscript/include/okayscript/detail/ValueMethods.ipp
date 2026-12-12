@@ -13,6 +13,7 @@
 
 namespace okayscript {
 namespace detail {
+template <class V> int TupleOrder(const V& a, const V& b);   // detail/Eval.ipp (design note 217)
 
 template <class V>
 bool ValueProperty(const V& v, const std::string& prop, V& out) {
@@ -363,6 +364,13 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         if (m == "Count")    { out = CountValue<V>(arr->size()); return true; }
         if (m == "Reverse")  { std::reverse(arr->begin(), arr->end()); return true; }
         if (m == "Sort") {
+            bool tuples = false;   // tuples in order item by item (design note 217)
+            if constexpr (HasInt<V>::value) for (auto& x : *arr) if (auto t = x.AsArray(); t && t->tuple) tuples = true;
+            if (tuples) {
+                std::stable_sort(arr->begin(), arr->end(), [](const V& x, const V& y) {
+                    return x.AsArray() && y.AsArray() && TupleOrder<V>(x, y) < 0; });
+                return true;
+            }
             bool nums = true; for (auto& x : *arr) nums = nums && !x.IsString();
             std::stable_sort(arr->begin(), arr->end(), [&](const V& x, const V& y) {
                 return nums ? x.AsFloat() < y.AsFloat() : x.AsString() < y.AsString(); });

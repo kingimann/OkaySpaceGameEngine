@@ -728,6 +728,19 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
     b["__item"] = [](std::vector<V>& a) { return a.empty() ? V{} : OptionalState(a[0]) == 2 ? OptionalItem(a[0]) : a[0]; };
     b["__bound"] = [](std::vector<V>&) { return V{true}; };
     b["__no_arm"] = [](std::vector<V>&) -> V { throw RuntimeError("no arm of this `match` takes the value", 0); };
+    // __lend(x): x itself, not copied where it is kept: an array lent to a slice parameter (design note 212)
+    b["__lend"] = [](std::vector<V>& a) -> V { return a.empty() ? V{} : a[0]; };
+    // __error_of(e, "E"): whether a caught error is a case of the enum E ("" matches any): which `catch (E e)` clause of
+    // several takes it (design note 211)
+    b["__error_of"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return V{false};
+        const std::string want = a[1].AsString();
+        if (want.empty()) return V{true};
+        auto m = a[0].AsMap();
+        if (!m) return V{false};
+        auto e = m->find("__enum");
+        return V{e != m->end() && e->second.IsString() && e->second.AsString() == want};
+    };
     // `Color.Green` (design note 142): in the typed number model a case that prints its name, {"__enum": "Color",
     // "name": "Green", "value": 5} (its number for `as int`, `==`, `match` and `switch`); the engine's rules: 5
     b["__enum"] = [](std::vector<V>& a) -> V {
@@ -790,15 +803,21 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
         if (a.size() < 3) return V{};
         const std::size_t n = (std::size_t)SafeInt(a[0].AsFloat());
         const unsigned char kind = (unsigned char)(SafeInt(a[1].AsFloat()) & 0x0F);
+        // a fixed array is a value: marked so that it is copied where it is kept (T-29, design note 212)
+        auto fixedOf = [](V v) {
+            if constexpr (HasInt<V>::value)
+                if (auto arr = v.AsArray()) arr->fixed = true;
+            return v;
+        };
         if (a.size() > 3) {
             if (auto arr = a[3].AsArray(); arr && arr->size() != n)
                 throw RuntimeError("error OS2002: expected " + a[2].AsString() + " (" + std::to_string(n) + " values), found " +
                                    std::to_string(arr->size()) + (arr->size() == 1 ? " value" : " values"), 0);
-            return kind ? TypedCollection<V>(a[3], CollectionItems(kind, false)) : a[3];
+            return fixedOf(kind ? TypedCollection<V>(a[3], CollectionItems(kind, false)) : a[3]);
         }
         V v = V::MakeArray();
         v.AsArray()->assign(n < (1u << 20) ? n : (1u << 20), kind ? DefaultForKind<V>(kind) : V{});
-        return kind ? TypedCollection<V>(std::move(v), CollectionItems(kind, false)) : v;
+        return fixedOf(kind ? TypedCollection<V>(std::move(v), CollectionItems(kind, false)) : v);
     };
     // `const assert(condition, "message")` (design note 155, as natively): a condition that is not a bool is OS2012, a
     // false one OS2262 with the message

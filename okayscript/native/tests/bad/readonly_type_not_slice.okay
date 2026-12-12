@@ -1,0 +1,10 @@
+module readonly_type_not_slice
+
+// `const` before a type is for a slice (OS2002, design note 212).
+function F() -> const long {
+    return 1
+}
+
+function main() {
+    print(F())
+}

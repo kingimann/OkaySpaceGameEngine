@@ -42,7 +42,7 @@ public:
         if (typed) {   // design note 134: a parameter can be read, not changed, as natively (OS2006)
             for (std::size_t i = 0; i < params.size(); ++i)   // a `ref` parameter may change (design note 139)
                 if (params[i] != "this" && !(decl && decl->params.size() == params.size() && decl->IsRefParam(i)))
-                    readOnly[params[i]] = 0;
+                    readOnly[params[i]] = decl && decl->params.size() == params.size() && decl->IsSliceParam(i) ? 3 : 0;
             if (decl && !decl->selfFields.empty()) self = decl;
         }
         std::unordered_set<std::string> captured;
@@ -127,7 +127,8 @@ private:
     /// while running that it is not a struct that a parameter, a `foreach` name or a read `this` holds.
     void GuardedObject(const Expr& obj, const std::string& method = "") {
         const VarExpr* root = ChainRoot(&obj);
-        const int kind = root ? ReadOnlyKind(root->n) : -1;
+        int kind = root ? ReadOnlyKind(root->n) : -1;
+        if (kind == 3 && method.empty()) kind = -1;   // the items of a plain slice parameter may change (design note 212)
         if (kind < 0) { Expression(obj); return; }
         Instr& g = c.code[Emit(Op::PlaceGuard, 1, Str(root->n))];
         g.b = kind;
@@ -368,6 +369,11 @@ private:
     /// is a value; a `class` object stays shared. A new object (`P(..)`, `P { .. }`) or a function's result (copied
     /// by its `return`) needs no copy. Off: the engine's code, unchanged.
     void Kept(const Expr& ex) {
+        if (typed && ex.kind == ExprKind::Call && static_cast<const CallExpr&>(ex).name == "__lend" &&
+            static_cast<const CallExpr&>(ex).args.size() == 1) {   // lent to a slice parameter, not copied (note 212)
+            Expression(*static_cast<const CallExpr&>(ex).args[0]);
+            return;
+        }
         Expression(ex);
         if (!typed) return;
         switch (ex.kind) {

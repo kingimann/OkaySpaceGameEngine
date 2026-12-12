@@ -698,6 +698,8 @@ void CombinationTest(OkayRenderer& r, const char* shots, const float clear[4]) {
     const std::vector<std::uint8_t> noRt = settle(12);
     SceneRenderer::RayTracing() = true;
     settle(12);
+    // The traced reflection one frame later in the run (PR 1720: on Direct3D 11 (WARP) it came and went with the frame count).
+    const std::vector<std::uint8_t> later = settle(13);
     // GI off.
     SceneRenderer::RayTracedGI() = false;
     const std::vector<std::uint8_t> noGi = settle(8);
@@ -728,7 +730,9 @@ void CombinationTest(OkayRenderer& r, const char* shots, const float clear[4]) {
     CHECK(edgeGlass >= 0.0f && edgeNoGlass >= 0.0f && std::fabs(edgeGlass - edgeNoGlass) >= 0.5f);
     CHECK(coatOn > coatOff + 8.0f);
     CHECK(sailOnScreen < 0 && atMirror >= 0);
+    std::printf("  the mirror image again, 25 frames on (the other frame parity): %d\n", reddest(later, atMirror));
     CHECK(reddest(base, atMirror) > reddest(noRt, atMirror) + 6);
+    CHECK(reddest(later, atMirror) > reddest(noRt, atMirror) + 6);
     CHECK(redness(base, atBleed) > redness(noGi, atBleed) + 2);
     CHECK(atSunlit >= 0 && Luma(overcast, (std::size_t)atSunlit) < Luma(noClouds, (std::size_t)atSunlit) - 10.0f);
     CHECK(logged.empty());
@@ -9899,7 +9903,15 @@ int main() {
         const int W = 160, H = 120;
         const Vec3 eye{0.0f, 3.0f, 8.0f};
         const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st) {
+        // The block's centre (0, 6, -6) mirrored in y = 0 is (0, -6, -6): the ray from the eye to it crosses the water at t = 1/3.
+        const Vec3 image{0.0f, -6.0f, -6.0f};
+        const Vec3 onWater = eye + (image - eye) * (eye.y / (eye.y - image.y));
+        const std::size_t at = rtScenePixel(vp, W, H, onWater);
+        const Vec4 top = vp * Vec4{0.0f, 5.0f, -6.0f, 1.0f};
+        auto redness = [&](const std::vector<std::uint8_t>& px, std::size_t q) { return (int)px[q] - std::max((int)px[q + 1], (int)px[q + 2]); };
+        // `extra` more frames before the last (PR 1720: on Direct3D 11 (WARP) the traced reflections came and went with the
+        // frame count, so each traced shot is also taken one frame later); `log`: a line per frame.
+        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st, int extra = 0, std::string* log = nullptr) {
             Scene s{"rt water"};
             GameObject* go = s.CreateGameObject("Water");
             auto* w = go->AddComponent<Water>();
@@ -9925,19 +9937,29 @@ int main() {
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             SceneRenderer::RayTracing() = traced;
             std::vector<std::uint8_t> px;
-            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            for (int f = 0; f < 3 + extra; ++f) {
+                px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+                if (!log) continue;
+                const SceneRenderer::Stats& fs = wsc->LastStats();
+                char line[320];
+                std::snprintf(line, sizeof line, "    frame %d (sequence %llu, API frame %llu): red %d; traced %d, water traced %d (%u draws),"
+                              " reflectors %u, records sent %u, trees built %u, history %d (wrote buffer %u), SSR mask %d\n", f,
+                              (unsigned long long)fs.sequenceFrame, (unsigned long long)r->GetDevice()->LastFrame().apiFrame,
+                              redness(px, at), (int)fs.rayTraced, (int)fs.rtWater, fs.rtWaterDraws, fs.rtReflectors, fs.rtUploadRecords,
+                              fs.rtMeshesBuilt, (int)fs.rtHistory, fs.rtHistWrite, (int)fs.rtSsrMask);
+                *log += line;
+            }
             SceneRenderer::RayTracing() = true;
             if (st) *st = wsc->LastStats();
             return px;
         };
         SceneRenderer::Stats stOn, stOff, stRip;
-        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
-        // The block's centre (0, 6, -6) mirrored in y = 0 is (0, -6, -6): the ray from the eye to it crosses the water at t = 1/3.
-        const Vec3 image{0.0f, -6.0f, -6.0f};
-        const Vec3 onWater = eye + (image - eye) * (eye.y / (eye.y - image.y));
-        const std::size_t at = rtScenePixel(vp, W, H, onWater);
-        const Vec4 top = vp * Vec4{0.0f, 5.0f, -6.0f, 1.0f};
-        auto redness = [&](const std::vector<std::uint8_t>& px, std::size_t q) { return (int)px[q] - std::max((int)px[q + 1], (int)px[q + 2]); };
+        std::string logOn, logOn2;
+        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn, 0, &logOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
+        // The same traced shots one frame later: the traced image must not depend on how many frames ran before.
+        SceneRenderer::Stats stOn2, stRip2;
+        const std::vector<std::uint8_t> on2 = shot(true, 0.0f, &stOn2, 1, &logOn2), rip2 = shot(true, 1.0f, &stRip2, 1);
+        std::printf("  the flat water, traced, frame by frame:\n%s  ... and one frame later:\n%s", logOn.c_str(), logOn2.c_str());
         // The rows with a clearly red pixel (the traced image's height on screen).
         auto redRows = [&](const std::vector<std::uint8_t>& px) {
             int rows = 0;
@@ -9960,6 +9982,10 @@ int main() {
         CHECK(redness(off, at) < 10);    // without the rays: the environment's grey
         CHECK(rOff == 0 && rOn >= 3);
         CHECK(stRip.rtWater && rRip >= rOn + 3);   // the ripples' normals spread the traced image
+        const int rOn2 = redRows(on2), rRip2 = redRows(rip2);
+        std::printf("  one frame later: traced red %d, rows with red: flat %d, rippled %d\n", redness(on2, at), rOn2, rRip2);
+        CHECK(redness(on2, at) >= 25);
+        CHECK(rOn2 >= 3 && stRip2.rtWater && rRip2 >= rOn2 + 3);
         if (shots) {
             rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_on.png", rhitest::FlipRows(on.data(), W, H), W, H);
             rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_off.png", rhitest::FlipRows(off.data(), W, H), W, H);

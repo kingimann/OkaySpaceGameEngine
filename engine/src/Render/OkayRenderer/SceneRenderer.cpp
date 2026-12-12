@@ -5697,6 +5697,8 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     m_stats.rtHistory = m_rtHistValid && RayTracedHistory() > 0.0f;
     m_stats.rtHistoryBytes = (std::uint64_t)m_rtHistCap * 16u * 2u;
     m_stats.rtSsrMask = ssrMask.Valid();
+    m_stats.rtHistWrite = (std::uint32_t)(m_rtHistCur ^ 1);
+    m_stats.sequenceFrame = SequenceFrame();
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtOut"), outU);
     const Mat4 inv = vp.Inverse();
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtInv"), inv.m);

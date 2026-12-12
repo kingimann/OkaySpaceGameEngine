@@ -76,7 +76,9 @@ jobs:
       - name: Build okayscript.exe for Windows (the release's)
         run: |
           mkdir -p out/osnative
-          OKAYSCRIPT_OUT="$PWD/out/osnative-build" JOBS=4 bash okayscript/native/build.sh --windows
+          # the linux okayscript built above writes okay.math's object for it (design note 235)
+          OKAYSCRIPT_HOST="$PWD/okayscript/native/build/okayscript" OKAYSCRIPT_OUT="$PWD/out/osnative-build" JOBS=4 \
+            bash okayscript/native/build.sh --windows
           cp out/osnative-build/okayscript.exe examples/okayscript_native/* out/osnative/
           rm -rf out/osnative-build
           ls -l out/osnative

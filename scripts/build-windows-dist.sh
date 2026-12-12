@@ -145,7 +145,10 @@ done
 # files are also copied to Tools\okay\ for reading and for the VS Code extension. If it cannot be built here, the script
 # runner above stays and says plainly that `build` is not in it. OKAY_DIST_NATIVE_OKAYSCRIPT=0 skips it.
 if [ "${OKAY_DIST_NATIVE_OKAYSCRIPT:-1}" != "0" ]; then
-    if OKAYSCRIPT_OUT="$(cd "$BUILD_DIR" && pwd)/okayscript-native" JOBS="$JOBS" bash okayscript/native/build.sh --windows &&
+    # the host okayscript the CMake build made (cmake/OkayScriptSystems.cmake) writes okay.math's object (design note 235)
+    host=""
+    if [ -x "$BUILD_DIR/okayscript-native/okayscript" ]; then host="$(cd "$BUILD_DIR" && pwd)/okayscript-native/okayscript"; fi
+    if OKAYSCRIPT_HOST="$host" OKAYSCRIPT_OUT="$(cd "$BUILD_DIR" && pwd)/okayscript-native" JOBS="$JOBS" bash okayscript/native/build.sh --windows &&
        [ "$(head -c2 "$BUILD_DIR/okayscript-native/okayscript.exe")" = "MZ" ]; then
         cp "$BUILD_DIR/okayscript-native/okayscript.exe" "$OUT_DIR/Tools/okayscript.exe"
         mkdir -p "$OUT_DIR/Tools/okay"

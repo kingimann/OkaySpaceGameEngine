@@ -134,6 +134,41 @@ function webImports(m) {
   };
   const str = (at, length) => m.readString(at, length);
   const take = (at) => { m.bytesAt(at, pending.length).set(pending); pending = new Uint8Array(0); };
+  // okay.http's requests through fetch (okay_web_fetch and okay_web_fetch_wait below): the answer as a Promise that
+  // does not fail (a failure is status 0 with the browser's message as the reason)
+  let waited = null;  // the answer okay_web_fetch_wait got last
+  const answerNow = () => {  // the answer a handler runs for, else the waited one
+    const ev = m.currentEvent();
+    return ev && ev.okayAnswer ? ev : waited;
+  };
+  function sendRequest(request, ms) {
+    const v = new DataView(m.bytesAt(request, 64).slice().buffer);
+    const [ma, mn, ua, un, ha, hn, ba, bn] = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => v.getBigUint64(8 * i, true));
+    const method = str(ma, mn);
+    const headers = new Headers();
+    let answer;
+    try {
+      for (const line of str(ha, hn).split("\n")) {
+        const colon = line.indexOf(":");
+        if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+      }
+      const body = bn > 0 ? m.bytesAt(ba, bn).slice() : undefined;
+      const url = typeof location !== "undefined" ? new URL(str(ua, un), location.href) : str(ua, un);
+      const init = { method, headers, body };
+      if (ms >= 0n && typeof AbortSignal !== "undefined" && AbortSignal.timeout) init.signal = AbortSignal.timeout(Number(ms));
+      answer = fetch(url, init);
+    } catch (err) {
+      answer = Promise.reject(err);
+    }
+    return answer.then(async (r) => {
+      const fields = [];
+      r.headers.forEach((value, name) => fields.push(name + ": " + value));
+      return { okayAnswer: true, status: r.status, reason: r.statusText, headers: fields.join("\n"),
+               body: new Uint8Array(await r.arrayBuffer()) };
+    }).catch((err) => ({ okayAnswer: true, status: 0, reason: String((err && err.message) || err), headers: "",
+                         body: new Uint8Array(0),
+                         timedOut: !!err && (err.name === "TimeoutError" || err.name === "AbortError") }));
+  }
   let found = [];  // okay_web_find_all's elements, until okay_web_found has taken them
   // okay.web's OnNavigate: the handlers that run when the address changes with no page load (Go, popstate, a click on
   // a[data-okay-link]); the page's listeners are added with the first handler.
@@ -242,35 +277,28 @@ function webImports(m) {
     // okay.web.fetch: a request sent with fetch(); the handler runs when the answer (or the failure) is in, with the
     // answer as its "event", read by okay_web_answer_status and okay_web_answer_part (0 the reason, 1 the header fields
     // as "name: value" lines, 2 the body's bytes). Status 0: no answer (the network failed, or the browser refused it).
+    // The loader's one fetch path (WHATWG Fetch Standard), for both of okay.http's forms: okay.web.fetch's Send (the
+    // handler runs when the answer, or the failure, is in, with the answer as its "event") and okay.http's Send in a
+    // page (okay_web_fetch_wait: main waits, then reads the answer). The request is eight words: the address and length
+    // of the method, the URL, the header lines ("name: value") and the body. The answer is read by
+    // okay_web_answer_status and okay_web_answer_part (0 the reason, 1 the header fields as "name: value" lines, 2 the
+    // body's bytes). Status 0: no answer (the network failed, or the browser refused it; the reason says why).
     okay_web_fetch: (request, code, env) => {
-      const v = new DataView(m.bytesAt(request, 64).slice().buffer);
-      const [ma, mn, ua, un, ha, hn, ba, bn] = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => v.getBigUint64(8 * i, true));
-      const method = str(ma, mn);
-      const headers = new Headers();
-      let answer;
-      try {
-        for (const line of str(ha, hn).split("\n")) {
-          const colon = line.indexOf(":");
-          if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
-        }
-        const body = bn > 0 ? m.bytesAt(ba, bn).slice() : undefined;
-        answer = fetch(new URL(str(ua, un), location.href), { method, headers, body });
-      } catch (err) {
-        answer = Promise.reject(err);
-      }
-      answer.then(async (r) => {
-        const fields = [];
-        r.headers.forEach((value, name) => fields.push(name + ": " + value));
-        return { okayAnswer: true, status: r.status, reason: r.statusText, headers: fields.join("\n"),
-                 body: new Uint8Array(await r.arrayBuffer()) };
-      }).catch((err) => ({ okayAnswer: true, status: 0, reason: String((err && err.message) || err), headers: "",
-                           body: new Uint8Array(0) }))
-        .then((a) => m.callHandler(code, env, a));
+      sendRequest(request, -1n).then((a) => m.callHandler(code, env, a));
     },
-    okay_web_answer_status: () => (m.currentEvent() && m.currentEvent().okayAnswer ? m.currentEvent().status : -1),
+    // -38 when the host has sockets (Deno: okay.http talks HTTP/1.1 itself), has no fetch or main cannot wait; -110
+    // after `ms` milliseconds (less than 0: no limit); else the status, the answer kept for the readers
+    okay_web_fetch_wait: m.waiter((request, ms) => {
+      if (!m.canFetch()) return -38;
+      return sendRequest(request, ms).then((a) => {
+        waited = a;
+        return a.timedOut ? -110 : a.status;
+      });
+    }, 0),
+    okay_web_answer_status: () => (answerNow() ? answerNow().status : -1),
     okay_web_answer_part: (part) => {
-      const a = m.currentEvent();
-      if (!a || !a.okayAnswer) return -1n;
+      const a = answerNow();
+      if (!a) return -1n;
       if (part === 2) {
         pending = a.body;
         return BigInt(pending.length);
@@ -902,49 +930,6 @@ export async function loadOkayScript(source, options = {}) {
       return BigInt(found.length);
     });
   };
-  // okay.http's Send on wasm32 in a browser (okay/http.okay SendByHost; docs/design/okayscript_wasm.md 7b): the host's
-  // fetch (WHATWG Fetch Standard) while main waits. The request is one text: method, URL, "name: value" lines, an empty
-  // line, the body (lines end with a line feed); the answer, taken by okay_http_fetch_take, is the status, the fields,
-  // an empty line and the body. -38 (ENOSYS) when the host has sockets (Deno: okay.http talks HTTP/1.1 itself), has no
-  // fetch or main cannot wait; -110 (ETIMEDOUT) after `ms` milliseconds (less than 0: no limit); -22 (EINVAL) when
-  // fetch refuses the request itself (a forbidden method, a body on GET); -1 when it fails (the network, or CORS).
-  let fetched = new Uint8Array(0);
-  const httpFetch = (at, length, ms) => {
-    if (!suspendable || net || typeof fetch !== "function") return -38n;
-    const all = bytesAt(at, length).slice();
-    const text = new TextDecoder("utf-8");
-    const lineEnd = (from) => { const i = all.indexOf(10, from); return i < 0 ? all.length : i; };
-    const m = lineEnd(0);
-    const u = lineEnd(m + 1);
-    const init = { method: text.decode(all.subarray(0, m)), headers: new Headers(), redirect: "follow" };
-    let at2 = u + 1;
-    let asked;
-    try {
-      while (at2 < all.length && all[at2] !== 10) {
-        const end = lineEnd(at2);
-        const field = text.decode(all.subarray(at2, end));
-        const colon = field.indexOf(": ");
-        if (colon > 0) init.headers.append(field.slice(0, colon), field.slice(colon + 2));
-        at2 = end + 1;
-      }
-      const body = all.subarray(Math.min(at2 + 1, all.length));
-      if (body.length > 0) init.body = body;
-      if (ms >= 0n && typeof AbortSignal !== "undefined" && AbortSignal.timeout) init.signal = AbortSignal.timeout(Number(ms));
-      asked = new Request(text.decode(all.subarray(m + 1, u)), init);
-    } catch (err) {
-      return -22n;
-    }
-    return fetch(asked).then(async (resp) => {
-      let headText = resp.status + "\n";
-      resp.headers.forEach((value, name) => { headText += name + ": " + value + "\n"; });
-      const head = new TextEncoder().encode(headText + "\n");
-      const body = new Uint8Array(await resp.arrayBuffer());
-      fetched = new Uint8Array(head.length + body.length);
-      fetched.set(head);
-      fetched.set(body, head.length);
-      return BigInt(fetched.length);
-    }, (err) => (err && (err.name === "TimeoutError" || err.name === "AbortError") ? -110n : -1n));
-  };
   // okay.crypto on wasm32 (okay/crypto.okay, Web; the import okay_crypto_wait): the host's Web Crypto (W3C Web Cryptography API: digest, importKey,
   // sign, deriveBits) while main waits. `op` is the kind (1 SHA-1, 2 SHA-256, 3 SHA-512 of a; 4 and 5 HMAC-SHA-256 and
   // -512 with key a of b; 6 PBKDF2-HMAC-SHA-256 of password a and salt b) + 16 * the result's size + 16384 * the
@@ -1038,11 +1023,6 @@ export async function loadOkayScript(source, options = {}) {
     ...(memory ? { memory, thread_start: () => -11n } : {}),
     syscall_wait: unwinds || canSuspend ? waiter(syscallWait, 0n) : syscall,
     okay_net_lookup_wait: waiter(lookup, 0n),
-    okay_http_fetch_wait: waiter(httpFetch, 0n),
-    okay_http_fetch_take: (at) => {
-      bytesAt(at, fetched.length).set(fetched);
-      fetched = new Uint8Array(0);
-    },
     okay_crypto_wait: waiter(cryptoCall, 0),
     // okay.tls's StartClient on wasm32 (okay/tls.okay): the host's TLS on the loader's socket (makeSockets.startTls)
     okay_tls_start_wait: waiter(tlsStart, 0n),
@@ -1060,6 +1040,8 @@ export async function loadOkayScript(source, options = {}) {
       bytesAt,
       callHandler,
       currentEvent: () => event,
+      waiter,  // for okay_web_fetch_wait
+      canFetch: () => suspendable && !net && typeof fetch === "function",
     }),
   };
   // JavaScript functions the program declares with `extern "C"` (by their names); a string_view parameter comes in as

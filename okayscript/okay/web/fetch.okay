@@ -30,9 +30,6 @@ when os == web {
     extern "C" {
         // `request`: eight words, the address and the length of the method, the URL, the header lines and the body
         function okay_web_fetch(ptr<unsigned long> request, unsigned long code, unsigned long env)
-        function okay_web_answer_status() -> int
-        function okay_web_answer_part(int part) -> long
-        function okay_web_answer_take(ptr<unsigned char> to)
     }
 }
 
@@ -46,7 +43,7 @@ public function Send(http.Request q, own (http.Response) => void done) {
         fields.Append("\n")
     }
     () => void handler = own () => {
-        http.Response r = Answer()
+        http.Response r = http.AnswerFromHost()  // the answer readers are okay.http's (one set for both forms)
         done(r)
     }
     unsafe {
@@ -61,53 +58,4 @@ public function Send(http.Request q, own (http.Response) => void done) {
                                   body.Data() as unsigned long, body.Length()]
         okay_web_fetch(&words[0], h[0], h[1])   // the loader reads the text before it returns
     }
-}
-
-// The answer the handler is running for, as an http.Response.
-function Answer() -> http.Response {
-    http.Response r = http.Response()
-    unsafe {
-        r.status = okay_web_answer_status()
-    }
-    if (r.status < 0) {
-        r.status = 0
-    }
-    r.reason = Part(0)
-    string fields = Part(1)
-    string_view f = fields.AsStr()
-    unsigned long start = 0
-    for (unsigned long i = 0; i <= f.length; i++) {
-        if (i == f.length || f[i] == 10) {
-            string_view line = f[start..i]
-            unsigned long colon = 0
-            while (colon < line.length && line[colon] != 58) {
-                colon++
-            }
-            if (colon > 0 && colon < line.length) {
-                unsigned long v = colon + 1
-                while (v < line.length && line[v] == 32) {
-                    v++
-                }
-                r.headers.Add(line[0..colon], line[v..line.length])
-            }
-            start = i + 1
-        }
-    }
-    r.body = Part(2)
-    return r
-}
-
-// One part of the answer (0 the reason, 1 the header lines, 2 the body), "" when there is none.
-function Part(int part) -> string {
-    string out = string("")
-    unsafe {
-        long n = okay_web_answer_part(part)
-        if (n > 0) {
-            ptr<unsigned char> buffer = mem.Alloc(n as unsigned long)
-            okay_web_answer_take(buffer)
-            out.AppendBytes(buffer, n as unsigned long)
-            mem.Free(buffer, n as unsigned long)
-        }
-    }
-    return out
 }

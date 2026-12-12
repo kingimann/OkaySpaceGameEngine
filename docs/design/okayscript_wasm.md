@@ -356,16 +356,18 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
 ## 7b. HTTP from a page (fetch)
 
 A page has no sockets, so okay.http's `Send` (and `Get`, `Post`, and okay.https's three) asks the host first
-(`http.SendByHost`): the import `okay_http_fetch_wait` gets the request as one text (method, URL, `name: value` lines, an
-empty line, the body), runs the page's `fetch` (WHATWG Fetch Standard) while main waits, and `okay_http_fetch_take`
-gives the answer the same way (status, fields, an empty line, the body). The loader answers -38 when the host has
-sockets (Deno, `options.net`): there okay.http speaks HTTP/1.1 itself, so a server's tested behaviour does not change.
-Other answers: -110 after the time limit (`AbortSignal.timeout`), -22 when fetch refuses the request itself (a field the
-browser forbids is dropped by it, not refused), -1 when it fails (the network, or another origin that does not allow
-the page: fetch tells a page nothing more, so both are `Net(Refused)`). What fetch does by itself and a socket does not:
-redirects are followed, `Host`, `Connection` and `Content-Length` are the browser's, certificates are the browser's
-(`tls.ClientConfig` does not reach it), and a cross-origin answer shows only the fields CORS exposes. The streamed
-calls (`Open`, `OpenGet`) are not through fetch yet. Tested by `tests/wasm/fetch/` in Chromium, with and without JSPI.
+(`http.SendByHost`). The loader has one fetch path (WHATWG Fetch Standard) for both of okay.http's forms in a page:
+okay.web.fetch's `Send` (#1785: a handler runs with the answer, for code that cannot wait) and okay.http's `Send`, whose
+import `okay_web_fetch_wait` waits in main. Both give the request as eight words (the address and length of the method,
+the URL, the `name: value` field lines and the body), and both read the answer with the same imports
+(`okay_web_answer_status`, `_part`, `_take`; `http.AnswerFromHost`). The waiting import answers -38 when the host has
+sockets (Deno, `options.net`): there okay.http speaks HTTP/1.1 itself, so a server's tested behaviour does not change;
+-110 after the time limit (`AbortSignal.timeout`); else the status, 0 when fetch failed (the network, a request the
+browser refuses, or another origin that does not allow the page: fetch tells a page nothing more, so all are
+`Net(Refused)`). What fetch does by itself and a socket does not: redirects are followed, `Host`, `Connection` and
+`Content-Length` are the browser's, certificates are the browser's (`tls.ClientConfig` does not reach it), and a
+cross-origin answer shows only the fields CORS exposes. The streamed calls (`Open`, `OpenGet`) are not through fetch
+yet. Tested by `tests/wasm/fetch/` in Chromium, with and without JSPI, and okay.web.fetch by `tests/wasm/notes`.
 
 ## 8. What is next (in order)
 

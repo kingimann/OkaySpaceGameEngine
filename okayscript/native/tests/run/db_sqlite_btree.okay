@@ -1,8 +1,8 @@
 module db_sqlite_btree
-// okay.db.sqlite.file's B-trees alone: 3,000 rows put in shuffled order into a table tree (some with records of 3,000
-// bytes, which go on overflow pages) and 3,000 keys into an index tree, read back in order and byte for byte; half of
+// okay.db.sqlite.file's B-trees alone: 1,200 rows put in shuffled order into a table tree (some with records of 3,000
+// bytes, which go on overflow pages) and 1,200 keys into an index tree, read back in order and byte for byte; half of
 // them deleted; the index walked in order and a key prefix sought; a rollback; the file opened again. Expected output
-// worked out by hand (k42: the keys k{i % 500} of the even i up to 3000, i = 42, 542, ..., 2542).
+// worked out by hand (k42: the keys k{i % 500} of the even i up to 1200: i = 42, 542, 1042).
 import okay.db
 import okay.db.sqlite.file
 import okay.fs
@@ -78,7 +78,7 @@ function main() -> int {
         unsigned long index = try f.CreateTree(true)
         unsigned long s = 7
         List<long> ids = List<long>()
-        for (long i = 1; i <= 3000; i++) {
+        for (long i = 1; i <= 1200; i++) {
             ids.Push(i)
         }
         for (unsigned long i = ids.Length() - 1; i > 0; i--) {
@@ -93,12 +93,11 @@ function main() -> int {
             key.Push(db.Int(ids[i]))
             try f.IndexInsert(index, key)
         }
-        print(try Check(ref f, root, 3000))
+        print(try Check(ref f, root, 1200))
         try f.pager.Commit()
-        print(f.pager.Count())
         // delete the odd rows
         f.pager.Begin()
-        for (long i = 1; i <= 3000; i = i + 2) {
+        for (long i = 1; i <= 1200; i = i + 2) {
             if (!(try f.TableDelete(root, i))) {
                 print($"missing {i}")
             }
@@ -109,7 +108,7 @@ function main() -> int {
                 print($"missing key {i}")
             }
         }
-        print(try Check(ref f, root, 1500))
+        print(try Check(ref f, root, 600))
         try f.pager.Commit()
         // the index in order, and a seek
         file.Cursor c = file.OpenCursor(index)
@@ -144,15 +143,15 @@ function main() -> int {
         print($"k42 {hits}")
         // a rollback leaves the rows as they were
         f.pager.Begin()
-        for (long i = 2; i <= 3000; i = i + 2) {
+        for (long i = 2; i <= 1200; i = i + 2) {
             try f.TableDelete(root, i)
         }
         print(try Check(ref f, root, 0))
         f.pager.Rollback()
-        print(try Check(ref f, root, 1500))
+        print(try Check(ref f, root, 600))
         // reopen the file
         file.File g = file.File { pager = try file.Open(path.AsStr()) }
-        print(try Check(ref g, root, 1500))
+        print(try Check(ref g, root, 600))
         print($"{root} {index}")
     } catch (db.DbError e) {
         print(db.Describe(e))

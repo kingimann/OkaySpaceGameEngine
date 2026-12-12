@@ -367,26 +367,26 @@ The plan for the `okayscript` command (design note 10):
 
 ## Every kind of development (2026-12-12)
 
-The owner asked for OkayScript to support every kind of development. The audit (internal record
-`docs/design/okayscript_domains.md`) checked each kind against the code: **Works** for game logic and engine scripting,
-command-line tools, scripting and automation, testing and concurrency; **Partly** for mobile (through the engine only),
-servers and backends, systems programming, embedded (`--freestanding`, Experimental), data processing, tooling, interop
-and cross-compilation; **Missing** for desktop GUI programs, the web frontend, databases and packages. The web part
-(servers, WebAssembly, JavaScript interop, browser and DOM bindings) has its own plan, `docs/design/okayscript_web.md`.
+The owner asked for OkayScript to become a general-purpose language for every kind of software. The audit and the one
+capability tracker are the internal record `docs/design/okayscript_capabilities.md`: one row per capability of the
+owner's request (249 rows), each with one of the statuses Not implemented, Partially implemented, Implemented but
+untested, Tested and functional or Production-ready, and the test that proves it. On 2026-12-12: 51 rows Tested and
+functional (command-line tools, automation, concurrency, files, networking, HTTP/1.1, the data formats, the test
+runner, the formatter), none Production-ready (no reference application is finished), 125 Not implemented (most of web,
+desktop, mobile, databases, AI and science).
 
-Shared foundations, each unlocking several kinds at once. All are **Planned**; none of them compiles today unless the
-line says otherwise:
+Foundations, each unlocking several kinds of software. All are **Planned** (none is on main):
 
 | Foundation | Unlocks | State |
 |---|---|---|
-| Packages: `package.okay`, local dependencies with versions, `okayscript pkg` (stage 1); a lock file with SHA-256 sums (stage 2); our own package server with signatures (stage 3) | reusable libraries in every kind | **Planned**: stage 1 in progress on `local/okayscript-domains` (not merged) |
-| Calling C from programs, `okay.dylib` on Linux, Unix domain sockets, TLS, cryptography over libsodium | GUI, systems, databases, servers | **Planned**: in progress on `local/okayscript-systems` (not merged) |
-| A window and OkayUI for programs (`okay.window`, then OkayUI widgets) | desktop GUI, tools with a window | **Planned**, not started |
-| New targets: WebAssembly, android-arm64, windows-arm64 | web, mobile, Windows on ARM | **Planned**, not started (WebAssembly: the web plan) |
-| One language for game scripts and programs (steps 6 to 9 of the completeness file) | game logic, mobile games | **Planned**: in progress (branches above) |
-| Freestanding runtime: a heap over a given block, `volatile`, sections, inline assembly | embedded, bare metal | **Planned**: `--freestanding` is Experimental; the rest not started |
-| `okay.matrix` (dense matrices and vectors) | data processing, science | **Planned**, not started |
-| A Postgres client over its documented wire protocol | databases | **Planned**, not started (needs TLS) |
+| Packages and projects: a project file, dependencies with versions, `okayscript new <template>`, build/run/test/publish | every kind | **Planned**: in progress on `claude/okayscript-workflow` (not merged) |
+| Calling C from programs, `okay.dylib` on Linux, Unix domain sockets, TLS, cryptography over libsodium, HTTP streaming | desktop on Linux, systems, databases, servers | **Planned**: in progress on `local/okayscript-systems` (not merged) |
+| WebAssembly, JavaScript interop, browser and DOM bindings, WebSocket | web | **Planned**: in progress on `local/okayscript-web` (not merged) |
+| One language for game scripts and programs | games, mobile games | **Planned**: in progress (not merged) |
+| Database clients (SQLite file format, PostgreSQL, MySQL, SQL Server, Redis) | databases, backends | **Planned**: in progress on `claude/okayscript-db` (not merged) |
+| `okay.window`: windows, events, pixels, text, clipboard for programs without the engine; then controls and layouts | desktop applications | **Planned**: in progress on `local/okayscript-domains` (not merged) |
+| New targets: android-arm64, windows-arm64 | mobile, Windows on ARM | **Planned**, not started |
+| Freestanding runtime: a heap over a given block, `volatile`, sections, inline assembly | embedded, kernels | **Planned**: `--freestanding` is Experimental; the rest not started |
 
 ## Planned and not started
 

@@ -1,0 +1,35 @@
+H = 51
+2 bytes of a length: after 0: osm: block at byte 51: the file ends inside a block: inside the 4-byte length
+BlobHeader of 65536: after 0: osm: block at byte 51: a BlobHeader of 64 KiB or more: 65536 bytes
+BlobHeader of 65535, cut: after 0: osm: block at byte 51: the file ends inside a block: inside a BlobHeader
+Blob past the end: after 0: osm: block at byte 51: the file ends inside a block: the Blob goes past the end of the file
+datasize of 32 MiB: after 0: osm: block at byte 51: a Blob of 32 MiB or more: datasize 33554432
+BlobHeader with no type: after 0: osm: block at byte 51: a malformed BlobHeader or Blob: a BlobHeader needs a type and a datasize of 0 or more
+Blob with no data: after 0: osm: block at byte 51: a malformed BlobHeader or Blob: a Blob needs exactly one data field
+Blob with raw and zlib_data: after 0: osm: block at byte 51: a malformed BlobHeader or Blob: a Blob needs exactly one data field
+lzma_data: after 0: osm: block at byte 51: a compression this reader does not take: lzma_data
+zlib_data without raw_size: after 0: osm: block at byte 51: a malformed BlobHeader or Blob: a zlib Blob needs its raw_size
+zlib_data, no Decompressor: after 0: osm: block at byte 51: zlib blobs need okay.compress (not yet in the library): give the reader a Decompressor
+an empty file: after 0: osm: block at byte 0: blocks out of order: the file has no OSMHeader block
+OSMData first: after 0: osm: block at byte 0: blocks out of order: an OSMData block before the OSMHeader
+two OSMHeaders: after 0: osm: block at byte 51: blocks out of order: a second OSMHeader block
+required Foo: after 0: osm: block at byte 0: a required feature this reader does not know: Foo
+optional Foo: 0 elements, no error
+dense value 9: after 0: osm: block at byte 51: a string index past the string table: index 9, the table has 3
+node key 9: after 0: osm: block at byte 51: a string index past the string table: index 9, the table has 3
+keys 2, vals 1: after 0: osm: block at byte 51: keys and vals have different lengths: 2 keys, 1 vals
+dense tags with no 0: after 0: osm: block at byte 51: bad DenseNodes keys_vals: node 1: no 0 after its tags
+dense key with no value: after 0: osm: block at byte 51: bad DenseNodes keys_vals: node 1: a key with no value
+dense data after the last node: after 1: osm: block at byte 51: bad DenseNodes keys_vals: keys_vals goes on after the last node
+dense, 2 nodes, tags for 1: after 1: osm: block at byte 51: bad DenseNodes keys_vals: node 2: no 0 after its tags
+dense lat 2 for 3 ids: after 0: osm: block at byte 51: lists that go together have different lengths: DenseNodes: 3 ids, 2 lat, 3 lon
+dense user_sid 9: after 0: osm: block at byte 51: a string index past the string table: index 9, the table has 3
+way 3 refs, 2 places: after 0: osm: block at byte 51: lists that go together have different lengths: way 5: 3 refs, 2 lat, 2 lon
+way without id: after 0: osm: block at byte 51: a required field is missing: a Way needs an id
+relation 2 ids, 1 role: after 0: osm: block at byte 51: lists that go together have different lengths: relation 6: 2 memids, 1 roles_sid, 2 types
+member type 3: after 0: osm: block at byte 51: a member type other than node, way, relation: relation 6: type 3
+role 9: after 0: osm: block at byte 51: a string index past the string table: index 9, the table has 3
+node without lat: after 0: osm: block at byte 51: a required field is missing: a Node needs id, lat and lon
+not protobuf: after 0: osm: protobuf: byte 1: the bytes end inside a varint
+missing file: osm: file error NotFound
+3000 changed files read, no crash: 2562 errors, 438 read to the end

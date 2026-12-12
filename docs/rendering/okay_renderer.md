@@ -467,7 +467,7 @@ fought).
   centres: read at the de-jittered points they are bilinear mixes, the box narrows and clips the history of thin things
   (a 1-pixel line settled at 0.84 of its 16-sample brightness instead of 1.0, the courtyard's clear coat lost 11 levels;
   on Direct3D 11 (WARP) the traced reflection on the floor fell from 27 to 15, which this is expected to fix, unverified).
-  The thin line also checks the de-jitter's sign: undone the wrong way in y it settles at 0.78. Before, a still edge changed by 10.1 grey levels a
+  The thin line also checks the de-jitter's sign: undone the wrong way in y it settles at 0.89 (and fails 7 other checks). Before, a still edge changed by 10.1 grey levels a
   frame and, in a fast turn (about 15 pixels a frame, the editor at 12 FPS) where little history is kept, each frame's
   error changed by 110 a frame against 71 without anti-aliasing: TAA made edges flicker more than none. Now 4.9 and 68
   (`okay_renderer_gl`, 64 x 64, llvmpipe). On the owner's own scene (448 objects, the Scene view camera, 640 x 360) the

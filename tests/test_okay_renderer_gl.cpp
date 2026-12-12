@@ -5605,6 +5605,7 @@ int main() {
             ls.renderSettings.skybox = false;
             ls.Start(); ls.Update(0.0f); ApplySceneLight(ls);
             const Mat4 lvp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            sc->RestartHistory();   // the jitter cycle from its start: the same numbers whatever was drawn before
             sc->Screen().antiAliasing = AntiAliasing::Off;
             const std::vector<std::uint8_t> lref = Downsample4(rhitest::Bytes(r->RenderScene(ls, lvp, eye, W * 4, W * 4, black), W * 4, W * 4), W);
             sc->Screen().antiAliasing = AntiAliasing::Temporal;
@@ -5625,8 +5626,8 @@ int main() {
             std::printf("  a thin line, settled: its brightest pixel a column %.1f with TAA, %.1f in the 16-sample reference;"
                         " its row %.3f pixels from the reference's (%d columns)\n", peakT, peakR, shift, cols);
             CHECK(cols > 30);
-            // Here (OpenGL, llvmpipe): 200.7 against 201.5 and 0.05 of a pixel; the y jitter undone with the wrong sign
-            // 157.3 (and 0.07); the neighbourhood read where the jitter is undone 169.4; before the jitter was undone 216.5.
+            // Here (OpenGL, llvmpipe): 201.2 against 201.5 and 0.05 of a pixel; the y jitter undone with the wrong sign
+            // 178.9 (and 0.08); the neighbourhood read where the jitter is undone 169.4; before the jitter was undone 216.5.
             CHECK(peakT > peakR * 0.9f);
             CHECK(shift < 0.15);
         }
@@ -5678,6 +5679,10 @@ int main() {
         };
         sc->Screen().antiAliasing = AntiAliasing::Temporal;
         std::vector<std::uint8_t> native, first, half, halfPlain;
+        // The jitter cycle from its start (SceneRenderer::RestartHistory): the edge errors after 64 frames depend on where
+        // in the cycle the last frame falls, so without it they moved with the frames earlier steps drew (24.6 against
+        // 23.5 at 50 % once a step before this one drew 33 more frames).
+        sc->RestartHistory();
         for (int f = 0; f < 64; ++f) native = frame(W);
         const SceneRenderer::Stats stNative = sc->LastStats();
         sc->Screen().antiAliasing = AntiAliasing::Off;   // (one frame without TAA: its history starts again)

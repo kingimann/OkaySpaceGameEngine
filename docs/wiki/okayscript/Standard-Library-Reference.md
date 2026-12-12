@@ -3593,9 +3593,7 @@ documentation and the Truevision TGA 2.0 specification. An `Image` has a width, 
 (`GRAY`, `GRAY_ALPHA`, `RGB`, `RGBA`, in that order inside a pixel), rows from the top. Colours are straight (not
 premultiplied) unless you call `Premultiply`. Files are untrusted input: sizes are checked against the bytes there
 before anything is made, images above `MAX_PIXELS` (2^28) are refused, and damaged files are an `ImageError`, never a
-panic or a read outside the bytes. **PNG files are not read or written yet**: they need DEFLATE, which waits on
-okay.compress; the PNG row filters are here already (moved from the engine port `engine/core/png_filter.okay`, which
-keeps only its C interface; `png_filter_compare` still checks them against the engine's C++).
+panic or a read outside the bytes. **PNG** (2026-12-12, **Implemented**, three targets, `run/image_png`): every colour type and bit depth, Adam7 interlacing, tRNS transparency, each chunk's CRC-32 checked, with zlib's DEFLATE from okay.compress; written as 8-bit, not interlaced. The PNG row filters moved here from the engine port `engine/core/png_filter.okay` (it keeps only its C interface; `png_filter_compare` still checks them against the engine's C++).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -3611,10 +3609,11 @@ keeps only its C interface; `png_filter_compare` still checks them against the e
 | `Over` | `function Over(Color src, Color dst) -> Color` | Porter and Duff's "over" on straight colours, in whole numbers, rounded | |
 | `Paste` | `function Paste(ref Image dst, Image src, int x, int y, bool blend = true)` | `src` put in at (x, y), drawn `Over` what is there or (blend false) replacing it; the parts outside are left out | |
 | `FillRect` | `function FillRect(ref Image img, int x, int y, int w, int h, Color color, bool blend = false)` | a rectangle set to a colour, or drawn `Over` | |
-| `Read` | `function Read(string_view bytes) -> Image throws ImageError` | by the first bytes: `BM` BMP, `P1` to `P7` Netpbm, PNG refused, anything else TGA | `ImageError` |
+| `Read` | `function Read(string_view bytes) -> Image throws ImageError` | by the first bytes: `BM` BMP, `P1` to `P7` Netpbm, the PNG signature PNG, anything else TGA | `ImageError` |
 | `ReadNetpbm`, `WriteNetpbm` | `function ReadNetpbm(string_view d) -> Image throws ImageError`; `function WriteNetpbm(Image img) -> string` | reads P1 to P7 (plain and raw, maxval up to 65535 scaled to 8 bits, `#` comments); writes P5 (grey), P6 (RGB) or P7 PAM (with alpha) | `ImageError` |
 | `ReadBmp`, `WriteBmp` | `function ReadBmp(string_view d) -> Image throws ImageError`; `function WriteBmp(Image img) -> string` | reads 1, 4, 8-bit paletted, 16, 24 and 32-bit, BI_RGB and BI_BITFIELDS (RGBA when there is an alpha mask), bottom-up and top-down; writes 24-bit, or 32-bit with a BITMAPV4HEADER when there is alpha | `ImageError` (also for run-length, JPEG or PNG inside, and the OS/2 header) |
 | `ReadTga`, `WriteTga` | `function ReadTga(string_view d) -> Image throws ImageError`; `function WriteTga(Image img, bool rle = false) -> string` | reads types 1, 2, 3, 9, 10, 11 (colour-mapped, true-colour, grey; 15, 16, 24, 32 bits; any origin); writes grey, 24 or 32-bit, top row first, run-length packets inside rows when asked | `ImageError` |
+| `ReadPng`, `WritePng` | `function ReadPng(string_view d) -> Image throws ImageError`; `function WritePng(Image img) -> string` | reads colour types 0, 2, 3, 4, 6 at bit depths 1 to 16 (16-bit samples keep their high byte; sub-byte grey scaled to 0..255), interlaced or not; tRNS becomes an alpha channel; ancillary chunks passed over, an unknown critical chunk refused; the image data may not decode to more than the image needs. Writes grey, grey+alpha, RGB or RGBA at 8 bits, rows filtered as `PngFilterRows` chooses, one zlib IDAT | `ImageError` |
 | `ImageError`, `Describe` | `enum ImageError { Invalid(string_view reason) }` | what was wrong with the file | |
 | `PngFilterRows`, `PngUnfilterRow`, `Paeth` | `function PngFilterRows(unsigned char[] pixels, unsigned long stride, unsigned long h, unsigned long bpp, unsigned char[] raw)`; `function PngUnfilterRow(int ft, unsigned char[] curRow, unsigned char[] prevRow, unsigned long bpp) -> bool` | the PNG row filters (PNG specification section 9): each row with the filter whose bytes have the smallest sum of absolute values, and undoing one row's filter (false for a filter above 4) | slices too short panic |
 | `GRAY`, `GRAY_ALPHA`, `RGB`, `RGBA`, `MAX_PIXELS` | `const int`, `const unsigned long` | channel counts; the largest image a reader makes | |
@@ -3756,8 +3755,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
   and the plural rule from the catalog.
 - Compression formats other than DEFLATE, zlib and gzip (Brotli, LZMA, Zstandard, bzip2), streaming (piece by piece)
   compression, ZIP encryption, and converting ZIP names in IBM code page 437 (it would need the code page's table).
-- In okay.image: PNG files (waiting on DEFLATE in okay.compress; the row filters are there), GIF, JPEG and other
-  formats, run-length BMP and the OS/2 BMP header, paletted BMP or TGA writing, turning by other angles than quarter
+- In okay.image: GIF, JPEG and other formats, PNG text and colour-space chunks (passed over), writing 16-bit or
+  paletted PNG, run-length BMP and the OS/2 BMP header, paletted BMP or TGA writing, turning by other angles than quarter
   turns, and colour spaces or gamma (pixels are bytes as stored).
 - In okay.audio: other sound formats (Ogg Vorbis, MP3, FLAC writing, FLAC in Ogg), WAVE_FORMAT_EXTENSIBLE writing,
   a windowed-sinc resampler and a low-pass before lowering the rate, and effects (filters, reverb: the engine's own are

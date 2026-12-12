@@ -1,5 +1,7 @@
 module okay.image
 import okay.math
+import okay.checksum  // CRC-32 of PNG chunks
+import okay.compress  // zlib's DEFLATE of PNG image data
 
 // okay.image: pictures in memory (an Image: width, height, 1 to 4 channels of 8 bits, rows from the top), the
 // everyday changes (pixels, crop, flips, quarter turns, resizing, channel conversion, premultiplied alpha, pasting with
@@ -12,8 +14,9 @@ import okay.math
 //     3 and their run-length forms 9, 10, 11, the image descriptor's origin and attribute bits).
 //   - PNG: the row filters of the PNG specification (ISO/IEC 15948, W3C PNG second edition, section 9), moved here from
 //     the engine port okayscript/engine/core/png_filter.okay (one copy; the engine keeps only its C interface there and
-//     tests/okayscript_compare/interop/png_filter_compare.cpp still checks it against the C++). Reading and writing PNG
-//     files also needs zlib's DEFLATE, which is waiting on okay.compress: not in this module yet.
+//     tests/okayscript_compare/interop/png_filter_compare.cpp still checks it against the C++). PNG files (2026-12-12):
+//     the signature, chunks with their CRC-32 (section 5), IHDR, PLTE, tRNS, IDAT and IEND (section 11), every colour
+//     type and bit depth, Adam7 interlacing (section 8), with zlib's DEFLATE from okay.compress.
 //   - Grey from colour: ITU-R BT.601's weights 0.299, 0.587, 0.114, as 77, 150 and 29 out of 256.
 // Input files are untrusted: every size is checked against the bytes there before anything is made from it, images
 // above MAX_PIXELS are refused, and no file makes a reader panic or read outside its bytes.
@@ -400,15 +403,13 @@ public function Describe(ImageError e) -> string {
     return out
 }
 
-// Any file this module reads, told apart by its first bytes: "BM" is BMP, "P1" to "P7" Netpbm, the PNG signature is
-// refused (not read yet), and anything else is tried as TGA (which has no signature).
+// Any file this module reads, told apart by its first bytes: "BM" is BMP, "P1" to "P7" Netpbm, the PNG signature
+// PNG, and anything else is tried as TGA (which has no signature).
 public function Read(string_view bytes) -> Image throws ImageError {
     unsigned long n = bytes.length
     if (n >= 2 && bytes[0] == 66 && bytes[1] == 77) { return try ReadBmp(bytes) }
     if (n >= 2 && bytes[0] == 80 && bytes[1] >= 49 && bytes[1] <= 55) { return try ReadNetpbm(bytes) }
-    if (n >= 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71) {
-        throw ImageError.Invalid("PNG files are not read yet (they wait on DEFLATE in okay.compress)")
-    }
+    if (n >= 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71) { return try ReadPng(bytes) }
     return try ReadTga(bytes)
 }
 
@@ -1170,4 +1171,247 @@ public function PngUnfilterRow(int ft, unsigned char[] curRow, unsigned char[] p
         }
         return false
     }
+}
+
+// ======== PNG files (ISO/IEC 15948, W3C PNG second edition)
+
+function U32be(string_view d, unsigned long p) -> unsigned long {
+    return ((d[p] as unsigned long) << 24) | ((d[p + 1] as unsigned long) << 16) | ((d[p + 2] as unsigned long) << 8) |
+        (d[p + 3] as unsigned long)
+}
+function Put32be(ref string out, unsigned long v) {
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+// CRC-32 of bytes from .. to of `d` (section 5.5: over the chunk's type and data).
+function CrcOf(string_view d, unsigned long from, unsigned long to) -> unsigned int {
+    unsafe {
+        return checksum.Crc32(d.Data()[from..to], 0)
+    }
+}
+function IsType(string_view d, unsigned long p, string_view t) -> bool {
+    return d[p] == t[0] && d[p + 1] == t[1] && d[p + 2] == t[2] && d[p + 3] == t[3]
+}
+
+// Adam7's seven passes (section 8.2): the first column and row of each, and the steps between them.
+int[7] kPassX = [0, 4, 0, 2, 0, 1, 0]
+int[7] kPassY = [0, 0, 4, 0, 2, 0, 1]
+int[7] kPassDx = [8, 8, 4, 4, 2, 2, 1]
+int[7] kPassDy = [8, 8, 8, 4, 4, 2, 2]
+
+// How many columns or rows a pass has in a size of `n` from `start` in steps of `step`.
+function PassCount(int n, int start, int step) -> unsigned long {
+    if (n <= start) { return 0 }
+    return ((n - start + step - 1) / step) as unsigned long
+}
+
+// A PNG file: every colour type (grey, RGB, palette, grey with alpha, RGBA) and bit depth (1, 2, 4, 8, 16; 16-bit
+// samples keep their high byte), interlaced or not, a tRNS chunk as an alpha channel. The result's channels: grey 1,
+// grey with alpha 2, RGB and palette 3, RGBA 4, and one more (alpha) when there is a tRNS chunk. Chunks this reader
+// does not need are passed over when their name says they may be (a lower-case first letter); an unknown critical one
+// is refused. Every chunk's CRC-32 is checked; the image data may not decode to more bytes than the image needs.
+public function ReadPng(string_view d) -> Image throws ImageError {
+    if (d.length < 8 || d[0] != 137 || d[1] != 80 || d[2] != 78 || d[3] != 71 || d[4] != 13 || d[5] != 10 ||
+        d[6] != 26 || d[7] != 10) {
+        throw ImageError.Invalid("not a PNG file")
+    }
+    unsigned long p = 8
+    long width = 0
+    long height = 0
+    int depth = 0
+    int colorType = -1
+    int interlace = 0
+    List<unsigned char> palette = List<unsigned char>()     // r g b per entry
+    List<unsigned char> paletteAlpha = List<unsigned char>()
+    bool hasKey = false
+    unsigned long[3] key                                     // tRNS colour of a grey or RGB image, at the file's depth
+    string data = string()
+    bool ended = false
+    bool first = true
+    while (!ended) {
+        if (d.length - p < 12) { throw ImageError.Invalid("PNG: the file ends inside a chunk") }
+        unsigned long len = U32be(d, p)
+        if (len > 2147483647 || d.length - p - 12 < len) { throw ImageError.Invalid("PNG: a chunk is longer than the file") }
+        unsigned long body = p + 8
+        if (U32be(d, body + len) != (CrcOf(d, p + 4, body + len) as unsigned long)) {
+            throw ImageError.Invalid("PNG: a chunk's CRC-32 does not match")
+        }
+        if (first && !IsType(d, p + 4, "IHDR")) { throw ImageError.Invalid("PNG: the first chunk is not IHDR") }
+        if (IsType(d, p + 4, "IHDR")) {
+            if (!first || len != 13) { throw ImageError.Invalid("PNG: a misplaced or wrong-sized IHDR") }
+            width = U32be(d, body) as long
+            height = U32be(d, body + 4) as long
+            depth = d[body + 8] as int
+            colorType = d[body + 9] as int
+            interlace = d[body + 12] as int
+            if (d[body + 10] != 0 || d[body + 11] != 0 || interlace > 1) {
+                throw ImageError.Invalid("PNG: an unknown compression, filter or interlace method")
+            }
+            bool okDepth = (colorType == 0 && (depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16)) ||
+                (colorType == 3 && (depth == 1 || depth == 2 || depth == 4 || depth == 8)) ||
+                ((colorType == 2 || colorType == 4 || colorType == 6) && (depth == 8 || depth == 16))
+            if (!okDepth) { throw ImageError.Invalid("PNG: a colour type and bit depth that do not go together") }
+            try CheckSize(width, height)
+        } else if (IsType(d, p + 4, "PLTE")) {
+            if (len == 0 || len % 3 != 0 || len > 768) { throw ImageError.Invalid("PNG: a palette of a wrong size") }
+            for k in 0..len { palette.Push(d[body + k]) }
+        } else if (IsType(d, p + 4, "tRNS")) {
+            if (colorType == 3) {
+                if (len > palette.Length() / 3) { throw ImageError.Invalid("PNG: more transparency entries than colours") }
+                for k in 0..len { paletteAlpha.Push(d[body + k]) }
+            } else if (colorType == 0 && len == 2) {
+                hasKey = true
+                key[0] = ((d[body] as unsigned long) << 8) | (d[body + 1] as unsigned long)
+            } else if (colorType == 2 && len == 6) {
+                hasKey = true
+                for (unsigned long k = 0; k < 3; k++) { key[k] = ((d[body + 2 * k] as unsigned long) << 8) | (d[body + 2 * k + 1] as unsigned long) }
+            } else {
+                throw ImageError.Invalid("PNG: a tRNS chunk that does not fit the colour type")
+            }
+        } else if (IsType(d, p + 4, "IDAT")) {
+            for k in 0..len { data.PushByte(d[body + k]) }
+        } else if (IsType(d, p + 4, "IEND")) {
+            ended = true
+        } else if ((d[p + 4] & 32) == 0) {
+            throw ImageError.Invalid("PNG: an unknown critical chunk")
+        }
+        first = false
+        p = body + len + 4
+    }
+    if (colorType == 3 && palette.Length() == 0) { throw ImageError.Invalid("PNG: a palette image without a palette") }
+    if (data.Length() == 0) { throw ImageError.Invalid("PNG: no image data") }
+    int samples = if (colorType == 0 || colorType == 3) 1 else if (colorType == 4) 2 else if (colorType == 2) 3 else 4
+    unsigned long bitsPerPixel = (samples * depth) as unsigned long
+    unsigned long bpp = if (bitsPerPixel < 8) 1 else bitsPerPixel / 8
+    int w = width as int
+    int h = height as int
+    // the bytes the filtered rows need, pass by pass: the decoded data may not be longer
+    unsigned long need = 0
+    int passes = if (interlace == 1) 7 else 1
+    for (int k = 0; k < passes; k++) {
+        unsigned long cols = if (interlace == 1) PassCount(w, kPassX[k as unsigned long], kPassDx[k as unsigned long]) else w as unsigned long
+        unsigned long rows = if (interlace == 1) PassCount(h, kPassY[k as unsigned long], kPassDy[k as unsigned long]) else h as unsigned long
+        if (cols > 0 && rows > 0) { need += rows * ((cols * bitsPerPixel + 7) / 8 + 1) }
+    }
+    string raw = string()
+    try {
+        raw = try compress.DecompressZlib(data.AsStr(), need)
+    } catch (compress.DecompressError e) {
+        throw ImageError.Invalid("PNG: the image data is damaged or too long")
+    }
+    if (raw.Length() != need) { throw ImageError.Invalid("PNG: the image data is shorter than the image") }
+    bool alpha = colorType == 4 || colorType == 6 || hasKey || paletteAlpha.Length() > 0
+    int outCh = if (colorType == 0 || colorType == 4) 1 else 3
+    if (alpha) { outCh++ }
+    var img = Blank(w, h, outCh)
+    unsigned char[] out = img.pixels.Items()
+    List<unsigned char> rowBuf = List<unsigned char>()
+    List<unsigned char> prevBuf = List<unsigned char>()
+    unsigned long at = 0
+    for (int k = 0; k < passes; k++) {
+        unsigned long ki = k as unsigned long
+        int x0 = if (interlace == 1) kPassX[ki] else 0
+        int y0 = if (interlace == 1) kPassY[ki] else 0
+        int dx = if (interlace == 1) kPassDx[ki] else 1
+        int dy = if (interlace == 1) kPassDy[ki] else 1
+        unsigned long cols = PassCount(w, x0, dx)
+        unsigned long rows = PassCount(h, y0, dy)
+        if (cols == 0 || rows == 0) { continue }
+        unsigned long stride = (cols * bitsPerPixel + 7) / 8
+        rowBuf = ListOf(stride, 0 as unsigned char)
+        prevBuf = ListOf(stride, 0 as unsigned char)
+        for r in 0..rows {
+            int ft = raw.AsStr()[at] as int
+            unsigned char[] cur = rowBuf.Items()
+            for i in 0..stride { cur[i] = raw.AsStr()[at + 1 + i] }
+            at += stride + 1
+            if (!PngUnfilterRow(ft, cur, prevBuf.Items(), bpp)) { throw ImageError.Invalid("PNG: an unknown row filter") }
+            int y = y0 + (r as int) * dy
+            for c in 0..cols {
+                int x = x0 + (c as int) * dx
+                unsigned long o = ((y as unsigned long) * (w as unsigned long) + (x as unsigned long)) * (outCh as unsigned long)
+                // the samples of pixel c, scaled to 8 bits (a palette index stays an index)
+                unsigned long[4] v
+                unsigned long[4] full    // at the file's depth, for the tRNS key
+                for sIdx in 0..(samples as unsigned long) {
+                    unsigned long sv = 0
+                    if (depth == 16) {
+                        unsigned long q = (c * (samples as unsigned long) + sIdx) * 2
+                        sv = ((cur[q] as unsigned long) << 8) | (cur[q + 1] as unsigned long)
+                        v[sIdx] = sv >> 8
+                    } else if (depth == 8) {
+                        sv = cur[c * (samples as unsigned long) + sIdx] as unsigned long
+                        v[sIdx] = sv
+                    } else {
+                        unsigned long bit = c * (depth as unsigned long)
+                        unsigned long shift = 8 - (bit % 8) - (depth as unsigned long)
+                        sv = ((cur[bit / 8] as unsigned long) >> shift) & (((1 as unsigned long) << (depth as unsigned long)) - 1)
+                        v[sIdx] = if (colorType == 3) sv else sv * 255 / (((1 as unsigned long) << (depth as unsigned long)) - 1)
+                    }
+                    full[sIdx] = sv
+                }
+                if (colorType == 3) {
+                    unsigned long idx = v[0]
+                    if (idx * 3 + 2 >= palette.Length()) { throw ImageError.Invalid("PNG: a palette index past the palette") }
+                    out[o] = palette.Get(idx * 3)
+                    out[o + 1] = palette.Get(idx * 3 + 1)
+                    out[o + 2] = palette.Get(idx * 3 + 2)
+                    if (alpha) { out[o + 3] = if (idx < paletteAlpha.Length()) paletteAlpha.Get(idx) else 255 }
+                } else {
+                    unsigned long colours = if (colorType == 0 || colorType == 4) 1 else 3
+                    for j in 0..colours { out[o + j] = v[j] as unsigned char }
+                    if (colorType == 4 || colorType == 6) {
+                        out[o + colours] = v[colours] as unsigned char
+                    } else if (hasKey) {
+                        bool same = full[0] == key[0] && (colours == 1 || (full[1] == key[1] && full[2] == key[2]))
+                        out[o + colours] = if (same) 0 else 255
+                    }
+                }
+            }
+            unsigned char[] pv = prevBuf.Items()
+            for i in 0..stride { pv[i] = cur[i] }
+        }
+    }
+    return img
+}
+
+// `img` as a PNG file: 8 bits a sample, the colour type its channels give (grey 0, grey with alpha 4, RGB 2, RGBA 6),
+// not interlaced, each row's filter chosen as PngFilterRows does, the data in one zlib IDAT chunk.
+public function WritePng(Image img) -> string {
+    if (img.width < 1 || img.height < 1) { panic("image.WritePng: the image is empty") }
+    unsigned long stride = img.Stride()
+    unsigned long h = img.height as unsigned long
+    List<unsigned char> raw = ListOf(h * (stride + 1), 0 as unsigned char)
+    PngFilterRows(img.pixels.Items(), stride, h, img.channels as unsigned long, raw.Items())
+    string rawText = string()
+    rawText.Reserve(raw.Length())
+    foreach (b in raw.Items()) { rawText.PushByte(b) }
+    string z = compress.CompressZlib(rawText.AsStr())
+    string out = string()
+    unsigned char[8] sig = [137, 80, 78, 71, 13, 10, 26, 10]
+    foreach (b in sig) { out.PushByte(b) }
+    string ihdr = string()
+    Put32be(ref ihdr, img.width as unsigned long)
+    Put32be(ref ihdr, img.height as unsigned long)
+    int[5] types = [0, 0, 4, 2, 6]
+    ihdr.PushByte(8)
+    ihdr.PushByte(types[img.channels as unsigned long] as unsigned char)
+    ihdr.PushByte(0)
+    ihdr.PushByte(0)
+    ihdr.PushByte(0)
+    PutChunk(ref out, "IHDR", ihdr.AsStr())
+    PutChunk(ref out, "IDAT", z.AsStr())
+    PutChunk(ref out, "IEND", "")
+    return out
+}
+
+// One chunk: its length, type, data and the CRC-32 of type and data.
+function PutChunk(ref string out, string_view type, string_view data) {
+    Put32be(ref out, data.length)
+    unsigned long start = out.Length()
+    out.Append(type)
+    for i in 0..data.length { out.PushByte(data[i]) }
+    Put32be(ref out, CrcOf(out.AsStr(), start, out.Length()) as unsigned long)
 }

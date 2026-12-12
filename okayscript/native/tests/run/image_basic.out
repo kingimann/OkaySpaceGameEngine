@@ -34,7 +34,7 @@ tga24 rle back: 2x2x3: | 255,0,0 0,255,0 | 0,0,255 255,255,255
 tga cut: TGA: the pixels are cut short
 tga run too long: TGA: a run goes past the end of the image
 tga type 5: TGA: unknown image type
-png: PNG files are not read yet (they wait on DEFLATE in okay.compress)
+png: PNG: the file ends inside a chunk
 flip h 3x2x1: | 3 2 1 | 6 5 4
 flip v 3x2x1: | 4 5 6 | 1 2 3
 rotate 90 2x3x1: | 4 1 | 5 2 | 6 3

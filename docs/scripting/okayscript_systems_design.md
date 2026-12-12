@@ -13669,3 +13669,26 @@ ending the program); `both/agree/lib_fs_os` (the files).
 
 **Written from, and IP.** Written from our own `okay/os.okay` and the POSIX and Microsoft C runtime documentation of
 nanosleep, setenv, unsetenv, environ and _putenv_s. **Possible IP conflicts:** none found.
+
+## 220. One library surface, fifth step: the native format marks in a script's interpolation (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-37 (work order step 9). The native compiler reads a hole's marks as our own short set,
+in this order: `x`/`X`, `+`, `0`, a width, `.N` (design note on round E5; ModuleParser.cpp `ReadFormatMarks`). A
+script turned every spec into `format("{0:spec}")`, whose spec is the other mini-language: `{u:X4}` was not a spec
+there (the number as it is), `{-1:x}` gave `-1` and not the bits, and text with a width went to the left (`ab    `)
+where natively it goes to the right (`    ab`). Probe: 20 holes, 6 gave other text.
+
+**What changed.** In the typed number model (`okayscript script`), a hole whose marks are written in the native set
+calls `__marks(value, "marks")` (`detail::FormatMarked`, Text.hpp), which writes them as okay.text's AppendHex,
+AppendLongMarked, AppendUnsignedMarked, AppendDoubleMarked and PadStart do: hex is the bits at the value's own width
+(an int literal 32 bits), filled with zeros to the width; `+` on numbers that are not negative (every unsigned, not
+-0.0 or nan); `0` zeros after the sign (none for nan and inf); a width counts UTF-8 characters and puts spaces before
+anything else; `.N` rounds from the exact binary value. A mark the value's type does not take stops the script with
+OS2152 when the hole is written (natively when it compiles; both name the line). A spec outside the native set
+(`.2f`, `>8`) is still `format`'s, so older scripts and `format("{0:6}")` are unchanged; the engine's VM is unchanged.
+
+**Tests.** `both/agree/interp_marks_typed` (hex of every width and sign, `+`, `0`, widths of numbers, text, bool and
+UTF-8 text, `.N`, nan, -0.0, a float32's shortest digits); `both/refuse/interp_hex_double`, `interp_plus_text`.
+
+**Written from, and IP.** Our own native marks (ModuleParser.cpp, okay/text.okay) and C's printf `%.*f` documentation.
+**Possible IP conflicts:** none found.

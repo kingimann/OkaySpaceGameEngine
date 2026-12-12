@@ -1,0 +1,18 @@
+// Format marks in holes on both sides: hex is the bits at the type's own width, + 0 width .N as natively (L-37, design note 220).
+long x = -1
+int y = -2
+short z = -3
+unsigned char b = 10 as unsigned char
+double d = -2.5
+float f = 0.1 as float
+string_view name = "ab"
+bool t = true
+print($"[{x:x}] [{y:x}] [{z:X}] [{b:x2}] [{y:x16}]")
+print($"[{d:+08.2}] [{f:.3}] [{f}] [{d:9}] [{x:+05}] [{y:06}]")
+print($"[{name:6}] [{t:6}] [{d:.0}] [{1.0e20:.2}] [{x:3}]")
+unsigned long big = 18446744073709551615
+unsigned int ui = 7
+double nn = 0.0 / 0.0
+double neg0 = -0.0
+string_view wide = "héllo"
+print($"[{big:+}] [{ui:+04}] [{nn:08.2}] [{neg0:+.2}] [{neg0:+}] [{wide:7}] [{f:+9}] [{-5:x}] [{y:X8}]")

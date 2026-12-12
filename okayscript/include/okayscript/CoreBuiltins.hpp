@@ -439,6 +439,10 @@ template <class V, class Table> void InstallTextBuiltins(Table& b) {
         return V{s};
     };
     // format("hp={} of {}", 7, 9) -> "hp=7 of 9"; format("{0} / {1:.2f}", a, b): positions and format specs.
+    // __marks(v, "X8"): a hole with native format marks in the typed number model (design note 220)
+    b["__marks"] = [](std::vector<V>& a) {
+        return a.size() < 2 ? V{std::string()} : V{detail::FormatMarked<V>(a[0], a[1].AsString())};
+    };
     b["format"] = [](std::vector<V>& a) {
         if (a.empty()) return V{std::string{}};
         return V{detail::FormatTemplate<V>(a[0].AsString(), a.data() + 1, a.size() - 1)};

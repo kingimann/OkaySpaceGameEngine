@@ -6,6 +6,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/Lexer.hpp"
+#include "okayscript/detail/Text.hpp"           // IsNativeMarks: a hole's marks, as the native compiler reads them
 #include "okayscript/detail/TypedNumbers.hpp"   // TypedNumbersOn: block scopes and names are checked in the typed model
 #include <algorithm>
 #include <atomic>
@@ -4400,7 +4401,16 @@ private:
             p.m_fnTypeParams = m_fnTypeParams;
             ExprPtr value = p.ParseExpression();
             // `{hp:.2f}`, `{name:>8}`: a format spec after the ':', as format() takes
-            if (!piece.marks.empty()) {
+            if (!piece.marks.empty() && m_scoped && detail::IsNativeMarks(piece.marks)) {
+                // the native compiler's marks ($"{v:X8}", `+`, `0`, a width, `.N`): written as it writes them
+                // (design note 220); other specs, as format() takes them
+                auto call = std::make_unique<CallExpr>("__marks");
+                call->line = Prev().line;
+                call->args.push_back(std::move(value));
+                call->args.push_back(std::make_unique<StringExpr>(piece.marks));
+                call->argNames.assign(call->args.size(), std::string());
+                value = std::move(call);
+            } else if (!piece.marks.empty()) {
                 auto call = std::make_unique<MethodCallExpr>(std::make_unique<StringExpr>("{0:" + piece.marks + "}"), "format");
                 call->line = Prev().line;
                 call->args.push_back(std::move(value));

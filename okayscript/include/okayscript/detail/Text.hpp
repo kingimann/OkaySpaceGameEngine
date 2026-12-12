@@ -101,6 +101,105 @@ template <class V> std::string FormatOne(const V& v, const std::string& spec) {
     return std::string(pad, fill) + body;
 }
 
+/// Whether `m` is written in the native compiler's format marks, in their order: x or X, +, 0, a width, .N
+/// (`{v:x16}`, `{v:+08}`, `{v:.3}`; ModuleParser.cpp's ReadFormatMarks reads the same).
+inline bool IsNativeMarks(const std::string& m) {
+    std::size_t i = 0;
+    if (i < m.size() && (m[i] == 'x' || m[i] == 'X')) ++i;
+    if (i < m.size() && m[i] == '+') ++i;
+    if (i < m.size() && m[i] == '0') ++i;
+    while (i < m.size() && std::isdigit((unsigned char)m[i])) ++i;
+    if (i < m.size() && m[i] == '.') {
+        if (++i == m.size()) return false;
+        while (i < m.size() && std::isdigit((unsigned char)m[i])) ++i;
+    }
+    return !m.empty() && i == m.size();
+}
+
+/// A hole with native format marks (`$"{v:X8}"` in the typed number model, design note 220), as the native compiler
+/// writes it (okay.text's AppendHex, AppendLongMarked, AppendUnsignedMarked, AppendDoubleMarked, PadStart): hex is the
+/// bits of the number at its own width, filled with zeros; `+` a sign on numbers that are not negative; `0` zeros
+/// after the sign; `.N` the digits after the point of a float; a width counts UTF-8 characters and puts spaces before
+/// anything else. A mark the value's type does not take stops the program (OS2152, which the native compiler gives
+/// when it compiles). Other value types: FormatOne.
+template <class V> std::string FormatMarked(const V& v, const std::string& m) {
+    if constexpr (!HasInt<V>::value) {
+        return FormatOne<V>(v, m);
+    } else {
+        std::size_t i = 0;
+        char hex = 0;
+        bool plus = false, zero = false;
+        if (i < m.size() && (m[i] == 'x' || m[i] == 'X')) hex = m[i++];
+        if (i < m.size() && m[i] == '+') { plus = true; ++i; }
+        if (i < m.size() && m[i] == '0') { zero = true; ++i; }
+        int width = 0, decimals = -1;
+        while (i < m.size() && std::isdigit((unsigned char)m[i]) && width < 256) width = width * 10 + (m[i++] - '0');
+        if (i < m.size() && m[i] == '.') {
+            decimals = 0;
+            ++i;
+            while (i < m.size() && std::isdigit((unsigned char)m[i]) && decimals < 31) decimals = decimals * 10 + (m[i++] - '0');
+        }
+        const auto* iv = v.IntValuePtr();
+        const auto* rv = v.RealPtr();
+        const bool isInt = iv && iv->kind != IntKind::Char;
+        const bool isFloat = rv != nullptr || v.NumberPtr() != nullptr;
+        auto refuse = [&](const std::string& why) -> std::string {
+            throw RuntimeError("error OS2152: " + why + ", and the value is " + std::string(v.TypeName()), 0);
+        };
+        if (hex && !isInt) refuse(std::string("`") + hex + "` writes a whole number in hex");
+        if (decimals >= 0 && !isFloat) refuse("`." + std::to_string(decimals) + "` sets the digits after the point of a float or double");
+        if ((plus || zero) && !isInt && !isFloat) refuse(plus ? "`+` is for numbers" : "`0` is for numbers");
+        std::string body;
+        bool zeros = false;
+        if (hex) {   // the bits at the number's own width
+            std::uint64_t u = (std::uint64_t)iv->v;
+            switch (iv->kind) {
+                case IntKind::I8: case IntKind::U8: u &= 0xFFu; break;
+                case IntKind::I16: case IntKind::U16: u &= 0xFFFFu; break;
+                case IntKind::I32: case IntKind::U32: u &= 0xFFFFFFFFu; break;
+                case IntKind::Lit: if (iv->v >= INT32_MIN && iv->v <= INT32_MAX) u &= 0xFFFFFFFFu; break;   // an int literal
+                default: break;
+            }
+            const char* digits = hex == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+            do { body.insert(body.begin(), digits[u & 15]); u >>= 4; } while (u);
+            if ((int)body.size() < width) body.insert(0, (std::size_t)width - body.size(), '0');
+            return body;
+        }
+        if (isInt) {
+            const bool unsignedKind = iv->kind == IntKind::U8 || iv->kind == IntKind::U16 || iv->kind == IntKind::U32 ||
+                                      iv->kind == IntKind::U64;
+            body = v.AsString();
+            if (plus && (unsignedKind || iv->v >= 0)) body.insert(body.begin(), '+');
+            zeros = zero;
+        } else if (isFloat) {
+            const double d = v.AsNumber();
+            if (plus && !std::signbit(d) && d == d) body = "+";
+            if (decimals >= 0) {
+                if (std::isnan(d)) body += "nan";
+                else if (std::isinf(d)) body += d < 0 ? "-inf" : "inf";
+                else {
+                    char buf[512];
+                    std::snprintf(buf, sizeof buf, "%.*f", decimals, d);
+                    body += buf;
+                }
+            } else {
+                body += v.AsString();
+            }
+            zeros = zero && std::isfinite(d);
+        } else {
+            body = v.AsString();
+        }
+        std::size_t chars = 0;
+        for (unsigned char c : body) if ((c & 0xC0) != 0x80) ++chars;
+        if ((int)chars >= width) return body;
+        const std::size_t pad = (std::size_t)width - chars;
+        std::size_t at = 0;
+        if (zeros && !body.empty() && (body[0] == '+' || body[0] == '-')) at = 1;
+        body.insert(at, pad, zeros ? '0' : ' ');
+        return body;
+    }
+}
+
 /// format("hp={} of {}", 7, 9) and format("{0} / {1:.2f}", a, b): `{}` is the next value, `{n}` value n, either may
 /// have `:spec` (FormatOne); `{{` and `}}` are braces. Anything else in braces stays as written. `args` are the
 /// values after the template. Moved from the engine's format builtin (OkayScriptVM_Math.cpp), which had no specs.

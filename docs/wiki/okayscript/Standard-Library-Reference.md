@@ -3417,8 +3417,10 @@ minus and percent signs and the grouping of the latn numbering system's standard
 looked up along `FallbackChain` (de-AT, de, then CLDR's root, which has month names M01 to M12 and the pattern
 `y MMM d`); CLDR's own inheritance (parentLocales, root's aliases) was applied by the generator. Not there: likely
 subtags (`zh-TW` is looked up as `zh`, write `zh-Hant-TW`), stand-alone month names (L uses the format names), local
-digits (always 0-9), and the rest listed under [Not in the library](#not-in-the-library). Every program that imports
-okay.locale carries the tables: about 72 KB (the compiler keeps every module's constant data in a program).
+digits (always 0-9), and the rest listed under [Not in the library](#not-in-the-library). The functions that read
+CLDR's tables are in **`okay.locale.formats`** (`okayscript/okay/locale/formats.okay`; `import okay.locale.formats`, then
+`formats.PluralCategory(...)`): only a program that imports it carries the tables (about 72 KB); okay.locale alone
+(catalogs, tags, `Fill`, `FormatNumber`, `FormatWithSymbols`, the plural-rule reader) does not.
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -3432,16 +3434,17 @@ okay.locale carries the tables: about 72 KB (the compiler keeps every module's c
 | `FallbackChain` | `function FallbackChain(string_view tag, string_view last = "") -> List<string>` | `de-AT`, `de`, then `last`'s chain | empty for a bad tag |
 | `Fill` | `function Fill(string_view pattern, Map<string, string> values, ref string out) -> bool` | `{name}` replaced at run time, `{{` and `}}` are braces | false: unknown or empty name, unclosed `{`, lone `}` |
 | `FormatNumber` | `function FormatNumber(double v, unsigned long decimals, char decimalMark = '.', char groupMark = ',') -> string` | `1.234.567,89` with the caller's marks, groups of three | |
-| `PluralCategory` | `function PluralCategory(string_view tag, string_view number, bool ordinal = false) -> string_view` | CLDR's category of the number written as `number` (`[-]digits[.digits][c\|e digits]`; "1" and "1.0" can differ): `"zero"`, `"one"`, `"two"`, `"few"`, `"many"` or `"other"`; cardinal ("3 files") or ordinal ("3rd") | `""` for text that is not such a number |
-| `PluralRules`, `PluralRulesFor`, `ParsePluralRules` | `function PluralRulesFor(string_view tag, bool ordinal = false) -> PluralRules`; `function ParsePluralRules(string_view s) -> PluralRules throws PluralError`; `Category(string_view number) -> string_view`, `Categories() -> List<string>` | a language's rules (the first tag of the chain CLDR has rules for, else root: only `other`), or rules written `one: i = 1 and v = 0; few: ...; other:` in CLDR's syntax (samples after `@` are skipped) | `PluralError`: unknown category, a category twice, `other` with a condition or not last, a bad operand, `% 0`, a range whose end is below its start |
-| `NumberSymbols`, `NumberSymbolsFor` | `struct NumberSymbols { string decimal; string group; string minus; string percent; long minimumGrouping; long primaryGroup; long secondaryGroup; string percentBefore; string percentAfter; long percentPrimary; long percentSecondary }`; `function NumberSymbolsFor(string_view tag) -> NumberSymbols` | the locale's marks (strings: `fr`'s group is U+202F, `ar`'s minus has a U+200E mark) | root's for an unknown or bad tag |
-| `FormatNumberFor`, `FormatPercentFor` | `function FormatNumberFor(double v, unsigned long decimals, string_view tag) -> string`; `function FormatPercentFor(double v, unsigned long decimals, string_view tag) -> string` | `1.234.567,89` (de), `12,34,567.89` (hi); `25 %` (de, v = 0.25), `%25` (tr); a negative number with the locale's minus sign before it | |
-| `MonthName`, `DayName` | `function MonthName(string_view tag, int month, bool abbreviated = false) -> string`; `function DayName(string_view tag, int weekday, bool abbreviated = false) -> string` | `février`; `Di.`: month 1 to 12, weekday 1 Monday to 7 Sunday (okay.time's `Weekday()`) | `""` outside those |
-| `DatePattern`, `FormatDate`, `FormatDatePattern` | `function DatePattern(string_view tag) -> string`; `function FormatDate(time.DateTime t, string_view tag) -> string`; `function FormatDatePattern(time.DateTime t, string_view pattern, string_view tag) -> string` | the medium date (`Nov 14, 2023`, `14.11.2023`); a CLDR pattern: `G` era, `y` `yy` `yyyy` year of the era, `M`/`L` 1-2 number, 3 abbreviated, 4 wide name, `d` `dd`, `E`-`EEE` / `EEEE` weekday, `H` `m` `s`, `'text'` and `''` (other letters are copied) | |
-| `CldrVersion` | `function CldrVersion() -> string_view` | `"49"` | |
+| `formats.PluralCategory` | `function PluralCategory(string_view tag, string_view number, bool ordinal = false) -> string_view` | CLDR's category of the number written as `number` (`[-]digits[.digits][c\|e digits]`; "1" and "1.0" can differ): `"zero"`, `"one"`, `"two"`, `"few"`, `"many"` or `"other"`; cardinal ("3 files") or ordinal ("3rd") | `""` for text that is not such a number |
+| `PluralRules`, `formats.PluralRulesFor`, `ParsePluralRules` | `function PluralRulesFor(string_view tag, bool ordinal = false) -> PluralRules`; `function ParsePluralRules(string_view s) -> PluralRules throws PluralError`; `Category(string_view number) -> string_view`, `Categories() -> List<string>` | a language's rules (the first tag of the chain CLDR has rules for, else root: only `other`), or rules written `one: i = 1 and v = 0; few: ...; other:` in CLDR's syntax (samples after `@` are skipped) | `PluralError`: unknown category, a category twice, `other` with a condition or not last, a bad operand, `% 0`, a range whose end is below its start |
+| `NumberSymbols`, `formats.NumberSymbolsFor`, `FormatWithSymbols` | `struct NumberSymbols { string decimal; string group; string minus; string percent; long minimumGrouping; long primaryGroup; long secondaryGroup; string percentBefore; string percentAfter; long percentPrimary; long percentSecondary }`; `function NumberSymbolsFor(string_view tag) -> NumberSymbols` | the locale's marks (strings: `fr`'s group is U+202F, `ar`'s minus has a U+200E mark) | root's for an unknown or bad tag |
+| `formats.FormatNumberFor`, `formats.FormatPercentFor` | `function FormatNumberFor(double v, unsigned long decimals, string_view tag) -> string`; `function FormatPercentFor(double v, unsigned long decimals, string_view tag) -> string` | `1.234.567,89` (de), `12,34,567.89` (hi); `25 %` (de, v = 0.25), `%25` (tr); a negative number with the locale's minus sign before it | |
+| `formats.MonthName`, `formats.DayName` | `function MonthName(string_view tag, int month, bool abbreviated = false) -> string`; `function DayName(string_view tag, int weekday, bool abbreviated = false) -> string` | `février`; `Di.`: month 1 to 12, weekday 1 Monday to 7 Sunday (okay.time's `Weekday()`) | `""` outside those |
+| `formats.DatePattern`, `formats.FormatDate`, `formats.FormatDatePattern` | `function DatePattern(string_view tag) -> string`; `function FormatDate(time.DateTime t, string_view tag) -> string`; `function FormatDatePattern(time.DateTime t, string_view pattern, string_view tag) -> string` | the medium date (`Nov 14, 2023`, `14.11.2023`); a CLDR pattern: `G` era, `y` `yy` `yyyy` year of the era, `M`/`L` 1-2 number, 3 abbreviated, 4 wide name, `d` `dd`, `E`-`EEE` / `EEEE` weekday, `H` `m` `s`, `'text'` and `''` (other letters are copied) | |
+| `formats.CldrVersion` | `function CldrVersion() -> string_view` | `"49"` | |
 
 ```okayscript run
 import okay.locale
+import okay.locale.formats
 import okay.time
 
 function main() {
@@ -3458,11 +3461,11 @@ function main() {
         print(shown)
         print(locale.FallbackChain("zh-hant-tw", "en").Join(" "))
         print(locale.FormatNumber(1234567.891, 2, ',', '.'))
-        print(locale.FormatNumberFor(1234567.891, 2, "hi"))
-        print(locale.PluralCategory("ru", "22"))
-        print(locale.PluralCategory("en", "23", true))
-        print(locale.FormatDate(time.DateTime { year = 2023, month = 11, day = 14 }, "de"))
-        print(locale.FormatDatePattern(time.DateTime { year = 2023, month = 11, day = 14 }, "EEEE d MMMM y", "fr"))
+        print(formats.FormatNumberFor(1234567.891, 2, "hi"))
+        print(formats.PluralCategory("ru", "22"))
+        print(formats.PluralCategory("en", "23", true))
+        print(formats.FormatDate(time.DateTime { year = 2023, month = 11, day = 14 }, "de"))
+        print(formats.FormatDatePattern(time.DateTime { year = 2023, month = 11, day = 14 }, "EEEE d MMMM y", "fr"))
     } catch (locale.ReadError e) {
         print(locale.Describe(e))
     }
@@ -4047,7 +4050,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
   `math.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `image.okay`, `audio.okay`, `audio/flac.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `cbor.okay` (RFC 8949), `msgpack.okay` (MessagePack spec.md), `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
-  `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `config.okay`: every public name, its comment
+  `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `locale/formats.okay`, `locale/data.okay` (generated), `config.okay`: every public name, its comment
   and its code.
 - `okayscript/okay/compress.okay` (RFC 1950, 1951, 1952), `archive.okay`, `zip.okay` (PKWARE APPNOTE.TXT 6.3.x),
   `tar.okay` (POSIX.1-1988 ustar, POSIX.1-2001 pax); tests `compress_roundtrip`, `zip_archive`, `tar_archive`.

@@ -34,6 +34,8 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
 - [okay.math](#okaymath)
+- [okay.bigint](#okaybigint)
+- [okay.decimal](#okaydecimal)
 - [okay.meta](#okaymeta)
 - [okay.random](#okayrandom)
 - [okay.time](#okaytime)
@@ -2788,6 +2790,131 @@ unsafe {
 written by a system call
 25
 -9
+```
+
+## okay.bigint
+
+File: `okayscript/okay/bigint.okay`; `import okay.bigint`. **Implemented** on all three targets (linux-x64 run here;
+windows-x64 run with the kernel32 stand-ins; linux-arm64 compiled, its run is unverified). Whole numbers of any size:
+`BigInt`, a sign and a magnitude of 32-bit limbs, always normalised (no zero limb at the top; zero is never negative),
+so equal numbers have equal fields. Written from Knuth, *The Art of Computer Programming*, volume 2, section 4.3.1
+(algorithms A, S, M and D, with D's normalisation, q-hat test and add-back step) and 4.4 (radix conversion).
+Multiplication is the schoolbook method (no Karatsuba), so it takes time in proportion to the product of the lengths.
+`BigInt` lists `Equality`, `Hashing`, `Copying`, `Ordered` and `Text`: `==`, `<`, `Hash()`, `Copy()` (a `BigInt` owns
+its limbs, so assigning one moves it), `print(x)` and `$"{x}"` (decimal) all work. The operators `+ - * / %` and unary
+`-` call `Plus`, `Minus`, `Times`, `Divide`, `Remainder` and `Negate`.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Zero`, `FromLong`, `FromULong` | `function FromLong(long v) -> BigInt` | the value | |
+| `Parse` | `function Parse(string_view text) -> BigInt throws ParseError` | an optional `+` or `-`, then one or more digits 0-9 (leading zeros allowed; no spaces or `_`) | `ParseError` |
+| `ParseHex` | `function ParseHex(string_view text) -> BigInt throws ParseError` | an optional sign, an optional `0x` or `0X`, then hex digits in either case | `ParseError` |
+| `ParseError`, `Describe` | `enum ParseError { Invalid(long at, string_view reason) }` | "at byte N: reason" (the offset from 0): `no digits`, `not a decimal digit`, `not a hex digit` | |
+| `Sign`, `IsZero`, `IsNegative`, `IsEven`, `IsOdd` | `function Sign(this) -> int` | -1, 0 or 1; the tests | |
+| `BitLength` | `function BitLength(this) -> unsigned long` | how many bits \|value\| needs (0 for zero) | |
+| `Compare` | `function Compare(this, BigInt other) -> int` | -1, 0 or 1 (what `<` and the others use) | |
+| `Plus`, `Minus`, `Times`, `Negate`, `Abs` | `function Plus(this, BigInt other) -> BigInt` | `+`, `-`, `*`, unary `-`, \|x\| | |
+| `Divide`, `Remainder`, `DivMod` | `function DivMod(this, BigInt other) -> (BigInt, BigInt)` | the quotient rounded toward zero and the remainder with the dividend's sign, as `/` and `%` on `long` (-7 / 2 is -3, -7 % 2 is -1) | a zero divisor panics, as for `long` |
+| `FloorDivMod` | `function FloorDivMod(this, BigInt other) -> (BigInt, BigInt)` | the quotient rounded toward minus infinity and the remainder with the divisor's sign (-7, 2 gives -4, 1) | a zero divisor panics |
+| `Pow` | `function Pow(this, unsigned long e) -> BigInt` | this^e by squaring (0^0 is 1) | |
+| `Gcd` | `function Gcd(BigInt a, BigInt b) -> BigInt` | the greatest common divisor of \|a\| and \|b\| (Euclid; `Gcd(0, 0)` is 0) | |
+| `ShiftLeft`, `ShiftRight` | `function ShiftRight(this, unsigned long n) -> BigInt` | times 2^n; divided by 2^n rounded toward minus infinity (as `>>` on `long`: -1 shifted right stays -1) | |
+| `And`, `Or`, `Xor`, `Not`, `Bit` | `function And(this, BigInt other) -> BigInt` | on the two's complement form, where a negative number has endless 1 bits on the left (as `&`, `\|`, `^`, `~` on `long`: -12 & 10 is 0, `Not` is -x - 1); `Bit(k)` is bit k of that form | |
+| `ToLong`, `ToULong` | `function ToLong(this) -> long?` | the value, or `None` when it does not fit (also for a negative value in `ToULong`) | |
+| `ToText`, `ToHex`, `AppendText` | `function ToHex(this) -> string` | decimal digits; lower-case hex digits of the magnitude with `-` before a negative value and no `0x` | |
+
+```okayscript run
+import okay.bigint
+
+bigint.BigInt f = bigint.FromLong(1)
+for (long i = 2; i <= 30; i++) {
+    f = f * bigint.FromLong(i)
+}
+print(f)
+print(bigint.FromLong(2).Pow(128))
+var (q, r) = f.DivMod(bigint.FromLong(1000000007))
+print($"{q} {r}")
+print(bigint.FromLong(-7).FloorDivMod(bigint.FromLong(2)))
+try {
+    print(try bigint.ParseHex("-0xFF") + try bigint.Parse("12x"))
+} catch (bigint.ParseError e) {
+    print(bigint.Describe(e))
+}
+print(f.ToLong())
+```
+
+```output
+265252859812191058636308480000000
+340282366920938463463374607431768211456
+265252857955421052948361 109361473
+(-4, 1)
+at byte 2: not a decimal digit
+None
+```
+
+## okay.decimal
+
+File: `okayscript/okay/decimal.okay`; `import okay.decimal`. **Implemented** on all three targets (linux-x64 run here;
+windows-x64 run with the kernel32 stand-ins; linux-arm64 compiled, its run is unverified). Exact decimal numbers for
+money and anything else counted in fixed steps: a `Decimal` is units × 10^-scale, the units in a `long` and the scale
+from 0 to `MAX_SCALE` (18) digits after the point, so 0.1 + 0.2 is exactly 0.3. Every operation is checked: a result
+that does not fit a `long` is `DecimalError.Overflow` in every build, never a wrapped value. A product or quotient
+whose middle steps pass a `long` is worked out exactly with okay.bigint. The rounding directions are IEEE 754-2008's
+(section 4.3) applied to decimal digits; the rest is our own design. `Decimal` lists `Equality`, `Hashing`, `Ordered`
+and `Text`: `==` and `<` compare values across scales (1.5 == 1.50, with equal hashes), and `print` writes the text.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Rounding` | `enum Rounding { HalfEven, HalfUp, Down, Floor, Ceiling, Up }` | to the nearer step with ties to even (banker's) or away from zero; toward zero; toward minus or plus infinity; away from zero | |
+| `FromUnits` | `function FromUnits(long units, int scale) -> Decimal throws DecimalError` | units × 10^-scale | `BadScale` |
+| `FromLong`, `FromCents` | `function FromCents(long cents) -> Decimal` | a whole number; a count of hundredths (1999 is 19.99) | |
+| `Parse` | `function Parse(string_view text) -> Decimal throws DecimalError` | an optional sign, one or more digits, then optionally `.` and 1 to 18 digits; the scale is the number of digits after the point. No exponent, spaces or separators (`.5` and `1.` are refused) | `Invalid(at, reason)`; `Overflow` when the digits do not fit a `long` |
+| `Units`, `Scale`, `Sign`, `IsZero` | `function Units(this) -> long` | the parts and tests | |
+| `Compare`, `Equals`, `Hash` | `function Compare(this, Decimal other) -> int` | by value across scales | |
+| `Add`, `Sub` | `function Add(this, Decimal other) -> Decimal throws DecimalError` | exact; the result has the larger scale | `Overflow` |
+| `Negate`, `Abs` | `function Negate(this) -> Decimal throws DecimalError` | | `Overflow` for the smallest `long` |
+| `Mul` | `function Mul(this, Decimal other, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError` | the product rounded once to `resultScale` digits | `Overflow`, `BadScale` |
+| `Div` | `function Div(this, Decimal other, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError` | the quotient rounded once, from its exact remainder | `DivideByZero`, `Overflow`, `BadScale` |
+| `PercentOf` | `function PercentOf(this, Decimal percent, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError` | this × percent / 100 | `Overflow`, `BadScale` |
+| `Rescale` | `function Rescale(this, int newScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError` | exact to more digits, rounded to fewer | `Overflow`, `BadScale` |
+| `Allocate` | `function Allocate(this, long parts) -> List<Decimal> throws DecimalError` | `parts` parts at this scale adding up to exactly this; the first ones get one unit more (100.00 in 3 is 33.34, 33.33, 33.33) | `BadShares` for fewer than 1 part |
+| `AllocateByRatios` | `function AllocateByRatios(this, long[] ratios) -> List<Decimal> throws DecimalError` | one part per ratio, adding up to exactly this, by the largest-remainder method: each gets the whole units of its exact share, and the units left go one each to the largest remainders (the earlier part on a tie) | `BadShares` for no ratios, a negative one, or a zero sum |
+| `ToCents` | `function ToCents(this, Rounding mode = Rounding.HalfEven) -> long throws DecimalError` | the value in hundredths | `Overflow` |
+| `ToText`, `AppendText` | `function ToText(this) -> string` | exactly `scale` digits after the point (`-12.50`, `0.005`, `7`) | |
+| `DecimalError`, `Describe` | `enum DecimalError { Overflow, DivideByZero, BadScale(int scale), BadShares, Invalid(long at, string_view reason) }` | a sentence for each | |
+
+```okayscript run
+import okay.decimal
+
+try {
+    decimal.Decimal a = try decimal.Parse("0.1")
+    decimal.Decimal b = try decimal.Parse("0.2")
+    decimal.Decimal sum = try a.Add(b)
+    print($"{sum} {sum == decimal.FromUnits(30, 2) catch a}")
+    decimal.Decimal price = try decimal.Parse("19.99")
+    decimal.Decimal tax = try decimal.Parse("7.5")
+    print(try price.PercentOf(tax, 2))
+    print(try decimal.FromLong(1).Div(decimal.FromLong(3), 2, decimal.Rounding.Ceiling))
+    decimal.Decimal half = try decimal.Parse("2.5")
+    print(try half.Rescale(0))
+    decimal.Decimal pot = try decimal.Parse("100.00")
+    print(try pot.Allocate(3))
+    long[3] ratios = [1, 2, 3]
+    print(try decimal.FromCents(1000).AllocateByRatios(ratios))
+    print(try decimal.Parse("1.2.3"))
+} catch (decimal.DecimalError e) {
+    print(decimal.Describe(e))
+}
+```
+
+```output
+0.3 true
+1.50
+0.34
+2
+[33.34, 33.33, 33.33]
+[1.67, 3.33, 5.00]
+at byte 3: not a decimal digit
 ```
 
 ## Not in the library

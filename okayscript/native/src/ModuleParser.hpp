@@ -34,6 +34,8 @@ struct BuildConstants {
     bool object = false;       // `--emit obj` or `--emit runtime`: linked into a C or C++ program, whose C library owns
                                // the threads and the thread pointer (design note 96)
     bool freestanding = false;  // `--freestanding` (design note 123): no operating system layer
+    bool hosted = false;        // a linux-x64 program that loads libraries (okay.dylib, design note 60): it starts
+                                // through the C library, which owns the threads (okay.thread starts them with it)
     // `-D NAME=VALUE` (design note 157; C-8): each sets the program file's top-level `const NAME` to VALUE (a bool, a
     // number or text); a `const bool` set this way, or written in the file, is a build flag `when` can test.
     std::map<std::string, std::string> flags;

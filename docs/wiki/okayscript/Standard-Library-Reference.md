@@ -19,6 +19,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.core (prelude)](#okaycore-prelude)
 - [okay.mem (prelude)](#okaymem-prelude)
 - [okay.dylib](#okaydylib)
+- [okay.crypto](#okaycrypto)
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.hash](#okayhash)
@@ -233,11 +234,13 @@ File: `okayscript/okay/mem.okay`. The heap allocator, `Box<T>`, and the live cou
 ## okay.dylib
 
 File: `okayscript/okay/dylib.okay`. Libraries loaded while the program runs: a DLL on Windows, a shared object (`.so`)
-on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); Linux x64
-and ARM64 **objects only** (`--emit obj`, through the C or C++ program's dlopen, dlsym, dlclose). A Linux program
-OkayScript writes has no C library, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are
-partly done: the `plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the
-simulator only. Details: [Native Library
+on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); linux-x64
+programs (**Tested and functional** since 2026-12-12: a program that imports okay.dylib is *hosted*, dynamically linked
+to the C library, which starts it, so dlopen, dlsym and dlclose work; its threads are started by the C library too);
+Linux x64 and ARM64 objects (`--emit obj`, through the C or C++ program's dlopen). A linux-arm64 program has no C
+library yet, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are partly done: the
+`plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the simulator only.
+Details: [Native Library
 Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
 
 | Name | Signature | What it does | Fails |
@@ -248,6 +251,76 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 | `Library.IsOpen` | `function IsOpen(this) -> bool` | whether it is loaded | |
 | `ErrorText` | `function ErrorText(LibraryError e) -> string_view` | the error in words | |
 | `LibraryError` | `NotFound`, `NotALibrary`, `NoSuchSymbol`, `InvalidName`, `Closed`, `Failed(string reason)` | why | |
+
+## okay.crypto
+
+File: `okayscript/okay/crypto.okay` (design note 198). **Status: Tested and functional** on linux-x64 (published test
+vectors, `tests/run/crypto_vectors.okay`); **Implemented but untested** on windows-x64 (libsodium.dll and the system's
+bcrypt.dll; nothing was run on Windows); refused in linux-arm64 programs (it loads libraries: OS2040, see okay.dylib).
+OkayScript never implements a cryptographic algorithm itself: everything here is a call into a vetted library loaded
+while the program runs (the owner allowed third-party code for cryptography only, 2026-12-12):
+
+- **libsodium** (ISC licence) for hashes, HMAC, Argon2id, Ed25519, X25519 and XChaCha20-Poly1305: `libsodium.so.26`,
+  `.so.23` or `libsodium.so` on Linux (`apt install libsodium23`), `libsodium.dll` beside the program or on `PATH` on
+  Windows.
+- **libcrypto** (OpenSSL, Apache 2.0) on Linux for `Sha1` and `Pbkdf2Sha256` (`libcrypto.so.3` or `.so.1.1`); the
+  system's own `bcrypt.dll` on Windows instead.
+- **No library** for `RandomBytes` and `RandomBelow`: the operating system's source (Linux `getrandom`, Windows
+  `BCryptGenRandom`).
+
+A missing library is the error `Unavailable` with its name; nothing is loaded until a function needs it, and then once
+per program (safe on several threads). Byte strings go in as `string_view` and come out as `string` (any bytes; use
+`HexEncode` or `okay.base64` to show them).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `RandomBytes` | `function RandomBytes(unsigned long n) -> string throws CryptoError` | `n` secure random bytes (tokens, keys, salts, nonces) | `Failed` if the system's source fails |
+| `RandomBelow` | `function RandomBelow(unsigned long upper) -> unsigned long throws CryptoError` | a uniform secure random number in `[0, upper)` (no modulo bias) | `BadInput` for 0 |
+| `Sha256`, `Sha512` | `function Sha256(string_view data) -> string throws CryptoError` | SHA-256 (32 bytes), SHA-512 (64 bytes), FIPS 180-4 | `Unavailable` |
+| `Blake2b` | `function Blake2b(string_view data, unsigned long size = 32, string_view key = "") -> string throws CryptoError` | BLAKE2b (RFC 7693), 16 to 64 bytes, optionally keyed (16 to 64 bytes) | `BadInput`, `Unavailable` |
+| `HmacSha256`, `HmacSha512` | `function HmacSha256(string_view key, string_view data) -> string throws CryptoError` | HMAC (RFC 2104) with a key of any length | `Unavailable` |
+| `Sha1` | `function Sha1(string_view data) -> string throws CryptoError` | SHA-1, 20 bytes. **Not for security** (collisions can be made): only for protocols that require it, such as the WebSocket handshake (RFC 6455) | `Unavailable` |
+| `Pbkdf2Sha256` | `function Pbkdf2Sha256(string_view password, string_view salt, unsigned int iterations, unsigned long size) -> string throws CryptoError` | PBKDF2-HMAC-SHA-256 (RFC 8018), 1 to 1024 bytes: SCRAM-SHA-256's `Hi()` (RFC 7677). To store passwords use `PasswordHash` | `BadInput`, `Unavailable` |
+| `PasswordHash` | `function PasswordHash(string_view password) -> string throws CryptoError` | an Argon2id storage string with its own salt and cost (`$argon2id$v=19$m=65536,t=2,p=1$...`) | `Failed` (out of memory) |
+| `PasswordVerify` | `function PasswordVerify(string_view stored, string_view password) -> bool throws CryptoError` | whether `password` matches `stored` (false for a damaged string) | `Unavailable` |
+| `PasswordNeedsRehash` | `function PasswordNeedsRehash(string_view stored) -> bool throws CryptoError` | whether `stored` uses another cost than `PasswordHash` now does | `Unavailable` |
+| `DeriveKey` | `function DeriveKey(string_view password, string_view salt, unsigned long size = 32) -> string throws CryptoError` | an Argon2id key from a password and a 16-byte salt | `BadInput`, `Failed` |
+| `SignKeyPair`, `SignKeyPairFromSeed` | `function SignKeyPairFromSeed(string_view seed) -> SignKeys throws CryptoError` | an Ed25519 key pair (`publicKey` 32 bytes, `secretKey` 64), random or from a 32-byte seed (RFC 8032) | `BadInput` |
+| `Sign` | `function Sign(string_view secretKey, string_view message) -> string throws CryptoError` | the 64-byte Ed25519 signature | `BadInput` |
+| `Verify` | `function Verify(string_view publicKey, string_view message, string_view signature) -> bool throws CryptoError` | whether the signature is valid (false for wrong sizes) | `Unavailable` |
+| `ExchangeKeyPair`, `ExchangeKeyPairFromSecret` | `function ExchangeKeyPairFromSecret(string_view secret) -> ExchangeKeys throws CryptoError` | an X25519 key pair (RFC 7748), 32 bytes each | `BadInput` |
+| `SharedSecret` | `function SharedSecret(string_view mySecret, string_view theirPublic) -> string throws CryptoError` | the 32-byte X25519 shared secret (hash it before use) | `BadInput`, `Failed` for a weak public key |
+| `NewKey`, `NewNonce` | `function NewKey() -> string throws CryptoError` | a random 32-byte key, a random 24-byte nonce | |
+| `Encrypt` | `function Encrypt(string_view key, string_view nonce, string_view plain, string_view extra = "") -> string throws CryptoError` | XChaCha20-Poly1305: the ciphertext and a 16-byte tag; `extra` is authenticated, not encrypted. Never reuse a nonce with one key | `BadInput` |
+| `Decrypt` | `function Decrypt(string_view key, string_view nonce, string_view sealed, string_view extra = "") -> string throws CryptoError` | the plain text after checking the tag | `NotAuthentic`, `BadInput` |
+| `Seal`, `Open` | `function Seal(string_view key, string_view plain, string_view extra = "") -> string throws CryptoError` | `Encrypt` with a new random nonce put first; `Open` reads it back | `NotAuthentic` |
+| `Equal` | `function Equal(string_view a, string_view b) -> bool throws CryptoError` | comparison in constant time (for tags and tokens) | `Unavailable` |
+| `Wipe` | `function Wipe(ref string s)` | zeroes the string's bytes and empties it | |
+| `ErrorText` | `function ErrorText(CryptoError e) -> string_view` | the error in words | |
+| `CryptoError` | `Unavailable(string why)`, `BadInput(string why)`, `NotAuthentic`, `Failed(string why)` | why | |
+| sizes | `kSha256Size` 32, `kSha512Size` 64, `kSha1Size` 20, `kSignPublicSize` 32, `kSignSecretSize` 64, `kSignatureSize` 64, `kSeedSize` 32, `kExchangeSize` 32, `kKeySize` 32, `kNonceSize` 24, `kTagSize` 16, `kSaltSize` 16 | | |
+
+```okayscript run
+import okay.crypto as crypto
+
+function main() throws crypto.CryptoError {
+    print(HexEncode(try crypto.Sha256("abc")))
+    string stored = try crypto.PasswordHash("correct horse")
+    print(try crypto.PasswordVerify(stored, "correct horse"))
+    string key = try crypto.NewKey()
+    string box = try crypto.Seal(key, "a secret")
+    print(try crypto.Open(key, box))
+}
+```
+
+```output
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+true
+a secret
+```
+
+Not there yet: streaming (incremental) hashing, RSA and ECDSA (P-256) signatures, AES-GCM, HKDF, certificates. TLS is
+planned on the same libraries ([Language Development Roadmap](Language-Development-Roadmap)).
 
 ## okay.collections (prelude)
 

@@ -2744,16 +2744,17 @@ private:
 
     // ---- declarations
     // okay.dylib (design note 60) loads libraries with the system's loader: kernel32's LoadLibraryW on Windows, the C
-    // library's dlopen on Linux. A Linux program OkayScript writes has no C library (it is static, design note 8), so
-    // there okay.dylib is for objects (`--emit obj`) linked into a C or C++ program; the import says so, at its line.
+    // library's dlopen on Linux. A linux-x64 program that imports it is hosted (Program::hosted: it starts through the C
+    // library). A linux-arm64 program OkayScript writes has no C library (it is static, design note 8), so there
+    // okay.dylib is for objects (`--emit obj`) linked into a C or C++ program; the import says so, at its line.
     void LoaderNeedsC(const ModuleFile& file) {
-        if (target == native::Target::WindowsX64 || P.objectMode) return;
+        if (target == native::Target::WindowsX64 || P.objectMode || P.hosted) return;
         for (const ImportDecl& im : file.imports)
             if (im.path == "okay.dylib")
                 Fail("OS2040", im.line, im.col,
-                     "okay.dylib loads libraries with the C library's dlopen on Linux, and a Linux program built by "
-                     "OkayScript has no C library: build an object with `--emit obj` and link it into a C or C++ "
-                     "program (on Windows it works in programs too, through kernel32)");
+                     "okay.dylib loads libraries with the C library's dlopen on Linux, and a linux-arm64 program built by "
+                     "OkayScript has no C library yet: build an object with `--emit obj` and link it into a C or C++ "
+                     "program, or build for linux-x64 (there the program starts through the C library) or windows-x64");
     }
     void Declare(ModScope& ms, const ModuleFile& file) {
         for (const ImportDecl& im : file.imports) {
@@ -2869,7 +2870,9 @@ private:
             // (the panic hook, design note 58) come from the C or C++ program the object is linked into, not kernel32.
             const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && IsLibraryModule(ms.name) &&
                                   fd.name.compare(0, 11, "okayscript_") != 0;
-            if (fd.cExtern && !CObject() && !kernel32)
+            // A hosted program (Program::hosted): the standard library's `extern "C"` functions are the C library's.
+            const bool libc = fd.cExtern && P.hosted && IsLibraryModule(ms.name);
+            if (fd.cExtern && !CObject() && !kernel32 && !libc)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
             // windows-x64 and linux-arm64: objects only (sections 33 and 37: the Microsoft x64 convention, or AAPCS64's
@@ -14979,8 +14982,9 @@ private:
 }  // namespace
 
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, Target target, bool objectMode,
-                                      CheckReport* report, const FreestandingBuild& free) {
+                                      CheckReport* report, const FreestandingBuild& free, bool hosted) {
     auto p = std::make_unique<Program>();
+    p->hosted = hosted;
     p->files = std::move(files);
     p->objectMode = objectMode || free.on;  // design note 123: no main of ours
     p->freestanding = free.on;

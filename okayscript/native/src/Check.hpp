@@ -462,6 +462,11 @@ struct Program {
     // `extern "C"` is refused as in a program), whose start code calls `entry` (a function of the program file).
     bool freestanding = false;
     bool freestandingExe = false;
+    // A linux-x64 program that loads libraries (okay.dylib, design note 60): it is a dynamically linked program that
+    // starts through the C library (libc.so.6 and the system's loader), so the standard library's `extern "C"`
+    // functions (dlopen, pthread_create) are the C library's; threads are started by the C library and the thread
+    // pointer of OkayScript's own blocks is GS's base (the C library owns FS).
+    bool hosted = false;
     std::string entry;
     int entryFn = -1;
     // The program calls okay.arch.linux_x64's ProcessArgs() (okay.os's Args): main keeps its argc and argv for it.
@@ -507,7 +512,8 @@ struct FreestandingBuild {
 };
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
                                       Target target = Target::LinuxX64, bool objectMode = false,
-                                      CheckReport* report = nullptr, const FreestandingBuild& free = FreestandingBuild());
+                                      CheckReport* report = nullptr, const FreestandingBuild& free = FreestandingBuild(),
+                                      bool hosted = false);
 // objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
 
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value

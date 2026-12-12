@@ -264,6 +264,23 @@ function makeSockets(provider, m) {
   }
 
   return {
+    // okay.tls on wasm32 (okay_tls_start_wait): socket `fd` made a TLS client connection to `hostname` by the host
+    // (provider.startTls, Deno.startTls's shape: the connection and { hostname }, a Promise of the TLS connection, the
+    // certificate verified by the host), once the queued writes are sent and no read is waiting. 0, -95 (EOPNOTSUPP)
+    // when the provider has no TLS, -71 (EPROTO) when the handshake or the certificate failed.
+    async startTls(fd, hostname) {
+      const s = get(fd);
+      if (!s || !s.conn) return -107n;
+      if (typeof provider.startTls !== "function") return -95n;
+      await s.writing;
+      if (s.reading) await s.reading;
+      try {
+        s.conn = await provider.startTls(s.conn, { hostname });
+      } catch (err) {
+        return -71n;
+      }
+      return 0n;
+    },
     // the call answered now: its result, or undefined when it is not a socket call
     now(n, a, b, c, d, e, f) {
       const s = get(a);
@@ -510,6 +527,7 @@ function makeSyscall(host) {
   // The calls that can wait (OkayCodegen sends them to env.syscall_wait): when the page can suspend the module
   // (JSPI, below), a sleep or a read of standard input gives a Promise and the page goes on meanwhile; null when the
   // call has nothing to wait for and the plain call answers it.
+  syscall.startTls = (fd, hostname) => (net ? net.startTls(Number(fd), hostname) : Promise.resolve(-95n));
   syscall.later = function later(n, a, b, c, d, e, f) {
     if (net) {
       const waiting = net.later(n, a, b, c, d, e, f);
@@ -666,7 +684,7 @@ export async function loadOkayScript(source, options = {}) {
     const outer = event;
     const outerSuspendable = suspendable;
     event = ev;
-    suspendable = false;
+    setSuspendable(false);
     const fn = instance.exports.__okay_table.get(Number(code));
     const args = new Array(fn.length).fill(0n);
     if (args.length > 0) args[0] = BigInt(env);
@@ -682,13 +700,20 @@ export async function loadOkayScript(source, options = {}) {
       throw err;
     } finally {
       event = outer;
-      suspendable = outerSuspendable;
+      setSuspendable(outerSuspendable);
       stdout.flush();
       stderr.flush();
     }
   }
   // env.syscall_wait: with JSPI, a call that waits suspends main (only main: a handler or an export runs to its end)
   let suspendable = false;
+  // the module's own copy (its __okay_can_wait global, OkayCodegen wasm/module.cpp): its calls that can wait are guarded
+  // by it, since a suspending import called outside WebAssembly.promising traps
+  const setSuspendable = (on) => {
+    suspendable = on;
+    const flag = instance && instance.exports.__okay_can_wait;
+    if (flag) flag.value = on ? 1 : 0;
+  };
   // okay.net's name lookup on wasm32 (okay/net.okay LookupWeb): the provider's resolveDns (Deno.resolveDns: A and AAAA
   // records) while main waits, the addresses as text one a line (IPv4 first), taken by okay_net_lookup_take; -38
   // (ENOSYS) without a provider that looks names up or when main cannot wait.
@@ -702,6 +727,37 @@ export async function loadOkayScript(source, options = {}) {
       return BigInt(found.length);
     });
   };
+  // okay.crypto on wasm32 (okay/crypto.okay, Web; the import okay_crypto_wait): the host's Web Crypto (W3C Web Cryptography API: digest, importKey,
+  // sign, deriveBits) while main waits. `op` is the kind (1 SHA-1, 2 SHA-256, 3 SHA-512 of a; 4 and 5 HMAC-SHA-256 and
+  // -512 with key a of b; 6 PBKDF2-HMAC-SHA-256 of password a and salt b) + 16 * the result's size + 16384 * the
+  // iterations. Web Crypto refuses an empty HMAC or PBKDF2 key; HMAC pads a key with zeros to its block (RFC 2104), so a
+  // block of zeros stands for it and gives the same result. 0 when the result is at `out`; -38 when there is no Web
+  // Crypto or main cannot wait; -1 when it refused.
+  const cryptoCall = (op, a, an, b, bn, out) => {
+    const subtle = typeof crypto !== "undefined" ? crypto.subtle : undefined;
+    if (!suspendable || !subtle) return -38;
+    const n = BigInt(op);
+    const kind = Number(n & 15n);
+    const size = Number((n >> 4n) & 1023n) || 1024;
+    const iterations = Number(n >> 14n);
+    const first = bytesAt(a, an).slice();
+    const second = bytesAt(b, bn).slice();
+    const hash = kind === 1 ? "SHA-1" : kind === 3 || kind === 5 ? "SHA-512" : "SHA-256";
+    const keyOf = (key) => (key.length > 0 ? key : new Uint8Array(hash === "SHA-512" ? 128 : 64));
+    let work;
+    if (kind <= 3) work = subtle.digest(hash, first);
+    else if (kind <= 5) {
+      work = subtle.importKey("raw", keyOf(first), { name: "HMAC", hash }, false, ["sign"])
+        .then((key) => subtle.sign("HMAC", key, second));
+    } else if (kind === 6) {
+      work = subtle.importKey("raw", keyOf(first), "PBKDF2", false, ["deriveBits"])
+        .then((key) => subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: second, iterations }, key, size * 8));
+    } else return -1;
+    return work.then((result) => {
+      bytesAt(out, size).set(new Uint8Array(result).subarray(0, size));
+      return 0;
+    }, () => -1);
+  };
   const env = {
     syscall,
     ...(memory ? { memory, thread_start: () => -11n } : {}),
@@ -709,7 +765,16 @@ export async function loadOkayScript(source, options = {}) {
       const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
       return later || syscall(n, a, b, c, d, e, f);
     }),
-    okay_net_lookup: canSuspend ? new WebAssembly.Suspending(lookup) : lookup,
+    okay_net_lookup_wait: canSuspend ? new WebAssembly.Suspending(lookup) : lookup,
+    okay_crypto_wait: canSuspend ? new WebAssembly.Suspending(cryptoCall) : cryptoCall,
+    // okay.tls's StartClient on wasm32 (okay/tls.okay): the host's TLS on the loader's socket (makeSockets.startTls)
+    okay_tls_start_wait: (() => {
+      const start = (fd, at, length) => {
+        if (!suspendable) return -38n;
+        return syscall.startTls(fd, new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
+      };
+      return canSuspend ? new WebAssembly.Suspending(start) : start;
+    })(),
     okay_net_lookup_take: (at) => {
       bytesAt(at, found.length).set(found);
       found = new Uint8Array(0);
@@ -751,7 +816,9 @@ export async function loadOkayScript(source, options = {}) {
       };
     }
   }
-  const waits = WebAssembly.Module.imports(module).some((i) => i.module === "env" && i.name === "syscall_wait");
+  // the imports that can suspend main (JSPI; OkayCodegen names them "..._wait"): a module that has one runs main through
+  // WebAssembly.promising
+  const waits = WebAssembly.Module.imports(module).some((i) => i.module === "env" && i.name.endsWith("_wait"));
   let instance = null;
   instance = await WebAssembly.instantiate(module, { env });
   if (!memory) memory = instance.exports.memory;
@@ -760,11 +827,11 @@ export async function loadOkayScript(source, options = {}) {
     // a call that ends the program (exit or panic) becomes an OkayExit for the caller to see
     return (...args) => {
       const outer = suspendable;
-      suspendable = false;
+      setSuspendable(false);
       try {
         return fn(...args);
       } finally {
-        suspendable = outer;
+        setSuspendable(outer);
         stdout.flush();
         stderr.flush();
       }
@@ -818,10 +885,10 @@ export async function loadOkayScript(source, options = {}) {
   let line = Promise.resolve();
   function inTurn(start) {
     const call = line.then(() => {
-      suspendable = true;
+      setSuspendable(true);
       return start();
     }).finally(() => {
-      suspendable = false;
+      setSuspendable(false);
       stdout.flush();
       stderr.flush();
     });

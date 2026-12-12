@@ -255,7 +255,9 @@ on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetP
 programs (**Tested and functional** since 2026-12-12: a program that imports okay.dylib is *hosted*, dynamically linked
 to the C library, which starts it, so dlopen, dlsym and dlclose work; its threads are started by the C library too);
 Linux x64 and ARM64 objects (`--emit obj`, through the C or C++ program's dlopen). A linux-arm64 program has no C
-library yet, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are partly done: the
+library yet, so `import okay.dylib` there is refused (OS2040). wasm32 (Experimental): the import is allowed (so
+okay.crypto and okay.tls can have wasm32 paths) and `Open` fails with `Failed` (a WebAssembly program has no shared
+libraries). Real Windows and ARM64 runs are partly done: the
 `plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the simulator only.
 Details: [Native Library
 Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
@@ -274,6 +276,13 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 File: `okayscript/okay/crypto.okay` (design note 198). **Status: Tested and functional** on linux-x64 (published test
 vectors, `tests/run/crypto_vectors.okay`); **Implemented but untested** on windows-x64 (libsodium.dll and the system's
 bcrypt.dll; nothing was run on Windows); refused in linux-arm64 programs (it loads libraries: OS2040, see okay.dylib).
+**wasm32: Experimental** (tested in headless Chromium, not yet on Deno): `Sha1`, `Sha256`, `Sha512`, `HmacSha256`,
+`HmacSha512` and `Pbkdf2Sha256` go to the host's Web Crypto (`crypto.subtle`, the browser's or Deno's) while the program
+waits (JSPI), `RandomBytes` and `RandomBelow` to `crypto.getRandomValues`, and `Equal` compares HMACs of both inputs
+under a fresh random key (Web Crypto has no constant-time compare); the same bytes as libsodium and OpenSSL on
+linux-x64 (`okayscript/native/tests/wasm/crypto/`). Called from main or a `waiting` export only: elsewhere they throw
+`Unavailable`. **Not implemented** on wasm32: `Blake2b`, `PasswordHash`, `PasswordVerify`, `PasswordNeedsRehash`,
+`DeriveKey` (Argon2id), signatures, key exchange and encryption: they need libsodium and throw `Unavailable`.
 OkayScript never implements a cryptographic algorithm itself: everything here is a call into a vetted library loaded
 while the program runs (the owner allowed third-party code for cryptography only, 2026-12-12):
 
@@ -2946,7 +2955,11 @@ OkayScript never implements TLS or a cipher itself (the owner allowed third-part
 2026-12-12). **Status:** **Tested and functional** on linux-x64 (`okayscript/native/tests/tls/run_tls.sh`: OkayScript
 servers and clients, and `openssl s_server` as an independent server, with a test CA made for the run); linux-arm64:
 programs refused (it loads a library, OS2040); **Not implemented** on Windows (SChannel): every function throws
-`NotSupported` there.
+`NotSupported` there. **wasm32: Experimental** (tested in headless Chromium with the test's own TLS host, not yet on
+Deno): `Connect` and `StartClient` hand the handshake to the host (`Deno.startTls` on the loader's socket, with the
+host's trusted authorities; a `ClientConfig` CA file or folder is refused, a page cannot read files), and Read and Write
+then go through it (`okayscript/native/tests/wasm/tls/`: a verified connection, STARTTLS after a plain-text step, a
+wrong name refused); the server side (`NewServer`, `StartServer`, `Accept`) throws `Tls`.
 
 The client follows the engine's client (TLS 1.2 or newer; SNI; the chain verified against the system's CA store, or
 `ClientConfig`'s CA file and folder, or `SSL_CERT_FILE`/`SSL_CERT_DIR`, a file that cannot be loaded being an error,

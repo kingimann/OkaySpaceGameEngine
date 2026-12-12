@@ -259,11 +259,25 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
     `Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }))`.
     Requests are answered one at a time. Test: `tests/wasm/edge/` in Chromium (a GET with a query, a POST body and a
     response field, a 404, three requests at once).
+  - **okay.crypto and okay.tls** (merged with #1757) have wasm32 paths in their own files, the same API on every
+    target: Sha1/256/512, HMAC-SHA-256/512 and PBKDF2-HMAC-SHA-256 through Web Crypto (one import, `okay_crypto_wait`;
+    an empty HMAC or PBKDF2 key becomes a block of zeros, the same result under RFC 2104, since Web Crypto refuses empty
+    keys), `Equal` by comparing HMACs under a random key, RandomBytes through getrandom; Argon2id, BLAKE2b, signatures
+    and encryption throw `Unavailable` (libsodium only; the coordinator decided not to bring libsodium to wasm32 for
+    now). `okay.tls`'s Connect and StartClient call `okay_tls_start_wait`, which swaps the loader socket's connection
+    for the host's TLS one (`Deno.startTls`); the server side throws `Tls`. `okay.dylib` compiles on wasm32 and its
+    Open fails (no shared libraries). Tests: `tests/wasm/crypto/` (the same bytes as libsodium and OpenSSL, public
+    vectors among them) and `tests/wasm/tls/` (real TLS by the test's host with a test CA: a verified connection,
+    STARTTLS, a wrong name refused).
+  - **Where a call may wait:** a suspending import called outside `WebAssembly.promising` traps in V8 even when it does
+    not suspend. So the module has a flag, the exported global `__okay_can_wait`, which the loader sets only while main
+    or a `waiting` export runs; OkayCodegen guards every suspending call with it (system calls through a guard function
+    that takes `env.syscall` when the flag is off, so a sleep waits in place; JavaScript imports named `..._wait`
+    answer -38 when it is off). A plain export or an okay.web handler that sleeps therefore works (tested in
+    `tests/wasm/wait/`); one that uses crypto, TLS or name lookup gets their "cannot wait here" error.
 - **Left for OpenWar:** a one-thread way to run its server (its `main` hands connections to worker threads; here
-  starting a thread fails, so it needs `http.Serve`-style serving when it has no workers: OpenWar-side), and wasm32
-  backends for `okay.crypto` (Web Crypto: SHA-256, HMAC, PBKDF2 for SCRAM) and `okay.tls` (`Deno.startTls`) once those
-  modules are merged (PR #1757), Argon2id for passwords (libsodium only: the coordinator decides), and a first run on
-  Deno itself.
+  starting a thread fails, so it needs `http.Serve`-style serving when it has no workers: OpenWar-side, being done
+  there), Deno-ready packaging (an Edge Function folder), and a first run on Deno itself.
 - **Order (a follow-up PR after #1753):**
   1. random numbers (done: getrandom through `crypto.getRandomValues`);
   2. `async` as promises (the waiting half is done: `env.syscall_wait`);

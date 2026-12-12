@@ -492,6 +492,6 @@ function main() {
 - **Document and geospatial databases:** not implemented; the plan is in `docs/design/okayscript_db.md`.
 - **TLS** for SQLite has no meaning; Redis TLS is not done yet. PostgreSQL's MD5 sign-in is refused (no MD5 in okay.crypto).
 - The SQLite gaps listed above; the pool is for one thread.
-- **Threads:** a program that uses a driver on a thread it starts with `spawn` is refused today (OS2084), because the
-  number reader the drivers use (okay.text's `ParseF64Status`) is not yet safe to share between threads; that fix is
-  under way in the library.
+- **Threads:** a connection is used by one thread at a time; each thread opens its own (or takes one from a pool kept
+  in a `sync.Mutex`). The drivers run on threads started with `spawn` (tested with SQLite and PostgreSQL's number
+  reading).

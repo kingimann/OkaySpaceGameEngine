@@ -296,7 +296,7 @@ def make():
     w = [(bits >> (32 * (words - 1 - i))) & 0xFFFFFFFF for i in range(words)]
     out.append("")
     out.append("// The bits of 2/pi after the binary point, 32 to a word, most significant first (Payne-Hanek reduction).")
-    out.append("unsigned long[%d] TWO_OVER_PI = [%s]" % (words, wrap([str(x) for x in w])))
+    out.append("const unsigned long[%d] TWO_OVER_PI = [%s]" % (words, wrap([str(x) for x in w])))
 
     # exp table 2^(j/64)
     hi, lo = [], []
@@ -307,8 +307,8 @@ def make():
         lo.append(l)
     out.append("")
     out.append("// 2^(j/64) for j = 0..63 as hi + lo.")
-    out.append("double[64] EXP_T_HI = [%s]" % wrap([lit(x) for x in hi]))
-    out.append("double[64] EXP_T_LO = [%s]" % wrap([lit(x) for x in lo]))
+    out.append("const double[64] EXP_T_HI = [%s]" % wrap([lit(x) for x in hi]))
+    out.append("const double[64] EXP_T_LO = [%s]" % wrap([lit(x) for x in lo]))
 
     # log table: interval j of the significand m in [1, 2) is [1 + j/128, 1 + (j+1)/128); from j = 53 on, m/2 is used
     invc, lhi, llo = [], [], []
@@ -330,9 +330,9 @@ def make():
     out.append("")
     out.append("// log: for interval j (top 7 bits of the significand), 1/c rounded, and log(c') = -log(invc) as hi + lo with hi")
     out.append("// a multiple of 2^-42. Intervals %d..126 use m/2; 0 and 127 use 1 (x near 1 is reduced exactly)." % LOG_HALF_FROM)
-    out.append("double[128] LOG_INVC = [%s]" % wrap([lit(x) for x in invc]))
-    out.append("double[128] LOG_C_HI = [%s]" % wrap([lit(x) for x in lhi]))
-    out.append("double[128] LOG_C_LO = [%s]" % wrap([lit(x) for x in llo]))
+    out.append("const double[128] LOG_INVC = [%s]" % wrap([lit(x) for x in invc]))
+    out.append("const double[128] LOG_C_HI = [%s]" % wrap([lit(x) for x in lhi]))
+    out.append("const double[128] LOG_C_LO = [%s]" % wrap([lit(x) for x in llo]))
 
     # atan(j/8)
     ahi, alo = [], []
@@ -343,8 +343,8 @@ def make():
         alo.append(l)
     out.append("")
     out.append("// atan(j/8) for j = 0..8 as hi + lo.")
-    out.append("double[9] ATAN_C_HI = [%s]" % wrap([lit(x) for x in ahi]))
-    out.append("double[9] ATAN_C_LO = [%s]" % wrap([lit(x) for x in alo]))
+    out.append("const double[9] ATAN_C_HI = [%s]" % wrap([lit(x) for x in ahi]))
+    out.append("const double[9] ATAN_C_LO = [%s]" % wrap([lit(x) for x in alo]))
 
     # polynomials
     out.append("")

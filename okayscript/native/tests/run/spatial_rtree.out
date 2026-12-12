@@ -5,16 +5,16 @@ nearest (4,4): [b, c, a]  (1.5,1.5) k 2: [c, a]  k 0: []
 remove c: true again: false wrong value: false left 2 shape true bounds [0.0, 0.0, 3.0, 3.0]
 empty: 0 height 1 shape true search [] nearest [] bounds empty true remove false
 empty bulk load: 0 shape true
-shape while inserting: true; heights: inserted 3, M=4 7, packed 3
-inserted: 2000 entries, shape true, queries wrong 0, hits 123091
-M=4: 2000 entries, shape true, queries wrong 0, hits 123091
-packed: 2000 entries, shape true, queries wrong 0, hits 123091
-removed 1000: true, shape while removing true, removing again false, wrong id false
-inserted after removing: 1000 entries, shape true, queries wrong 0, hits 62300
-M=4 after removing: 1000 entries, shape true, queries wrong 0, hits 62300
-packed after removing: 1000 entries, shape true, queries wrong 0, hits 62300
-inserted, 500 more: 1500 entries, shape true, queries wrong 0, hits 92679
-M=4, 500 more: 1500 entries, shape true, queries wrong 0, hits 92679
-packed, 500 more: 1500 entries, shape true, queries wrong 0, hits 92679
+shape while inserting: true; heights: inserted 3, M=4 6, packed 3
+inserted: 800 entries, shape true, queries wrong 0, hits 16784
+M=4: 800 entries, shape true, queries wrong 0, hits 16784
+packed: 800 entries, shape true, queries wrong 0, hits 16784
+removed 400: true, shape while removing true, removing again false, wrong id false
+inserted after removing: 400 entries, shape true, queries wrong 0, hits 8638
+M=4 after removing: 400 entries, shape true, queries wrong 0, hits 8638
+packed after removing: 400 entries, shape true, queries wrong 0, hits 8638
+inserted, 200 more: 600 entries, shape true, queries wrong 0, hits 12689
+M=4, 200 more: 600 entries, shape true, queries wrong 0, hits 12689
+packed, 200 more: 600 entries, shape true, queries wrong 0, hits 12689
 emptied: true length 0 height 1 shape true search 0
 after one insert: 1 [7] shape true

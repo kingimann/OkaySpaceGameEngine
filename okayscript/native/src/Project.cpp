@@ -911,10 +911,13 @@ bool PrepareProject(const Project& p, bool update, bool verbose, std::string& er
             WriteBytes(stamp, crc);
             if (verbose) std::cout << "unpacked " << pk.name << " " << pk.version << "\n";
         }
+    }
+    // the lock file: written when it changed; with no dependencies, only when there is one already (to empty it)
+    {
         const std::string text = LockText(packages);
         std::string old;
-        ReadBytes(p.root / kLockFile, old);
-        if (old != text && !WriteBytes(p.root / kLockFile, text)) {
+        const bool had = ReadBytes(p.root / kLockFile, old);
+        if ((had || !p.deps.empty()) && old != text && !WriteBytes(p.root / kLockFile, text)) {
             error = "can't write " + (p.root / kLockFile).generic_string();
             return false;
         }
@@ -1188,6 +1191,58 @@ bool AddDependencyLine(const fs::path& file, const std::string& name, const std:
     return true;
 }
 
+// Takes the dependency's line out of [dependencies]; false when it has none.
+bool RemoveDependencyLine(const fs::path& file, const std::string& name, std::string& error) {
+    std::string text;
+    if (!ReadBytes(file, text)) {
+        error = "can't read " + file.generic_string();
+        return false;
+    }
+    std::stringstream ss(text);
+    std::string l, out;
+    bool inDeps = false, found = false;
+    while (std::getline(ss, l)) {
+        const std::string t = Trimmed(l);
+        if (!t.empty() && t[0] == '[') inDeps = t == "[dependencies]";
+        const std::size_t eq = t.find('=');
+        if (inDeps && !found && eq != std::string::npos && Trimmed(t.substr(0, eq)) == name) {
+            found = true;
+            continue;
+        }
+        out += l + "\n";
+    }
+    if (!found) {
+        error = "okayscript.toml has no dependency " + name;
+        return false;
+    }
+    if (!WriteBytes(file, out)) {
+        error = "can't write " + file.generic_string();
+        return false;
+    }
+    return true;
+}
+
+int RemoveCommand(int argc, char** argv) {
+    if (argc == 3 && (std::strcmp(argv[2], "--help") == 0 || std::strcmp(argv[2], "-h") == 0)) {
+        std::cout << "usage: okayscript remove <name>\n  takes the dependency out of okayscript.toml and okayscript.lock\n";
+        return 0;
+    }
+    if (argc != 3 || argv[2][0] == '-') return Fail("usage: okayscript remove <name>", 64);
+    const std::string name = argv[2];
+    fs::path root;
+    if (!FindProjectRoot(".", root)) return Fail("no okayscript.toml in this folder or above it", 64);
+    std::string error, backup;
+    ReadBytes(root / kProjectFile, backup);
+    if (!RemoveDependencyLine(root / kProjectFile, name, error)) return Fail(error, 64);
+    Project p;
+    if (!LoadProject(root, p, error) || !PrepareProject(p, false, false, error)) {
+        WriteBytes(root / kProjectFile, backup);
+        return Fail(error + " (okayscript.toml is unchanged)");
+    }
+    std::cout << "removed " << name << "\n";
+    return 0;
+}
+
 int AddCommand(int argc, char** argv) {
     std::string name, path, archive, version;
     for (int i = 2; i < argc; ++i) {
@@ -1328,6 +1383,7 @@ const char* ProjectHelp() {
            "  new    <template> <name>  a new project (okayscript new --list shows the templates)\n"
            "  bench  [files|folder]  run the @bench functions of module files that import okay.bench ([--time ms] [--runs n])\n"
            "  add    <name> --path <folder> | --archive <file.tar> | --version <requirement>   add a dependency\n"
+           "  remove <name>          take a dependency out\n"
            "  fetch  [--update]      resolve the dependencies and write okayscript.lock\n"
            "  pack   [-o <file>]     a library's package archive\n"
            "  publish [--registry <folder>]   put the library's package in a registry folder\n";
@@ -1338,6 +1394,7 @@ int ProjectCommand(int argc, char** argv, const ProjectTools& tools) {
     const std::string cmd = argv[1];
     if (cmd == "new") return ScaffoldCommand(argc, argv);
     if (cmd == "add") return AddCommand(argc, argv);
+    if (cmd == "remove") return RemoveCommand(argc, argv);
     if (cmd == "fetch") return FetchCommand(argc, argv);
     if (cmd == "pack" || cmd == "publish") return PackCommand(argc, argv);
     const bool fileCommand = cmd == "build" || cmd == "run" || cmd == "check" || cmd == "profile" || cmd == "debug";

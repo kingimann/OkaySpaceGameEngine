@@ -14,6 +14,7 @@
 //   okayscript build | run | check      the project's main program (no file named), with [build]'s options
 //   okayscript test | bench | doc       the project's tests, benchmarks, reference pages (build/doc)
 //   okayscript add <name> --path p | --archive f | --version c   a dependency (then `fetch`)
+//   okayscript remove <name>            the dependency taken out of okayscript.toml (and the lock)
 //   okayscript fetch [--update]         resolve the dependencies, unpack archives, write okayscript.lock
 //   okayscript pack [-o file]           the package archive (a POSIX ustar file) of a library
 //   okayscript publish [--registry folder]   pack, then put it in a folder registry (a version is never replaced)

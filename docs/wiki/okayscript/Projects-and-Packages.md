@@ -205,12 +205,14 @@ shared machine: compare them on the same machine, close together.
 
 ```text
 okayscript add <name> --path <folder> | --archive <file.tar> | --version <requirement>
+okayscript remove <name>
 okayscript fetch [--update]
 ```
 
 `add` writes the dependency into `[dependencies]` (replacing the line when the dependency is there), then fetches. When
 the dependency cannot be used (no such folder, no version that fits, not a library), `okayscript.toml` is left as it
 was. A dependency must be a library (`kind = "library"`), and the name it is added under must be its `project.name`.
+`remove` takes the dependency's line out and writes the lock again without it.
 
 `fetch` resolves every dependency and the dependencies of those, unpacks archives into `.okayscript/packages/
 <name>-<version>/`, and writes `okayscript.lock`:
@@ -344,7 +346,7 @@ Programs](Scripts-and-Programs#what-works-where).
 
 - SHA-256 in the lock file and signed packages (waits on the cryptography module, libsodium).
 - A hosted registry (waits on the owner's go-ahead), and with it `okayscript search`.
-- Pre-release versions (`1.0.0-beta.1`), workspaces with several projects, `okayscript remove`.
+- Pre-release versions (`1.0.0-beta.1`), workspaces with several projects.
 - The templates in the second table above.
 - Running `okayscript bench` and the package commands on Windows (unverified).
 

@@ -88,14 +88,15 @@ x86-64. Nothing here was run on Windows or macOS.
 | Cross-platform SDK management (11) | Partially implemented | the native targets (linux-x64, linux-arm64, windows-x64) need no SDK: the compiler writes them itself; Android and iOS SDKs are not managed by `okayscript` |
 | Consistent conventions across application types (12) | Tested and functional | every template has the same layout (`src/`, `tests/`, `bench/`, `okayscript.toml`) and the same commands |
 | Publishing applications (12) | Partially implemented | `publish` is for libraries; publishing an application (installers, stores) is the engine's Publishing Manager and is not wired to OkayScript projects |
-| Workspaces (several projects), `remove`, pre-release versions | Not implemented | not started |
+| `okayscript remove` (11) | Tested and functional | takes the dependency out of the project file and the lock |
+| Workspaces (several projects), pre-release versions | Not implemented | not started |
 
 ## 4. Next steps, in order
 
 1. SHA-256 in the lock file once the crypto module is linked into `okayscript` (replace `crc32`, keep `size`).
 2. The waiting templates, each when its library lands (webapp, desktop, game, mobile), with tests in `run_project.sh`.
 3. A hosted registry on our own storage, after the owner's go-ahead; then `okayscript search`.
-4. Workspaces, `okayscript remove`, pre-release versions.
+4. Workspaces, pre-release versions.
 5. Run the commands on Windows (`_spawnv` in the runner, paths with `\`).
 
 ## Sources

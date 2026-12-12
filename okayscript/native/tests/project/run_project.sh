@@ -11,7 +11,7 @@
 #  4. packages: a path dependency; publish (twice is refused); a registry requirement picks the highest allowed version
 #     and the lock keeps it until --update; a dependency of a dependency; requirements no version meets; an archive
 #     that changed since the lock (refused); an archive dependency; `add` leaving okayscript.toml unchanged when the
-#     dependency is bad; an archive naming a file outside its folder (refused).
+#     dependency is bad; `remove` (and the lock emptied); an archive naming a file outside its folder (refused).
 #  5. `repl`: a session's values, definitions, a mistake it goes on after, exit(n); :reset and :quit.
 # Prints "projects: N passed, M failed" and exits 1 on a failure. Our own code.
 set -uo pipefail
@@ -228,6 +228,9 @@ EOF
 here=app2
 run "an archive dependency" 0 "added" "$OK" add p_library --archive lib.tar
 run "it runs" 0 "3.0" "$OK" run
+run "remove" 0 "removed p_library" "$OK" remove p_library
+run "the lock is emptied" 1 "-" grep -q "p_library" okayscript.lock
+run "remove again" 64 "has no dependency p_library" "$OK" remove p_library
 here=.
 # an archive that names a file outside its folder
 python3 - "$tmp/evil.tar" <<'EOF'

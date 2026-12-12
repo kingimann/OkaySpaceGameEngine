@@ -1813,7 +1813,16 @@ public function Expm1<T: Floating>(T x) -> T {
 // ln(1 + x) (C's log1p): 1 + x as hi + lo (exact), then its logarithm with the low part kept.
 public function Log1p<T: Floating>(T x) -> T {
     when T == float {
-        return Log1p(x as double) as float
+        // float: 1 + x is exact in double for every float above -1 below 2^29 (and its rounding above is far below a
+        // float's ulp of the logarithm), so ln(1 + x) is Log2FloatCore's; below 2^-25 x - x^2/2 rounds to x itself
+        double v = x as double
+        if (!(v > -1.0 && v < INF)) {
+            return Log1p(v) as float  // NaN, -1, below -1, inf
+        }
+        if (AbsNumber(v) < 0.0000000298023223876953125) {
+            return x
+        }
+        return (Log2FloatCore(1.0 + v) * LN2_FULL_HI) as float
     } else {
         if (x != x || x == INF) {
             return x

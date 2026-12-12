@@ -5,8 +5,7 @@
 // or what went wrong; without JSPI it prints "skip".
 //   node run_wait.js <loader.js> <wait.wasm> <wait.expect>
 // Our own code.
-const fs = require("fs");
-const { programPage } = require("../browser_page.js");
+const { programPage, verdict } = require("../browser_page.js");
 
 async function main() {
   const [loader, wasm, expect] = process.argv.slice(2);
@@ -35,22 +34,12 @@ async function main() {
     return { code, out, ticks, plain, waited };
   });
   await browser.close();
-  if (got === null) {
-    console.log("skip: this browser has no JSPI");
-    return;
-  }
-  const problems = [];
-  if (got.code !== 0) problems.push("exit code " + got.code);
-  if (got.out !== fs.readFileSync(expect, "utf8")) problems.push("printed:\n" + got.out);
-  // 200 ms of sleep and 150 ms of input: a page that was blocked would have run the timer about never
-  if (got.ticks < 10) problems.push("the page ran its timer only " + got.ticks + " times while main waited");
-  if (got.plain !== 7) problems.push("the plain export Nap gave " + got.plain);
-  if (got.waited !== 7) problems.push("the waiting export Nap gave " + got.waited);
-  if (problems.length) {
-    console.log("FAIL wasm wait: " + problems.join("; "));
-    process.exit(1);
-  }
-  console.log("ok");
+  verdict("wait", got, expect, (g) => [
+    // 200 ms of sleep and 150 ms of input: a page that was blocked would have run the timer about never
+    g.ticks < 10 && "the page ran its timer only " + g.ticks + " times while main waited",
+    g.plain !== 7 && "the plain export Nap gave " + g.plain,
+    g.waited !== 7 && "the waiting export Nap gave " + g.waited,
+  ]);
 }
 
 main().catch((err) => {

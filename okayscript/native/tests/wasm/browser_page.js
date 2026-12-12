@@ -32,4 +32,23 @@ function programPage(loader, wasm, body = "", prepare = () => {}) {
   }, prepare);
 }
 
-module.exports = { openPage, programPage, ORIGIN, ISOLATED };
+// The end of a test that needs JSPI: "skip" when `got` is null (the page found no WebAssembly.Suspending); else exit
+// code 0 and `got.out` as the file `expect` says, and each problem `more(got)` lists (a text, or a false value when
+// fine). Prints "ok" or "FAIL wasm <name>: ..." (and ends the process with 1).
+function verdict(name, got, expect, more = () => []) {
+  if (got === null) {
+    console.log("skip: this browser has no JSPI");
+    return;
+  }
+  const problems = [];
+  if (got.code !== 0) problems.push("exit code " + got.code);
+  if (got.out !== require("fs").readFileSync(expect, "utf8")) problems.push("printed:\n" + got.out);
+  problems.push(...more(got).filter(Boolean));
+  if (problems.length) {
+    console.log("FAIL wasm " + name + ": " + problems.join("; "));
+    process.exit(1);
+  }
+  console.log("ok");
+}
+
+module.exports = { openPage, programPage, verdict, ORIGIN, ISOLATED };

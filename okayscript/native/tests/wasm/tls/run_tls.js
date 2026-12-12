@@ -12,7 +12,7 @@ const path = require("path");
 const net = require("net");
 const tls = require("tls");
 const { execFileSync } = require("child_process");
-const { programPage } = require("../browser_page.js");
+const { programPage, verdict } = require("../browser_page.js");
 
 // A test CA and a certificate for localhost signed by it (EC P-256 keys), in a fresh folder.
 function certificates() {
@@ -148,18 +148,7 @@ async function main() {
   for (const s of open) s.destroy();
   tlsServer.close();
   startServer.close();
-  if (got === null) {
-    console.log("skip: this browser has no JSPI");
-    return;
-  }
-  const problems = [];
-  if (got.code !== 0) problems.push("exit code " + got.code);
-  if (got.out !== fs.readFileSync(expect, "utf8")) problems.push("printed:\n" + got.out);
-  if (problems.length) {
-    console.log("FAIL wasm tls: " + problems.join("; "));
-    process.exit(1);
-  }
-  console.log("ok");
+  verdict("tls", got, expect, () => []);
 }
 
 main().catch((err) => {

@@ -6,9 +6,8 @@
 // Promise). Prints "ok" or what went wrong; "skip" without JSPI.
 //   node run_net.js <loader.js> <tcp.wasm> <tcp.expect>
 // Our own code.
-const fs = require("fs");
 const net = require("net");
-const { programPage } = require("../browser_page.js");
+const { programPage, verdict } = require("../browser_page.js");
 
 // Node's error codes as the names of Deno's errors (Deno.errors), which the loader turns into Linux error numbers.
 const NAMES = { ECONNREFUSED: "ConnectionRefused", ECONNRESET: "ConnectionReset", EPIPE: "BrokenPipe",
@@ -181,20 +180,10 @@ async function main() {
   }
   for (const c of echoed) c.destroy();
   echo.close();
-  if (got === null) {
-    console.log("skip: this browser has no JSPI");
-    return;
-  }
-  const problems = [];
-  if (got.code !== 0) problems.push("exit code " + got.code);
-  if (got.out !== fs.readFileSync(expect, "utf8")) problems.push("printed:\n" + got.out);
-  if (served !== "you said from the test\n") problems.push("main's server answered " + JSON.stringify(served));
-  if (got.asked !== "FROM AN EXPORT".length) problems.push("Ask gave " + got.asked);
-  if (problems.length) {
-    console.log("FAIL wasm net: " + problems.join("; "));
-    process.exit(1);
-  }
-  console.log("ok");
+  verdict("net", got, expect, (g) => [
+    served !== "you said from the test\n" && "main's server answered " + JSON.stringify(served),
+    g.asked !== "FROM AN EXPORT".length && "Ask gave " + g.asked,
+  ]);
 }
 
 main().catch((err) => {

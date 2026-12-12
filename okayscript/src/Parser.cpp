@@ -52,6 +52,7 @@ public:
             m_aliasError = std::make_unique<ScriptError>(e);
         }
         m_scoped = detail::TypedNumbersOn();   // design note 144
+        m_importedModule = ParsingImportedModule();   // design note 237
         ScanEnums(); ScanInterfaces(); ScanUserClasses(); ScanGenerics();
         for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
             if (m_toks[i].type == Tok::Function && m_toks[i + 1].type == Tok::Ident) m_fnNames.insert(m_toks[i + 1].text);
@@ -191,7 +192,7 @@ public:
                 try {
                     const std::size_t typeTok = m_pos;
                     r.kind = ParseResultType(m_toks[k]);
-                    if (m_nextResult) r.opt = "Optional<" + Spell(typeTok, m_pos - 1) + ">";
+                    if (m_nextResult && m_nextResult != kDynamicValue) r.opt = "Optional<" + Spell(typeTok, m_pos - 1) + ">";
                     else if (m_pos == typeTok + 1 && m_userClasses.count(m_toks[typeTok].text)) r.cls = m_toks[typeTok].text;
                 } catch (const std::exception&) {
                     r = KnownTy();
@@ -1270,6 +1271,153 @@ public:
     // A module file (first line `module name`) is the native compiler's kind of file, with other rules (64-bit whole
     // numbers, static types): run as a script it would give wrong answers without a word, so it is refused at the
     // `module` line (the native compiler's own test, IsModuleSource: the first two tokens, on one line).
+    // ---- events' handlers, as natively (design note 237): each event's parameter types and each top-level function's
+    // type, spelled as written (`(int, string_view) => void`), read before the file is, so a handler can be checked
+    // where it is subscribed (OS2002), a lambda that borrows names cannot be one (OS2064), and an event is named by a
+    // name or a field (OS2224).
+    std::unordered_map<std::string, std::unordered_map<std::string, std::vector<std::string>>> m_eventTypes;   // owner -> event
+    std::set<std::string> m_eventNames;                                       // every event's name (a field's too)
+    std::unordered_map<std::string, std::string> m_fnTypes;                   // top-level function -> its type
+    // tokens [from, to) as written: a space only between two words (`unsigned int`, `List<int>`)
+    std::string SpellTokens(std::size_t from, std::size_t to) const {
+        std::string out;
+        for (std::size_t i = from; i < to; ++i) {
+            if (i > from && m_toks[i].type == Tok::Ident && m_toks[i - 1].type == Tok::Ident) out += ' ';
+            out += m_toks[i].type == Tok::Comma ? std::string(", ") : m_toks[i].text;
+        }
+        return out;
+    }
+    // The parameters' types of the list that opens at token `open` ('('); `close` gets its ')'. False when one cannot be
+    // spelled (a function type, a default value).
+    bool ParamTypesAt(std::size_t open, std::vector<std::string>& types, std::size_t& close) const {
+        int depth = 0;
+        std::size_t start = open + 1;
+        bool ok = true;
+        for (std::size_t i = open; m_toks[i].type != Tok::End; ++i) {
+            const Tok t = m_toks[i].type;
+            if (t == Tok::LParen || t == Tok::LBracket || t == Tok::Lt) { ++depth; continue; }
+            if ((t == Tok::RParen || t == Tok::RBracket || t == Tok::Gt) && --depth > 0) continue;
+            if (t == Tok::Assign || t == Tok::Arrow) ok = false;
+            if (depth == 1 && t == Tok::Comma) {
+                if (i > start + 1) types.push_back(ParamType(start, i)); else ok = false;
+                start = i + 1;
+            } else if (depth == 0) {
+                if (i > start + 1) types.push_back(ParamType(start, i)); else if (i > start) ok = false;
+                close = i;
+                return ok;
+            }
+        }
+        return false;
+    }
+    std::string ParamType(std::size_t from, std::size_t to) const {   // the tokens of `T name` without the name
+        while (from + 1 < to && m_toks[from].type == Tok::Ident && (m_toks[from].text == "ref" || m_toks[from].text == "own")) ++from;
+        return SpellTokens(from, to - 1);
+    }
+    void ScanEventTypes() {
+        if (!m_scoped) return;
+        std::vector<std::string> owners;   // the type (or "") each open '{' belongs to
+        std::string pendingType;
+        for (std::size_t i = 0; m_toks[i].type != Tok::End; ++i) {
+            const Token& t = m_toks[i];
+            if (t.type == Tok::LBrace) { owners.push_back(pendingType); pendingType.clear(); continue; }
+            if (t.type == Tok::RBrace) { if (!owners.empty()) owners.pop_back(); continue; }
+            if ((t.type != Tok::Ident && t.type != Tok::Function) || m_toks[i + 1].type != Tok::Ident) continue;
+            if (t.text == "struct" || t.text == "class") { pendingType = m_toks[i + 1].text; continue; }
+            const bool atTop = owners.empty(), inType = owners.size() == 1 && !owners[0].empty();
+            if (t.text == "event" && (atTop || inType)) {
+                m_eventNames.insert(m_toks[i + 1].text);
+                std::vector<std::string> types;
+                std::size_t close = 0;
+                if (m_toks[i + 2].type == Tok::LParen && ParamTypesAt(i + 2, types, close))
+                    m_eventTypes[atTop ? std::string() : owners[0]][m_toks[i + 1].text] = types;
+            } else if (t.type == Tok::Function && atTop && m_toks[i + 2].type == Tok::LParen) {
+                std::vector<std::string> types;
+                std::size_t close = 0;
+                if (!ParamTypesAt(i + 2, types, close)) continue;
+                std::string result = "void";
+                std::size_t j = close + 1;
+                if (m_toks[j].type == Tok::ResultArrow) {
+                    std::size_t k = j + 1;
+                    while (m_toks[k].type != Tok::LBrace && m_toks[k].type != Tok::End && m_toks[k].line == m_toks[j].line) ++k;
+                    result = SpellTokens(j + 1, k);
+                    j = k;
+                }
+                if (m_toks[j].type == Tok::Ident && m_toks[j].text == "throws") continue;   // not checked here
+                std::string spelled = "(";
+                for (std::size_t q = 0; q < types.size(); ++q) spelled += (q ? ", " : "") + types[q];
+                m_fnTypes[m_toks[i + 1].text] = spelled + ") => " + result;
+            }
+        }
+    }
+    // The handler `value` given to an event with these parameter types (`E += value`, natively Check.cpp's events):
+    // a function of the file must have the event's type (OS2002); a lambda that is not `own` and uses names of the code
+    // around it borrows them, and an event keeps its handlers longer (OS2064).
+    void CheckHandler(const std::vector<std::string>* types, const Expr* value, const Token& at) const {
+        if (const auto* v = dynamic_cast<const VarExpr*>(value); v && types && !v->dotted && !SeenLine(v->n)) {
+            auto f = m_fnTypes.find(v->n);
+            if (f == m_fnTypes.end()) return;
+            std::string want = "(";
+            for (std::size_t q = 0; q < types->size(); ++q) want += (q ? ", " : "") + (*types)[q];
+            want += ") => void";
+            if (f->second != want)
+                throw ScriptError("error OS2002: expected " + want + ", found " + f->second, at.line, at.column);
+        }
+        if (const auto* l = dynamic_cast<const LambdaExpr*>(value); l && !l->owning) {
+            auto b = m_lambdaBorrowed.find(l);
+            if (b != m_lambdaBorrowed.end() && !b->second.empty())
+                throw ScriptError("error OS2064: this lambda borrows `" + b->second.front() + "`: it can only be passed to a "
+                                  "parameter or kept in a local variable, not kept longer (write `own (..) => ..` to keep "
+                                  "copies)", at.line, at.column);
+        }
+    }
+    // `a.Load(sync.Order.Release)`, `a.Store(v, sync.Order.Acquire)`: an order written as a constant that the operation
+    // cannot take is OS2086 while reading, as natively (okay.sync; design note 239). Another order is checked when it runs.
+    void CheckAtomicOrder(const std::string& name, const CallExpr& call, const std::vector<Token>& starts) const {
+        const std::size_t dot = name.rfind('.');
+        if (dot == std::string::npos) return;
+        const std::string m = name.substr(dot + 1);
+        const bool load = m == "Load" && call.args.size() == 1, store = m == "Store" && call.args.size() == 2;
+        if (!load && !store) return;
+        const auto* v = dynamic_cast<const VarExpr*>(call.args.back().get());
+        const std::size_t at = call.args.size() - 1;
+        if (!v || at >= starts.size()) return;
+        const std::size_t o = v->n.rfind("Order.");
+        if (o == std::string::npos || (o > 0 && v->n[o - 1] != '.')) return;
+        const std::string c = v->n.substr(o + 6);
+        if (load && (c == "Release" || c == "AcqRel"))
+            throw ScriptError("error OS2086: an Atomic load cannot take Order." + c + " (a load only acquires): use "
+                              "Order.Acquire, Order.SeqCst or Order.Relaxed", starts[at].line, starts[at].column);
+        if (store && (c == "Acquire" || c == "AcqRel"))
+            throw ScriptError("error OS2086: an Atomic store cannot take Order." + c + " (a store only releases): use "
+                              "Order.Release, Order.SeqCst or Order.Relaxed", starts[at].line, starts[at].column);
+    }
+    // An event named through something that is no name or field (`Make().Opened`, `doors[0].Opened`): OS2224.
+    static bool NamesOrFields(const Expr* e) {
+        while (e) {
+            if (dynamic_cast<const VarExpr*>(e)) return true;
+            const auto* m = dynamic_cast<const MemberExpr*>(e);
+            if (!m) return false;
+            e = m->obj.get();
+        }
+        return false;
+    }
+    // ---- the names a lambda borrows (design note 237): a variable of the code around it that it reads or changes
+    struct LambdaBorrows { std::size_t body; std::vector<std::string> names; };
+    mutable std::vector<LambdaBorrows> m_borrowing;                                   // the lambdas being read
+    std::unordered_map<const Expr*, std::vector<std::string>> m_lambdaBorrowed;      // each lambda read: what it borrows
+    void NoteBorrow(const std::string& name) const {
+        for (std::size_t b = m_names.size(); b-- > 0;) {
+            bool here = false;
+            for (const auto& blk : m_names[b].blocks) if (blk.count(name)) { here = true; break; }
+            if (here) {
+                if (NameIsConst(name) > 0) return;   // a constant is no variable
+                for (LambdaBorrows& l : m_borrowing)
+                    if (l.body > b && std::find(l.names.begin(), l.names.end(), name) == l.names.end()) l.names.push_back(name);
+                return;
+            }
+            if (!m_names[b].lambda) return;
+        }
+    }
     void RefuseModuleFile() const {
         const Token& t = m_toks[0];
         if (t.type == Tok::Ident && t.text == "module" && m_toks[1].type == Tok::Ident && m_toks[1].line == t.line)
@@ -1279,6 +1427,7 @@ public:
 
     std::vector<StmtPtr> ParseProgram(std::unordered_map<std::string, FunctionDecl>& funcs) {
         RefuseModuleFile();
+        ScanEventTypes();
         if (m_aliasError) throw *m_aliasError;
         std::vector<StmtPtr> top;
         ParseMembers(top, funcs);
@@ -1624,6 +1773,10 @@ private:
         const bool optional = suffix && m_toks[after - 1].type == Tok::Question;   // `-> long?` (design note 138)
         const bool onlyOptional = optional && after == m_pos + 1;
         m_pos = after;
+        if (!suffix && word == "dynamic") {   // `-> dynamic`: each `return` makes its value a dynamic (design note 236)
+            m_nextResult = kDynamicValue;
+            return KAny;
+        }
         if (optional) {
             m_nextResult = (unsigned char)(kOptionalItems | (onlyOptional ? TypeKind(word) & 0x0F : KAny));
             return KAny;   // each `return` makes its value the `T?` (ParseStatementInner)
@@ -1733,6 +1886,16 @@ private:
             w = m_toks[starts[t - 1]].text + " " + w;
         return (unsigned char)(kOptionalItems | (TypeKind(w) & 0x0F));
     }
+    // `dynamic d`, `public dynamic payload` at m_pos (a declaration, a parameter or a field): okay.dynamic's type, so the
+    // value given becomes a dynamic (design note 236; kDynamicValue).
+    bool DynamicTypeAhead() const {
+        std::vector<std::size_t> starts;
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line; i = SkipTypeSuffix(i + 1))
+            starts.push_back(i);
+        if (starts.size() < 2) return false;
+        const std::size_t t = starts[starts.size() - 2];
+        return m_toks[t].text == "dynamic" && SkipTypeSuffix(t + 1) == t + 1;
+    }
     // A run of identifiers (modifiers, a possibly generic / array type, a name).
     // The words stay on one line: the engine parser also ran on into the next line, so `var c` followed by a line
     // starting with a name took that name as the variable's (test_interpreter "declaration words stop").
@@ -1841,6 +2004,7 @@ private:
                 SkipFunctionType();   // `(long) => long f`: a function value, kept as it comes (design note 193)
                 const bool isRef = RefParameterAhead(refs);   // `ref long n` (design note 139)
                 const unsigned char opt = OptionalKindAhead();   // `long? n`: its argument becomes a `T?` (design note 138)
+                const bool dynamicParam = !opt && DynamicTypeAhead();   // `dynamic d` (design note 236)
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
                 if (!decl.typeParams.empty()) {   // `T a`, `T[] xs` (design note 153)
@@ -1896,7 +2060,7 @@ private:
                 SetItemType(p, ItemTypeAt(typeAt));
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
-                if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
+                if (const unsigned char items = opt ? opt : dynamicParam ? kDynamicValue : CollectionItems(item.first, item.second)) {
                     decl.paramItems.resize(decl.params.size() - 1);
                     decl.paramItems.push_back(items);
                 }
@@ -2042,6 +2206,11 @@ private:
     }
     ExprPtr ParseAwait() {
         const Token& w = m_toks[m_pos++];
+        // `okayscript script`: only in an async function, as natively (design note 238); the top level waits with
+        // t.Wait(). The engine's rules keep `await` at a script's top level.
+        if (m_scoped && m_fnKind != 2)
+            throw ScriptError("error OS2202: `await` is only inside an `async function` (elsewhere `t.Wait()` waits for a "
+                              "task, and this thread sleeps meanwhile)", w.line, w.column);
         if (m_fnKind == 1)
             throw ScriptError("`await` only works in an `async function` (or at the top level of the script, where it "
                               "runs the tasks until this one ends)", w.line, w.column);
@@ -2073,11 +2242,15 @@ private:
         if (auto* c = dynamic_cast<CallExpr*>(e.get())) {
             for (const std::string& n : c->argNames)
                 if (!n.empty()) throw ScriptError("`emit` passes its arguments in order, without names", line, col);
+            NoteRead(c->name, line, col + 5);   // a top-level event raised in a function: OS2112 (design note 237)
             auto target = std::make_unique<VarExpr>(c->name);
             target->emitTarget = true;
             out->args.push_back(std::move(target));
             for (auto& a : c->args) out->args.push_back(std::move(a));
         } else if (auto* m = dynamic_cast<MethodCallExpr*>(e.get())) {
+            if (m_scoped && !NamesOrFields(m->obj.get()))   // `emit Make().Opened(1)` (design note 237)
+                throw ScriptError("error OS2224: `emit` raises an event named by a name or a field (`emit player.Died(5)`)",
+                                  line, col + 5);
             out->args.push_back(std::make_unique<MemberExpr>(std::move(m->obj), m->name, m->safe));
             for (auto& a : m->args) out->args.push_back(std::move(a));
         } else {
@@ -2425,6 +2598,12 @@ private:
     // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
     static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
         if (!init || (item.first == KAny && !item.second)) return init;
+        if (item.first == kDynamicValue) {   // a `dynamic` (design note 236): __dynamic(value)
+            auto call = std::make_unique<CallExpr>("__dynamic");
+            call->line = init->line;
+            call->args.push_back(std::move(init));
+            return call;
+        }
         if (item.first & kOptionalItems) {   // a `T?` variable (design note 138): __optional(value, kind of T)
             auto call = std::make_unique<CallExpr>("__optional");
             call->line = init->line;
@@ -2767,7 +2946,9 @@ private:
                 const unsigned char opt = isVarWord ? (unsigned char)0 : OptionalKindAhead();   // `public long? best` (note 138)
                 const unsigned char kind = !Check(Tok::Ident) ? (unsigned char)KAny : opt ? (unsigned char)(flags & 0xF0) : flags;
                 const auto item = isVarWord ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
-                const unsigned char items = opt ? opt : CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
+                const bool dynamicField = !isVarWord && !opt && DynamicTypeAhead();   // `dynamic payload` (design note 236)
+                const unsigned char items = opt ? opt : dynamicField ? kDynamicValue
+                                                      : CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
                 const int declLine = Peek().line;
                 signed char typeParam = -1;   // `T v` in `struct Box<T>` (design note 153)
                 std::string structType;       // `public Pos at`: a struct's value (design note 224)
@@ -2798,6 +2979,7 @@ private:
                 }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
                 if (!structType.empty()) m_structFields.push_back({name, fname, structType, declLine, structCol});
+                if (!init && dynamicField) init = CallOf("__dynamic", declLine);   // null, as natively (design note 236)
                 if (!init && !opt && !isVarWord && !structType.empty()) {   // natively zeroed: the struct's own zero value
                     auto make = std::make_unique<NewExpr>(structType);
                     make->line = declLine;
@@ -3264,8 +3446,10 @@ private:
             // `long? x = 5` (design note 138): no number type of its own; its values become a `T?` (__optional)
             const unsigned char opt = isVar ? (unsigned char)0 : OptionalKindAhead();
             const unsigned char kind = isVar ? KAny : opt ? (unsigned char)(DeclKindAhead() & 0xF0) : DeclKindAhead();
+            const bool dynamicDecl = !isVar && !opt && DynamicTypeAhead();   // `dynamic d = 5` (design note 236)
             const auto item = isVar ? std::make_pair((unsigned char)KAny, false)
-                                    : opt ? std::make_pair(opt, false) : ItemKindAhead();
+                                    : opt ? std::make_pair(opt, false)
+                                    : dynamicDecl ? std::make_pair(kDynamicValue, false) : ItemKindAhead();
             const int declLine = Peek().line;
             const std::size_t typeAt = m_pos;
             const std::size_t declStart = typeAt;   // `long[3] cells` (design note 154)
@@ -3296,6 +3480,8 @@ private:
                                       "`T? x = None`, or Optional<T>.None", at.line, at.column);
             } else if (opt) {
                 init = std::make_unique<CallExpr>("__none");   // `long? x` starts as None
+            } else if (dynamicDecl) {
+                init = CallOf("__dynamic", declLine);   // `dynamic d` starts as null, as natively
             }
             // a value whose type the reader knows and cannot go there (design notes 146, 190)
             if (!opt && !isVar && given) CheckValue(kind & 0x0F, init.get(), initLine, initCol);
@@ -3318,7 +3504,7 @@ private:
                 m_pos = here;
             }
             // `long x`: set before it is read (note 145)
-            const bool noValue = (!isVar || fnTyped) && !given && !(kind & KStatic) && !fixedArray;
+            const bool noValue = (!isVar || fnTyped) && !given && !(kind & KStatic) && !fixedArray && !dynamicDecl;
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
             if (kind & KConst) {   // design note 155: what it holds must be known while compiling, as natively
@@ -4006,6 +4192,15 @@ private:
         lam->line = Peek().line;
         lam->column = Peek().column;
         BodyScope names(*this, true);   // a lambda's names hide none around it (design note 144)
+        m_borrowing.push_back({m_names.size() - 1, {}});   // the names it borrows (design note 237)
+        struct PopBorrows {
+            ParserImpl& p;
+            LambdaExpr* lam;
+            ~PopBorrows() {
+                if (lam) p.m_lambdaBorrowed[lam] = std::move(p.m_borrowing.back().names);
+                p.m_borrowing.pop_back();
+            }
+        } popBorrows{*this, m_scoped ? lam.get() : nullptr};
         if (Check(Tok::Ident)) {
             DeclareName(Peek().text, Peek().line, Peek().column, true);
             lam->params.push_back(m_toks[m_pos++].text);
@@ -4179,6 +4374,32 @@ private:
             if (auto* var = dynamic_cast<VarExpr*>(left.get()))   // `x += 2.5` for a long x (design note 190)
                 if (const KnownTy target = KnownType(var); target.opt.empty() && target.kind != KChar && target.kind != KBool)
                     CheckValue(target.kind, value.get(), valueAt.line, valueAt.column);
+            if (m_scoped && t == Tok::PlusEq) {   // a handler subscribed to an event of the file (design note 237)
+                if (auto* var = dynamic_cast<VarExpr*>(left.get()); var && !var->dotted && m_eventNames.count(var->n)) {
+                    auto top = m_eventTypes[""].find(var->n);
+                    CheckHandler(top != m_eventTypes[""].end() ? &top->second : nullptr, value.get(), valueAt);
+                } else if (auto* mem = dynamic_cast<MemberExpr*>(left.get()); mem && m_eventNames.count(mem->name)) {
+                    if (!NamesOrFields(mem->obj.get()))
+                        throw ScriptError("error OS2224: subscribe to an event through a name or a field (`player.Died += f`)",
+                                          targetAt.line, targetAt.column);
+                    const KnownTy o = KnownType(mem->obj.get());
+                    const std::vector<std::string>* types = nullptr;
+                    if (auto c = m_eventTypes.find(o.cls); !o.cls.empty() && c != m_eventTypes.end())
+                        if (auto e = c->second.find(mem->name); e != c->second.end()) types = &e->second;
+                    CheckHandler(types, value.get(), valueAt);
+                } else if (auto* dv = dynamic_cast<VarExpr*>(left.get()); dv && dv->dotted) {
+                    const std::size_t dot = dv->n.rfind('.');
+                    if (m_eventNames.count(dv->n.substr(dot + 1))) {
+                        VarExpr base(dv->n.substr(0, dot));
+                        base.dotted = base.n.find('.') != std::string::npos;
+                        const KnownTy o = KnownType(&base);
+                        const std::vector<std::string>* types = nullptr;
+                        if (auto c = m_eventTypes.find(o.cls); !o.cls.empty() && c != m_eventTypes.end())
+                            if (auto e = c->second.find(dv->n.substr(dot + 1)); e != c->second.end()) types = &e->second;
+                        CheckHandler(types, value.get(), valueAt);
+                    }
+                }
+            }
             if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
                 std::string name = var->n;
                 // += / -= on a name may subscribe a function. A number still adds.
@@ -5820,6 +6041,7 @@ private:
                 NoteFailingCall(call.get(), nameLine, nameCol);
                 LendToSlices(call.get(), call->args, &call->argNames);
                 CheckMoves(name, *call, starts);   // `own` arguments and `defer` (design note 192)   // checked against the function once it is known (note 146)
+                if (m_scoped) CheckAtomicOrder(name, *call, starts);   // okay.sync (design note 239)
                 if (const std::size_t dot = name.find('.'); m_scoped && dot != std::string::npos && call->args.size() == 1 &&
                     name.find('.', dot + 1) == std::string::npos && (name.compare(dot + 1, std::string::npos, "Add") == 0 ||
                                                                      name.compare(dot + 1, std::string::npos, "Push") == 0)) {
@@ -5887,6 +6109,7 @@ private:
     /// (OS2186), and a `ref string_view` parameter it uses may not be set again before it runs (OS2185).
     enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4, kReadOnlySlice = 8, kOwnedText = 16 };   // 8: design note 210; 16: a `string` (note 225)
     bool m_scoped = false;                   // the typed number model was on when the parser was made
+    bool m_importedModule = false;           // a file `import "file.okay"` loads: its variables are its functions' too
     std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
     std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too
     std::set<std::string> m_fnNames;         // every `function Name` of the file (a name read after a block)
@@ -6060,7 +6283,14 @@ private:
                 c.isVoid = v != m_voidFns.end() && v->second.count(name);
                 return c;
             }
-            if (owner.empty()) return c;
+            if (owner.empty()) {   // okay.dynamic's ParseJson throws JsonError, as natively (design note 236)
+                if (name == "ParseJson" && m_enumInfo.count("JsonError")) {
+                    c.known = true;
+                    c.name = c.display = name;
+                    c.err = "JsonError";
+                }
+                return c;
+            }
             auto b = m_classBase.find(owner);
             if (b == m_classBase.end()) return c;
             owner = b->second;
@@ -6585,6 +6815,7 @@ private:
         if (!m_scoped || written.compare(0, 5, "this.") == 0) return;
         const std::size_t dot = written.find('.');
         const std::string name = dot == std::string::npos ? written : written.substr(0, dot);
+        if (!m_borrowing.empty() && !IsHiddenName(name) && name != "this") NoteBorrow(name);   // design note 237
         if (IsHiddenName(name) || name == "this" || SeenLine(name)) return;
         if (m_fnNames.count(name) || m_userClasses.count(name) || m_enums.count(name)) return;
         for (std::size_t b = m_names.size(); b-- > 0;) {
@@ -6610,6 +6841,16 @@ private:
                 (!first || r.line < first->line || (r.line == first->line && r.column < first->column)))
                 first = &r;
         if (first) throw ScriptError("error OS2001: unknown name `" + first->name + "`", first->line, first->column);
+        // a variable of the top-level code read or changed in a function: natively it is a local of the program's `main`,
+        // which no function sees (OS2112; design note 237). A `const`, a function, a type and an event's own handlers
+        // are not variables.
+        for (const FreeRead& r : m_freeReads)
+            if (!m_importedModule && top.blocks[0].count(r.name) && !m_fnNames.count(r.name) && !m_topConsts.count(r.name) &&
+                (!first || r.line < first->line || (r.line == first->line && r.column < first->column)))
+                first = &r;
+        if (first)
+            throw ScriptError("error OS2112: `" + first->name + "` is a variable of the program's top-level code; a function "
+                              "cannot use it: pass it as a parameter, or make it a `const`", first->line, first->column);
     }
 
     std::vector<Token> m_toks;
@@ -6902,6 +7143,10 @@ std::string ReadBuildFlag(const std::string& text, std::string& name, std::strin
     return std::string();
 }
 
+bool& ParsingImportedModule() {
+    thread_local bool on = false;
+    return on;
+}
 std::map<std::string, std::string>& NextProgramBuildFlags() {
     static std::map<std::string, std::string> flags;
     return flags;
@@ -6958,6 +7203,33 @@ void ApplyBuildFlags(std::vector<Token>& toks, const std::map<std::string, std::
 }
 } // namespace
 
+// okay.dynamic's two enums, DynamicKind (what Kind() gives) and JsonError (what ParseJson throws), for a file that uses
+// `dynamic` or one of okay.dynamic's names (design note 236): read as if the file declared them, after its last line, so
+// `DynamicKind.Long`, `catch (JsonError e)` and `match` on its case work as natively (the compiler loads okay.dynamic
+// when a file writes the word). A file that declares one of them itself keeps its own.
+static void AddDynamicDeclarations(std::vector<Token>& toks) {
+    static const std::set<std::string> uses = {"dynamic", "DynamicKind", "JsonError", "ParseJson", "DynamicList",
+                                               "DynamicMap", "DescribeJsonError"};
+    bool used = false;
+    for (std::size_t i = 0; i < toks.size(); ++i) {
+        if (toks[i].type != Tok::Ident) continue;
+        if (toks[i].text == "enum" && i + 1 < toks.size() &&
+            (toks[i + 1].text == "DynamicKind" || toks[i + 1].text == "JsonError"))
+            return;
+        used = used || uses.count(toks[i].text);
+    }
+    if (!used || toks.empty() || toks.back().type != Tok::End) return;
+    static const char* const kText =
+        "enum DynamicKind {\n    Null, Bool, Long, Double, Text, List, Map\n}\n"
+        "enum JsonError {\n    Invalid(long line, long column, string_view reason)\n}\n";
+    std::vector<Token> more = Lexer(kText).Scan();
+    if (!more.empty() && more.back().type == Tok::End) more.pop_back();
+    int last = 0;
+    for (const Token& t : toks) last = t.line > last ? t.line : last;
+    for (Token& t : more) t.line += last;
+    toks.insert(toks.end() - 1, more.begin(), more.end());
+}
+
 void ParseSource(const std::string& source, Program& out) {
     std::vector<Token> toks;
     const std::map<std::string, std::string> flags = std::exchange(NextProgramBuildFlags(), {});
@@ -6965,6 +7237,7 @@ void ParseSource(const std::string& source, Program& out) {
         Lexer lx(source);
         toks = lx.Scan();
         if (!flags.empty()) ApplyBuildFlags(toks, flags);
+        AddDynamicDeclarations(toks);
     } catch (const ScriptError& e) {
         throw SyntaxError(e);
     } catch (const std::exception& e) {   // a number too large for a double
@@ -6985,6 +7258,7 @@ std::vector<Diagnostic> ValidateSource(const std::string& source) {
     try {
         Lexer lx(source);
         toks = lx.Scan();
+        AddDynamicDeclarations(toks);
     } catch (const ScriptError& e) {
         return {Diagnostic{e.line, e.what(), 0, e.column}};
     } catch (const std::exception& e) {

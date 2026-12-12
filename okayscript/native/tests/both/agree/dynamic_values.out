@@ -1,0 +1,48 @@
+41
+0.5
+"zebra"
+true
+null
+long double string null
+true
+Text
+42
+41.5
+1.0
+"zebras"
+20
+1
+-0.5
+true
+true
+true
+true
+48
+0.5
+42
+[30,10,5]
+3
+45
+5
+30
+[10]
+{"zeta":11,"alpha":"two","mid":[false]}
+alpha
+true
+false
+zeta long
+alpha string
+mid list
+11
+"two"
+[false]
+11
+false
+true
+true
+false
+{"alpha":"two","mid":[false],"zeta":1.25}
+{"outer":{"inner":"deep"},"n":9007199254740993}
+false
+true
+1.8446744073709552e19

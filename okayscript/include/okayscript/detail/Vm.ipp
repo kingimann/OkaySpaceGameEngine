@@ -114,6 +114,11 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
     // where no type is declared settles (detail::Settle). Read once here, so the engine's rules pay one test of a local.
     const bool settle = detail::HasInt<V>::value && detail::TypedNumbersOn();
     // A local's declaration: the slot holds v from now on, with no type rule (as `var` always was).
+    // A dynamic beside text: okay.dynamic's `+` (`"x" + d` is a dynamic string), not a join of its JSON text (note 241).
+    auto DynamicOperand = [&](const V& v) -> bool {
+        if constexpr (detail::HasInt<V>::value) return settle && dyn::IsDynamic(v);
+        else return false;
+    };
     auto declare = [&](int i, V&& v) {
         if (settle) detail::Settle(v);   // a literal with no type yet: an int or a double (the typed number model)
         slots[i] = std::move(v);
@@ -182,6 +187,34 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         if (in.op == Op::StorePop) --sp;
                         break;
                     }
+                    case Op::AppendSlot: {   // `s.Append(x)` on a local (design note 241)
+                        V& v = bp[sp - 1];
+                        if (state[in.a] & kDeclared) {
+                            if (std::string* s = slots[in.a].StringPtr()) {
+                                if (const std::string* t = v.StringPtr()) {
+                                    detail::CheckTextLength(s->size() + t->size());
+                                    s->append(*t);   // std::string's room grows by a factor: amortised
+                                    --sp;
+                                    break;
+                                }
+                            }
+                        }
+                        // anything else: the long form, LoadSlot, Binary +, StoreSlotPop
+                        V sum;
+                        if (state[in.a] & kDeclared) detail::CopyValue(sum, slots[in.a]);
+                        else LoadNameAt(strs[in.k], &caches[in.b], sum, in.d, false);
+                        if (std::string* s = sum.StringPtr(); s && !DynamicOperand(v)) {
+                            const std::string t = Text(v);
+                            detail::CheckTextLength(s->size() + t.size());
+                            s->append(t);
+                        } else {
+                            const auto* x = sum.NumberPtr();
+                            const auto* y = v.NumberPtr();
+                            if (!(x && y && detail::NumberArith<V>(Tok::Plus, *x, *y, sum))) sum = BinarySlow(Tok::Plus, sum, v);
+                        }
+                        v = std::move(sum);
+                    }
+                        [[fallthrough]];
                     case Op::StoreSlot:
                     case Op::StoreSlotPop: {
                         V& v = bp[sp - 1];
@@ -189,14 +222,14 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                             if (settle) detail::Settle(v);
                             V& to = slots[in.a];
                             if (const auto* f = v.NumberPtr()) to.SetNumber(*f);
-                            else if (in.op == Op::StoreSlotPop) to = std::move(v);
+                            else if (in.op != Op::StoreSlot) to = std::move(v);
                             else to = v;
                         } else if (state[in.a] & kDeclared) {
                             detail::StoreTypedSlot<V>(slots[in.a], state[in.a], v, strs[in.k]);
                         } else {
                             AssignCached(strs[in.k], v, caches[in.b]);
                         }
-                        if (in.op == Op::StoreSlotPop) --sp;
+                        if (in.op != Op::StoreSlot) --sp;
                         break;
                     }
                     case Op::Define:
@@ -232,10 +265,19 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         V& b = bp[sp - 1];
                         if (in.tok == Tok::Plus) {
                             if (std::string* s = a.StringPtr()) {   // text + anything: append in place (JoinText's rule)
-                                if (const std::string* t = b.StringPtr()) { detail::CheckTextLength(s->size() + t->size()); s->append(*t); }
-                                else { const std::string t2 = Text(b); detail::CheckTextLength(s->size() + t2.size()); s->append(t2); }
-                                --sp;
-                                break;
+                                if (const std::string* t = b.StringPtr()) {
+                                    detail::CheckTextLength(s->size() + t->size());
+                                    s->append(*t);
+                                    --sp;
+                                    break;
+                                }
+                                if (!DynamicOperand(b)) {   // text + a dynamic is a dynamic (design note 241): below
+                                    const std::string t2 = Text(b);
+                                    detail::CheckTextLength(s->size() + t2.size());
+                                    s->append(t2);
+                                    --sp;
+                                    break;
+                                }
                             }
                         }
                         const auto* x = a.NumberPtr();

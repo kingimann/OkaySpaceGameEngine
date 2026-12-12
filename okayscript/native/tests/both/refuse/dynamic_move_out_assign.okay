@@ -1,0 +1,5 @@
+// An item of a dynamic moved by an assignment: OS2058 (design note 241).
+dynamic d = DynamicMap()
+d["a"] = 1
+dynamic x = DynamicMap()
+x = d["a"]

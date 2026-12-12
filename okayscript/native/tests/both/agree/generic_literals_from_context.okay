@@ -1,0 +1,36 @@
+// A generic call whose T only literals decide takes the type its value goes to, as natively (design note 241):
+// a declaration, an assignment and a `return`; with nowhere to go a whole literal is an int.
+import okay.math
+
+function Max<T>(T a, T b) -> T {
+    if (a > b) {
+        return a
+    }
+    return b
+}
+
+function Big() -> long {
+    return Max(5000000000, 2)
+}
+
+long x = math.SaturatingAdd(2147483647, 5)
+print(x)
+print(math.SaturatingAdd(2147483647, 5))
+long? a = math.CheckedAdd(9223372036854775807, 1)
+print(a is None)
+long? b = math.CheckedAdd(2147483647, 1)
+print(b is None)
+long m = Max(2147483647, 2147483648)
+print(m)
+m = Max(3000000000, 1)
+print(m)
+print(Big())
+print(Max(1, 2))
+float f = math.Sin(0.7)
+print(f)
+float g = math.Exp(1.3)
+print(g)
+float h = math.Pow(1.1, 7.3)
+print(h)
+int w = math.Abs(-5)
+print(w)

@@ -1,0 +1,1140 @@
+module okay.locale
+import okay.text
+import okay.math
+
+// Translations and other language-dependent text, with no third-party locale data (CLAUDE.md rule 19a: no CLDR).
+//
+// Message catalogs are GNU gettext PO files (the text format described in the GNU gettext manual, "The Format of PO
+// Files" and "Plural forms"). PO was chosen over a `key = text` file of our own because the format itself carries the
+// plural rule of its language: the header's `Plural-Forms: nplurals=2; plural=(n != 1);` is a small C expression that
+// picks the form for a count, so each translator supplies the rule with the translation and the library bundles no
+// table of languages' plural rules. Translators' tools already read and write it. What ReadPo reads: `#` comment lines
+// (a `#,` line with the flag `fuzzy` marks the next message as not to be used; `#~` obsolete messages are comments),
+// `msgctxt`, `msgid`, `msgid_plural`, `msgstr` and `msgstr[N]`, each followed by a quoted string and any number of
+// further quoted lines that are joined to it; C escapes inside the quotes (\n \t \r \" \\ \a \b \f \v \? \', octal
+// \ooo, hex \xHH). The header (the message with an empty msgid) gives `Language:` (`de_AT` is read as the tag de-AT)
+// and `Plural-Forms:`; without Plural-Forms the rule is gettext's own default, `nplurals=2; plural=(n != 1);`. A
+// charset other than UTF-8 (or ASCII) in `Content-Type:` is refused. An empty translation or a fuzzy one counts as
+// missing.
+//
+// The plural expression language (as gettext's): the number n (an unsigned 64-bit whole number), whole number
+// literals, parentheses, `! * / % + - < > <= >= == != && || ?:` with C's precedence. A division or remainder by zero,
+// or a result not below nplurals, makes the lookup count the message as missing.
+//
+// Also: Translations (several catalogs and a fallback chain: de-AT, then de, then the last language, then the text of
+// the program itself), named placeholders filled at run time (`{count} files`), numbers with the caller's decimal mark
+// and group separator, and BCP 47 language tags (RFC 5646: language, extended language, script, region, variants,
+// extensions, private use, with the case the RFC recommends; the fallback chain is RFC 4647's "lookup" truncation).
+// Month and day names, each language's usual separators, sorting by language (collation) and the grandfathered tags of
+// RFC 5646 need CLDR or the IANA registry's data and are not here. Our own code, from those documents.
+
+// ---- errors
+
+// What ReadPo throws: the line (from 1) and what was wrong.
+public enum ReadError {
+    Invalid(long line, string reason)
+}
+
+// "line L: reason".
+public function Describe(ReadError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(line, reason) => out.Append($"line {line}: {reason.AsStr()}")
+    }
+    return out
+}
+
+// What ParsePluralForms throws: the column (from 1, in bytes) and what was wrong.
+public enum PluralError {
+    Invalid(long column, string_view reason)
+}
+
+// "column C: reason".
+public function DescribePluralError(PluralError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(column, reason) => out.Append($"column {column}: {reason}")
+    }
+    return out
+}
+
+// ---- the plural rule
+
+const long kNumber = 0
+const long kN = 1
+const long kNot = 2
+const long kMul = 3
+const long kDiv = 4
+const long kMod = 5
+const long kAdd = 6
+const long kSub = 7
+const long kLess = 8
+const long kMore = 9
+const long kLessEq = 10
+const long kMoreEq = 11
+const long kEq = 12
+const long kNotEq = 13
+const long kAnd = 14
+const long kOr = 15
+const long kIf = 16
+
+// The deepest an expression may nest (each level is a call while reading and while working it out).
+const long kMaxDepth = 64
+
+struct Node {
+    internal long op
+    internal unsigned long value
+    internal long a
+    internal long b
+    internal long c
+}
+
+// A language's plural rule: how many forms it has and the expression that picks one for a count.
+public struct PluralRule {
+    internal long forms
+    internal List<Node> nodes
+    internal long root
+
+    public constructor() {
+        forms = 0
+        nodes = List<Node>()
+        root = -1
+    }
+
+    // How many plural forms (nplurals).
+    public function Count(this) -> long { return forms }
+
+    // The form (0 to Count() - 1) for the count `n`; -1 when the expression divides by zero, gives a form not below
+    // Count(), or there is no rule.
+    public function Select(this, unsigned long n) -> long {
+        if (root < 0) {
+            return -1
+        }
+        bool bad = false
+        unsigned long v = Eval(root, n, ref bad)
+        if (bad || v >= (forms as unsigned long)) {
+            return -1
+        }
+        return v as long
+    }
+
+    function Eval(this, long at, unsigned long n, ref bool bad) -> unsigned long {
+        Node k = nodes.Get(at as unsigned long)
+        long op = k.op
+        if (op == kNumber) { return k.value }
+        if (op == kN) { return n }
+        if (op == kNot) { return if (Eval(k.a, n, ref bad) == 0) 1 else 0 }
+        if (op == kIf) {
+            if (Eval(k.a, n, ref bad) != 0) {
+                return Eval(k.b, n, ref bad)
+            }
+            return Eval(k.c, n, ref bad)
+        }
+        if (op == kAnd) {
+            if (Eval(k.a, n, ref bad) == 0) { return 0 }
+            return if (Eval(k.b, n, ref bad) != 0) 1 else 0
+        }
+        if (op == kOr) {
+            if (Eval(k.a, n, ref bad) != 0) { return 1 }
+            return if (Eval(k.b, n, ref bad) != 0) 1 else 0
+        }
+        unsigned long x = Eval(k.a, n, ref bad)
+        unsigned long y = Eval(k.b, n, ref bad)
+        if (op == kMul) { return x *% y }
+        if (op == kAdd) { return x +% y }
+        if (op == kSub) { return x -% y }
+        if (op == kDiv || op == kMod) {
+            if (y == 0) {
+                bad = true
+                return 0
+            }
+            return if (op == kDiv) x / y else x % y
+        }
+        bool r = false
+        if (op == kLess) { r = x < y }
+        if (op == kMore) { r = x > y }
+        if (op == kLessEq) { r = x <= y }
+        if (op == kMoreEq) { r = x >= y }
+        if (op == kEq) { r = x == y }
+        if (op == kNotEq) { r = x != y }
+        return if (r) 1 else 0
+    }
+}
+
+struct Reader {
+    internal string_view s
+    internal unsigned long i
+    internal long depth
+}
+
+function Fail(ref Reader r, string_view reason) -> PluralError {
+    return PluralError.Invalid((r.i + 1) as long, reason)
+}
+
+function SkipBlanks(ref Reader r) {
+    while (r.i < r.s.length && (r.s[r.i] == 32 || r.s[r.i] == 9 || r.s[r.i] == 10 || r.s[r.i] == 13)) {
+        r.i++
+    }
+}
+
+// Whether the text at the reader starts with `word` (then it is passed).
+function Take(ref Reader r, string_view word) -> bool {
+    SkipBlanks(ref r)
+    if (r.i + word.length <= r.s.length && r.s[r.i..r.i + word.length] == word) {
+        r.i += word.length
+        return true
+    }
+    return false
+}
+
+function AddNode(ref PluralRule rule, long op, long a, long b, long c, unsigned long value) -> long {
+    rule.nodes.Push(Node { op = op, value = value, a = a, b = b, c = c })
+    return (rule.nodes.Length() - 1) as long
+}
+
+// expression := or ['?' expression ':' expression]
+function ReadExpr(ref Reader r, ref PluralRule rule) -> long throws PluralError {
+    r.depth++
+    if (r.depth > kMaxDepth) {
+        throw Fail(ref r, "the expression nests too deeply")
+    }
+    long cond = try ReadBinary(ref r, ref rule, 0)
+    if (Take(ref r, "?")) {
+        long yes = try ReadExpr(ref r, ref rule)
+        if (!Take(ref r, ":")) {
+            throw Fail(ref r, "a '?' without its ':'")
+        }
+        long no = try ReadExpr(ref r, ref rule)
+        cond = AddNode(ref rule, kIf, cond, yes, no, 0)
+    }
+    r.depth--
+    return cond
+}
+
+// The operator at the reader for precedence `level` (0 ||, 1 &&, 2 == !=, 3 < > <= >=, 4 + -, 5 * / %), passed; -1
+// when there is none.
+function TakeOperator(ref Reader r, long level) -> long {
+    SkipBlanks(ref r)
+    if (level == 0) { return if (Take(ref r, "||")) kOr else -1 }
+    if (level == 1) { return if (Take(ref r, "&&")) kAnd else -1 }
+    if (level == 2) {
+        if (Take(ref r, "==")) { return kEq }
+        if (Take(ref r, "!=")) { return kNotEq }
+        return -1
+    }
+    if (level == 3) {
+        if (Take(ref r, "<=")) { return kLessEq }
+        if (Take(ref r, ">=")) { return kMoreEq }
+        if (Take(ref r, "<")) { return kLess }
+        if (Take(ref r, ">")) { return kMore }
+        return -1
+    }
+    if (level == 4) {
+        if (Take(ref r, "+")) { return kAdd }
+        if (Take(ref r, "-")) { return kSub }
+        return -1
+    }
+    if (Take(ref r, "*")) { return kMul }
+    if (Take(ref r, "/")) { return kDiv }
+    if (Take(ref r, "%")) { return kMod }
+    return -1
+}
+
+// The operators of `level` and above, left to right.
+function ReadBinary(ref Reader r, ref PluralRule rule, long level) -> long throws PluralError {
+    if (level > 5) {
+        return try ReadUnary(ref r, ref rule)
+    }
+    long left = try ReadBinary(ref r, ref rule, level + 1)
+    while (true) {
+        long op = TakeOperator(ref r, level)
+        if (op < 0) {
+            return left
+        }
+        long right = try ReadBinary(ref r, ref rule, level + 1)
+        left = AddNode(ref rule, op, left, right, -1, 0)
+    }
+    return left
+}
+
+// '!' unary | '(' expression ')' | 'n' | number
+function ReadUnary(ref Reader r, ref PluralRule rule) -> long throws PluralError {
+    SkipBlanks(ref r)
+    if (r.i >= r.s.length) {
+        throw Fail(ref r, "the expression ends too early")
+    }
+    unsigned char c = r.s[r.i]
+    if (c == '!' && !(r.i + 1 < r.s.length && r.s[r.i + 1] == '=')) {
+        r.i++
+        r.depth++
+        if (r.depth > kMaxDepth) {
+            throw Fail(ref r, "the expression nests too deeply")
+        }
+        long inner = try ReadUnary(ref r, ref rule)
+        r.depth--
+        return AddNode(ref rule, kNot, inner, -1, -1, 0)
+    }
+    if (c == '(') {
+        r.i++
+        long inner = try ReadExpr(ref r, ref rule)
+        if (!Take(ref r, ")")) {
+            throw Fail(ref r, "a '(' without its ')'")
+        }
+        return inner
+    }
+    if (c == 'n') {
+        r.i++
+        if (r.i < r.s.length && (text.IsLetterOrDigit(r.s[r.i] as char) || r.s[r.i] == '_')) {
+            throw Fail(ref r, "an unknown name (only n)")
+        }
+        return AddNode(ref rule, kN, -1, -1, -1, 0)
+    }
+    if (c >= '0' && c <= '9') {
+        unsigned long v = 0
+        while (r.i < r.s.length && r.s[r.i] >= '0' && r.s[r.i] <= '9') {
+            unsigned long d = (r.s[r.i] - '0') as unsigned long
+            if (v > (18446744073709551615 - d) / 10) {
+                throw Fail(ref r, "a number too large")
+            }
+            v = v * 10 + d
+            r.i++
+        }
+        return AddNode(ref rule, kNumber, -1, -1, -1, v)
+    }
+    throw Fail(ref r, "a number, n, '!' or '(' was expected")
+}
+
+// Read the value of a `Plural-Forms:` header, `nplurals=N; plural=EXPRESSION;` (the last ';' may be left out;
+// N from 1 to 100).
+public function ParsePluralForms(string_view s) -> PluralRule throws PluralError {
+    var r = Reader { s = s, i = 0, depth = 0 }
+    var rule = PluralRule()
+    if (!Take(ref r, "nplurals")) {
+        throw Fail(ref r, "'nplurals=' was expected")
+    }
+    if (!Take(ref r, "=")) {
+        throw Fail(ref r, "'=' was expected after nplurals")
+    }
+    SkipBlanks(ref r)
+    long count = 0
+    unsigned long start = r.i
+    while (r.i < s.length && s[r.i] >= '0' && s[r.i] <= '9' && count <= 100) {
+        count = count * 10 + ((s[r.i] - '0') as long)
+        r.i++
+    }
+    if (r.i == start || count < 1 || count > 100) {
+        throw Fail(ref r, "nplurals must be a number from 1 to 100")
+    }
+    rule.forms = count
+    if (!Take(ref r, ";")) {
+        throw Fail(ref r, "';' was expected after nplurals")
+    }
+    if (!Take(ref r, "plural")) {
+        throw Fail(ref r, "'plural=' was expected")
+    }
+    if (!Take(ref r, "=")) {
+        throw Fail(ref r, "'=' was expected after plural")
+    }
+    rule.root = try ReadExpr(ref r, ref rule)
+    Take(ref r, ";")
+    SkipBlanks(ref r)
+    if (r.i != s.length) {
+        throw Fail(ref r, "text after the plural expression")
+    }
+    return rule
+}
+
+// gettext's rule when a catalog gives none: two forms, the first for 1.
+public function DefaultPluralRule() -> PluralRule {
+    return ParsePluralForms("nplurals=2; plural=(n != 1);") catch PluralRule()
+}
+
+// ---- catalogs
+
+struct Message {
+    internal List<string> forms   // msgstr, or msgstr[0], msgstr[1] ...
+    internal bool plural          // it had msgid_plural
+}
+
+// The messages of one PO file and its plural rule.
+public struct Catalog {
+    internal string language
+    internal PluralRule rule
+    internal Map<string, unsigned long> index   // context + 0x04 + msgid -> its position in messages
+    internal List<Message> messages
+
+    public constructor() {
+        language = string()
+        rule = DefaultPluralRule()
+        index = Map<string, unsigned long>()
+        messages = List<Message>()
+    }
+
+    // The language its header names, as a BCP 47 tag in RFC 5646's case ("de-AT"); "" when it names none (or names it
+    // in a form that is not a tag).
+    public function Language(this) -> string_view { return language.AsStr() }
+
+    // How many translated messages it has (fuzzy and empty ones are left out; the header is not counted).
+    public function Count(this) -> unsigned long { return messages.Length() }
+
+    // Its plural rule's form for `n` (see PluralRule.Select).
+    public function PluralForm(this, unsigned long n) -> long { return rule.Select(n) }
+
+    // How many plural forms its rule has.
+    public function PluralCount(this) -> long { return rule.Count() }
+
+    // The translation of `id` (in `context`, "" for none) into `out` (replacing what it held); false when there is
+    // none.
+    public function Text(this, string_view id, ref string out, string_view context = "") -> bool {
+        long at = Find(id, context)
+        if (at < 0) {
+            return false
+        }
+        out = messages.Get(at as unsigned long).forms.Get(0).Copy()
+        return true
+    }
+
+    // The form of the plural message `id` for the count `n` into `out`; false when there is none, the message has no
+    // plural forms, or the rule gives no usable form.
+    public function PluralText(this, string_view id, unsigned long n, ref string out, string_view context = "") -> bool {
+        long at = Find(id, context)
+        if (at < 0) {
+            return false
+        }
+        ref Message m = messages.Get(at as unsigned long)
+        if (!m.plural) {
+            return false
+        }
+        long k = rule.Select(n)
+        if (k < 0 || (k as unsigned long) >= m.forms.Length()) {
+            return false
+        }
+        string_view t = m.forms.Get(k as unsigned long).AsStr()
+        if (t.length == 0) {
+            return false
+        }
+        out = string(t)
+        return true
+    }
+
+    function Find(this, string_view id, string_view context) -> long {
+        string key = Key(context, id)
+        if (!index.Has(key)) {
+            return -1
+        }
+        return index.Get(key) as long
+    }
+}
+
+function Key(string_view context, string_view id) -> string {
+    string k = string(context)
+    k.PushByte(4)
+    k.Append(id)
+    return k
+}
+
+// What one PO message is being built from.
+struct Draft {
+    internal bool started
+    internal bool hasContext
+    internal string context
+    internal bool hasId
+    internal string id
+    internal bool hasPlural
+    internal List<string> forms
+    internal bool plainStr      // msgstr without an index
+    internal bool fuzzy
+    internal long line          // where it started
+    internal long target        // 0 msgctxt, 1 msgid, 2 msgid_plural, 3 msgstr (the string continuation lines add to)
+}
+
+function EmptyDraft() -> Draft {
+    return Draft { started = false, hasContext = false, context = string(), hasId = false, id = string(),
+        hasPlural = false, forms = List<string>(), plainStr = false, fuzzy = false, line = 0, target = -1 }
+}
+
+function Bad(long line, string_view reason) -> ReadError {
+    return ReadError.Invalid(line, string(reason))
+}
+
+// The byte a one-letter C escape stands for (\n, \t ...), or -1.
+function SimpleEscape(unsigned char e) -> long {
+    if (e == 'n') { return 10 }
+    if (e == 't') { return 9 }
+    if (e == 'r') { return 13 }
+    if (e == 'a') { return 7 }
+    if (e == 'b') { return 8 }
+    if (e == 'f') { return 12 }
+    if (e == 'v') { return 11 }
+    if (e == '"' || e == '\\' || e == '?' || e == 39) { return e as long }
+    return -1
+}
+
+// The C string at the start of `s` (after its opening quote, at `s[0]`), unescaped onto `out`; returns where it ends
+// (just past the closing quote), or 0 for a mistake (`why` says which).
+function ReadQuoted(string_view s, ref string out, ref string_view why) -> unsigned long {
+    unsigned long i = 1
+    while (i < s.length) {
+        unsigned char c = s[i]
+        if (c == '"') {
+            return i + 1
+        }
+        if (c != '\\') {
+            out.PushByte(c)
+            i++
+            continue
+        }
+        if (i + 1 >= s.length) {
+            break
+        }
+        unsigned char e = s[i + 1]
+        i += 2
+        long simple = SimpleEscape(e)
+        if (simple >= 0) {
+            out.PushByte(simple as unsigned char)
+        } else if (e >= '0' && e <= '7') {
+            unsigned int v = (e - '0') as unsigned int
+            unsigned long k = 0
+            while (k < 2 && i < s.length && s[i] >= '0' && s[i] <= '7') {
+                v = v * 8 + ((s[i] - '0') as unsigned int)
+                i++
+                k++
+            }
+            if (v > 255) {
+                why = "an octal escape above \\377"
+                return 0
+            }
+            out.PushByte(v as unsigned char)
+        } else if (e == 'x') {
+            unsigned int v = 0
+            unsigned long k = 0
+            while (k < 2 && i < s.length && text.IsHexDigit(s[i] as char)) {
+                v = v * 16 + (text.HexDigitOf(s[i] as char) as unsigned int)
+                i++
+                k++
+            }
+            if (k == 0) {
+                why = "\\x without a hex digit"
+                return 0
+            }
+            out.PushByte(v as unsigned char)
+        } else {
+            why = "an unknown escape"
+            return 0
+        }
+    }
+    why = "a string is not closed"
+    return 0
+}
+
+// The header field `name` (case ignored) of a PO header text, trimmed; "" when it is not there.
+function HeaderField(string_view header, string_view name) -> string_view {
+    foreach (l in text.Lines(header)) {
+        long colon = text.Find(l, ":")
+        if (colon < 0) {
+            continue
+        }
+        string_view key = text.Trim(l[0..colon as unsigned long])
+        if (key.length == name.length && text.ToLower(key).AsStr() == text.ToLower(name).AsStr()) {
+            return text.Trim(l[(colon as unsigned long) + 1..l.length])
+        }
+    }
+    return ""
+}
+
+// Add a finished draft to the catalog (or read it as the header).
+function Finish(ref Catalog cat, ref Draft d, ref bool sawHeader) throws ReadError {
+    if (!d.started) {
+        return
+    }
+    if (!d.hasId) {
+        throw Bad(d.line, "a message without msgid")
+    }
+    if (d.forms.Length() == 0) {
+        throw Bad(d.line, "a message without msgstr")
+    }
+    if (d.hasPlural && d.plainStr) {
+        throw Bad(d.line, "a plural message (msgid_plural) needs msgstr[0], msgstr[1] ..., not msgstr")
+    }
+    if (!d.hasPlural && !d.plainStr) {
+        throw Bad(d.line, "msgstr[N] without msgid_plural")
+    }
+    if (d.id.Length() == 0 && !d.hasContext) {
+        if (sawHeader) {
+            throw Bad(d.line, "a second header (a message with an empty msgid)")
+        }
+        sawHeader = true
+        string_view h = d.forms.Get(0).AsStr()
+        string_view ct = HeaderField(h, "Content-Type")
+        long cs = text.Find(text.ToLower(ct).AsStr(), "charset=")
+        if (cs >= 0) {
+            string_view cset = text.Trim(ct[(cs as unsigned long) + 8..ct.length])
+            string low = text.ToLower(cset)
+            if (low.AsStr() != "utf-8" && low.AsStr() != "utf8" && low.AsStr() != "ascii" && low.AsStr() != "us-ascii" && low.AsStr() != "charset") {
+                throw Bad(d.line, "only UTF-8 catalogs are read (the header names another charset)")
+            }
+        }
+        string_view pf = HeaderField(h, "Plural-Forms")
+        if (pf.length > 0) {
+            try {
+                cat.rule = try ParsePluralForms(pf)
+            } catch (PluralError e) {
+                string why = string("Plural-Forms, ")
+                why.Append(DescribePluralError(e).AsStr())
+                throw ReadError.Invalid(d.line, why)
+            }
+        }
+        string_view lang = HeaderField(h, "Language")
+        if (lang.length > 0) {
+            string dashed = text.Replace(lang, "_", "-")
+            Tag t = Tag()
+            if (ParseTag(dashed.AsStr(), ref t)) {
+                cat.language = t.Text()
+            }
+        }
+        return
+    }
+    string key = Key(d.context.AsStr(), d.id.AsStr())
+    if (cat.index.Has(key)) {
+        throw Bad(d.line, "the same msgid (and msgctxt) twice")
+    }
+    bool any = false
+    for k in 0..d.forms.Length() {
+        if (d.forms.Get(k).Length() > 0) {
+            any = true
+        }
+    }
+    if (d.fuzzy || !any) {
+        return  // missing, as gettext counts it
+    }
+    cat.messages.Push(Message { forms = d.forms.Copy(), plural = d.hasPlural })
+    cat.index.Set(key, cat.messages.Length() - 1)
+}
+
+// Read a PO catalog (see the top of this file for what is read).
+public function ReadPo(string_view source) -> Catalog throws ReadError {
+    var cat = Catalog()
+    Draft d = EmptyDraft()
+    bool sawHeader = false
+    bool nextFuzzy = false
+    unsigned long n = source.length
+    unsigned long i = 0
+    if (n >= 3 && source[0] == 239 && source[1] == 187 && source[2] == 191) {
+        i = 3
+    }
+    long line = 0
+    while (i < n) {
+        line++
+        unsigned long end = i
+        while (end < n && source[end] != 10) {
+            end++
+        }
+        unsigned long stop = end
+        if (stop > i && source[stop - 1] == 13) {
+            stop--
+        }
+        string_view l = text.Trim(source[i..stop])
+        i = end + 1
+        if (l.length == 0) {
+            continue
+        }
+        if (l[0] == '#') {
+            if (l.length > 1 && l[1] == ',' && text.Contains(l, "fuzzy")) {
+                nextFuzzy = true
+            }
+            continue
+        }
+        if (l[0] == '"') {
+            if (d.target < 0) {
+                throw Bad(line, "a string with no keyword before it")
+            }
+            string piece = string()
+            string_view why = ""
+            unsigned long used = ReadQuoted(l, ref piece, ref why)
+            if (used == 0) {
+                throw Bad(line, why)
+            }
+            if (used != l.length) {
+                throw Bad(line, "text after a string")
+            }
+            if (d.target == 0) {
+                d.context.Append(piece.AsStr())
+            } else if (d.target == 1) {
+                d.id.Append(piece.AsStr())
+            } else if (d.target == 3) {
+                d.forms.At(d.forms.Length() - 1).Append(piece.AsStr())
+            }
+            continue
+        }
+        // a keyword and its first string
+        unsigned long k = 0
+        while (k < l.length && l[k] != 32 && l[k] != 9) {
+            k++
+        }
+        string_view word = l[0..k]
+        string_view rest = text.Trim(l[k..l.length])
+        if (rest.length == 0 || rest[0] != '"') {
+            throw Bad(line, "a keyword without its string")
+        }
+        string first = string()
+        string_view why = ""
+        unsigned long used = ReadQuoted(rest, ref first, ref why)
+        if (used == 0) {
+            throw Bad(line, why)
+        }
+        if (used != rest.length) {
+            throw Bad(line, "text after a string")
+        }
+        bool startsMessage = word == "msgctxt" || (word == "msgid" && !d.hasContext) || (word == "msgid" && d.hasId)
+        if (startsMessage && d.started && (d.forms.Length() > 0 || word == "msgctxt" || d.hasId)) {
+            try Finish(ref cat, ref d, ref sawHeader)
+            d = EmptyDraft()
+        }
+        if (!d.started) {
+            d.started = true
+            d.line = line
+            d.fuzzy = nextFuzzy
+            nextFuzzy = false
+        }
+        if (word == "msgctxt") {
+            if (d.hasContext || d.hasId) {
+                throw Bad(line, "msgctxt must come first in a message")
+            }
+            d.hasContext = true
+            d.context = first
+            d.target = 0
+        } else if (word == "msgid") {
+            if (d.hasId) {
+                throw Bad(line, "msgid twice in a message")
+            }
+            d.hasId = true
+            d.id = first
+            d.target = 1
+        } else if (word == "msgid_plural") {
+            if (!d.hasId || d.hasPlural || d.forms.Length() > 0) {
+                throw Bad(line, "msgid_plural must follow msgid")
+            }
+            d.hasPlural = true
+            d.target = 2   // its text is not kept: the program passes it
+        } else if (word == "msgstr") {
+            if (!d.hasId || d.forms.Length() > 0) {
+                throw Bad(line, "msgstr must follow msgid, once")
+            }
+            d.plainStr = true
+            d.forms.Push(first)
+            d.target = 3
+        } else if (text.StartsWith(word, "msgstr[") && text.EndsWith(word, "]")) {
+            long idx = -1
+            if (!text.ParseI64(word[7..word.length - 1], ref idx) || idx != (d.forms.Length() as long)) {
+                throw Bad(line, "msgstr[N] must count up from msgstr[0]")
+            }
+            if (!d.hasId || d.plainStr) {
+                throw Bad(line, "msgstr[N] must follow msgid and msgid_plural")
+            }
+            d.forms.Push(first)
+            d.target = 3
+        } else {
+            throw Bad(line, "an unknown keyword (msgctxt, msgid, msgid_plural, msgstr, msgstr[N])")
+        }
+    }
+    try Finish(ref cat, ref d, ref sawHeader)
+    return cat
+}
+
+// ---- language tags (BCP 47, RFC 5646)
+
+// A language tag's parts, each in the case RFC 5646 section 2.1.1 recommends.
+public struct Tag {
+    public string language        // "de", "zh"; "" for a tag that is only private use
+    public List<string> extlangs  // "yue" of "zh-yue"
+    public string script          // "Latn"
+    public string region          // "AT", "419"
+    public List<string> variants  // "1996"
+    public List<string> extensions  // each with its singleton: "u-co-phonebk"
+    public string privateUse      // "x-mine", or ""
+
+    public constructor() {
+        language = string()
+        extlangs = List<string>()
+        script = string()
+        region = string()
+        variants = List<string>()
+        extensions = List<string>()
+        privateUse = string()
+    }
+
+    // The tag as text, parts joined by '-'.
+    public function Text(this) -> string {
+        string out = string(language.AsStr())
+        Join(ref out, extlangs)
+        Add(ref out, script.AsStr())
+        Add(ref out, region.AsStr())
+        Join(ref out, variants)
+        Join(ref out, extensions)
+        Add(ref out, privateUse.AsStr())
+        return out
+    }
+}
+
+function Add(ref string out, string_view part) {
+    if (part.length == 0) {
+        return
+    }
+    if (out.Length() > 0) {
+        out.PushByte('-')
+    }
+    out.Append(part)
+}
+
+function Join(ref string out, List<string> parts) {
+    for k in 0..parts.Length() {
+        Add(ref out, parts.Get(k).AsStr())
+    }
+}
+
+function AllLetters(string_view s) -> bool {
+    for k in 0..s.length {
+        unsigned char c = s[k]
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+            return false
+        }
+    }
+    return true
+}
+
+function AllDigits(string_view s) -> bool {
+    for k in 0..s.length {
+        if (s[k] < '0' || s[k] > '9') {
+            return false
+        }
+    }
+    return true
+}
+
+function AllLettersOrDigits(string_view s) -> bool {
+    for k in 0..s.length {
+        unsigned char c = s[k]
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
+            return false
+        }
+    }
+    return true
+}
+
+// `s` with its first letter upper case and the rest lower (a script: "Latn").
+function TitleCase(string_view s) -> string {
+    string out = text.ToLower(s)
+    string head = text.ToUpper(s[0..1])
+    string done = string(head.AsStr())
+    done.Append(out.AsStr()[1..out.Length()])
+    return done
+}
+
+// Read a language tag (RFC 5646 section 2.1's syntax: language[-extlang][-script][-region](-variant)*(-extension)*
+// [-x-private], or a private-use tag `x-...`), with letters in any case, into `out` in the recommended case. False
+// for anything else: a subtag longer than 8, an empty subtag, '_' (write '-'), the same variant or extension singleton
+// twice, and the grandfathered tags of RFC 5646 (`i-klingon`, `en-GB-oed` ...: the IANA registry's list is not here).
+public function ParseTag(string_view s, ref Tag out) -> bool {
+    List<string_view> parts = List<string_view>()
+    foreach (p in text.Split(s, "-")) {
+        if (p.length == 0 || p.length > 8 || !AllLettersOrDigits(p)) {
+            return false
+        }
+        parts.Push(p)
+    }
+    unsigned long n = parts.Length()
+    if (n == 0) {
+        return false
+    }
+    Tag t = Tag()
+    unsigned long k = 0
+    string_view first = parts.Get(0)
+    bool privateOnly = first.length == 1 && (first[0] == 'x' || first[0] == 'X')
+    if (!privateOnly) {
+        if (!AllLetters(first) || first.length < 2) {
+            return false
+        }
+        t.language = text.ToLower(first)
+        k = 1
+        if (first.length <= 3) {
+            while (k < n && t.extlangs.Length() < 3 && parts.Get(k).length == 3 && AllLetters(parts.Get(k))) {
+                t.extlangs.Push(text.ToLower(parts.Get(k)))
+                k++
+            }
+        }
+        if (k < n && parts.Get(k).length == 4 && AllLetters(parts.Get(k))) {
+            t.script = TitleCase(parts.Get(k))
+            k++
+        }
+        if (k < n && ((parts.Get(k).length == 2 && AllLetters(parts.Get(k))) || (parts.Get(k).length == 3 && AllDigits(parts.Get(k))))) {
+            t.region = text.ToUpper(parts.Get(k))
+            k++
+        }
+        while (k < n) {
+            string_view v = parts.Get(k)
+            bool isVariant = v.length >= 5 || (v.length == 4 && v[0] >= '0' && v[0] <= '9')
+            if (!isVariant) {
+                break
+            }
+            string low = text.ToLower(v)
+            for j in 0..t.variants.Length() {
+                if (t.variants.Get(j).AsStr() == low.AsStr()) {
+                    return false
+                }
+            }
+            t.variants.Push(low)
+            k++
+        }
+        string seen = string()
+        while (k < n && parts.Get(k).length == 1 && parts.Get(k)[0] != 'x' && parts.Get(k)[0] != 'X') {
+            string single = text.ToLower(parts.Get(k))
+            if (text.Contains(seen.AsStr(), single.AsStr())) {
+                return false
+            }
+            seen.Append(single.AsStr())
+            string ext = string(single.AsStr())
+            k++
+            unsigned long start = k
+            while (k < n && parts.Get(k).length >= 2) {
+                ext.PushByte('-')
+                ext.Append(text.ToLower(parts.Get(k)).AsStr())
+                k++
+            }
+            if (k == start) {
+                return false  // a singleton needs at least one subtag of 2 to 8
+            }
+            t.extensions.Push(ext)
+        }
+    }
+    if (k < n) {
+        string_view x = parts.Get(k)
+        if (x.length != 1 || (x[0] != 'x' && x[0] != 'X') || k + 1 >= n) {
+            return false
+        }
+        string priv = string("x")
+        k++
+        while (k < n) {
+            priv.PushByte('-')
+            priv.Append(text.ToLower(parts.Get(k)).AsStr())
+            k++
+        }
+        t.privateUse = priv
+    }
+    out = t
+    return true
+}
+
+// The tags to try in turn for `tag`, most specific first (RFC 4647 section 3.4's lookup: take the last subtag off,
+// and a single-letter subtag left at the end with it), then the same for `last` (when it is not "" and not already
+// there): "de-AT" with last "en" gives de-AT, de, en; "zh-Hant-TW-x-mine" gives zh-Hant-TW-x-mine, zh-Hant-TW,
+// zh-Hant, zh. Each in the recommended case. Empty when `tag` is not a tag (a bad `last` is left out).
+public function FallbackChain(string_view tag, string_view last = "") -> List<string> {
+    List<string> out = List<string>()
+    Tag t = Tag()
+    if (!ParseTag(tag, ref t)) {
+        return out
+    }
+    AddChain(ref out, t.Text())
+    if (last.length > 0) {
+        Tag l = Tag()
+        if (ParseTag(last, ref l)) {
+            AddChain(ref out, l.Text())
+        }
+    }
+    return out
+}
+
+function AddChain(ref List<string> out, string full) {
+    string cur = full.Copy()
+    while (cur.Length() > 0) {
+        bool have = false
+        for k in 0..out.Length() {
+            if (out.Get(k).AsStr() == cur.AsStr()) {
+                have = true
+            }
+        }
+        if (!have) {
+            out.Push(cur.Copy())
+        }
+        long dash = text.FindLast(cur.AsStr(), "-")
+        if (dash < 0) {
+            break
+        }
+        string shorter = string(cur.AsStr()[0..dash as unsigned long])
+        long dash2 = text.FindLast(shorter.AsStr(), "-")
+        if (dash2 >= 0 && (shorter.Length() - (dash2 as unsigned long) - 1) == 1) {
+            shorter = string(shorter.AsStr()[0..dash2 as unsigned long])
+        }
+        cur = shorter
+    }
+}
+
+// ---- several catalogs
+
+// Catalogs for several languages and the lookup through a fallback chain.
+public struct Translations {
+    List<Catalog> catalogs
+    string last
+
+    // `last` is the language tried after a tag's own chain ("" for none).
+    public constructor(string_view lastLanguage = "en") {
+        catalogs = List<Catalog>()
+        last = string(lastLanguage)
+    }
+
+    // Add a catalog under `tag`, or under its own Language() when `tag` is ""; it replaces one already there for the
+    // same tag. False (and nothing added) when there is no valid tag.
+    public function Add(ref this, own Catalog c, string_view tag = "") -> bool {
+        Tag t = Tag()
+        string_view use = if (tag.length > 0) tag else c.Language()
+        if (!ParseTag(use, ref t)) {
+            return false
+        }
+        c.language = t.Text()
+        for k in 0..catalogs.Length() {
+            if (catalogs.Get(k).language.AsStr() == c.language.AsStr()) {
+                catalogs.At(k) = c
+                return true
+            }
+        }
+        catalogs.Push(c)
+        return true
+    }
+
+    // The languages it has, in the order added.
+    public function Languages(this) -> List<string> {
+        List<string> out = List<string>()
+        for k in 0..catalogs.Length() {
+            out.Push(catalogs.Get(k).language.Copy())
+        }
+        return out
+    }
+
+    function Find(this, string_view tag) -> long {
+        for k in 0..catalogs.Length() {
+            if (catalogs.Get(k).language.AsStr() == tag) {
+                return k as long
+            }
+        }
+        return -1
+    }
+
+    // The translation of `id` for the language `tag`, from the first catalog of FallbackChain(tag, last) that has it;
+    // `id` itself when none does.
+    public function Text(this, string_view tag, string_view id, string_view context = "") -> string {
+        string from = string()
+        return TextFrom(tag, id, ref from, context)
+    }
+
+    // Text, and the tag of the catalog the text came from into `language` ("" for `id` itself).
+    public function TextFrom(this, string_view tag, string_view id, ref string language, string_view context = "") -> string {
+        List<string> chain = FallbackChain(tag, last.AsStr())
+        string out = string()
+        for k in 0..chain.Length() {
+            long at = Find(chain.Get(k).AsStr())
+            if (at >= 0 && catalogs.Get(at as unsigned long).Text(id, ref out, context)) {
+                language = chain.Get(k).Copy()
+                return out
+            }
+        }
+        language = string()
+        return string(id)
+    }
+
+    // The form for the count `n` of the plural message `id`, from the first catalog of the chain that has a usable
+    // one; with none, `id` when n is 1 and `idPlural` otherwise (as gettext does).
+    public function Plural(this, string_view tag, string_view id, string_view idPlural, unsigned long n, string_view context = "") -> string {
+        List<string> chain = FallbackChain(tag, last.AsStr())
+        string out = string()
+        for k in 0..chain.Length() {
+            long at = Find(chain.Get(k).AsStr())
+            if (at >= 0 && catalogs.Get(at as unsigned long).PluralText(id, n, ref out, context)) {
+                return out
+            }
+        }
+        return string(if (n == 1) id else idPlural)
+    }
+}
+
+// ---- placeholders and numbers
+
+// `pattern` with each `{name}` replaced by values[name], appended to `out`; `{{` and `}}` are a brace. False (with
+// `out` holding the text up to the mistake) for a name not in `values`, an empty name, a '{' not closed, or a lone '}'.
+public function Fill(string_view pattern, Map<string, string> values, ref string out) -> bool {
+    unsigned long n = pattern.length
+    unsigned long i = 0
+    while (i < n) {
+        unsigned char c = pattern[i]
+        if (c == '{') {
+            if (i + 1 < n && pattern[i + 1] == '{') {
+                out.PushByte('{')
+                i += 2
+                continue
+            }
+            unsigned long j = i + 1
+            while (j < n && pattern[j] != '}' && pattern[j] != '{') {
+                j++
+            }
+            if (j >= n || pattern[j] != '}') {
+                return false
+            }
+            string name = string(text.Trim(pattern[i + 1..j]))
+            if (name.Length() == 0 || !values.Has(name)) {
+                return false
+            }
+            out.Append(values.Get(name).AsStr())
+            i = j + 1
+            continue
+        }
+        if (c == '}') {
+            if (i + 1 < n && pattern[i + 1] == '}') {
+                out.PushByte('}')
+                i += 2
+                continue
+            }
+            return false
+        }
+        out.PushByte(c)
+        i++
+    }
+    return true
+}
+
+// `v` with `decimals` digits after `decimalMark` (rounded as string.AppendFixed rounds, at most 30) and the whole part
+// in groups of three split by `groupMark` (okay.text.GroupDigits): FormatNumber(1234567.891, 2, ',', '.') is
+// "1.234.567,89". The caller gives both marks (each language's usual marks are CLDR data, not here). nan, inf and -inf
+// as those words; a whole part of 2^63 or more is written without groups.
+public function FormatNumber(double v, unsigned long decimals, char decimalMark = '.', char groupMark = ',') -> string {
+    string plain = string()
+    plain.AppendFixed(v, decimals)
+    string_view p = plain.AsStr()
+    if (!math.IsFinite(v)) {
+        return plain
+    }
+    bool negative = p.length > 0 && p[0] == '-'
+    string_view digits = if (negative) p[1..p.length] else p
+    long dot = text.Find(digits, ".")
+    string_view whole = if (dot >= 0) digits[0..dot as unsigned long] else digits
+    string_view frac = if (dot >= 0) digits[(dot as unsigned long) + 1..digits.length] else ""
+    bool zero = true
+    for k in 0..digits.length {
+        if (digits[k] >= '1' && digits[k] <= '9') {
+            zero = false
+        }
+    }
+    string out = string()
+    if (negative && !zero) {
+        out.PushByte('-')
+    }
+    long w = 0
+    if (text.ParseI64(whole, ref w)) {
+        out.Append(text.GroupDigits(w, groupMark).AsStr())
+    } else {
+        out.Append(whole)
+    }
+    if (decimals > 0) {
+        out.Push(decimalMark)
+        out.Append(frac)
+    }
+    return out
+}

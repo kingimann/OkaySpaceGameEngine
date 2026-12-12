@@ -13253,6 +13253,13 @@ module arrays read and written with atomics inside `unsafe` (two threads may loa
 crypto functions can be called from spawned threads. Tested on linux-x64 with published vectors
 (`run/crypto_vectors.okay`: FIPS 180-4, RFC 4231, 6455, 7693, 7748, 7914, 8032). Windows: written, not run.
 
+**Unix domain sockets** (`okay.net`: ConnectUnix, ListenUnix, RemoveUnixPath, kUnixPathMax). They give the existing
+TcpStream and TcpListener (rule 19d: the stream API is the same; only the address differs): sockaddr_un is written by
+UnixSockaddr (family 1, 108 bytes of path; '@' first means Linux's abstract namespace, whose length counts no ending 0).
+A socket file stays after its listener closes; RemoveUnixPath removes only a socket file (Linux: open(2) refuses one with
+ENXIO). Windows' Socket passes protocol 0 for AF_UNIX. Written from unix(7) and Microsoft's AF_UNIX notes. Test:
+`run/net_unix.okay` (a path and an abstract name, each error); linux-x64 (the ARM64 simulator runs threads in turns).
+
 **Streamed HTTP bodies** (`okay.http`): BodyReader (Open, OpenGet, Stream) with the framing rules of ReadBody, which now
 asks Framing (one place for the Content-Length/chunked/to-the-end decision and the smuggling refusals) and ReadChunkSize
 (one chunk-size parser for both); ReadResponse is ReadResponseHead plus the body. Uploads: WriteRequestHead (the head with

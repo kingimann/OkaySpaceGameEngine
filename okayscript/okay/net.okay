@@ -999,6 +999,135 @@ public function Listen(Address at) -> TcpListener throws NetError {
     return l
 }
 
+// ---- Unix domain sockets (2026-12-12)
+//
+// A stream between programs of one machine, named by a file path (or, on Linux, an abstract name that is no file):
+// ConnectUnix gives a TcpStream and ListenUnix a TcpListener, so Read, Write, timeouts, Accept and Close are the ones
+// above (LocalAddress and PeerAddress do not apply: NetError.InvalidArgument). A name starting with '@' is Linux's
+// abstract namespace (no file is made; it goes when the socket closes). A path is at most kUnixPathMax bytes. Listening
+// makes the socket file, and closing does not remove it: RemoveUnixPath (or ListenUnix's `replace`) does. Windows 10
+// (1803) and later have AF_UNIX sockets with paths (no abstract names): written, not run there.
+// Written from the Linux man pages unix(7) (struct sockaddr_un: a 2-byte family AF_UNIX = 1 and 108 bytes of path,
+// the abstract namespace) and Microsoft's "AF_UNIX comes to Windows" and Winsock reference (the same layout).
+
+public const unsigned long kUnixPathMax = 107  // sun_path's 108 bytes less the 0 that ends a path
+
+// The socket address of `name` in `sa` (128 bytes); its length, or the error (a name too long, empty or with a 0 byte).
+function UnixSockaddr(string_view name, ptr<unsigned char> sa) -> long throws NetError {
+    if (name.Length() == 0 || name.Length() > kUnixPathMax) {
+        throw NetError.InvalidArgument
+    }
+    for (unsigned long i = 0; i < name.Length(); i++) {
+        if (name[i] == 0) {
+            throw NetError.InvalidArgument
+        }
+    }
+    bool abstract = name[0] == 64  // '@'
+    when os == windows {
+        if (abstract) {
+            throw NetError.NotSupported
+        }
+    }
+    unsafe {
+        for (unsigned long i = 0; i < 128; i++) {
+            sa[i] = 0
+        }
+        sa[0] = 1  // AF_UNIX, little-endian 16 bits
+        for (unsigned long i = 0; i < name.Length(); i++) {
+            sa[2 + i] = if (abstract && i == 0) 0 else name[i]
+        }
+    }
+    // an abstract name counts its bytes exactly (no 0 at the end); a path includes its ending 0
+    return if (abstract) 2 + name.Length() as long else 3 + name.Length() as long
+}
+
+// A stream connected to the Unix socket `name` (a path, or '@' and an abstract name on Linux). NetError.NotFound when no
+// such socket file exists, Refused when nothing listens on it.
+public function ConnectUnix(string_view name, long ms = -1) -> TcpStream throws NetError {
+    unsigned char[128] sa
+    long length = 0
+    unsafe {
+        length = try UnixSockaddr(name, &sa[0])
+    }
+    try Checked(layer.Start())
+    TcpStream c = TcpStream()
+    c.handle = try Checked(layer.Socket(1, 1))
+    c.SetTimeout(ms)
+    unsafe {
+        try Checked(layer.Connect(c.handle, &sa[0], length))
+    }
+    return c
+}
+
+// Listen for connections on the Unix socket `name`. With `replace`, an old socket file at that path is removed first
+// (a file that is not a socket is left alone: AddressInUse); else an existing path is AddressInUse.
+public function ListenUnix(string_view name, bool replace = false) -> TcpListener throws NetError {
+    unsigned char[128] sa
+    long length = 0
+    unsafe {
+        length = try UnixSockaddr(name, &sa[0])
+    }
+    if (replace && name[0] != 64) {
+        RemoveUnixPath(name)
+    }
+    try Checked(layer.Start())
+    TcpListener l = TcpListener()
+    l.handle = try Checked(layer.Socket(1, 1))
+    unsafe {
+        try Checked(layer.Bind(l.handle, &sa[0], length))
+    }
+    try Checked(layer.Listen(l.handle, 128))
+    return l
+}
+
+// Remove the socket file at `path` when there is one (a listener's file stays after it closes); true when one was
+// removed. Anything that is not a socket file is left alone, and so is an abstract name.
+public function RemoveUnixPath(string_view path) -> bool {
+    if (path.Length() == 0 || path[0] == 64 || !fs.Exists(path) || fs.IsDir(path) || !IsSocketFile(path)) {
+        return false
+    }
+    try {
+        try fs.Remove(path)
+        return true
+    } catch (os.IoError e) {
+        return false
+    }
+}
+
+// Whether `path` is a socket file. Linux: open(2) of a socket file fails with ENXIO (6), and of any other file it does
+// not. Windows (unverified): a socket file with no listener refuses a connection (WSAECONNREFUSED), any other file
+// does not take one.
+function IsSocketFile(string_view path) -> bool {
+    when os == windows {
+        unsigned char[128] sa
+        try {
+            long length = 0
+            unsafe {
+                length = try UnixSockaddr(path, &sa[0])
+            }
+            long s = try Checked(layer.Socket(1, 1))
+            long r = 0
+            unsafe {
+                r = layer.Connect(s, &sa[0], length)
+            }
+            layer.Close(s)
+            return r == 0 || r == -111
+        } catch (NetError e) {
+            return false
+        }
+    } else {
+        try {
+            fs.File f = try fs.Open(path)
+            return false
+        } catch (os.IoError e) {
+            match (e) {
+                Other(n) => return n == 6
+                _ => return false
+            }
+        }
+    }
+}
+
 // ---- UDP
 
 // A UDP socket: datagrams to and from any address of its family.

@@ -129,7 +129,7 @@ fi
 "$CXX" "${FLAGS[@]}" -o "$B/count_insns" tests/bench/count_insns.cpp  # the benchmark check's x86-64 count
 # The C++ lexer's token dump, the reference of the OkayScript lexer (self-hosting step 1, design note 27).
 "$CXX" "${FLAGS[@]}" "${INCS[@]}" -o "$B/lexdump_cpp" tests/selfhost/lexdump.cpp "$B/obj/okayscript_src_Lexer.o" \
-  "$B/obj/okayscript_native_src_ModuleParser.o"
+  "$B/obj/okayscript_native_src_ModuleParser.o" "$B/obj/okayscript_native_src_Diag.o"  # Diag: the parser's "did you mean"
 echo "built $BP/okayscript"
 
 if [[ "${1:-}" == "--test" ]]; then

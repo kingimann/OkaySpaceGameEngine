@@ -9,7 +9,8 @@ one (the checker's code, message and range), hover, go to definition, completion
 breaks the file, a program file (no `module` line), a script file of an engine project, the fileKind setting, an
 unknown method, several diagnostics per file with warnings and "did you mean" (design note 117), its quick fix,
 incremental changes, a module file without main, hover in a file with mistakes and on library functions, references,
-highlights, signature help, workspace symbols, and shutdown and exit. The expected values were worked out by hand
+highlights, signature help, workspace symbols, semantic tokens, inlay hints, folding ranges, code lenses (step 13),
+and shutdown and exit. The expected values were worked out by hand
 from the files in this folder. Standard library only. Our own code.
 """
 import json
@@ -373,7 +374,7 @@ def main():
     except subprocess.TimeoutExpired:
         s2.p.kill()
 
-    r = s.request("textDocument/codeLens", {"textDocument": {"uri": gu}})
+    r = s.request("textDocument/moniker", {"textDocument": {"uri": gu}, "position": {"line": 0, "character": 0}})
     check("unknown method", r and r.get("error", {}).get("code") == -32601, r)
 
     # textDocument/formatting: one edit with `okayscript fmt`'s layout (Format.hpp); none when already formatted
@@ -658,6 +659,93 @@ def main():
     d = s.diagnostics(pu)
     check("a program file with nothing to run: OS2014", d and d[0].get("code") == "OS2014", d)
     s.notify("textDocument/didClose", {"textDocument": {"uri": pu}})
+
+    # step 13 (2026-12-12): semantic tokens, inlay hints, folding ranges and code lenses
+    tk = ("module tokens\n\nimport okay.math\n\nconst int LIMIT = 4\n\nstruct Point {\n    public int x\n\n"
+          "    public function Twice() -> int {\n        return x * 2\n    }\n}\n\n// two comment\n// lines\n"
+          "function Scale(int by) -> int {\n    var p = Point { x = by }\n    Point q = p\n    var total = q.Twice() + LIMIT\n"
+          "    foreach (v in [1, 2]) {\n        total += v\n    }\n    return total + math.Abs(-1)\n}\n\n"
+          "function main() {\n    print(Scale(2))\n}\n")
+    tku = uri_of("diag/tokens.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": tku, "languageId": "okayscript", "version": 1, "text": tk}})
+    d = s.diagnostics(tku)
+    check("tokens file: no diagnostics", d == [], d)
+    r = s.request("textDocument/semanticTokens/full", {"textDocument": {"uri": tku}})
+    legend = caps.get("semanticTokensProvider", {}).get("legend", {})
+    names, mods = legend.get("tokenTypes", []), legend.get("tokenModifiers", [])
+    data = ((r or {}).get("result") or {}).get("data") or []
+    got, line, ch, lines = {}, 0, 0, tk.split("\n")
+    for i in range(0, len(data) - 4, 5):
+        dl, ds, ln, ty, md = data[i:i + 5]
+        line += dl
+        ch = ds if dl else ch + ds
+        got[(line, ch)] = (lines[line][ch:ch + ln], names[ty] if ty < len(names) else ty,
+                           sorted(m for b, m in enumerate(mods) if md & (1 << b)))
+    def tok(needle, nth=0, offset=0):
+        p0 = pos(tk, needle, nth, offset)
+        return got.get((p0["line"], p0["character"]))
+    check("semantic tokens: the legend", "parameter" in names and "property" in names and "declaration" in mods, legend)
+    check("semantic tokens: a parameter, declared and used", tok("by)") == ("by", "parameter", ["declaration"])
+          and tok("by }") == ("by", "parameter", []), [tok("by)"), tok("by }")])
+    check("semantic tokens: a constant", tok("LIMIT =") == ("LIMIT", "variable", ["declaration", "readonly"])
+          and tok("LIMIT\n") == ("LIMIT", "variable", ["readonly"]), [tok("LIMIT ="), tok("LIMIT\n")])
+    check("semantic tokens: a struct, its field and its method", tok("Point {") == ("Point", "struct", ["declaration"])
+          and tok("x\n") == ("x", "property", ["declaration"]) and tok("x * 2") == ("x", "property", [])
+          and tok("Twice()") == ("Twice", "method", ["declaration"]) and tok("Twice() +") == ("Twice", "method", []),
+          [tok("Point {"), tok("x\n"), tok("x * 2"), tok("Twice()"), tok("Twice() +")])
+    check("semantic tokens: locals, a module and its function", tok("p =") == ("p", "variable", ["declaration"])
+          and tok("p\n") == ("p", "variable", []) and tok("math.Abs") == ("math", "namespace", [])
+          and tok("Abs") == ("Abs", "function", []) and tok("v in") == ("v", "variable", ["declaration"]),
+          [tok("p ="), tok("p\n"), tok("math.Abs"), tok("Abs"), tok("v in")])
+    check("semantic tokens: keywords, numbers, built-in types", tok("foreach") == ("foreach", "keyword", [])
+          and tok("var p") == ("var", "keyword", []) and tok("4\n") == ("4", "number", [])
+          and tok("int by") == ("int", "type", ["defaultLibrary"]), [tok("foreach"), tok("var p"), tok("4\n"), tok("int by")])
+    check("semantic tokens: nothing for a comment", tok("// two") is None, tok("// two"))
+    r = s.request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri_of("diag/not_open.okay")}})
+    check("semantic tokens: none for a document that is not open", r and r.get("result") == {"data": []}, r)
+    r = s.request("textDocument/inlayHint", {"textDocument": {"uri": tku}, "range": {"start": {"line": 0, "character": 0},
+                                                                                      "end": {"line": 40, "character": 0}}})
+    hints = sorted((x["position"]["line"], x["position"]["character"], x["label"]) for x in (r or {}).get("result") or [])
+    check("inlay hints: the type of each var and foreach item, none where the type is written",
+          hints == [(pos(tk, "p =")["line"], pos(tk, "p =")["character"] + 1, ": Point"),
+                    (pos(tk, "total =")["line"], pos(tk, "total =")["character"] + 5, ": int"),
+                    (pos(tk, "v in")["line"], pos(tk, "v in")["character"] + 1, ": int")], hints)
+    r = s.request("textDocument/inlayHint", {"textDocument": {"uri": tku}, "range": {"start": {"line": 0, "character": 0},
+                                                                                      "end": {"line": 5, "character": 0}}})
+    check("inlay hints: none outside the range asked about", r and r.get("result") == [], r)
+    r = s.request("textDocument/foldingRange", {"textDocument": {"uri": tku}})
+    folds = sorted((x["startLine"], x["endLine"], x.get("kind")) for x in (r or {}).get("result") or [])
+    check("folding ranges: blocks and a comment run",
+          (pos(tk, "struct Point")["line"], pos(tk, "}\n}")["line"], None) in folds
+          and (pos(tk, "// two")["line"], pos(tk, "// lines")["line"], "comment") in folds
+          and (pos(tk, "foreach")["line"], pos(tk, "total += v")["line"], None) in folds
+          and all(a < b for a, b, _ in folds), folds)
+    r = s.request("textDocument/codeLens", {"textDocument": {"uri": tku}})
+    lenses = (r or {}).get("result") or []
+    starts = sorted((x["range"]["start"]["line"], x["range"]["start"]["character"]) for x in lenses)
+    check("code lenses: one per function, struct and method (not main)",
+          starts == sorted((pos(tk, n)["line"], pos(tk, n)["character"]) for n in ("Point {", "Twice()", "Scale(int")), starts)
+    titles = {}
+    for lens in lenses:
+        rr = s.request("codeLens/resolve", lens)
+        titles[lens["range"]["start"]["line"]] = ((rr or {}).get("result") or {}).get("command", {}).get("title")
+    check("code lenses: resolved to reference counts", titles.get(pos(tk, "Scale(int")["line"]) == "1 reference"
+          and titles.get(pos(tk, "Point {")["line"]) == "2 references", titles)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": tku}})
+    # a file that never parsed: tokens still come from the lexer; no lenses (there is no tree to list them from)
+    bp = "module broken\n\nfunction F( -> int {\n    return 1\n}\n"
+    bpu = uri_of("diag/broken.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": bpu, "languageId": "okayscript", "version": 1, "text": bp}})
+    s.diagnostics(bpu)
+    r = s.request("textDocument/semanticTokens/full", {"textDocument": {"uri": bpu}})
+    check("semantic tokens: a file that does not parse still has its keywords",
+          len(((r or {}).get("result") or {}).get("data") or []) >= 15, r)
+    r = s.request("textDocument/codeLens", {"textDocument": {"uri": bpu}})
+    check("code lenses: none for a file that does not parse", r and r.get("result") == [], r)
+    r = s.request("textDocument/inlayHint", {"textDocument": {"uri": bpu}, "range": {"start": {"line": 0, "character": 0},
+                                                                                      "end": {"line": 9, "character": 0}}})
+    check("inlay hints: none for a file that never checked", r and r.get("result") == [], r)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": bpu}})
 
     r = s.request("shutdown", None)
     check("shutdown", r is not None and "result" in r and r["result"] is None, r)

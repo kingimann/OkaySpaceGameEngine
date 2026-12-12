@@ -1,0 +1,12 @@
+// No cascade (step 13): a stray '}' in the middle of a line, with more of the statement after it, closes nothing.
+module multi_cascade_stray_close
+
+function main() {
+    long good = 0
+    while (good < 3) {
+        good += 1
+        print(good })
+    }
+    print("after")
+    print(good +)
+}

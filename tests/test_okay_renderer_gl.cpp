@@ -5589,6 +5589,47 @@ int main() {
         ghosts = TrailPixels(moving, still, W, &worst);
         std::printf("  moving box: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
         CHECK(ghosts == 0);
+        {   // A thin bright line (about a pixel thick, tilted so it crosses every sub-pixel row) on a still frame: after
+            // TAA settles it keeps its place and its brightness against the 16-sample reference. Each column's brightest
+            // pixel and its brightness-weighted row are compared. Undoing the jitter with the wrong sign (or in the wrong
+            // units) on a backend shifts every new frame by twice the jitter: the line smears over the rows around it and its
+            // peak drops; a neighbourhood box taken from filtered reads clips the line's history and dims it too.
+            Scene ls{"taa line"};
+            GameObject* line = ls.CreateGameObject("Line");
+            auto* lmr = line->AddComponent<MeshRenderer>();
+            lmr->mesh = Mesh::Cube(1.0f);
+            lmr->unlit = true;
+            lmr->color = Color::FromBytes(255, 255, 255);
+            line->transform->localScale = Vec3{2.2f, 0.05f, 0.05f};
+            line->transform->localRotation = Quat::Euler(0.0f, 0.0f, 4.0f);
+            ls.renderSettings.skybox = false;
+            ls.Start(); ls.Update(0.0f); ApplySceneLight(ls);
+            const Mat4 lvp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            sc->Screen().antiAliasing = AntiAliasing::Off;
+            const std::vector<std::uint8_t> lref = Downsample4(rhitest::Bytes(r->RenderScene(ls, lvp, eye, W * 4, W * 4, black), W * 4, W * 4), W);
+            sc->Screen().antiAliasing = AntiAliasing::Temporal;
+            std::vector<std::uint8_t> ltaa;
+            for (int f = 0; f < 32; ++f) ltaa = rhitest::Bytes(r->RenderScene(ls, lvp, eye, W, W, black), W, W);
+            double peakT = 0, peakR = 0, shift = 0; int cols = 0;
+            for (int x = 12; x < W - 12; ++x) {
+                int pr = 0, pt = 0; double sr = 0, sry = 0, st = 0, sty = 0;
+                for (int y = 0; y < W; ++y) {
+                    const int vr = lref[((std::size_t)y * W + x) * 4], vt = ltaa[((std::size_t)y * W + x) * 4];
+                    pr = std::max(pr, vr); pt = std::max(pt, vt);
+                    sr += vr; sry += (double)vr * y; st += vt; sty += (double)vt * y;
+                }
+                if (sr < 20.0 || st < 20.0) continue;
+                peakR += pr; peakT += pt; shift += std::fabs(sty / st - sry / sr); ++cols;
+            }
+            if (cols) { peakR /= cols; peakT /= cols; shift /= cols; }
+            std::printf("  a thin line, settled: its brightest pixel a column %.1f with TAA, %.1f in the 16-sample reference;"
+                        " its row %.3f pixels from the reference's (%d columns)\n", peakT, peakR, shift, cols);
+            CHECK(cols > 30);
+            // Here (OpenGL, llvmpipe): 200.7 against 201.5 and 0.05 of a pixel; the y jitter undone with the wrong sign
+            // 157.3 (and 0.07); the neighbourhood read where the jitter is undone 169.4; before the jitter was undone 216.5.
+            CHECK(peakT > peakR * 0.9f);
+            CHECK(shift < 0.15);
+        }
         sc->Screen() = keep;
     }
 

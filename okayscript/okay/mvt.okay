@@ -1,0 +1,731 @@
+module okay.mvt
+import okay.protobuf
+import okay.math
+
+// okay.mvt: Mapbox Vector Tiles, written from the Mapbox Vector Tile Specification, version 2.1. A tile is a
+// Protocol Buffers message (okay.protobuf) with its layers in field 3. A layer has a name (1), features (2), keys (3),
+// values (4), an extent (5, 4096 when left out) and a version (15; this writer writes 2). A feature has an id (1,
+// optional), tags (2, packed: key index, value index pairs into the layer's keys and values), a type (3: 0 unknown,
+// 1 point, 2 linestring, 3 polygon) and its geometry (4, packed). A value has exactly one of string (1), float (2),
+// double (3), int64 (4), uint64 (5), sint64 (6), bool (7). The geometry is commands, each a command integer (id & 7) |
+// (count << 3), MoveTo 1, LineTo 2 (count pairs of parameters each) and ClosePath 7 (count 1, no parameters); the
+// parameters are ZigZag-encoded differences from a cursor that starts at (0, 0) for each feature and stays where the
+// last MoveTo or LineTo left it. Coordinates are whole numbers on the layer's extent x extent grid, x to the right and
+// y down. Points: one MoveTo with the points' count. Linestrings: MoveTo 1 and LineTo n >= 1 per line. Polygons: per
+// ring MoveTo 1, LineTo n >= 2, ClosePath; an exterior ring has a positive area by the surveyor's formula
+// (sum of x[i] * y[i+1] - x[i+1] * y[i]) in tile coordinates, which looks clockwise with y down, an interior ring a
+// negative one; each polygon is its exterior ring and then its interior rings.
+//
+//   var f = mvt.Feature()   f.AddPolygon(ring)  f.AddHole(hole)  f.Set("name", mvt.Value.Text(string("park")))
+//   var layer = mvt.LayerBuilder("parks")   try layer.Add(f)
+//   var tile = mvt.TileBuilder()            try tile.AddLayer(layer)        tile.AsStr() -> the bytes
+//   mvt.Tile t = try mvt.Decode(bytes)      t.layers[0].features[0].parts ...
+//
+// The writer does what the specification says an encoder must or should: it drops repeated consecutive points (a LineTo
+// of (0, 0) is not allowed) and the closing point of a ring given closed, drops lines of fewer than 2 points and rings
+// of fewer than 3 points or of no area (with the holes of a dropped exterior ring), turns each ring to the winding its
+// role needs, and keeps keys and values once per layer. It does not clip or simplify (coordinates come already in tile
+// space; okay.geometry clips). Coordinates must be within +-2^29, so every difference fits the 32-bit parameters and
+// areas are exact. The reader checks everything: no input makes it panic or read outside the bytes. Our own code.
+
+// The largest coordinate the writer takes, either way (2^29).
+public const long MAX_COORDINATE = 536870912
+
+public enum GeomType : unsigned int {
+    Unknown = 0,
+    Point = 1,
+    LineString = 2,
+    Polygon = 3
+}
+
+// A point on the tile's grid.
+public struct Point : Equality {
+    public int x
+    public int y
+
+    public function Equals(this, Point o) -> bool {
+        return x == o.x && y == o.y
+    }
+    public function AppendText(this, ref string out) {
+        out.Append($"({x}, {y})")
+    }
+}
+
+// A property's value: one of the seven kinds of the specification.
+public enum Value {
+    Text(string s),
+    Float(float f),
+    Double(double d),
+    Int(long i),
+    UInt(unsigned long u),
+    SInt(long z),
+    Bool(bool b)
+}
+
+// The same value twice gives the same text (floats by their bits): how a layer keeps each value once.
+function ValueKey(Value v) -> string {
+    string out = string()
+    match (v) {
+        Text(s) => {
+            out.PushByte(115)
+            out.Append(s.AsStr())
+        }
+        Float(f) => out.Append($"f{math.Bits(f)}")
+        Double(d) => out.Append($"d{math.Bits(d)}")
+        Int(i) => out.Append($"i{i}")
+        UInt(u) => out.Append($"u{u}")
+        SInt(z) => out.Append($"z{z}")
+        Bool(b) => out.Append($"b{b}")
+    }
+    return out
+}
+
+function CopyValue(Value v) -> Value {
+    return match (v) {
+        Text(s) => Value.Text(s.Copy())
+        Float(f) => Value.Float(f)
+        Double(d) => Value.Double(d)
+        Int(i) => Value.Int(i)
+        UInt(u) => Value.UInt(u)
+        SInt(z) => Value.SInt(z)
+        Bool(b) => Value.Bool(b)
+    }
+}
+
+// A feature: its geometry (parts: all the points in one part, or one part per line, or one per ring), its id when it
+// has one, and its properties. What Decode gives back is the same type.
+public struct Feature {
+    public bool hasId
+    public unsigned long id
+    public GeomType type
+    public List<List<Point>> parts
+    public List<bool> exterior        // polygons: true for an exterior ring, false for the holes after it
+    public List<string> keys          // the properties, keys[i] = values[i]
+    public List<Value> values
+    internal bool mixed               // geometry of two types was added
+    internal bool holeFirst           // a hole was added before any polygon
+
+    public constructor() {
+        parts = List<List<Point>>()
+        exterior = List<bool>()
+        keys = List<string>()
+        values = List<Value>()
+        type = GeomType.Unknown
+    }
+    public function SetId(ref this, unsigned long value) {
+        hasId = true
+        id = value
+    }
+    function Use(ref this, GeomType t) {
+        if (type == GeomType.Unknown) {
+            type = t
+        } else if (type != t) {
+            mixed = true
+        }
+    }
+    // A point (several make a multipoint).
+    public function AddPoint(ref this, int x, int y) {
+        Use(GeomType.Point)
+        if (parts.Length() == 0) {
+            parts.Push(List<Point>())
+        }
+        parts.At(0).Push(Point { x = x, y = y })
+    }
+    // A line (several make a multilinestring).
+    public function AddLine(ref this, Point[] points) {
+        Use(GeomType.LineString)
+        AddPart(points)
+        exterior.Push(false)
+    }
+    // A polygon's exterior ring (several make a multipolygon), closed or not; AddHole adds its interior rings.
+    public function AddPolygon(ref this, Point[] ring) {
+        Use(GeomType.Polygon)
+        AddPart(ring)
+        exterior.Push(true)
+    }
+    public function AddHole(ref this, Point[] ring) {
+        Use(GeomType.Polygon)
+        if (parts.Length() == 0) {
+            holeFirst = true
+        }
+        AddPart(ring)
+        exterior.Push(false)
+    }
+    function AddPart(ref this, Point[] points) {
+        List<Point> part = List<Point>()
+        part.Reserve(points.length)
+        foreach (p in points) {
+            part.Push(p)
+        }
+        parts.Push(part)
+    }
+    // A property (a later Set of the same key adds another pair; keep keys different).
+    public function Set(ref this, string_view key, Value v) {
+        keys.Push(string(key))
+        values.Push(CopyValue(v))
+    }
+    // The value of a property, if the feature has it.
+    public function Get(this, string_view key) -> Value? {
+        for i in 0..keys.Length() {
+            if (keys[i].AsStr() == key) {
+                return CopyValue(values[i])
+            }
+        }
+        return None
+    }
+}
+
+// What the writer refuses (nothing is added).
+public enum BuildError {
+    MixedGeometry,          // a feature with geometry of two types
+    HoleWithoutPolygon,     // AddHole before any AddPolygon
+    EmptyGeometry,          // nothing is left after dropping repeated points and lines or rings too small to keep
+    CoordinateOutOfRange,   // a coordinate beyond +-2^29
+    EmptyLayer,             // a layer with no features (the specification says a layer should have one)
+    DuplicateLayer,         // two layers with one name in a tile
+    BadExtent               // an extent of 0
+}
+
+public function DescribeBuild(BuildError e) -> string_view {
+    return match (e) {
+        MixedGeometry => "a feature has geometry of two types"
+        HoleWithoutPolygon => "a hole was added before its polygon"
+        EmptyGeometry => "nothing is left of the geometry after dropping repeated points and parts too small to keep"
+        CoordinateOutOfRange => "a coordinate is beyond +-2^29"
+        EmptyLayer => "the layer has no features"
+        DuplicateLayer => "the tile already has a layer of this name"
+        BadExtent => "the layer's extent is 0"
+    }
+}
+
+// Twice the signed area by the surveyor's formula (positive: an exterior ring in tile coordinates). Exact: with
+// coordinates within +-2^29 the true value fits a long, so wrapping steps give it.
+public function RingArea2(Point[] ring) -> long {
+    unsigned long n = ring.length
+    if (n < 3) {
+        return 0
+    }
+    long x0 = ring[0].x as long
+    long y0 = ring[0].y as long
+    long sum = 0
+    for i in 0..n {
+        unsigned long j = if (i + 1 == n) 0 else i + 1
+        long xi = (ring[i].x as long) - x0
+        long yi = (ring[i].y as long) - y0
+        long xj = (ring[j].x as long) - x0
+        long yj = (ring[j].y as long) - y0
+        sum = sum +% ((xi *% yj) -% (xj *% yi))
+    }
+    return sum
+}
+
+// ---- writing
+
+// The command integer of a command id and count.
+public function Command(unsigned int id, unsigned int count) -> unsigned int {
+    return (id & 7) | (count << 3)
+}
+
+// One layer being built: add features, then give it to a TileBuilder.
+public struct LayerBuilder {
+    public string name
+    public unsigned int extent
+    internal List<string> keys
+    internal Map<string, unsigned int> keyIndex
+    internal List<Value> values
+    internal Map<string, unsigned int> valueIndex
+    internal protobuf.Writer features
+    internal unsigned long count
+    // what one Add uses, kept between features so their room is reused
+    internal List<unsigned int> geometry
+    internal List<unsigned int> tags
+    internal List<Point> clean
+    internal long cx
+    internal long cy
+
+    public constructor(string_view layerName, unsigned int layerExtent = 4096) {
+        name = string(layerName)
+        extent = layerExtent
+        keys = List<string>()
+        keyIndex = Map<string, unsigned int>()
+        values = List<Value>()
+        valueIndex = Map<string, unsigned int>()
+        features = protobuf.Writer()
+        geometry = List<unsigned int>()
+        tags = List<unsigned int>()
+        clean = List<Point>()
+    }
+    // How many features it holds, and its keys and values so far (each once).
+    public function FeatureCount(this) -> unsigned long {
+        return count
+    }
+    public function KeyCount(this) -> unsigned long {
+        return keys.Length()
+    }
+    public function ValueCount(this) -> unsigned long {
+        return values.Length()
+    }
+
+    function KeyOf(ref this, string_view key) -> unsigned int {
+        string k = string(key)
+        if (keyIndex.Has(k)) {
+            return keyIndex.Get(k)
+        }
+        unsigned int at = keys.Length() as unsigned int
+        keys.Push(k.Copy())
+        keyIndex.Set(k, at)
+        return at
+    }
+    function ValueOf(ref this, Value v) -> unsigned int {
+        string k = ValueKey(v)
+        if (valueIndex.Has(k)) {
+            return valueIndex.Get(k)
+        }
+        unsigned int at = values.Length() as unsigned int
+        values.Push(CopyValue(v))
+        valueIndex.Set(k, at)
+        return at
+    }
+
+    function MoveCursor(ref this, Point p) {
+        long x = p.x as long
+        long y = p.y as long
+        geometry.Push(protobuf.ZigZag32((x - cx) as int))
+        geometry.Push(protobuf.ZigZag32((y - cy) as int))
+        cx = x
+        cy = y
+    }
+    // `points` without repeated consecutive points (and, for a ring, without a closing point equal to the first) into
+    // `clean`.
+    function Clean(ref this, Point[] points, bool ring) {
+        clean.Clear()
+        foreach (p in points) {
+            if (clean.Length() == 0 || !clean[clean.Length() - 1].Equals(p)) {
+                clean.Push(p)
+            }
+        }
+        if (ring) {
+            while (clean.Length() > 1 && clean[clean.Length() - 1].Equals(clean[0])) {
+                clean.Pop()
+            }
+        }
+    }
+    // MoveTo the first of `clean`, LineTo the rest (in reverse order after the first when `backwards`).
+    function Path(ref this, bool backwards) {
+        unsigned long n = clean.Length()
+        geometry.Push(Command(1, 1))
+        Point first = clean[0]
+        MoveCursor(first)
+        geometry.Push(Command(2, (n - 1) as unsigned int))
+        for k in 1..n {
+            unsigned long i = if (backwards) n - k else k
+            Point p = clean[i]
+            MoveCursor(p)
+        }
+    }
+
+    // Adds a feature (its geometry written as the specification says, its properties as tags into this layer's keys
+    // and values). Nothing is added when it throws.
+    public function Add(ref this, Feature f) throws BuildError {
+        if (f.mixed) {
+            throw BuildError.MixedGeometry
+        }
+        if (f.holeFirst) {
+            throw BuildError.HoleWithoutPolygon
+        }
+        foreach (part in f.parts) {
+            foreach (p in part) {
+                long x = p.x as long
+                long y = p.y as long
+                if (x > MAX_COORDINATE || x < -MAX_COORDINATE || y > MAX_COORDINATE || y < -MAX_COORDINATE) {
+                    throw BuildError.CoordinateOutOfRange
+                }
+            }
+        }
+        geometry.Clear()
+        cx = 0
+        cy = 0
+        if (f.type == GeomType.Point) {
+            unsigned long n = f.parts[0].Length()
+            geometry.Push(Command(1, n as unsigned int))
+            foreach (p in f.parts[0]) {
+                MoveCursor(p)
+            }
+        } else if (f.type == GeomType.LineString) {
+            foreach (part in f.parts) {
+                Clean(part.Items(), false)
+                if (clean.Length() >= 2) {
+                    Path(false)
+                }
+            }
+        } else if (f.type == GeomType.Polygon) {
+            bool keepHoles = false
+            for i in 0..f.parts.Length() {
+                bool outer = f.exterior[i]
+                if (!outer && !keepHoles) {
+                    continue  // a hole of an exterior ring that was dropped
+                }
+                Clean(f.parts[i].Items(), true)
+                long area = if (clean.Length() >= 3) RingArea2(clean.Items()) else 0
+                if (area == 0) {
+                    if (outer) {
+                        keepHoles = false
+                    }
+                    continue
+                }
+                if (outer) {
+                    keepHoles = true
+                }
+                Path((area > 0) != outer)  // exterior rings positive, holes negative
+                geometry.Push(Command(7, 1))
+            }
+        }
+        if (geometry.Length() == 0) {
+            throw BuildError.EmptyGeometry
+        }
+        tags.Clear()
+        for i in 0..f.keys.Length() {
+            tags.Push(KeyOf(f.keys[i].AsStr()))
+            tags.Push(ValueOf(f.values[i]))
+        }
+        features.BeginMessage(2)
+        if (f.hasId) {
+            features.UInt64(1, f.id)
+        }
+        features.PackedUInt32(2, tags.Items())
+        features.UInt32(3, f.type as unsigned int)
+        features.PackedUInt32(4, geometry.Items())
+        features.EndMessage()
+        count++
+    }
+}
+
+// A whole tile: its layers, encoded as they are added.
+public struct TileBuilder {
+    internal protobuf.Writer w
+    internal Map<string, bool> names
+
+    public constructor() {
+        w = protobuf.Writer()
+        names = Map<string, bool>()
+    }
+    // The tile's bytes.
+    public function AsStr(this) -> string_view {
+        return w.AsStr()
+    }
+    public function Length(this) -> unsigned long {
+        return w.Length()
+    }
+    public function AddLayer(ref this, LayerBuilder layer) throws BuildError {
+        if (layer.extent == 0) {
+            throw BuildError.BadExtent
+        }
+        if (layer.count == 0) {
+            throw BuildError.EmptyLayer
+        }
+        if (names.Has(layer.name)) {
+            throw BuildError.DuplicateLayer
+        }
+        names.Set(layer.name.Copy(), true)
+        w.BeginMessage(3)
+        w.String(1, layer.name.AsStr())
+        w.bytes.Append(layer.features.AsStr())  // the features are already field-2 records
+        foreach (k in layer.keys) {
+            w.String(3, k.AsStr())
+        }
+        foreach (v in layer.values) {
+            w.BeginMessage(4)
+            match (v) {
+                Text(s) => w.String(1, s.AsStr())
+                Float(x) => w.Float(2, x)
+                Double(x) => w.Double(3, x)
+                Int(x) => w.Int64(4, x)
+                UInt(x) => w.UInt64(5, x)
+                SInt(x) => w.SInt64(6, x)
+                Bool(x) => w.Bool(7, x)
+            }
+            w.EndMessage()
+        }
+        w.UInt32(5, layer.extent)
+        w.UInt32(15, 2)
+        w.EndMessage()
+    }
+}
+
+// ---- reading
+
+public struct Layer {
+    public string name
+    public unsigned int version
+    public unsigned int extent
+    public List<Feature> features
+}
+
+public struct Tile {
+    public List<Layer> layers
+}
+
+// What the reader throws: a wire-format mistake (okay.protobuf's, with its offset), or a vector-tile rule broken at
+// this offset (the record of the layer, feature or value where it is).
+public enum DecodeError {
+    Wire(from protobuf.ReadError e),
+    Invalid(unsigned long offset, string_view reason)
+}
+
+public function Describe(DecodeError e) -> string {
+    string out = string()
+    match (e) {
+        Wire(w) => out.Append(protobuf.Describe(w).AsStr())
+        Invalid(offset, reason) => out.Append($"byte {offset}: {reason}")
+    }
+    return out
+}
+
+// Every layer of a tile with its features, geometry decoded to points and properties to their keys and values.
+// Layers and features keep their order. Unknown fields (extensions) are skipped.
+public function Decode(string_view bytes) -> Tile throws DecodeError {
+    Tile tile = Tile { layers = List<Layer>() }
+    Map<string, bool> names = Map<string, bool>()
+    var r = protobuf.Reader(bytes)
+    while (try r.Next()) {
+        if (r.Number() != 3) {
+            continue
+        }
+        unsigned long at = r.Offset()
+        var lr = try r.ReadMessage()
+        Layer layer = try DecodeLayer(lr, at)
+        if (names.Has(layer.name)) {
+            throw DecodeError.Invalid(at, "two layers have one name")
+        }
+        names.Set(layer.name.Copy(), true)
+        tile.layers.Push(layer)
+    }
+    return tile
+}
+
+function DecodeLayer(protobuf.Reader start, unsigned long at) -> Layer throws DecodeError {
+    Layer layer = Layer { name = string(), version = 1, extent = 4096, features = List<Feature>() }
+    List<string> keys = List<string>()
+    List<Value> values = List<Value>()
+    bool hasName = false
+    // first the layer's own fields (features may come before the keys and values they use)
+    var r = start
+    while (try r.Next()) {
+        match (r.Number()) {
+            1 => {
+                layer.name.Append(try r.ReadBytes())
+                hasName = true
+            }
+            3 => keys.Push(string(try r.ReadBytes()))
+            4 => {
+                unsigned long vat = r.Offset()
+                values.Push(try DecodeValue(try r.ReadMessage(), vat))
+            }
+            5 => layer.extent = try r.ReadUInt32()
+            15 => layer.version = try r.ReadUInt32()
+            _ => {}
+        }
+    }
+    if (!hasName) {
+        throw DecodeError.Invalid(at, "a layer has no name")
+    }
+    if (layer.version < 1 || layer.version > 2) {
+        throw DecodeError.Invalid(at, "a layer's version is not 1 or 2")
+    }
+    if (layer.extent == 0) {
+        throw DecodeError.Invalid(at, "a layer's extent is 0")
+    }
+    var fr = start
+    List<unsigned int> tags = List<unsigned int>()
+    List<unsigned int> geometry = List<unsigned int>()
+    while (try fr.Next()) {
+        if (fr.Number() == 2) {
+            unsigned long fat = fr.Offset()
+            Feature f = try DecodeFeature(try fr.ReadMessage(), fat, keys, values, ref tags, ref geometry)
+            layer.features.Push(f)
+        }
+    }
+    return layer
+}
+
+function DecodeValue(protobuf.Reader start, unsigned long at) -> Value throws DecodeError {
+    var r = start
+    Value v = Value.Bool(false)
+    long found = 0
+    while (try r.Next()) {
+        match (r.Number()) {
+            1 => v = Value.Text(string(try r.ReadBytes()))
+            2 => v = Value.Float(try r.ReadFloat())
+            3 => v = Value.Double(try r.ReadDouble())
+            4 => v = Value.Int(try r.ReadInt64())
+            5 => v = Value.UInt(try r.ReadUInt64())
+            6 => v = Value.SInt(try r.ReadSInt64())
+            7 => v = Value.Bool(try r.ReadBool())
+            _ => throw DecodeError.Invalid(r.Offset(), "a value of an unknown type")
+        }
+        found++
+    }
+    if (found != 1) {
+        throw DecodeError.Invalid(at, "a value must have exactly one type")
+    }
+    return v
+}
+
+function DecodeFeature(protobuf.Reader start, unsigned long at, List<string> keys, List<Value> values,
+        ref List<unsigned int> tags, ref List<unsigned int> geometry) -> Feature throws DecodeError {
+    Feature f = Feature()
+    tags.Clear()
+    geometry.Clear()
+    bool hasGeometry = false
+    var r = start
+    while (try r.Next()) {
+        match (r.Number()) {
+            1 => f.SetId(try r.ReadUInt64())
+            2 => try r.ReadPackedUInt32(ref tags)
+            3 => {
+                unsigned int t = try r.ReadUInt32()
+                if (t > 3) {
+                    throw DecodeError.Invalid(r.Offset(), "an unknown geometry type")
+                }
+                f.type = if (t == 1) GeomType.Point else if (t == 2) GeomType.LineString else if (t == 3) GeomType.Polygon else GeomType.Unknown
+            }
+            4 => {
+                try r.ReadPackedUInt32(ref geometry)
+                hasGeometry = true
+            }
+            _ => {}
+        }
+    }
+    if (!hasGeometry) {
+        throw DecodeError.Invalid(at, "a feature has no geometry")
+    }
+    if (tags.Length() % 2 != 0) {
+        throw DecodeError.Invalid(at, "a feature's tags are not in pairs")
+    }
+    for i in 0..(tags.Length() / 2) {
+        unsigned long k = tags[2 * i] as unsigned long
+        unsigned long v = tags[2 * i + 1] as unsigned long
+        if (k >= keys.Length()) {
+            throw DecodeError.Invalid(at, "a tag's key index is past the layer's keys")
+        }
+        if (v >= values.Length()) {
+            throw DecodeError.Invalid(at, "a tag's value index is past the layer's values")
+        }
+        f.keys.Push(keys[k].Copy())
+        f.values.Push(CopyValue(values[v]))
+    }
+    try DecodeGeometry(ref f, geometry.Items(), at)
+    return f
+}
+
+// The commands into f.parts (and f.exterior for polygons), checked against the rules of f.type.
+function DecodeGeometry(ref Feature f, unsigned int[] g, unsigned long at) throws DecodeError {
+    long cx = 0
+    long cy = 0
+    unsigned long i = 0
+    unsigned long n = g.length
+    long moves = 0
+    // for lines and polygons: what the current part has had (0 MoveTo, then LineTo points, closed)
+    long linePoints = 0
+    bool closed = false
+    while (i < n) {
+        unsigned int cmd = g[i]
+        unsigned int id = cmd & 7
+        unsigned long count = (cmd >> 3) as unsigned long
+        i++
+        if (id == 1 || id == 2) {
+            if (count == 0) {
+                throw DecodeError.Invalid(at, "a MoveTo or LineTo with a count of 0")
+            }
+            if (count > (n - i) / 2) {
+                throw DecodeError.Invalid(at, "a command's count goes past the end of the geometry")
+            }
+            if (id == 1) {
+                moves++
+                if (f.type == GeomType.Point) {
+                    if (moves > 1) {
+                        throw DecodeError.Invalid(at, "a point geometry has more than one MoveTo")
+                    }
+                    f.parts.Push(List<Point>())
+                } else {
+                    if (f.type != GeomType.Unknown && count != 1) {
+                        throw DecodeError.Invalid(at, "a line or ring starts with a MoveTo of a count other than 1")
+                    }
+                    if (f.parts.Length() > 0) {
+                        try EndPart(ref f, linePoints, closed, at)
+                    }
+                    f.parts.Push(List<Point>())
+                    linePoints = 0
+                    closed = false
+                }
+            } else {
+                if (f.type == GeomType.Point) {
+                    throw DecodeError.Invalid(at, "a point geometry has a LineTo")
+                }
+                if (f.parts.Length() == 0) {
+                    throw DecodeError.Invalid(at, "a LineTo before any MoveTo")
+                }
+                if (closed) {
+                    throw DecodeError.Invalid(at, "a LineTo after a ClosePath (a ring needs a MoveTo first)")
+                }
+                linePoints += count as long
+            }
+            for k in 0..count {
+                cx += protobuf.UnZigZag32(g[i]) as long
+                cy += protobuf.UnZigZag32(g[i + 1]) as long
+                i += 2
+                if (cx > 2147483647 || cx < -2147483648 || cy > 2147483647 || cy < -2147483648) {
+                    throw DecodeError.Invalid(at, "a coordinate goes past 32 bits")
+                }
+                f.parts.At(f.parts.Length() - 1).Push(Point { x = cx as int, y = cy as int })
+            }
+        } else if (id == 7) {
+            if (count != 1) {
+                throw DecodeError.Invalid(at, "a ClosePath with a count other than 1 (it has no parameters)")
+            }
+            if (f.type == GeomType.Point || f.type == GeomType.LineString) {
+                throw DecodeError.Invalid(at, "a ClosePath in a point or linestring geometry")
+            }
+            if (f.parts.Length() == 0 || closed) {
+                throw DecodeError.Invalid(at, "a ClosePath with no open ring")
+            }
+            closed = true
+        } else {
+            throw DecodeError.Invalid(at, "an unknown command id (not 1, 2 or 7)")
+        }
+    }
+    if (f.type == GeomType.Point && moves == 0) {
+        throw DecodeError.Invalid(at, "a point geometry has no MoveTo")
+    }
+    if (f.parts.Length() > 0 && f.type != GeomType.Point) {
+        try EndPart(ref f, linePoints, closed, at)
+    }
+    if (f.type == GeomType.Polygon) {
+        if (f.parts.Length() == 0) {
+            throw DecodeError.Invalid(at, "a polygon geometry has no rings")
+        }
+        if (!f.exterior[0]) {
+            throw DecodeError.Invalid(at, "a polygon geometry's first ring is not exterior (its area is not positive)")
+        }
+    } else if (f.type == GeomType.LineString && f.parts.Length() == 0) {
+        throw DecodeError.Invalid(at, "a linestring geometry has no lines")
+    }
+}
+
+// The checks at the end of a line or ring; a ring's role from its area.
+function EndPart(ref Feature f, long linePoints, bool closed, unsigned long at) throws DecodeError {
+    if (f.type == GeomType.LineString) {
+        if (linePoints < 1) {
+            throw DecodeError.Invalid(at, "a line has a MoveTo with no LineTo after it")
+        }
+        f.exterior.Push(false)
+    } else if (f.type == GeomType.Polygon) {
+        if (linePoints < 2 || !closed) {
+            throw DecodeError.Invalid(at, "a ring is not MoveTo, LineTo of at least 2 points, ClosePath")
+        }
+        var ring = f.parts.Get(f.parts.Length() - 1).Items()
+        f.exterior.Push(RingArea2(ring) > 0)
+    } else {
+        f.exterior.Push(false)
+    }
+}

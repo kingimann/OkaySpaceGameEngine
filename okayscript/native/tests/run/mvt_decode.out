@@ -1,0 +1,58 @@
+layer spec version 2 extent 4096 features 4
+  Point id 1 [(25, 17)] name=Text(a point) height=Double(12.5)
+  Point [(5, 7), (3, 2)] ok=Bool(true) big=UInt(18446744073709551615)
+  LineString [(2, 2), (2, 10), (10, 10)] [(1, 1), (3, 5)] f=Float(0.5) neg=Int(-3) z=SInt(-4)
+  Polygon id 18446744073709551615 outer[(0, 0), (10, 0), (10, 10), (0, 10)] outer[(11, 11), (20, 11), (20, 20), (11, 20)] hole[(13, 13), (13, 17), (17, 17), (17, 13)]
+layer second version 2 extent 256 features 1
+  Point [(-5, 300)]
+Has(Double(12.5)) None
+random tile: 22555 bytes, 6 keys, 425 values
+random features that differ: 0
+good point: read, 1 layers
+layer l version 2 extent 4096 features 1
+  Point [(25, 17)]
+command id 3: byte 5: an unknown command id (not 1, 2 or 7)
+count past the end: byte 5: a command's count goes past the end of the geometry
+ClosePath count 2: byte 5: a ClosePath with a count other than 1 (it has no parameters)
+ClosePath count 0: byte 5: a ClosePath with a count other than 1 (it has no parameters)
+LineTo count 0: byte 5: a MoveTo or LineTo with a count of 0
+LineTo first: byte 5: a LineTo before any MoveTo
+point with LineTo: byte 5: a point geometry has a LineTo
+point with two MoveTo: byte 5: a point geometry has more than one MoveTo
+MoveTo count 0: byte 5: a MoveTo or LineTo with a count of 0
+line MoveTo count 2: byte 5: a line or ring starts with a MoveTo of a count other than 1
+line with no LineTo: byte 5: a line has a MoveTo with no LineTo after it
+ClosePath in a linestring: byte 5: a ClosePath in a point or linestring geometry
+ring not closed: byte 5: a ring is not MoveTo, LineTo of at least 2 points, ClosePath
+first ring interior: byte 5: a polygon geometry's first ring is not exterior (its area is not positive)
+ring of 2 points: byte 5: a ring is not MoveTo, LineTo of at least 2 points, ClosePath
+LineTo after ClosePath: byte 5: a LineTo after a ClosePath (a ring needs a MoveTo first)
+coordinate past 32 bits: byte 5: a coordinate goes past 32 bits
+type 0 with a cut MoveTo: byte 5: a command's count goes past the end of the geometry
+type 0 read as commands: read, 1 layers
+layer l version 2 extent 4096 features 1
+  Unknown [(1, 1), (3, 3)]
+geometry type 4: byte 7: an unknown geometry type
+tags not in pairs: byte 5: a feature's tags are not in pairs
+key index past the keys: byte 5: a tag's key index is past the layer's keys
+value index past the values: byte 5: a tag's value index is past the layer's values
+one good tag: read, 1 layers
+layer l version 2 extent 4096 features 1
+  Point [(25, 17)] k=Text(v)
+value type 8: byte 25: a value of an unknown type
+value with two types: byte 23: a value must have exactly one type
+value with no type: byte 23: a value must have exactly one type
+double as a varint: byte 25: the value's wire type does not hold the type asked for
+feature with no geometry: byte 5: a feature has no geometry
+layer with no name: byte 0: a layer has no name
+no version or extent (1 and 4096): read, 1 layers
+layer plain version 1 extent 4096 features 1
+  Point [(25, 17)]
+version 3: byte 0: a layer's version is not 1 or 2
+extent 0: byte 0: a layer's extent is 0
+two layers of one name: byte 16: two layers have one name
+tile with an extension: read, 1 layers
+layer l version 2 extent 4096 features 1
+  Point [(25, 17)]
+cut tile: byte 1: a length is more than the bytes left
+empty tile: read, 0 layers

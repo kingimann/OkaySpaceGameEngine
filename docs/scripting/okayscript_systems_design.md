@@ -13269,7 +13269,7 @@ the same instructions (the benchmark check, below in the report, runs the compil
 **Tests.** `run/readonly_slice`, `run/thread_stdlib_shared` (four threads: ParseF64 and ParseF64Status (what
 okay.db.postgres reads float8 and numeric with), float printing, okay.math's Log, Exp, Sin, Erfc, LogGamma, Gamma below
 0, Pow, Atan, okay.json Read and Write, base64 EncodeText and DecodeText, Crc32Str, net.Lookup("localhost")),
-`run/thread_const_array_shared` (from the branch); `bad/readonly_slice_write`, `readonly_slice_to_slice`,
+`run/thread_const_array_shared` (from the branch), `run/db_threads` (from #1752: okay.db.sqlite and okay.db.postgres on spawned threads, skipped until this change; its `.targets` removed in the follow-up); `bad/readonly_slice_write`, `readonly_slice_to_slice`,
 `readonly_slice_foreach_ref`, `readonly_slice_data`, `readonly_slice_ref_local`, `readonly_param_not_slice`,
 `const_array_slicing` (now the change through the part is refused), `const_array_slice_arg` (new words);
 `both/agree/readonly_slice`; `both/refuse/readonly_slice_write`, `readonly_slice_to_slice`, `const_array_to_slice`,

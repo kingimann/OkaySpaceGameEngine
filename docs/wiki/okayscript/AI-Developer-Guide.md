@@ -379,7 +379,7 @@ used outside its type: add `public` before it, or `internal` for its module; OS2
 not a `char` (OS2002 "expected char, found unsigned char"): use `foreach (c in s)` for characters. **12. A data race**: a module
 variable used from a `spawn`ed function without a lock or atomic (OS2084). **13. A plain class sent to another
 thread** (OS2082: write `shareable class`). **14. `extern "C"` in an executable** (OS2040: build an object with
-`--emit obj`). **15. (gone: `print(a, b)` writes both values since 2026-12-10)**. **16. A statement that does nothing**, such as
+`--emit obj`, or load the library with okay.dylib). **15. (gone: `print(a, b)` writes both values since 2026-12-10)**. **16. A statement that does nothing**, such as
 `x + 1` (OS2013). **17. An array over 1 MiB** (OS2021: use `List<T>`). **18. A raw system call the target lacks**
 (OS2031). **19. A lambda that borrows and is kept too long** (OS2064: write `own (..) => ..`). **20. Lending one
 variable twice to be changed in one call** (OS2049). **21. A wrapping operator (`+%`, `-%`, `*%`) with only number literals on both sides** types them as `int`

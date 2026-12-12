@@ -221,7 +221,8 @@ std::map<std::string, std::string>& BuildFlags() {
 
 FrontendResult CheckFiles(const std::string& path, const std::string& source, Target target, bool objectMode,
                           const ReadSource& read, bool release, bool panicHook, const std::vector<ImportDecl>& extra,
-                          const std::map<std::string, std::string>* known, const FreestandingBuild& free) {
+                          const std::map<std::string, std::string>* known, const FreestandingBuild& free,
+                          bool hosted = false) {
     FrontendResult r;
     BuildConstants build;  // what `when` blocks test (design note 48)
     build.flags = BuildFlags();   // `-D NAME=VALUE` (design note 157)
@@ -231,6 +232,7 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
     build.panicHook = panicHook;
     build.object = objectMode && !free.on;  // design note 123: no C library's malloc or threads either
     build.freestanding = free.on;
+    build.hosted = hosted;
     const StdFile* core = nullptr;
     for (const StdFile& f : StdFiles())
         if (std::strcmp(f.name, "core.okay") == 0) core = &f;
@@ -279,6 +281,14 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
         SetError(r, f.index, f.error);
         return r;
     }
+    // A linux-x64 program that loads libraries (okay.dylib, design note 60) is hosted: it starts through the C library
+    // and the system's loader, which dlopen needs. The files are read again with `hosted` true, so `when hosted`
+    // blocks (okay.thread's) choose the C library's way.
+    if (!hosted && target == Target::LinuxX64 && !objectMode && !free.on) {
+        for (const SourceFile& f : files)
+            if (f.tree && f.tree->name == "okay.dylib")
+                return CheckFiles(path, source, target, objectMode, read, release, panicHook, extra, known, free, true);
+    }
     // The warnings that need no types (Warn.hpp), found on the trees as the parser made them: the program's own files
     // (a standard library file only when it is the file being checked).
     std::vector<WarnList> warn(files.size());
@@ -295,7 +305,7 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
     report.warn = &warn;
     std::unique_ptr<Program> program;
     try {
-        program = CheckProgram(std::move(trees), target, objectMode, &report, free);
+        program = CheckProgram(std::move(trees), target, objectMode, &report, free, hosted);
     } catch (const CompileError& e) {  // not expected with a report; kept as the one mistake
         report.errors.insert(report.errors.begin(), e);
         report.bodiesOnly = false;

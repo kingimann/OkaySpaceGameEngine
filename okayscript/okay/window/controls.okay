@@ -1,0 +1,316 @@
+module okay.window.controls
+import okay.window
+
+// okay.window.controls: buttons, labels, text fields, check boxes and rows for a window of okay.window, drawn into its
+// Canvas (capability tracker, section 2). Immediate mode: each frame the program calls the controls in order, and each
+// call draws itself and says what happened to it (a Button returns true on the frame it was clicked).
+//
+//   controls.Form f = controls.Form(d)            // the display's font sizes
+//   while (running) {
+//       while (try d.Wait(ref e, 30)) { f.Feed(e) }
+//       f.Begin(w.width, w.height)
+//       f.Label("Name")
+//       f.TextField("name", ref name, 20)
+//       f.Row()  if (f.Button("Save")) { .. }  f.Check("Dark", ref dark)  f.EndRow()
+//       f.End()
+//       try d.Show(w, f.canvas)
+//   }
+//
+// Layout: controls go down the form, one per line, with a gap; between Row and EndRow they go side by side. A text
+// field as wide as `columns` characters, or to the right edge with columns 0 (so it follows the window's width).
+// Identity: a control is known by its label (a text field by its name), so two controls of one form need different
+// labels. Our own design and code: no other toolkit's code or names were used; the immediate-mode idea is the same one
+// OkayUI (okayui/, C++) follows for the engine's tools.
+
+public const unsigned int BACKGROUND = 0x202428
+public const unsigned int FOREGROUND = 0xe8e8e8
+public const unsigned int FACE = 0x3a4048
+public const unsigned int FACE_HOVER = 0x4a5260
+public const unsigned int FACE_DOWN = 0x2a2e34
+public const unsigned int ACCENT = 0x4c8cd8
+public const unsigned int FIELD = 0x15181b
+
+public struct Form {
+    public window.Canvas canvas
+    int charWidth
+    int ascent
+    int lineHeight
+    int pad
+    int gap
+    int x                  // where the next control goes
+    int y
+    bool inRow
+    int rowHeight
+    int mouseX             // input since the last frame
+    int mouseY
+    bool mouseDown         // the left button is held
+    bool pressedNow        // it went down during the last frame's input
+    bool releasedNow
+    string pressedOn       // the control the press started on
+    string focus           // the text field that takes keys ("" none)
+    string typed           // keys typed since the last frame, in order: their text, and 8 for each Backspace
+    bool enter
+    string hovered
+    public bool focusChanged
+
+    // A form for a display's font (its character width, ascent and descent).
+    public constructor(window.Display d) {
+        canvas = window.Canvas(1, 1)
+        charWidth = if (d.charWidth > 0) d.charWidth else 6
+        ascent = if (d.fontAscent > 0) d.fontAscent else 10
+        lineHeight = ascent + (if (d.fontDescent > 0) d.fontDescent else 3)
+        pad = 4
+        gap = 6
+        x = 0
+        y = 0
+        inRow = false
+        rowHeight = 0
+        mouseX = -1
+        mouseY = -1
+        mouseDown = false
+        pressedNow = false
+        releasedNow = false
+        pressedOn = string("")
+        focus = string("")
+        typed = string("")
+        enter = false
+        hovered = string("")
+        focusChanged = false
+    }
+
+    // Give the form an event of its window (mouse and keys; the rest is ignored).
+    public function Feed(ref this, window.Event e) {
+        if (e.kind == window.EventKind.MouseMove || e.kind == window.EventKind.MouseDown || e.kind == window.EventKind.MouseUp) {
+            mouseX = e.x
+            mouseY = e.y
+        }
+        if (e.kind == window.EventKind.MouseDown && e.button == 1) {
+            mouseDown = true
+            pressedNow = true
+        } else if (e.kind == window.EventKind.MouseUp && e.button == 1) {
+            mouseDown = false
+            releasedNow = true
+        } else if (e.kind == window.EventKind.KeyDown) {
+            if (e.key == window.KEY_BACKSPACE) {
+                typed.PushByte(8)
+            } else if (e.key == window.KEY_ENTER) {
+                enter = true
+            } else {
+                typed.Append(e.text.AsStr())
+            }
+        }
+    }
+
+    // Start a frame for a window `width` x `height` (the canvas is made again at that size, cleared).
+    public function Begin(ref this, int width, int height) {
+        if (canvas.width != width || canvas.height != height) {
+            canvas = window.Canvas(width, height)
+        }
+        canvas.Fill(BACKGROUND)
+        x = gap
+        y = gap
+        inRow = false
+        rowHeight = 0
+        hovered = string("")
+        focusChanged = false
+        if (pressedNow) {
+            pressedOn = string("")
+        }
+    }
+
+    // End the frame: the input of this frame is used up.
+    public function End(ref this) {
+        if (pressedNow && pressedOn.Length() == 0 && focus.Length() > 0) {
+            focus = string("")         // a click on no text field takes the focus away
+            focusChanged = true
+        }
+        pressedNow = false
+        if (releasedNow) {
+            pressedOn = string("")
+        }
+        releasedNow = false
+        typed = string("")
+        enter = false
+    }
+
+    // The next controls go side by side, until EndRow.
+    public function Row(ref this) {
+        inRow = true
+        rowHeight = 0
+    }
+    public function EndRow(ref this) {
+        inRow = false
+        if (rowHeight > 0) {
+            y = y + rowHeight + gap
+        }
+        x = gap
+        rowHeight = 0
+    }
+
+    // Space for a control `w` x `h`: its top left, and the place moves on.
+    function Place(ref this, int w, int h, ref int px, ref int py) {
+        px = x
+        py = y
+        if (inRow) {
+            x = x + w + gap
+            if (h > rowHeight) {
+                rowHeight = h
+            }
+        } else {
+            y = y + h + gap
+        }
+    }
+
+    function Inside(this, int px, int py, int w, int h) -> bool {
+        return mouseX >= px && mouseY >= py && mouseX < px + w && mouseY < py + h
+    }
+
+    function TextWidth(this, string_view text) -> int {
+        int n = 0
+        foreach (c in text) {
+            n++
+        }
+        return n * charWidth
+    }
+
+    // Text, on one line.
+    public function Label(ref this, string_view text) {
+        int px = 0
+        int py = 0
+        Place(TextWidth(text), lineHeight + 2 * pad, ref px, ref py)
+        canvas.Text(px, py + pad + ascent, text, FOREGROUND)
+    }
+
+    // A button: true on the frame it was clicked (pressed and released on it with the left button).
+    public function Button(ref this, string_view label) -> bool {
+        int w = TextWidth(label) + 4 * pad
+        int h = lineHeight + 2 * pad
+        int px = 0
+        int py = 0
+        Place(w, h, ref px, ref py)
+        bool over = Inside(px, py, w, h)
+        if (over) {
+            hovered = string(label)
+        }
+        if (over && pressedNow) {
+            pressedOn = string(label)
+        }
+        bool held = mouseDown && pressedOn.AsStr() == label
+        bool clicked = over && releasedNow && pressedOn.AsStr() == label
+        unsigned int face = if (held) FACE_DOWN else if (over) FACE_HOVER else FACE
+        canvas.FillRect(px, py, w, h, face)
+        canvas.Frame(px, py, w, h, if (over) ACCENT else FACE_HOVER)
+        canvas.Text(px + 2 * pad, py + pad + ascent, label, FOREGROUND)
+        return clicked
+    }
+
+    // A check box with its label: a click turns `on` over; true on the frame it changed.
+    public function Check(ref this, string_view label, ref bool on) -> bool {
+        int box = lineHeight
+        int w = box + pad + TextWidth(label)
+        int h = lineHeight + 2 * pad
+        int px = 0
+        int py = 0
+        Place(w, h, ref px, ref py)
+        bool over = Inside(px, py, w, h)
+        if (over && pressedNow) {
+            pressedOn = string(label)
+        }
+        bool changed = over && releasedNow && pressedOn.AsStr() == label
+        if (changed) {
+            on = !on
+        }
+        canvas.FillRect(px, py + pad, box, box, FIELD)
+        canvas.Frame(px, py + pad, box, box, if (over) ACCENT else FACE_HOVER)
+        if (on) {
+            canvas.FillRect(px + 3, py + pad + 3, box - 6, box - 6, ACCENT)
+        }
+        canvas.Text(px + box + pad, py + pad + ascent, label, FOREGROUND)
+        return changed
+    }
+
+    // A one-line text field named `name` holding `value`, `columns` characters wide (0: to the right edge). A click
+    // gives it the keys; typed characters are added at the end, Backspace takes the last one away. True on the frame
+    // Enter was pressed in it.
+    public function TextField(ref this, string_view name, ref string value, int columns = 0) -> bool {
+        int h = lineHeight + 2 * pad
+        int w = if (columns > 0) columns * charWidth + 2 * pad else canvas.width - x - gap
+        if (w < 2 * pad + charWidth) {
+            w = 2 * pad + charWidth
+        }
+        int px = 0
+        int py = 0
+        Place(w, h, ref px, ref py)
+        bool over = Inside(px, py, w, h)
+        if (over && pressedNow) {
+            pressedOn = string(name)
+            if (focus.AsStr() != name) {
+                focus = string(name)
+                focusChanged = true
+            }
+        }
+        bool focused = focus.AsStr() == name
+        bool entered = false
+        if (focused) {
+            foreach (c in typed.AsStr()) {
+                if ((c as unsigned int) == 8) {
+                    RemoveLastChar(ref value)
+                } else {
+                    value.Append($"{c}")
+                }
+            }
+            entered = enter
+        }
+        canvas.FillRect(px, py, w, h, FIELD)
+        canvas.Frame(px, py, w, h, if (focused) ACCENT else FACE_HOVER)
+        // only the end of a long value shows
+        int room = (w - 2 * pad) / charWidth
+        string shown = LastChars(value.AsStr(), if (focused) room - 1 else room)
+        canvas.Text(px + pad, py + pad + ascent, shown.AsStr(), FOREGROUND)
+        if (focused) {
+            int caret = px + pad + TextWidth(shown.AsStr())
+            canvas.FillRect(caret, py + pad, 1, lineHeight, FOREGROUND)
+        }
+        return entered
+    }
+
+    // The text field that has the keys ("" for none).
+    public function Focused(this) -> string_view {
+        return focus.AsStr()
+    }
+}
+
+// `s` without its last character (a whole UTF-8 character).
+function RemoveLastChar(ref string s) {
+    string out = string("")
+    long count = 0
+    foreach (c in s.AsStr()) {
+        count++
+    }
+    long i = 0
+    foreach (c in s.AsStr()) {
+        if (i + 1 < count) {
+            out.Append($"{c}")
+        }
+        i++
+    }
+    s = out
+}
+
+// The last `n` characters of `s`.
+function LastChars(string_view s, int n) -> string {
+    long count = 0
+    foreach (c in s) {
+        count++
+    }
+    long skip = count - (if (n < 0) 0 else n as long)
+    string out = string("")
+    long i = 0
+    foreach (c in s) {
+        if (i >= skip) {
+            out.Append($"{c}")
+        }
+        i++
+    }
+    return out
+}

@@ -465,7 +465,7 @@ KNOWN_CONDITIONAL = {
 KNOWN_TURKIC_FOLDS = {(0x49, (0x131,)), (0x130, (0x69,))}
 
 
-def check_conditional(folder, t):
+def check_special_casing_conditions(folder, t):
     found = {tuple(f[:5]) for f in lines(folder, "SpecialCasing.txt") if len(f) >= 5 and f[4]}
     if found != KNOWN_CONDITIONAL:
         sys.exit("SpecialCasing.txt's conditional lines changed: update okay.unicode.chars and KNOWN_CONDITIONAL\n"
@@ -491,7 +491,7 @@ def main():
     if not folder:
         ap.error("give --from DIR or --download DIR")
     t = build(folder)
-    check_conditional(folder, t)
+    check_special_casing_conditions(folder, t)
     chars = os.path.join(a.out_dir, "chartables.okay")
     normal = os.path.join(a.out_dir, "normaltables.okay")
     write_char_tables(t, chars)

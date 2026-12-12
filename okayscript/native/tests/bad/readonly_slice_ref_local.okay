@@ -1,0 +1,12 @@
+module readonly_slice_ref_local
+
+// A `ref var` naming an item of a read-only slice is read-only too: changing it is refused (OS2006).
+function Bump(const long[] xs) {
+    ref var x = xs[0]
+    x = 5
+}
+
+function main() {
+    long[2] a = [1, 2]
+    Bump(a)
+}

@@ -1,1 +1,1 @@
-bad/const_array_slicing.okay:9:14: error OS2022: `K` is a constant array: a part of it is not lent as a slice (a slice can change its items) (copy it into a variable to change the copy: `var t = K`)
+bad/const_array_slicing.okay:10:5: error OS2019: the items of a `const int[]` cannot be changed: it is a read-only slice (take `int[]` to change them)

@@ -1,0 +1,4171 @@
+module okay.db.sqlite
+import okay.db
+import okay.db.sqlite.file
+import okay.db.sqlite.parse
+import okay.math
+import okay.os
+
+// okay.db.sqlite: SQLite databases with our own code: the file format (okay.db.sqlite.file), SQL text
+// (okay.db.sqlite.parse) and this module, which runs the statements. Written from SQLite's public documentation (the
+// file format; the SQL language pages; "Datatypes In SQLite" for type affinity and comparisons; the core and aggregate
+// function pages) and nothing else: no SQLite source was read or used.
+//
+//   var c = db.Open(try sqlite.Open("game.db"))   // a file (made if missing)
+//   var m = db.Open(sqlite.Memory())                // a database in memory
+//
+// Both give a db.Connection<sqlite.Driver>; every okay.db call works on it. What is supported and what is not is listed
+// in docs/design/okayscript_db.md and on the wiki page Databases.
+
+// ---- the schema
+
+const int kAffBlob = 0
+const int kAffText = 1
+const int kAffNumeric = 2
+const int kAffInteger = 3
+const int kAffReal = 4
+
+public struct Column : Copying {
+    public string name
+    public string type
+    public int affinity
+    public bool notNull
+    public bool hasDefault
+    public db.Value defaultValue
+    public bool defaultNow      // DEFAULT CURRENT_TIMESTAMP / DATE / TIME
+    public string defaultNowKind
+    public bool nocase
+}
+
+public struct Index : Copying {
+    public string name
+    public string table
+    public unsigned long root
+    public List<long> cols      // column positions
+    public bool unique
+    public string sql
+}
+
+public struct Table : Copying {
+    public string name
+    public unsigned long root
+    public List<Column> cols
+    public long rowidAlias = -1  // the INTEGER PRIMARY KEY column, or -1
+    public bool autoIncrement
+    public string sql
+    public parse.Ast defs        // the CREATE TABLE statement's tree, for CHECK constraints
+    public List<long> checks
+}
+
+// The affinity of a declared type ("Datatypes In SQLite" section 3.1).
+function AffinityOf(string_view type) -> int {
+    string u = parse.UpperText(type)
+    string_view t = u.AsStr()
+    if (t.Find("INT") >= 0) {
+        return kAffInteger
+    }
+    if (t.Find("CHAR") >= 0 || t.Find("CLOB") >= 0 || t.Find("TEXT") >= 0) {
+        return kAffText
+    }
+    if (t.Find("BLOB") >= 0 || t.length == 0) {
+        return kAffBlob
+    }
+    if (t.Find("REAL") >= 0 || t.Find("FLOA") >= 0 || t.Find("DOUB") >= 0) {
+        return kAffReal
+    }
+    return kAffNumeric
+}
+
+function Err(string_view message) -> db.DbError {
+    return db.DbError.Query(string("SQLITE_ERROR"), string(message))
+}
+function ErrText(own string message) -> db.DbError {
+    return db.DbError.Query(string("SQLITE_ERROR"), message)
+}
+// sqlite_schema and sqlite_sequence change only through the statements that own them.
+function RefuseInternal(string_view name) throws db.DbError {
+    if (db.SameName(name, "sqlite_schema") || db.SameName(name, "sqlite_master") || db.SameName(name, "sqlite_sequence")) {
+        throw ErrText($"table {name} may not be modified")
+    }
+}
+
+function ConstraintErr(own string message) -> db.DbError {
+    return db.DbError.Constraint(string("SQLITE_CONSTRAINT"), message)
+}
+
+// ---- values: conversions and arithmetic ("Datatypes In SQLite" sections 3 and 4)
+
+// The number a text starts with, as CAST and arithmetic read it ("12abc" is 12, "x" is 0).
+function NumericPrefix(string_view s) -> db.Value {
+    string_view t = s.Trim()
+    double d = 0.0
+    int status = 0
+    unsigned long used = ReadF64Prefix(t, ref d, ref status)
+    if (used == 0) {
+        return db.Value.Int(0)
+    }
+    long n = 0
+    int st2 = 0
+    unsigned long usedInt = ReadI64Prefix(t, ref n, ref st2)
+    if (usedInt == used && st2 == 0) {
+        return db.Value.Int(n)
+    }
+    return db.Value.Real(d)
+}
+
+// The whole text as a number when it is one (spaces around allowed), else nothing: what numeric affinity converts.
+function WholeNumber(string_view s) -> db.Value? {
+    string_view t = s.Trim()
+    if (t.length == 0) {
+        return Optional<db.Value>.None
+    }
+    long n = 0
+    if (ParseI64(t, ref n)) {
+        return Optional<db.Value>.Has(db.Value.Int(n))
+    }
+    double d = 0.0
+    int status = 0
+    unsigned long used = ReadF64Prefix(t, ref d, ref status)
+    if (used == t.length && used > 0) {
+        return Optional<db.Value>.Has(db.Value.Real(d))
+    }
+    return Optional<db.Value>.None
+}
+
+// A value given a column's affinity, as an INSERT or UPDATE stores it.
+function Apply(int affinity, own db.Value v) -> db.Value {
+    if (affinity == kAffText) {
+        match (v) {
+            Int(n) => return db.Value.Text($"{n}")
+            Real(d) => return db.Value.Text(RealText(d))
+            _ => return v
+        }
+    }
+    if (affinity == kAffNumeric || affinity == kAffInteger) {
+        match (v) {
+            Text(t) => {
+                db.Value? n = WholeNumber(t.AsStr())
+                match (n) {
+                    Has(x) => return IntegralReal(x.Copy())
+                    None => return v
+                }
+            }
+            Real(d) => return IntegralReal(db.Value.Real(d))
+            _ => return v
+        }
+    }
+    if (affinity == kAffReal) {
+        match (v) {
+            Int(n) => return db.Value.Real(n as double)
+            Text(t) => {
+                db.Value? n = WholeNumber(t.AsStr())
+                match (n) {
+                    Has(x) => {
+                        match (x) {
+                            Int(i) => return db.Value.Real(i as double)
+                            _ => return x.Copy()
+                        }
+                    }
+                    None => return v
+                }
+            }
+            _ => return v
+        }
+    }
+    return v
+}
+
+// A real that is a whole number in range becomes an integer (numeric affinity).
+function IntegralReal(own db.Value v) -> db.Value {
+    match (v) {
+        Real(d) => {
+            if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+                long n = d as long
+                if ((n as double) == d) {
+                    return db.Value.Int(n)
+                }
+            }
+            return v
+        }
+        _ => return v
+    }
+}
+
+// A real as text: the shortest form that reads back as the same double, always with a point or exponent.
+public function RealText(double d) -> string {
+    string out = string("")
+    out.AppendF64(d)
+    string_view t = out.AsStr()
+    if (t.Find(".") < 0 && t.Find("e") < 0 && t.Find("n") < 0 && t.Find("i") < 0) {
+        out.Append(".0")
+    }
+    return out
+}
+
+public function TextOf(db.Value v) -> string {
+    match (v) {
+        Null => return string("")
+        Int(n) => return $"{n}"
+        Real(d) => return RealText(d)
+        Text(t) => return t.Copy()
+        Blob(b) => return b.Copy()
+    }
+}
+
+// The value as a number for arithmetic: NULL stays NULL.
+function NumberOf(db.Value v) -> db.Value {
+    match (v) {
+        Null => return db.Value.Null
+        Int(n) => return db.Value.Int(n)
+        Real(d) => return db.Value.Real(d)
+        Text(t) => return NumericPrefix(t.AsStr())
+        Blob(b) => return NumericPrefix(b.AsStr())
+    }
+}
+
+function AsDouble(db.Value v) -> double {
+    match (v) {
+        Int(n) => return n as double
+        Real(d) => return d
+        _ => return 0.0
+    }
+}
+
+function IsRealValue(db.Value v) -> bool {
+    match (v) {
+        Real(_d) => return true
+        _ => return false
+    }
+}
+
+// 1 true, 0 false, -1 NULL (a value used as a condition: a number that is not zero is true).
+function Truth(db.Value v) -> int {
+    match (v) {
+        Null => return -1
+        Int(n) => {
+            if (n != 0) {
+                return 1
+            }
+            return 0
+        }
+        Real(d) => {
+            if (d != 0.0) {
+                return 1
+            }
+            return 0
+        }
+        _ => {
+            db.Value n = NumberOf(v)
+            if (AsDouble(n) != 0.0) {
+                return 1
+            }
+            return 0
+        }
+    }
+}
+
+function TruthValue(int t) -> db.Value {
+    if (t < 0) {
+        return db.Value.Null
+    }
+    return db.Value.Int(t as long)
+}
+
+// Whole-number arithmetic that turns into real arithmetic when the result does not fit 64 bits, as SQLite's does.
+function Arith(string_view op, db.Value a, db.Value b) -> db.Value {
+    db.Value x = NumberOf(a)
+    db.Value y = NumberOf(b)
+    if (db.IsNull(x) || db.IsNull(y)) {
+        return db.Value.Null
+    }
+    if (!IsRealValue(x) && !IsRealValue(y)) {
+        long i = 0
+        long j = 0
+        match (x) {
+            Int(n) => i = n
+            _ => {}
+        }
+        match (y) {
+            Int(n) => j = n
+            _ => {}
+        }
+        if (op == "+") {
+            long r = i +% j
+            if ((i >= 0) == (j >= 0) && (r >= 0) != (i >= 0)) {
+                return db.Value.Real((i as double) + (j as double))
+            }
+            return db.Value.Int(r)
+        }
+        if (op == "-") {
+            long r = i -% j
+            if ((i >= 0) != (j >= 0) && (r >= 0) != (i >= 0)) {
+                return db.Value.Real((i as double) - (j as double))
+            }
+            return db.Value.Int(r)
+        }
+        if (op == "*") {
+            if (i != 0 && j != 0) {
+                long r = i *% j
+                if (r / j != i || (i == -1 && j == -9223372036854775807 - 1) || (j == -1 && i == -9223372036854775807 - 1)) {
+                    return db.Value.Real((i as double) * (j as double))
+                }
+                return db.Value.Int(r)
+            }
+            return db.Value.Int(0)
+        }
+        if (op == "/") {
+            if (j == 0) {
+                return db.Value.Null
+            }
+            if (i == -9223372036854775807 - 1 && j == -1) {
+                return db.Value.Real(9223372036854775808.0)
+            }
+            return db.Value.Int(i / j)
+        }
+        if (op == "%") {
+            if (j == 0) {
+                return db.Value.Null
+            }
+            if (j == -1) {
+                return db.Value.Int(0)
+            }
+            return db.Value.Int(i % j)
+        }
+    }
+    double p = AsDouble(x)
+    double q = AsDouble(y)
+    if (op == "+") {
+        return db.Value.Real(p + q)
+    }
+    if (op == "-") {
+        return db.Value.Real(p - q)
+    }
+    if (op == "*") {
+        return db.Value.Real(p * q)
+    }
+    if (op == "/") {
+        if (q == 0.0) {
+            return db.Value.Null
+        }
+        return db.Value.Real(p / q)
+    }
+    // % on reals works on their whole parts
+    long pi = p as long
+    long qi = q as long
+    if (qi == 0) {
+        return db.Value.Null
+    }
+    return db.Value.Real((pi % qi) as double)
+}
+
+function IntOf(db.Value v) -> long {
+    db.Value n = NumberOf(v)
+    match (n) {
+        Int(i) => return i
+        Real(d) => {
+            if (d >= 9223372036854775807.0) {
+                return 9223372036854775807
+            }
+            if (d <= -9223372036854775808.0) {
+                return -9223372036854775807 - 1
+            }
+            return d as long
+        }
+        _ => return 0
+    }
+}
+
+// LIKE: % any run, _ any one character, ASCII letters match either case, `escape` (or 0) quotes the next character.
+public function Like(string_view text, string_view pattern, unsigned int escape) -> bool {
+    return LikeAt(text, 0, pattern, 0, escape, false)
+}
+public function Glob(string_view text, string_view pattern) -> bool {
+    return LikeAt(text, 0, pattern, 0, 0, true)
+}
+
+function LikeAt(string_view t, unsigned long ti, string_view p, unsigned long pi, unsigned int escape, bool glob) -> bool {
+    unsigned long i = ti
+    unsigned long k = pi
+    while (k < p.length) {
+        unsigned char c = p[k]
+        if (!glob && escape != 0 && (c as unsigned int) == escape && k + 1 < p.length) {
+            if (i >= t.length || !SameChar(t[i], p[k + 1], glob)) {
+                return false
+            }
+            i++
+            k = k + 2
+            continue
+        }
+        bool many = (!glob && c == 37) || (glob && c == 42)
+        bool one = (!glob && c == 95) || (glob && c == 63)
+        if (many) {
+            while (k < p.length && ((!glob && p[k] == 37) || (glob && p[k] == 42))) {
+                k++
+            }
+            if (k == p.length) {
+                return true
+            }
+            for (unsigned long j = i; j <= t.length; j++) {
+                if (j < t.length && (t[j] & 192) == 128) {
+                    continue  // not the start of a character
+                }
+                if (LikeAt(t, j, p, k, escape, glob)) {
+                    return true
+                }
+            }
+            return false
+        }
+        if (one) {
+            if (i >= t.length) {
+                return false
+            }
+            i++
+            while (i < t.length && (t[i] & 192) == 128) {
+                i++
+            }
+            k++
+            continue
+        }
+        if (i >= t.length || !SameChar(t[i], c, glob)) {
+            return false
+        }
+        i++
+        k++
+    }
+    return i == t.length
+}
+
+function SameChar(unsigned char a, unsigned char b, bool exact) -> bool {
+    if (exact) {
+        return a == b
+    }
+    return db.LowerByte(a) == db.LowerByte(b)
+}
+
+// ---- evaluation
+
+// The rows the expressions read: one per FROM source (the outer query's sources first in a subquery).
+public struct Ctx {
+    public List<List<db.Value>> rows
+    public List<long> rowids
+    public List<bool> nulls          // a LEFT JOIN's row of NULLs
+    public List<db.Value> params
+    // aggregation: the rows of the group being shown (each a copy of `rows` and `rowids`)
+    public List<List<List<db.Value>>> group
+    public List<List<long>> groupIds
+    public bool grouped
+}
+
+// A FROM source as a plan sees it.
+struct Source : Copying {
+    public string name     // the alias, or the table's name
+    public List<string> cols
+    public long table = -1 // position in Engine.tables, or -1 for a subquery's rows
+    public List<List<db.Value>> rows  // a subquery's rows
+    public long rowidAlias = -1
+}
+
+function IsAggregateName(string_view n, unsigned long args) -> bool {
+    if (n == "COUNT" || n == "SUM" || n == "TOTAL" || n == "AVG" || n == "GROUP_CONCAT" || n == "STRING_AGG") {
+        return true
+    }
+    return (n == "MIN" || n == "MAX") && args <= 1
+}
+
+public struct Engine {
+    public file.File f
+    public List<Table> tables
+    public List<Index> indexes
+    public bool autocommit = true
+    public List<string> savepoints  // names, outermost first
+    public List<unsigned long> savepointMarks
+    public bool savepointBegan      // the outermost SAVEPOINT started the transaction
+    public long lastRowid
+    public long changes
+    public long totalChanges
+    List<Source> sources            // the plan being run (outer queries' sources first)
+
+    public constructor(own file.File ff) {
+        f = ff
+        tables = List<Table>()
+        indexes = List<Index>()
+        autocommit = true
+        savepoints = List<string>()
+        savepointMarks = List<unsigned long>()
+        savepointBegan = false
+        lastRowid = 0
+        changes = 0
+        totalChanges = 0
+        sources = List<Source>()
+    }
+
+    // ---- the schema, read from sqlite_schema (page 1)
+
+    public function LoadSchema(ref this) throws db.DbError {
+        tables.Clear()
+        indexes.Clear()
+        // the schema table itself, readable as sqlite_schema (and its old name sqlite_master)
+        Table schema = Table()
+        schema.name = string("sqlite_schema")
+        schema.root = 1
+        schema.sql = string("CREATE TABLE sqlite_schema(type text, name text, tbl_name text, rootpage integer, sql text)")
+        schema.defs = try parse.Parse(schema.sql.AsStr())
+        try this.DefineColumns(ref schema)
+        tables.Push(schema)
+        List<List<db.Value>> rows = List<List<db.Value>>()
+        file.Cursor c = file.OpenCursor(1)
+        try c.First(ref f)
+        while (c.valid) {
+            string rec = try c.Record(ref f)
+            rows.Push(try file.DecodeRecord(rec.AsStr()))
+            try c.Next(ref f)
+        }
+        for (unsigned long i = 0; i < rows.Length(); i++) {
+            if (rows[i].Length() < 5) {
+                throw file.Corrupt("a schema row has fewer than 5 values")
+            }
+            string kind = TextOf(rows[i][0])
+            if (kind.AsStr() == "table") {
+                Table t = Table()
+                t.name = TextOf(rows[i][1])
+                t.root = IntOf(rows[i][3]) as unsigned long
+                t.sql = TextOf(rows[i][4])
+                t.defs = try parse.Parse(t.sql.AsStr())
+                if (t.defs.stmts.Length() != 1 || t.defs.stmts[0].kind != parse.StmtKind.CreateTable) {
+                    throw file.Corrupt($"the schema of {t.name} is not a CREATE TABLE")
+                }
+                if (t.defs.stmts[0].def.withoutRowid) {
+                    throw db.DbError.Unsupported($"{t.name} is a WITHOUT ROWID table, which is not read yet")
+                }
+                try this.DefineColumns(ref t)
+                tables.Push(t)
+            }
+        }
+        for (unsigned long i = 0; i < rows.Length(); i++) {
+            string kind = TextOf(rows[i][0])
+            if (kind.AsStr() == "index") {
+                Index x = Index()
+                x.name = TextOf(rows[i][1])
+                x.table = TextOf(rows[i][2])
+                x.root = IntOf(rows[i][3]) as unsigned long
+                long t = this.FindTable(x.table.AsStr())
+                if (t < 0) {
+                    throw file.Corrupt($"the index {x.name} is on a missing table")
+                }
+                if (db.IsNull(rows[i][4])) {
+                    // an automatic index for a UNIQUE or PRIMARY KEY constraint: sqlite_autoindex_TABLE_N
+                    List<List<long>> groups = this.UniqueGroups(t as unsigned long)
+                    string_view nm = x.name.AsStr()
+                    long under = nm.FindLast("_")
+                    long n = 0
+                    if (under < 0 || !ParseI64(ByteRange(nm, (under + 1) as unsigned long, nm.length), ref n) || n < 1 || (n as unsigned long) > groups.Length()) {
+                        throw file.Corrupt($"the automatic index {x.name} does not match its table's constraints")
+                    }
+                    x.cols = groups[(n - 1) as unsigned long].Copy()
+                    x.unique = true
+                } else {
+                    x.sql = TextOf(rows[i][4])
+                    parse.Ast a = try parse.Parse(x.sql.AsStr())
+                    if (a.stmts.Length() != 1 || a.stmts[0].kind != parse.StmtKind.CreateIndex) {
+                        throw file.Corrupt($"the schema of {x.name} is not a CREATE INDEX")
+                    }
+                    x.unique = a.stmts[0].unique
+                    for (unsigned long k = 0; k < a.stmts[0].columns.Length(); k++) {
+                        long col = ColumnIndex(tables[t as unsigned long], a.stmts[0].columns[k].AsStr())
+                        if (col < 0) {
+                            throw file.Corrupt($"the index {x.name} names a missing column")
+                        }
+                        x.cols.Push(col)
+                    }
+                }
+                indexes.Push(x)
+            } else if (kind.AsStr() == "view" || kind.AsStr() == "trigger") {
+                throw db.DbError.Unsupported(string("the database has views or triggers, which are not run yet"))
+            }
+        }
+    }
+
+    function DefineColumns(ref this, ref Table t) throws db.DbError {
+        t.cols.Clear()
+        t.checks = t.defs.stmts[0].def.checks.Copy()
+        for (unsigned long k = 0; k < t.defs.stmts[0].def.columns.Length(); k++) {
+            Column col = try this.MakeColumn(ref t.defs, k)
+            t.cols.Push(col)
+        }
+        t.rowidAlias = -1
+        t.autoIncrement = false
+        for (unsigned long k = 0; k < t.defs.stmts[0].def.columns.Length(); k++) {
+            if (t.defs.stmts[0].def.columns[k].primaryKey) {
+                if (db.SameName(t.defs.stmts[0].def.columns[k].type.AsStr(), "INTEGER") && !t.defs.stmts[0].def.columns[k].desc) {
+                    t.rowidAlias = k as long
+                    t.autoIncrement = t.defs.stmts[0].def.columns[k].autoIncrement
+                }
+            }
+        }
+        if (t.defs.stmts[0].def.primaryKey.Length() == 1) {
+            long k = ColumnIndex(t, t.defs.stmts[0].def.primaryKey[0].AsStr())
+            if (k < 0) {
+                throw ErrText($"the primary key of {t.name} names a missing column")
+            }
+            if (db.SameName(t.cols[k as unsigned long].type.AsStr(), "INTEGER")) {
+                t.rowidAlias = k
+            }
+        }
+        for (unsigned long k = 0; k < t.defs.stmts[0].def.primaryKey.Length(); k++) {
+            long col = ColumnIndex(t, t.defs.stmts[0].def.primaryKey[k].AsStr())
+            if (col < 0) {
+                throw ErrText($"the primary key of {t.name} names a missing column")
+            }
+        }
+    }
+
+    function MakeColumn(ref this, ref parse.Ast defs, unsigned long k) -> Column throws db.DbError {
+        Column col = Column()
+        col.name = defs.stmts[0].def.columns[k].name.Copy()
+        col.type = defs.stmts[0].def.columns[k].type.Copy()
+        col.affinity = AffinityOf(col.type.AsStr())
+        col.notNull = defs.stmts[0].def.columns[k].notNull
+        col.nocase = defs.stmts[0].def.columns[k].collate.AsStr() == "NOCASE"
+        long d = defs.stmts[0].def.columns[k].defaultExpr
+        if (d >= 0) {
+            col.hasDefault = true
+            parse.Expr de = defs.exprs[d as unsigned long].Copy()
+            if (de.kind == parse.ExprKind.Call && (de.name.AsStr() == "CURRENT_TIMESTAMP" || de.name.AsStr() == "CURRENT_DATE" || de.name.AsStr() == "CURRENT_TIME")) {
+                col.defaultNow = true
+                col.defaultNowKind = de.name.Copy()
+            } else {
+                Ctx c = Ctx()
+                col.defaultValue = try this.Eval(ref defs, ref c, d)
+            }
+        }
+        return col
+    }
+
+    // The column groups that need a unique automatic index, in the order SQLite numbers them: each column's PRIMARY KEY
+    // (when it is not the rowid) and UNIQUE in column order, then the table's PRIMARY KEY (...) and UNIQUE (...).
+    function UniqueGroups(this, unsigned long t) -> List<List<long>> {
+        List<List<long>> out = List<List<long>>()
+        Table tb = tables[t].Copy()
+        for (unsigned long k = 0; k < tb.defs.stmts[0].def.columns.Length(); k++) {
+            if (tb.defs.stmts[0].def.columns[k].primaryKey && tb.rowidAlias != k as long) {
+                List<long> g = List<long>()
+                g.Push(k as long)
+                AddGroup(ref out, g)
+            }
+            if (tb.defs.stmts[0].def.columns[k].unique) {
+                List<long> g = List<long>()
+                g.Push(k as long)
+                AddGroup(ref out, g)
+            }
+        }
+        if (tb.defs.stmts[0].def.primaryKey.Length() > 0 && !(tb.defs.stmts[0].def.primaryKey.Length() == 1 && tb.rowidAlias >= 0)) {
+            List<long> g = List<long>()
+            for (unsigned long k = 0; k < tb.defs.stmts[0].def.primaryKey.Length(); k++) {
+                g.Push(ColumnIndex(tb, tb.defs.stmts[0].def.primaryKey[k].AsStr()))
+            }
+            AddGroup(ref out, g)
+        }
+        for (unsigned long u = 0; u < tb.defs.stmts[0].def.uniques.Length(); u++) {
+            List<long> g = List<long>()
+            for (unsigned long k = 0; k < tb.defs.stmts[0].def.uniques[u].Length(); k++) {
+                g.Push(ColumnIndex(tb, tb.defs.stmts[0].def.uniques[u][k].AsStr()))
+            }
+            AddGroup(ref out, g)
+        }
+        return out
+    }
+
+    public function FindTable(this, string_view name) -> long {
+        if (db.SameName(name, "sqlite_master")) {
+            return 0
+        }
+        for (unsigned long i = 0; i < tables.Length(); i++) {
+            if (db.SameName(tables[i].name.AsStr(), name)) {
+                return i as long
+            }
+        }
+        return -1
+    }
+    function FindIndex(this, string_view name) -> long {
+        for (unsigned long i = 0; i < indexes.Length(); i++) {
+            if (db.SameName(indexes[i].name.AsStr(), name)) {
+                return i as long
+            }
+        }
+        return -1
+    }
+
+    // ---- expressions
+
+    // The value of expression `e` of `a` with the rows in `c`.
+    public function Eval(ref this, ref parse.Ast a, ref Ctx c, long e) -> db.Value throws db.DbError {
+        parse.ExprKind kind = a.exprs[e as unsigned long].kind
+        if (kind == parse.ExprKind.Literal) {
+            return a.exprs[e as unsigned long].value.Copy()
+        }
+        if (kind == parse.ExprKind.Param) {
+            long p = a.exprs[e as unsigned long].param
+            if (p < 0 || (p as unsigned long) >= c.params.Length()) {
+                throw Err("a parameter has no value")
+            }
+            return c.params[p as unsigned long].Copy()
+        }
+        if (kind == parse.ExprKind.Column) {
+            long s = a.exprs[e as unsigned long].source
+            long col = a.exprs[e as unsigned long].column
+            if (s < 0) {
+                throw ErrText($"no such column: {a.exprs[e as unsigned long].text}")
+            }
+            unsigned long si = s as unsigned long
+            if (si >= c.rows.Length() || c.nulls[si]) {
+                return db.Value.Null
+            }
+            if (col < 0) {
+                return db.Value.Int(c.rowids[si])
+            }
+            if ((col as unsigned long) >= c.rows[si].Length()) {
+                return db.Value.Null
+            }
+            return c.rows[si][col as unsigned long].Copy()
+        }
+        if (kind == parse.ExprKind.Unary) {
+            db.Value v = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].a)
+            string_view op = a.exprs[e as unsigned long].op.AsStr()
+            if (op == "NOT") {
+                int t = Truth(v)
+                if (t < 0) {
+                    return db.Value.Null
+                }
+                return db.Value.Int((1 - t) as long)
+            }
+            if (op == "-") {
+                db.Value n = NumberOf(v)
+                match (n) {
+                    Int(i) => {
+                        if (i == -9223372036854775807 - 1) {
+                            return db.Value.Real(9223372036854775808.0)
+                        }
+                        return db.Value.Int(-i)
+                    }
+                    Real(d) => return db.Value.Real(-d)
+                    _ => return db.Value.Null
+                }
+            }
+            if (op == "~") {
+                if (db.IsNull(v)) {
+                    return db.Value.Null
+                }
+                return db.Value.Int(~IntOf(v))
+            }
+            return v
+        }
+        if (kind == parse.ExprKind.Binary) {
+            return try this.EvalBinary(ref a, ref c, e)
+        }
+        if (kind == parse.ExprKind.IsNull) {
+            db.Value v = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].a)
+            bool isNull = db.IsNull(v)
+            return db.Bool(isNull != a.exprs[e as unsigned long].not)
+        }
+        if (kind == parse.ExprKind.Between) {
+            db.Value v = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].a)
+            db.Value lo = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].b)
+            db.Value hi = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].c)
+            int aff = this.AffinityOfExpr(ref a, a.exprs[e as unsigned long].a)
+            int t1 = CompareTruth(v, lo, ">=", aff, 0)
+            int t2 = CompareTruth(v, hi, "<=", aff, 0)
+            int t = And3(t1, t2)
+            if (a.exprs[e as unsigned long].not) {
+                t = Not3(t)
+            }
+            return TruthValue(t)
+        }
+        if (kind == parse.ExprKind.Like) {
+            db.Value v = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].a)
+            db.Value p = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].b)
+            if (db.IsNull(v) || db.IsNull(p)) {
+                return db.Value.Null
+            }
+            unsigned int escape = 0
+            if (a.exprs[e as unsigned long].c >= 0) {
+                db.Value x = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].c)
+                string xs = TextOf(x)
+                if (xs.Length() != 1) {
+                    throw Err("ESCAPE expression must be a single character")
+                }
+                escape = xs.AsStr()[0] as unsigned int
+            }
+            string vt = TextOf(v)
+            string pt = TextOf(p)
+            bool r = false
+            if (a.exprs[e as unsigned long].op.AsStr() == "GLOB") {
+                r = Glob(vt.AsStr(), pt.AsStr())
+            } else {
+                r = Like(vt.AsStr(), pt.AsStr(), escape)
+            }
+            return db.Bool(r != a.exprs[e as unsigned long].not)
+        }
+        if (kind == parse.ExprKind.InList) {
+            db.Value v = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].a)
+            int aff = this.AffinityOfExpr(ref a, a.exprs[e as unsigned long].a)
+            List<long> items = a.exprs[e as unsigned long].args.Copy()
+            int t = 0
+            for (unsigned long i = 0; i < items.Length(); i++) {
+                db.Value w = try this.Eval(ref a, ref c, items[i])
+                int r = CompareTruth(v, w, "=", aff, 0)
+                if (r == 1) {
+                    t = 1
+                    break
+                }
+                if (r < 0) {
+                    t = -1
+                }
+            }
+            if (items.Length() == 0) {
+                t = 0
+            }
+            if (a.exprs[e as unsigned long].not) {
+                t = Not3(t)
+            }
+            return TruthValue(t)
+        }
+        if (kind == parse.ExprKind.InSelect) {
+            db.Value v = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].a)
+            int aff = this.AffinityOfExpr(ref a, a.exprs[e as unsigned long].a)
+            db.Result r = try this.RunSubquery(ref a, ref c, a.exprs[e as unsigned long].select)
+            int t = 0
+            for (unsigned long i = 0; i < r.rows.Length(); i++) {
+                int m = CompareTruth(v, r.rows[i][0], "=", aff, 0)
+                if (m == 1) {
+                    t = 1
+                    break
+                }
+                if (m < 0) {
+                    t = -1
+                }
+            }
+            if (a.exprs[e as unsigned long].not) {
+                t = Not3(t)
+            }
+            return TruthValue(t)
+        }
+        if (kind == parse.ExprKind.Exists) {
+            db.Result r = try this.RunSubquery(ref a, ref c, a.exprs[e as unsigned long].select)
+            bool any = r.rows.Length() > 0
+            return db.Bool(any != a.exprs[e as unsigned long].not)
+        }
+        if (kind == parse.ExprKind.Subquery) {
+            db.Result r = try this.RunSubquery(ref a, ref c, a.exprs[e as unsigned long].select)
+            if (r.rows.Length() == 0 || r.rows[0].Length() == 0) {
+                return db.Value.Null
+            }
+            return r.rows[0][0].Copy()
+        }
+        if (kind == parse.ExprKind.Case) {
+            List<long> parts = a.exprs[e as unsigned long].args.Copy()
+            long base = a.exprs[e as unsigned long].a
+            db.Value subject = db.Value.Null
+            if (base >= 0) {
+                subject = try this.Eval(ref a, ref c, base)
+            }
+            for (unsigned long i = 0; i + 1 < parts.Length(); i = i + 2) {
+                db.Value w = try this.Eval(ref a, ref c, parts[i])
+                bool hit = false
+                if (base >= 0) {
+                    hit = CompareTruth(subject, w, "=", kAffBlob, kAffBlob) == 1
+                } else {
+                    hit = Truth(w) == 1
+                }
+                if (hit) {
+                    return try this.Eval(ref a, ref c, parts[i + 1])
+                }
+            }
+            if (a.exprs[e as unsigned long].c >= 0) {
+                return try this.Eval(ref a, ref c, a.exprs[e as unsigned long].c)
+            }
+            return db.Value.Null
+        }
+        if (kind == parse.ExprKind.Cast) {
+            db.Value v = try this.Eval(ref a, ref c, a.exprs[e as unsigned long].a)
+            return Cast(v, AffinityOf(a.exprs[e as unsigned long].name.AsStr()))
+        }
+        if (kind == parse.ExprKind.Collate) {
+            return try this.Eval(ref a, ref c, a.exprs[e as unsigned long].a)
+        }
+        if (kind == parse.ExprKind.Call) {
+            return try this.Call(ref a, ref c, e)
+        }
+        if (kind == parse.ExprKind.Star) {
+            throw Err("* is only allowed in a result list and count(*)")
+        }
+        throw Err("this expression is not supported")
+    }
+
+    function EvalBinary(ref this, ref parse.Ast a, ref Ctx c, long e) -> db.Value throws db.DbError {
+        string op = a.exprs[e as unsigned long].op.Copy()
+        string_view o = op.AsStr()
+        long left = a.exprs[e as unsigned long].a
+        long right = a.exprs[e as unsigned long].b
+        if (o == "AND") {
+            int x = Truth(try this.Eval(ref a, ref c, left))
+            if (x == 0) {
+                return db.Value.Int(0)
+            }
+            int y = Truth(try this.Eval(ref a, ref c, right))
+            return TruthValue(And3(x, y))
+        }
+        if (o == "OR") {
+            int x = Truth(try this.Eval(ref a, ref c, left))
+            if (x == 1) {
+                return db.Value.Int(1)
+            }
+            int y = Truth(try this.Eval(ref a, ref c, right))
+            return TruthValue(Or3(x, y))
+        }
+        db.Value x = try this.Eval(ref a, ref c, left)
+        db.Value y = try this.Eval(ref a, ref c, right)
+        if (o == "=" || o == "!=" || o == "<" || o == "<=" || o == ">" || o == ">=") {
+            int ax = this.AffinityOfExpr(ref a, left)
+            int ay = this.AffinityOfExpr(ref a, right)
+            return TruthValue(CompareTruth(x, y, o, ax, ay))
+        }
+        if (o == "IS" || o == "IS NOT") {
+            bool same = false
+            if (db.IsNull(x) || db.IsNull(y)) {
+                same = db.IsNull(x) && db.IsNull(y)
+            } else {
+                int ax = this.AffinityOfExpr(ref a, left)
+                int ay = this.AffinityOfExpr(ref a, right)
+                same = CompareTruth(x, y, "=", ax, ay) == 1
+            }
+            if (o == "IS NOT") {
+                same = !same
+            }
+            return db.Bool(same)
+        }
+        if (o == "||") {
+            if (db.IsNull(x) || db.IsNull(y)) {
+                return db.Value.Null
+            }
+            string s = TextOf(x)
+            s.Append((TextOf(y)).AsStr())
+            return db.Value.Text(s)
+        }
+        if (o == "&" || o == "|" || o == "<<" || o == ">>") {
+            if (db.IsNull(x) || db.IsNull(y)) {
+                return db.Value.Null
+            }
+            long i = IntOf(x)
+            long j = IntOf(y)
+            if (o == "&") {
+                return db.Value.Int(i & j)
+            }
+            if (o == "|") {
+                return db.Value.Int(i | j)
+            }
+            bool leftShift = o == "<<"
+            if (j < 0) {
+                j = -j
+                leftShift = !leftShift
+            }
+            if (j >= 64) {
+                if (!leftShift && i < 0) {
+                    return db.Value.Int(-1)
+                }
+                return db.Value.Int(0)
+            }
+            if (leftShift) {
+                return db.Value.Int(((i as unsigned long) << (j as unsigned long)) as long)
+            }
+            return db.Value.Int(i >> j)
+        }
+        return Arith(o, x, y)
+    }
+
+    // A column's affinity (expressions have none: kAffBlob).
+    function AffinityOfExpr(this, ref parse.Ast a, long e) -> int {
+        if (a.exprs[e as unsigned long].kind == parse.ExprKind.Column) {
+            long s = a.exprs[e as unsigned long].source
+            long col = a.exprs[e as unsigned long].column
+            if (s >= 0 && (s as unsigned long) < sources.Length()) {
+                if (col < 0) {
+                    return kAffInteger
+                }
+                long t = sources[s as unsigned long].table
+                if (t >= 0 && (col as unsigned long) < tables[t as unsigned long].cols.Length()) {
+                    return tables[t as unsigned long].cols[col as unsigned long].affinity
+                }
+            }
+        }
+        if (a.exprs[e as unsigned long].kind == parse.ExprKind.Cast) {
+            return AffinityOf(a.exprs[e as unsigned long].name.AsStr())
+        }
+        return kAffBlob
+    }
+
+    // ---- functions (lang_corefunc.html and lang_aggfunc.html)
+
+    function Call(ref this, ref parse.Ast a, ref Ctx c, long e) -> db.Value throws db.DbError {
+        string name = a.exprs[e as unsigned long].name.Copy()
+        string_view n = name.AsStr()
+        List<long> args = a.exprs[e as unsigned long].args.Copy()
+        if (IsAggregateName(n, args.Length())) {
+            if (!c.grouped) {
+                throw ErrText($"misuse of aggregate function {n}()")
+            }
+            return try this.Aggregate(ref a, ref c, e)
+        }
+        if (n == "CURRENT_TIMESTAMP" || n == "CURRENT_DATE" || n == "CURRENT_TIME") {
+            return db.Value.Text(NowText(n))
+        }
+        List<db.Value> v = List<db.Value>()
+        if (n != "COALESCE" && n != "IFNULL" && n != "IIF") {
+            for (unsigned long i = 0; i < args.Length(); i++) {
+                v.Push(try this.Eval(ref a, ref c, args[i]))
+            }
+        }
+        if (n == "COALESCE" || n == "IFNULL") {
+            if (args.Length() < 2) {
+                throw ErrText($"wrong number of arguments to function {n}()")
+            }
+            for (unsigned long i = 0; i < args.Length(); i++) {
+                db.Value x = try this.Eval(ref a, ref c, args[i])
+                if (!db.IsNull(x)) {
+                    return x
+                }
+            }
+            return db.Value.Null
+        }
+        if (n == "IIF") {
+            try NeedArgs(n, args.Length(), 3, 3)
+            if (Truth(try this.Eval(ref a, ref c, args[0])) == 1) {
+                return try this.Eval(ref a, ref c, args[1])
+            }
+            return try this.Eval(ref a, ref c, args[2])
+        }
+        if (n == "MIN" || n == "MAX") {
+            // the scalar forms, with two or more arguments: NULL if any is NULL
+            unsigned long best = 0
+            for (unsigned long i = 0; i < v.Length(); i++) {
+                if (db.IsNull(v[i])) {
+                    return db.Value.Null
+                }
+                int cmp = file.CompareValues(v[i], v[best])
+                if ((n == "MIN" && cmp < 0) || (n == "MAX" && cmp > 0)) {
+                    best = i
+                }
+            }
+            return v[best].Copy()
+        }
+        if (n == "LAST_INSERT_ROWID") {
+            return db.Value.Int(lastRowid)
+        }
+        if (n == "CHANGES") {
+            return db.Value.Int(changes)
+        }
+        if (n == "TOTAL_CHANGES") {
+            return db.Value.Int(totalChanges)
+        }
+        if (n == "SQLITE_VERSION") {
+            return db.Text("3.46.0 (okay.db.sqlite)")
+        }
+        if (v.Length() == 0) {
+            throw ErrText($"no such function: {n}")
+        }
+        if (n == "ABS") {
+            try NeedArgs(n, v.Length(), 1, 1)
+            if (db.IsNull(v[0])) {
+                return db.Value.Null
+            }
+            db.Value x = NumberOf(v[0])
+            match (x) {
+                Int(i) => {
+                    if (i == -9223372036854775807 - 1) {
+                        throw Err("integer overflow")
+                    }
+                    if (i < 0) {
+                        return db.Value.Int(-i)
+                    }
+                    return db.Value.Int(i)
+                }
+                Real(d) => return db.Value.Real(math.Abs(d))
+                _ => return db.Value.Null
+            }
+        }
+        if (n == "TYPEOF") {
+            try NeedArgs(n, v.Length(), 1, 1)
+            match (v[0]) {
+                Null => return db.Text("null")
+                Int(_i) => return db.Text("integer")
+                Real(_d) => return db.Text("real")
+                Text(_t) => return db.Text("text")
+                Blob(_b) => return db.Text("blob")
+            }
+        }
+        if (n == "NULLIF") {
+            try NeedArgs(n, v.Length(), 2, 2)
+            if (CompareTruth(v[0], v[1], "=", kAffBlob, kAffBlob) == 1) {
+                return db.Value.Null
+            }
+            return v[0].Copy()
+        }
+        if (db.IsNull(v[0]) && n != "QUOTE" && n != "PRINTF" && n != "CHAR") {
+            return db.Value.Null
+        }
+        if (n == "LOWER" || n == "UPPER") {
+            try NeedArgs(n, v.Length(), 1, 1)
+            string s = TextOf(v[0])
+            string out = string("")
+            for (unsigned long i = 0; i < s.Length(); i++) {
+                unsigned char ch = s.AsStr()[i]
+                if (n == "LOWER") {
+                    out.PushByte(db.LowerByte(ch))
+                } else if (ch >= 97 && ch <= 122) {
+                    out.PushByte(ch - 32)
+                } else {
+                    out.PushByte(ch)
+                }
+            }
+            return db.Value.Text(out)
+        }
+        if (n == "LENGTH") {
+            try NeedArgs(n, v.Length(), 1, 1)
+            match (v[0]) {
+                Blob(b) => return db.Value.Int(b.Length() as long)
+                _ => {
+                    string s = TextOf(v[0])
+                    return db.Value.Int(CountChars(s.AsStr()) as long)
+                }
+            }
+        }
+        if (n == "OCTET_LENGTH") {
+            string s = TextOf(v[0])
+            return db.Value.Int(s.Length() as long)
+        }
+        if (n == "SUBSTR" || n == "SUBSTRING") {
+            try NeedArgs(n, v.Length(), 2, 3)
+            string s = TextOf(v[0])
+            bool blob = false
+            match (v[0]) {
+                Blob(_b) => blob = true
+                _ => {}
+            }
+            long length = 0
+            if (blob) {
+                length = s.Length() as long
+            } else {
+                length = CountChars(s.AsStr()) as long
+            }
+            long start = IntOf(v[1])
+            long count = length + 1
+            if (v.Length() == 3) {
+                if (db.IsNull(v[2])) {
+                    return db.Value.Null
+                }
+                count = IntOf(v[2])
+            }
+            // positions from 1; 0 is before the first; negative counts from the end; a negative count takes the
+            // characters before the start
+            long from = start - 1
+            if (start < 0) {
+                from = length + start
+            }
+            if (start == 0) {
+                count = count - 1
+                from = 0
+            }
+            long to = from + count
+            if (count < 0) {
+                to = from
+                from = from + count
+            }
+            if (from < 0) {
+                from = 0
+            }
+            if (to > length) {
+                to = length
+            }
+            if (to < from) {
+                to = from
+            }
+            if (blob) {
+                return db.Value.Blob(string(ByteRange(s.AsStr(), from as unsigned long, to as unsigned long)))
+            }
+            unsigned long b0 = CharOffset(s.AsStr(), from as unsigned long)
+            unsigned long b1 = CharOffset(s.AsStr(), to as unsigned long)
+            return db.Value.Text(string(ByteRange(s.AsStr(), b0, b1)))
+        }
+        if (n == "TRIM" || n == "LTRIM" || n == "RTRIM") {
+            try NeedArgs(n, v.Length(), 1, 2)
+            string s = TextOf(v[0])
+            string set = string(" ")
+            if (v.Length() == 2) {
+                if (db.IsNull(v[1])) {
+                    return db.Value.Null
+                }
+                set = TextOf(v[1])
+            }
+            unsigned long i = 0
+            unsigned long j = s.Length()
+            if (n != "RTRIM") {
+                while (i < j && set.AsStr().Find(ByteRange(s.AsStr(), i, i + 1)) >= 0) {
+                    i++
+                }
+            }
+            if (n != "LTRIM") {
+                while (j > i && set.AsStr().Find(ByteRange(s.AsStr(), j - 1, j)) >= 0) {
+                    j--
+                }
+            }
+            return db.Value.Text(string(ByteRange(s.AsStr(), i, j)))
+        }
+        if (n == "REPLACE") {
+            try NeedArgs(n, v.Length(), 3, 3)
+            if (db.IsNull(v[1]) || db.IsNull(v[2])) {
+                return db.Value.Null
+            }
+            string s = TextOf(v[0])
+            string from = TextOf(v[1])
+            string to = TextOf(v[2])
+            if (from.Length() == 0) {
+                return db.Value.Text(s)
+            }
+            return db.Value.Text(s.AsStr().Replace(from.AsStr(), to.AsStr()))
+        }
+        if (n == "INSTR") {
+            try NeedArgs(n, v.Length(), 2, 2)
+            if (db.IsNull(v[1])) {
+                return db.Value.Null
+            }
+            string s = TextOf(v[0])
+            string t = TextOf(v[1])
+            long at = s.AsStr().Find(t.AsStr())
+            if (at < 0) {
+                return db.Value.Int(0)
+            }
+            return db.Value.Int(CountChars(ByteRange(s.AsStr(), 0, at as unsigned long)) as long + 1)
+        }
+        if (n == "HEX") {
+            try NeedArgs(n, v.Length(), 1, 1)
+            string s = TextOf(v[0])
+            string out = string("")
+            for (unsigned long i = 0; i < s.Length(); i++) {
+                out.AppendHex(s.AsStr()[i] as unsigned long, 2, true)
+            }
+            return db.Value.Text(out)
+        }
+        if (n == "QUOTE") {
+            try NeedArgs(n, v.Length(), 1, 1)
+            return db.Value.Text(db.Show(v[0]))
+        }
+        if (n == "ROUND") {
+            try NeedArgs(n, v.Length(), 1, 2)
+            double d = AsDouble(NumberOf(v[0]))
+            long digits = 0
+            if (v.Length() == 2) {
+                digits = IntOf(v[1])
+            }
+            if (digits < 0) {
+                digits = 0
+            }
+            if (digits > 15) {
+                return db.Value.Real(d)
+            }
+            double scale = 1.0
+            for (long k = 0; k < digits; k++) {
+                scale = scale * 10.0
+            }
+            double r = d * scale
+            if (r >= 0.0) {
+                r = math.Floor(r + 0.5)
+            } else {
+                r = -math.Floor(-r + 0.5)
+            }
+            return db.Value.Real(r / scale)
+        }
+        if (n == "ZEROBLOB") {
+            long k = IntOf(v[0])
+            if (k < 0) {
+                k = 0
+            }
+            return db.Value.Blob(file.Zeros(k as unsigned long))
+        }
+        if (n == "UNICODE") {
+            string s = TextOf(v[0])
+            if (s.Length() == 0) {
+                return db.Value.Null
+            }
+            foreach (ch in s.AsStr()) {
+                return db.Value.Int((ch as unsigned int) as long)
+            }
+            return db.Value.Null
+        }
+        if (n == "CHAR") {
+            string out = string("")
+            for (unsigned long i = 0; i < v.Length(); i++) {
+                out.Push((IntOf(v[i]) as unsigned int) as char)
+            }
+            return db.Value.Text(out)
+        }
+        if (n == "SIGN") {
+            db.Value x = NumberOf(v[0])
+            double d = AsDouble(x)
+            if (d > 0.0) {
+                return db.Value.Int(1)
+            }
+            if (d < 0.0) {
+                return db.Value.Int(-1)
+            }
+            return db.Value.Int(0)
+        }
+        throw ErrText($"no such function: {n}")
+    }
+
+    // An aggregate over the rows of the group in c.group (each made current in turn).
+    function Aggregate(ref this, ref parse.Ast a, ref Ctx c, long e) -> db.Value throws db.DbError {
+        string name = a.exprs[e as unsigned long].name.Copy()
+        string_view n = name.AsStr()
+        List<long> args = a.exprs[e as unsigned long].args.Copy()
+        bool distinct = a.exprs[e as unsigned long].distinct
+        List<List<db.Value>> saveRows = c.rows.Copy()
+        List<long> saveIds = c.rowids.Copy()
+        List<bool> saveNulls = c.nulls.Copy()
+        c.grouped = false  // an aggregate inside an aggregate is a mistake
+        long count = 0
+        bool anyReal = false
+        bool overflow = false
+        long isum = 0
+        double dsum = 0.0
+        bool have = false
+        db.Value best = db.Value.Null
+        string joined = string("")
+        string sep = string(",")
+        List<db.Value> seen = List<db.Value>()
+        try {
+            if ((n == "GROUP_CONCAT" || n == "STRING_AGG") && args.Length() == 2) {
+                c.rows = saveRows.Copy()
+                db.Value s = try this.Eval(ref a, ref c, args[1])
+                sep = TextOf(s)
+            }
+            for (unsigned long g = 0; g < c.group.Length(); g++) {
+                c.rows = c.group[g].Copy()
+                c.rowids = c.groupIds[g].Copy()
+                for (unsigned long k = 0; k < c.nulls.Length(); k++) {
+                    c.nulls.At(k) = false
+                }
+                for (unsigned long k = c.nulls.Length(); k < c.rows.Length(); k++) {
+                    c.nulls.Push(false)
+                }
+                for (unsigned long k = 0; k < c.rows.Length() && k < saveNulls.Length(); k++) {
+                    c.nulls.At(k) = c.rows[k].Length() == 0 && saveNulls[k]
+                }
+                if (args.Length() == 0) {
+                    count++  // count(*)
+                    continue
+                }
+                db.Value v = try this.Eval(ref a, ref c, args[0])
+                if (db.IsNull(v)) {
+                    continue
+                }
+                if (distinct) {
+                    bool dup = false
+                    for (unsigned long k = 0; k < seen.Length(); k++) {
+                        if (file.CompareValues(seen[k], v) == 0) {
+                            dup = true
+                            break
+                        }
+                    }
+                    if (dup) {
+                        continue
+                    }
+                    seen.Push(v.Copy())
+                }
+                count++
+                if (n == "SUM" || n == "TOTAL" || n == "AVG") {
+                    db.Value x = NumberOf(v)
+                    match (x) {
+                        Int(i) => {
+                            long r = isum +% i
+                            if ((isum >= 0) == (i >= 0) && (r >= 0) != (isum >= 0)) {
+                                overflow = true
+                            }
+                            isum = r
+                            dsum = dsum + (i as double)
+                        }
+                        Real(d) => {
+                            anyReal = true
+                            dsum = dsum + d
+                        }
+                        _ => {}
+                    }
+                } else if (n == "MIN" || n == "MAX") {
+                    if (!have) {
+                        best = v.Copy()
+                        have = true
+                    } else {
+                        int cmp = file.CompareValues(v, best)
+                        if ((n == "MIN" && cmp < 0) || (n == "MAX" && cmp > 0)) {
+                            best = v.Copy()
+                        }
+                    }
+                } else if (n == "GROUP_CONCAT" || n == "STRING_AGG") {
+                    if (count > 1) {
+                        joined.Append(sep.AsStr())
+                    }
+                    joined.Append((TextOf(v)).AsStr())
+                }
+            }
+        } catch (db.DbError err) {
+            c.rows = saveRows
+            c.rowids = saveIds
+            c.nulls = saveNulls
+            c.grouped = true
+            throw err
+        }
+        c.rows = saveRows
+        c.rowids = saveIds
+        c.nulls = saveNulls
+        c.grouped = true
+        if (n == "COUNT") {
+            return db.Value.Int(count)
+        }
+        if (n == "SUM") {
+            if (count == 0) {
+                return db.Value.Null
+            }
+            if (anyReal) {
+                return db.Value.Real(dsum)
+            }
+            if (overflow) {
+                throw Err("integer overflow")
+            }
+            return db.Value.Int(isum)
+        }
+        if (n == "TOTAL") {
+            return db.Value.Real(dsum)
+        }
+        if (n == "AVG") {
+            if (count == 0) {
+                return db.Value.Null
+            }
+            return db.Value.Real(dsum / (count as double))
+        }
+        if (n == "MIN" || n == "MAX") {
+            return best
+        }
+        if (count == 0) {
+            return db.Value.Null
+        }
+        return db.Value.Text(joined)
+    }
+
+    // ---- planning: names to sources and columns
+
+    // Resolves every column name inside expression e (and its subqueries' outer references) against `sources`.
+    function Resolve(ref this, ref parse.Ast a, long e, unsigned long first) throws db.DbError {
+        if (e < 0) {
+            return
+        }
+        unsigned long i = e as unsigned long
+        parse.ExprKind kind = a.exprs[i].kind
+        if (kind == parse.ExprKind.Column) {
+            string table = a.exprs[i].table.Copy()
+            string name = a.exprs[i].name.Copy()
+            long foundSource = -1
+            long foundColumn = -1
+            // the innermost query's sources first, then the outer ones
+            long s = (sources.Length() as long) - 1
+            long bestLevel = -1
+            while (s >= 0) {
+                unsigned long si = s as unsigned long
+                bool tableOk = table.Length() == 0 || db.SameName(sources[si].name.AsStr(), table.AsStr())
+                if (tableOk) {
+                    long col = -2
+                    for (unsigned long k = 0; k < sources[si].cols.Length(); k++) {
+                        if (db.SameName(sources[si].cols[k].AsStr(), name.AsStr())) {
+                            col = k as long
+                            break
+                        }
+                    }
+                    if (col == -2 && sources[si].table >= 0 && (db.SameName(name.AsStr(), "rowid") || db.SameName(name.AsStr(), "oid") || db.SameName(name.AsStr(), "_rowid_"))) {
+                        col = -1
+                    }
+                    if (col != -2) {
+                        long level = 0
+                        if (si >= first) {
+                            level = 1
+                        }
+                        if (foundSource >= 0 && level == bestLevel) {
+                            throw ErrText($"ambiguous column name: {a.exprs[i].text}")
+                        }
+                        if (foundSource < 0 || level > bestLevel) {
+                            foundSource = s
+                            foundColumn = col
+                            bestLevel = level
+                        }
+                    }
+                }
+                s--
+            }
+            if (foundSource < 0) {
+                throw ErrText($"no such column: {a.exprs[i].text}")
+            }
+            if (foundColumn >= 0 && sources[foundSource as unsigned long].rowidAlias == foundColumn) {
+                foundColumn = -1  // the INTEGER PRIMARY KEY is the rowid
+            }
+            a.exprs.At(i).source = foundSource
+            a.exprs.At(i).column = foundColumn
+            return
+        }
+        if (kind == parse.ExprKind.InSelect || kind == parse.ExprKind.Exists || kind == parse.ExprKind.Subquery) {
+            // a subquery is planned when it runs (its own sources then sit after these)
+            try this.Resolve(ref a, a.exprs[i].a, first)
+            return
+        }
+        try this.Resolve(ref a, a.exprs[i].a, first)
+        try this.Resolve(ref a, a.exprs[i].b, first)
+        try this.Resolve(ref a, a.exprs[i].c, first)
+        List<long> args = a.exprs[i].args.Copy()
+        for (unsigned long k = 0; k < args.Length(); k++) {
+            try this.Resolve(ref a, args[k], first)
+        }
+    }
+
+    // Whether e holds an aggregate call (not counting subqueries).
+    function HasAggregate(this, ref parse.Ast a, long e) -> bool {
+        if (e < 0) {
+            return false
+        }
+        unsigned long i = e as unsigned long
+        if (a.exprs[i].kind == parse.ExprKind.Call && IsAggregateName(a.exprs[i].name.AsStr(), a.exprs[i].args.Length())) {
+            return true
+        }
+        if (a.exprs[i].kind == parse.ExprKind.InSelect || a.exprs[i].kind == parse.ExprKind.Exists || a.exprs[i].kind == parse.ExprKind.Subquery) {
+            return this.HasAggregate(ref a, a.exprs[i].a)
+        }
+        if (this.HasAggregate(ref a, a.exprs[i].a) || this.HasAggregate(ref a, a.exprs[i].b) || this.HasAggregate(ref a, a.exprs[i].c)) {
+            return true
+        }
+        for (unsigned long k = 0; k < a.exprs[i].args.Length(); k++) {
+            if (this.HasAggregate(ref a, a.exprs[i].args[k])) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The highest source e reads (-1: none, so it can be worked out before any row of these sources).
+    function TopSource(this, ref parse.Ast a, long e) -> long {
+        if (e < 0) {
+            return -1
+        }
+        unsigned long i = e as unsigned long
+        long top = -1
+        if (a.exprs[i].kind == parse.ExprKind.Column) {
+            return a.exprs[i].source
+        }
+        if (a.exprs[i].kind == parse.ExprKind.InSelect || a.exprs[i].kind == parse.ExprKind.Exists || a.exprs[i].kind == parse.ExprKind.Subquery) {
+            return 1000000  // a subquery may read any source: never moved
+        }
+        long x = this.TopSource(ref a, a.exprs[i].a)
+        if (x > top) {
+            top = x
+        }
+        x = this.TopSource(ref a, a.exprs[i].b)
+        if (x > top) {
+            top = x
+        }
+        x = this.TopSource(ref a, a.exprs[i].c)
+        if (x > top) {
+            top = x
+        }
+        for (unsigned long k = 0; k < a.exprs[i].args.Length(); k++) {
+            x = this.TopSource(ref a, a.exprs[i].args[k])
+            if (x > top) {
+                top = x
+            }
+        }
+        return top
+    }
+
+    // The ANDed parts of a condition.
+    function Conjuncts(this, ref parse.Ast a, long e, ref List<long> out) {
+        if (e < 0) {
+            return
+        }
+        if (a.exprs[e as unsigned long].kind == parse.ExprKind.Binary && a.exprs[e as unsigned long].op.AsStr() == "AND") {
+            this.Conjuncts(ref a, a.exprs[e as unsigned long].a, ref out)
+            this.Conjuncts(ref a, a.exprs[e as unsigned long].b, ref out)
+            return
+        }
+        out.Push(e)
+    }
+
+    // ---- SELECT
+
+    // A subquery of the running statement: planned with the running query's sources as its outer ones.
+    function RunSubquery(ref this, ref parse.Ast a, ref Ctx c, long sel) -> db.Result throws db.DbError {
+        unsigned long keep = sources.Length()
+        unsigned long keepRows = c.rows.Length()
+        db.Result r = db.Result()
+        try {
+            r = try this.RunSelect(ref a, ref c, sel)
+        } catch (db.DbError err) {
+            while (sources.Length() > keep) {
+                sources.Pop()
+            }
+            TrimCtx(ref c, keepRows)
+            throw err
+        }
+        while (sources.Length() > keep) {
+            sources.Pop()
+        }
+        TrimCtx(ref c, keepRows)
+        return r
+    }
+
+    // A SELECT (with its UNION/INTERSECT/EXCEPT parts, ORDER BY and LIMIT).
+    public function RunSelect(ref this, ref parse.Ast a, ref Ctx c, long sel) -> db.Result throws db.DbError {
+        unsigned long si = sel as unsigned long
+        bool compound = a.selects[si].compound >= 0
+        List<long> orderBy = a.selects[si].orderBy.Copy()
+        List<bool> desc = a.selects[si].desc.Copy()
+        long limitExpr = a.selects[si].limit
+        long offsetExpr = a.selects[si].offset
+        db.Result result = db.Result()
+        List<List<db.Value>> keys = List<List<db.Value>>()
+        if (!compound) {
+            result = try this.RunCore(ref a, ref c, sel, orderBy, ref keys)
+        } else {
+            List<List<db.Value>> none = List<List<db.Value>>()
+            List<long> noOrder = List<long>()
+            result = try this.RunCore(ref a, ref c, sel, noOrder, ref none)
+            long next = a.selects[si].compound
+            string op = a.selects[si].compoundOp.Copy()
+            if (op.AsStr() != "UNION ALL") {
+                result.rows = Distinct(result.rows)
+            }
+            while (next >= 0) {
+                List<List<db.Value>> none2 = List<List<db.Value>>()
+                db.Result part = try this.RunCore(ref a, ref c, next, noOrder, ref none2)
+                if (part.columns.Length() != result.columns.Length()) {
+                    throw Err("SELECTs to the left and right of UNION do not have the same number of result columns")
+                }
+                if (op.AsStr() == "UNION ALL") {
+                    for (unsigned long i = 0; i < part.rows.Length(); i++) {
+                        result.rows.Push(part.rows[i].Copy())
+                    }
+                } else if (op.AsStr() == "UNION") {
+                    for (unsigned long i = 0; i < part.rows.Length(); i++) {
+                        result.rows.Push(part.rows[i].Copy())
+                    }
+                    result.rows = Distinct(result.rows)
+                } else {
+                    List<List<db.Value>> kept = List<List<db.Value>>()
+                    List<List<db.Value>> other = Distinct(part.rows)
+                    for (unsigned long i = 0; i < result.rows.Length(); i++) {
+                        bool inOther = false
+                        for (unsigned long k = 0; k < other.Length(); k++) {
+                            if (file.CompareKeys(result.rows[i], other[k], false) == 0) {
+                                inOther = true
+                                break
+                            }
+                        }
+                        if (inOther == (op.AsStr() == "INTERSECT")) {
+                            kept.Push(result.rows[i].Copy())
+                        }
+                    }
+                    result.rows = kept
+                }
+                op = a.selects[next as unsigned long].compoundOp.Copy()
+                next = a.selects[next as unsigned long].compound
+            }
+            // ORDER BY of a compound names result columns (by number or name)
+            for (unsigned long r = 0; r < result.rows.Length(); r++) {
+                List<db.Value> k = List<db.Value>()
+                for (unsigned long o = 0; o < orderBy.Length(); o++) {
+                    long col = OutputColumn(ref a, orderBy[o], result.columns)
+                    if (col < 0) {
+                        throw Err("an ORDER BY term of a compound SELECT must name a result column")
+                    }
+                    k.Push(result.rows[r][col as unsigned long].Copy())
+                }
+                keys.Push(k)
+            }
+        }
+        if (orderBy.Length() > 0) {
+            SortRows(ref result.rows, ref keys, desc)
+        }
+        long limit = -1
+        long offset = 0
+        if (limitExpr >= 0) {
+            limit = IntOf(try this.Eval(ref a, ref c, limitExpr))
+        }
+        if (offsetExpr >= 0) {
+            offset = IntOf(try this.Eval(ref a, ref c, offsetExpr))
+        }
+        if (offset > 0 || limit >= 0) {
+            List<List<db.Value>> cut = List<List<db.Value>>()
+            for (unsigned long i = 0; i < result.rows.Length(); i++) {
+                if ((i as long) < offset) {
+                    continue
+                }
+                if (limit >= 0 && (cut.Length() as long) >= limit) {
+                    break
+                }
+                cut.Push(result.rows[i].Copy())
+            }
+            result.rows = cut
+        }
+        return result
+    }
+
+    // One SELECT core: FROM, WHERE, GROUP BY, HAVING and the result columns (and the ORDER BY keys of each row).
+    function RunCore(ref this, ref parse.Ast a, ref Ctx c, long sel, List<long> orderBy, ref List<List<db.Value>> keys) -> db.Result throws db.DbError {
+        unsigned long si = sel as unsigned long
+        db.Result result = db.Result()
+        if (a.selects[si].values.Length() > 0) {
+            for (unsigned long r = 0; r < a.selects[si].values.Length(); r++) {
+                List<db.Value> row = List<db.Value>()
+                List<long> items = a.selects[si].values[r].Copy()
+                for (unsigned long k = 0; k < items.Length(); k++) {
+                    try this.Resolve(ref a, items[k], sources.Length())
+                    row.Push(try this.Eval(ref a, ref c, items[k]))
+                }
+                if (r > 0 && row.Length() != result.columns.Length()) {
+                    throw Err("all VALUES must have the same number of terms")
+                }
+                if (r == 0) {
+                    for (unsigned long k = 0; k < row.Length(); k++) {
+                        result.columns.Push($"column{k + 1}")
+                    }
+                }
+                result.rows.Push(row)
+            }
+            for (unsigned long r = 0; r < result.rows.Length(); r++) {
+                List<db.Value> k = List<db.Value>()
+                for (unsigned long o = 0; o < orderBy.Length(); o++) {
+                    long col = OutputColumn(ref a, orderBy[o], result.columns)
+                    if (col < 0) {
+                        throw Err("ORDER BY of VALUES must name a column by number")
+                    }
+                    k.Push(result.rows[r][col as unsigned long].Copy())
+                }
+                keys.Push(k)
+            }
+            return result
+        }
+        unsigned long first = sources.Length()
+        // the sources
+        List<parse.FromItem> from = a.selects[si].from.Copy()
+        for (unsigned long k = 0; k < from.Length(); k++) {
+            Source s = Source()
+            if (from[k].subquery >= 0) {
+                db.Result sub = try this.RunSubquery(ref a, ref c, from[k].subquery)
+                s.cols = sub.columns.Copy()
+                s.rows = sub.rows.Copy()
+            } else {
+                long t = this.FindTable(from[k].table.AsStr())
+                if (t < 0) {
+                    throw ErrText($"no such table: {from[k].table}")
+                }
+                s.table = t
+                s.rowidAlias = tables[t as unsigned long].rowidAlias
+                for (unsigned long col = 0; col < tables[t as unsigned long].cols.Length(); col++) {
+                    s.cols.Push(tables[t as unsigned long].cols[col].name.Copy())
+                }
+            }
+            if (from[k].alias.Length() > 0) {
+                s.name = from[k].alias.Copy()
+            } else {
+                s.name = from[k].table.Copy()
+            }
+            sources.Push(s)
+        }
+        // result columns: * and t.* opened into each column
+        List<long> cols = List<long>()
+        List<string> names = List<string>()
+        List<long> selCols = a.selects[si].cols.Copy()
+        List<string> aliases = a.selects[si].aliases.Copy()
+        for (unsigned long k = 0; k < selCols.Length(); k++) {
+            parse.Expr x = a.exprs[selCols[k] as unsigned long].Copy()
+            if (x.kind == parse.ExprKind.Star) {
+                bool any = false
+                for (unsigned long s = first; s < sources.Length(); s++) {
+                    if (x.table.Length() > 0 && !db.SameName(sources[s].name.AsStr(), x.table.AsStr())) {
+                        continue
+                    }
+                    any = true
+                    for (unsigned long col = 0; col < sources[s].cols.Length(); col++) {
+                        parse.Expr ce = parse.Expr()
+                        ce.kind = parse.ExprKind.Column
+                        ce.name = sources[s].cols[col].Copy()
+                        ce.text = sources[s].cols[col].Copy()
+                        ce.source = s as long
+                        ce.column = col as long
+                        if (sources[s].rowidAlias == col as long) {
+                            ce.column = -1
+                        }
+                        a.exprs.Push(ce)
+                        cols.Push((a.exprs.Length() - 1) as long)
+                        names.Push(sources[s].cols[col].Copy())
+                    }
+                }
+                if (!any) {
+                    if (x.table.Length() > 0) {
+                        throw ErrText($"no such table: {x.table}")
+                    }
+                    throw Err("no tables specified")
+                }
+            } else {
+                try this.Resolve(ref a, selCols[k], first)
+                cols.Push(selCols[k])
+                if (aliases[k].Length() > 0) {
+                    names.Push(aliases[k].Copy())
+                } else if (x.kind == parse.ExprKind.Column) {
+                    names.Push(x.name.Copy())
+                } else {
+                    names.Push(x.text.Copy())
+                }
+            }
+        }
+        result.columns = names.Copy()
+        long where = a.selects[si].where
+        try this.Resolve(ref a, where, first)
+        for (unsigned long k = 0; k < from.Length(); k++) {
+            try this.Resolve(ref a, from[k].on, first)
+            if (from[k].usingCols.Length() > 0) {
+                throw Err("JOIN ... USING is not supported yet (write ON)")
+            }
+        }
+        List<long> groupBy = a.selects[si].groupBy.Copy()
+        for (unsigned long k = 0; k < groupBy.Length(); k++) {
+            // a GROUP BY term may name a result column by number or alias
+            long out = OutputColumn(ref a, groupBy[k], names)
+            if (out >= 0 && (a.exprs[groupBy[k] as unsigned long].kind == parse.ExprKind.Literal || !this.IsSourceColumn(ref a, groupBy[k], first))) {
+                groupBy.At(k) = cols[out as unsigned long]
+            } else {
+                try this.Resolve(ref a, groupBy[k], first)
+            }
+        }
+        long having = a.selects[si].having
+        // ORDER BY terms: a number or a result name means that result column; else an expression on the sources
+        List<long> orderCols = List<long>()
+        for (unsigned long k = 0; k < orderBy.Length(); k++) {
+            long out = OutputColumn(ref a, orderBy[k], names)
+            if (out >= 0 && (a.exprs[orderBy[k] as unsigned long].kind == parse.ExprKind.Literal || !this.IsSourceColumn(ref a, orderBy[k], first))) {
+                orderCols.Push(out)
+            } else {
+                try this.Resolve(ref a, orderBy[k], first)
+                orderCols.Push(-1)
+            }
+        }
+        bool aggregate = groupBy.Length() > 0 || having >= 0
+        for (unsigned long k = 0; k < cols.Length(); k++) {
+            if (this.HasAggregate(ref a, cols[k])) {
+                aggregate = true
+            }
+        }
+        for (unsigned long k = 0; k < orderBy.Length(); k++) {
+            if (orderCols[k] < 0 && this.HasAggregate(ref a, orderBy[k])) {
+                aggregate = true
+            }
+        }
+        if (having >= 0) {
+            // HAVING may use result aliases
+            try this.ResolveAliases(ref a, having, names, cols, first)
+        }
+        if (this.HasAggregate(ref a, where)) {
+            throw Err("misuse of aggregate function in WHERE")
+        }
+        // the rows
+        Scan scan = Scan()
+        scan.first = first
+        scan.where = where
+        scan.aggregate = aggregate
+        scan.cols = cols.Copy()
+        scan.orderBy = orderBy.Copy()
+        scan.orderCols = orderCols.Copy()
+        scan.groupBy = groupBy.Copy()
+        while (c.rows.Length() < sources.Length()) {
+            c.rows.Push(List<db.Value>())
+            c.rowids.Push(0)
+            c.nulls.Push(false)
+        }
+        List<long> conj = List<long>()
+        this.Conjuncts(ref a, where, ref conj)
+        scan.conj = conj
+        try this.Loop(ref a, ref c, ref scan, from, first)
+        if (aggregate) {
+            if (scan.groups.Length() == 0 && groupBy.Length() == 0) {
+                // no rows and no GROUP BY: one group of none
+                scan.groups.Push(Group())
+            }
+            for (unsigned long g = 0; g < scan.groups.Length(); g++) {
+                c.group = scan.groups[g].rows.Copy()
+                c.groupIds = scan.groups[g].ids.Copy()
+                c.grouped = true
+                if (c.group.Length() > 0) {
+                    c.rows = c.group[c.group.Length() - 1].Copy()
+                    c.rowids = c.groupIds[c.groupIds.Length() - 1].Copy()
+                    for (unsigned long k = first; k < c.nulls.Length(); k++) {
+                        c.nulls.At(k) = scan.groups[g].lastNulls[k - first]
+                    }
+                } else {
+                    for (unsigned long k = first; k < c.nulls.Length(); k++) {
+                        c.nulls.At(k) = true
+                    }
+                }
+                if (having >= 0) {
+                    if (Truth(try this.Eval(ref a, ref c, having)) != 1) {
+                        continue
+                    }
+                }
+                List<db.Value> row = List<db.Value>()
+                for (unsigned long k = 0; k < cols.Length(); k++) {
+                    row.Push(try this.Eval(ref a, ref c, cols[k]))
+                }
+                List<db.Value> key = List<db.Value>()
+                for (unsigned long k = 0; k < orderBy.Length(); k++) {
+                    if (orderCols[k] >= 0) {
+                        key.Push(row[orderCols[k] as unsigned long].Copy())
+                    } else {
+                        key.Push(try this.Eval(ref a, ref c, orderBy[k]))
+                    }
+                }
+                scan.out.Push(row)
+                scan.keys.Push(key)
+            }
+            c.grouped = false
+            c.group.Clear()
+            c.groupIds.Clear()
+        }
+        result.rows = scan.out.Copy()
+        keys = scan.keys.Copy()
+        if (a.selects[si].distinct) {
+            List<List<db.Value>> rows = List<List<db.Value>>()
+            List<List<db.Value>> ks = List<List<db.Value>>()
+            for (unsigned long i = 0; i < result.rows.Length(); i++) {
+                bool dup = false
+                for (unsigned long k = 0; k < rows.Length(); k++) {
+                    if (file.CompareKeys(rows[k], result.rows[i], false) == 0) {
+                        dup = true
+                        break
+                    }
+                }
+                if (!dup) {
+                    rows.Push(result.rows[i].Copy())
+                    ks.Push(keys[i].Copy())
+                }
+            }
+            result.rows = rows
+            keys = ks
+        }
+        while (sources.Length() > first) {
+            sources.Pop()
+        }
+        TrimCtx(ref c, first)
+        return result
+    }
+
+    function IsSourceColumn(ref this, ref parse.Ast a, long e, unsigned long first) -> bool {
+        if (a.exprs[e as unsigned long].kind != parse.ExprKind.Column) {
+            return false
+        }
+        string name = a.exprs[e as unsigned long].name.Copy()
+        for (unsigned long s = first; s < sources.Length(); s++) {
+            for (unsigned long k = 0; k < sources[s].cols.Length(); k++) {
+                if (db.SameName(sources[s].cols[k].AsStr(), name.AsStr())) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // HAVING's names: a result alias means that result's expression.
+    function ResolveAliases(ref this, ref parse.Ast a, long e, List<string> names, List<long> cols, unsigned long first) throws db.DbError {
+        if (e < 0) {
+            return
+        }
+        unsigned long i = e as unsigned long
+        if (a.exprs[i].kind == parse.ExprKind.Column && a.exprs[i].table.Length() == 0 && !this.IsSourceColumn(ref a, e, first)) {
+            for (unsigned long k = 0; k < names.Length(); k++) {
+                if (db.SameName(names[k].AsStr(), a.exprs[i].name.AsStr())) {
+                    parse.Expr target = a.exprs[cols[k] as unsigned long].Copy()
+                    a.exprs.At(i) = target
+                    return
+                }
+            }
+        }
+        if (a.exprs[i].kind == parse.ExprKind.Column) {
+            try this.Resolve(ref a, e, first)
+            return
+        }
+        if (a.exprs[i].kind == parse.ExprKind.InSelect || a.exprs[i].kind == parse.ExprKind.Exists || a.exprs[i].kind == parse.ExprKind.Subquery) {
+            try this.ResolveAliases(ref a, a.exprs[i].a, names, cols, first)
+            return
+        }
+        try this.ResolveAliases(ref a, a.exprs[i].a, names, cols, first)
+        try this.ResolveAliases(ref a, a.exprs[i].b, names, cols, first)
+        try this.ResolveAliases(ref a, a.exprs[i].c, names, cols, first)
+        List<long> args = a.exprs[i].args.Copy()
+        for (unsigned long k = 0; k < args.Length(); k++) {
+            try this.ResolveAliases(ref a, args[k], names, cols, first)
+        }
+    }
+
+    // The nested loops over the sources: source k's rows (all of them, or the few an equality on the rowid or an
+    // index's first column finds), its ON condition, then the next source; after the last, WHERE and the row out.
+    function Loop(ref this, ref parse.Ast a, ref Ctx c, ref Scan scan, List<parse.FromItem> from, unsigned long k) throws db.DbError {
+        if (k == sources.Length()) {
+            try this.Emit(ref a, ref c, ref scan)
+            return
+        }
+        unsigned long fi = k - scan.first
+        bool left = from[fi].join == 2
+        long on = from[fi].on
+        bool matched = false
+        if (sources[k].table < 0) {
+            List<List<db.Value>> rows = sources[k].rows.Copy()
+            for (unsigned long r = 0; r < rows.Length(); r++) {
+                c.rows.At(k) = rows[r].Copy()
+                c.rowids.At(k) = (r + 1) as long
+                c.nulls.At(k) = false
+                if (on >= 0 && Truth(try this.Eval(ref a, ref c, on)) != 1) {
+                    continue
+                }
+                matched = true
+                try this.Loop(ref a, ref c, ref scan, from, k + 1)
+                if (scan.stop) {
+                    return
+                }
+            }
+        } else {
+            unsigned long t = sources[k].table as unsigned long
+            // a way in: `col = value` where value needs only earlier sources
+            List<long> pick = List<long>()
+            long how = try this.Access(ref a, ref c, scan.conj, on, k, ref pick)
+            if (how == 0) {
+                file.Cursor cur = file.OpenCursor(tables[t].root)
+                try cur.First(ref f)
+                while (cur.valid) {
+                    long id = try cur.Rowid(ref f)
+                    string rec = try cur.Record(ref f)
+                    try cur.Next(ref f)
+                    c.rows.At(k) = try this.RowOf(t, rec.AsStr())
+                    c.rowids.At(k) = id
+                    c.nulls.At(k) = false
+                    if (on >= 0 && Truth(try this.Eval(ref a, ref c, on)) != 1) {
+                        continue
+                    }
+                    if (!(try this.EarlyWhere(ref a, ref c, ref scan, k))) {
+                        continue
+                    }
+                    matched = true
+                    // the cursor is read again by its position, so changes made in the loop body are not seen here
+                    try this.Loop(ref a, ref c, ref scan, from, k + 1)
+                    if (scan.stop) {
+                        return
+                    }
+                }
+            } else {
+                for (unsigned long p = 0; p < pick.Length(); p++) {
+                    string? rec = try f.TableGet(tables[t].root, pick[p])
+                    match (rec) {
+                        Has(r) => {
+                            c.rows.At(k) = try this.RowOf(t, r.AsStr())
+                            c.rowids.At(k) = pick[p]
+                            c.nulls.At(k) = false
+                            bool pass = true
+                            if (on >= 0 && Truth(try this.Eval(ref a, ref c, on)) != 1) {
+                                pass = false
+                            }
+                            if (pass && !(try this.EarlyWhere(ref a, ref c, ref scan, k))) {
+                                pass = false
+                            }
+                            if (pass) {
+                                matched = true
+                                try this.Loop(ref a, ref c, ref scan, from, k + 1)
+                                if (scan.stop) {
+                                    return
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        if (left && !matched) {
+            c.rows.At(k) = List<db.Value>()
+            c.rowids.At(k) = 0
+            c.nulls.At(k) = true
+            try this.Loop(ref a, ref c, ref scan, from, k + 1)
+            c.nulls.At(k) = false
+        }
+    }
+
+    // The WHERE parts that need only sources up to k (and are not on the far side of a LEFT JOIN) are checked at k, so
+    // a row that fails one is dropped before the inner loops run.
+    function EarlyWhere(ref this, ref parse.Ast a, ref Ctx c, ref Scan scan, unsigned long k) -> bool throws db.DbError {
+        for (unsigned long i = 0; i < scan.conj.Length(); i++) {
+            long top = this.TopSource(ref a, scan.conj[i])
+            if (top == k as long && !this.LeftJoinAfter(scan.first, k)) {
+                if (Truth(try this.Eval(ref a, ref c, scan.conj[i])) != 1) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    function LeftJoinAfter(this, unsigned long first, unsigned long k) -> bool {
+        return false
+    }
+
+    // How source k is read: 0 a full scan; 1 the rowids in `pick` (from `rowid = v`, `rowid IN (...)` or an index on
+    // `col = v`).
+    function Access(ref this, ref parse.Ast a, ref Ctx c, List<long> conj, long on, unsigned long k, ref List<long> pick) -> long throws db.DbError {
+        List<long> parts = conj.Copy()
+        this.Conjuncts(ref a, on, ref parts)
+        unsigned long t = sources[k].table as unsigned long
+        for (unsigned long i = 0; i < parts.Length(); i++) {
+            unsigned long e = parts[i] as unsigned long
+            if (a.exprs[e].kind == parse.ExprKind.InList && !a.exprs[e].not) {
+                long col = a.exprs[e].a
+                if (a.exprs[col as unsigned long].kind == parse.ExprKind.Column && a.exprs[col as unsigned long].source == k as long && a.exprs[col as unsigned long].column == -1) {
+                    List<long> items = a.exprs[e].args.Copy()
+                    bool ok = true
+                    for (unsigned long j = 0; j < items.Length(); j++) {
+                        if (this.TopSource(ref a, items[j]) >= k as long) {
+                            ok = false
+                        }
+                    }
+                    if (ok) {
+                        for (unsigned long j = 0; j < items.Length(); j++) {
+                            db.Value v = Apply(kAffInteger, try this.Eval(ref a, ref c, items[j]))
+                            match (v) {
+                                Int(id) => pick.Push(id)
+                                _ => {}
+                            }
+                        }
+                        return 1
+                    }
+                }
+                continue
+            }
+            if (a.exprs[e].kind != parse.ExprKind.Binary || a.exprs[e].op.AsStr() != "=") {
+                continue
+            }
+            long x = a.exprs[e].a
+            long y = a.exprs[e].b
+            for (int side = 0; side < 2; side++) {
+                long col = x
+                long other = y
+                if (side == 1) {
+                    col = y
+                    other = x
+                }
+                if (a.exprs[col as unsigned long].kind != parse.ExprKind.Column || a.exprs[col as unsigned long].source != k as long) {
+                    continue
+                }
+                if (this.TopSource(ref a, other) >= k as long) {
+                    continue
+                }
+                long column = a.exprs[col as unsigned long].column
+                if (column == -1) {
+                    db.Value v = Apply(kAffInteger, try this.Eval(ref a, ref c, other))
+                    match (v) {
+                        Int(id) => pick.Push(id)
+                        _ => {}
+                    }
+                    return 1
+                }
+                // an index whose first column is this one (with the column's affinity applied to the value)
+                for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
+                    if (!db.SameName(indexes[ix].table.AsStr(), tables[t].name.AsStr()) || indexes[ix].cols[0] != column) {
+                        continue
+                    }
+                    if (tables[t].cols[column as unsigned long].nocase) {
+                        continue
+                    }
+                    db.Value v = Apply(tables[t].cols[column as unsigned long].affinity, try this.Eval(ref a, ref c, other))
+                    if (db.IsNull(v)) {
+                        return 1  // = NULL finds nothing
+                    }
+                    List<db.Value> key = List<db.Value>()
+                    key.Push(v.Copy())
+                    file.Cursor cur = file.OpenCursor(indexes[ix].root)
+                    try cur.Seek(ref f, key)
+                    while (cur.valid) {
+                        string rec = try cur.Record(ref f)
+                        List<db.Value> found = try file.DecodeRecord(rec.AsStr())
+                        if (file.CompareValues(found[0], v) != 0) {
+                            break
+                        }
+                        match (found[found.Length() - 1]) {
+                            Int(id) => pick.Push(id)
+                            _ => {}
+                        }
+                        try cur.Next(ref f)
+                    }
+                    return 1
+                }
+            }
+        }
+        return 0
+    }
+
+    // The values of a stored row: short records filled with the columns' defaults; the INTEGER PRIMARY KEY's NULL is
+    // shown through the rowid by Eval.
+    function RowOf(ref this, unsigned long t, string_view record) -> List<db.Value> throws db.DbError {
+        List<db.Value> v = try file.DecodeRecord(record)
+        while (v.Length() < tables[t].cols.Length()) {
+            unsigned long next = v.Length()
+            v.Push(tables[t].cols[next].defaultValue.Copy())
+        }
+        return v
+    }
+
+    // A row that got through every loop: WHERE, then the result row (or into its group).
+    function Emit(ref this, ref parse.Ast a, ref Ctx c, ref Scan scan) throws db.DbError {
+        if (scan.where >= 0 && Truth(try this.Eval(ref a, ref c, scan.where)) != 1) {
+            return
+        }
+        if (scan.aggregate) {
+            List<db.Value> key = List<db.Value>()
+            for (unsigned long k = 0; k < scan.groupBy.Length(); k++) {
+                key.Push(try this.Eval(ref a, ref c, scan.groupBy[k]))
+            }
+            long g = -1
+            for (unsigned long i = 0; i < scan.groups.Length(); i++) {
+                if (file.CompareKeys(scan.groups[i].key, key, false) == 0) {
+                    g = i as long
+                    break
+                }
+            }
+            if (g < 0) {
+                Group ng = Group()
+                ng.key = key
+                scan.groups.Push(ng)
+                g = (scan.groups.Length() - 1) as long
+            }
+            scan.groups.At(g as unsigned long).rows.Push(c.rows.Copy())
+            scan.groups.At(g as unsigned long).ids.Push(c.rowids.Copy())
+            List<bool> lastNulls = List<bool>()
+            for (unsigned long k = scan.first; k < c.nulls.Length(); k++) {
+                lastNulls.Push(c.nulls[k])
+            }
+            scan.groups.At(g as unsigned long).lastNulls = lastNulls
+            return
+        }
+        List<db.Value> row = List<db.Value>()
+        for (unsigned long k = 0; k < scan.cols.Length(); k++) {
+            row.Push(try this.Eval(ref a, ref c, scan.cols[k]))
+        }
+        List<db.Value> key = List<db.Value>()
+        for (unsigned long k = 0; k < scan.orderBy.Length(); k++) {
+            if (scan.orderCols[k] >= 0) {
+                key.Push(row[scan.orderCols[k] as unsigned long].Copy())
+            } else {
+                key.Push(try this.Eval(ref a, ref c, scan.orderBy[k]))
+            }
+        }
+        scan.out.Push(row)
+        scan.keys.Push(key)
+    }
+
+    // ---- changing rows
+
+    // The rowids (and rows) a WHERE picks in table t, read before anything changes.
+    function Matches(ref this, ref parse.Ast a, ref Ctx c, unsigned long t, long where, ref List<long> ids, ref List<List<db.Value>> rows) throws db.DbError {
+        Scan scan = Scan()
+        scan.first = sources.Length()
+        Source s = Source()
+        s.name = tables[t].name.Copy()
+        s.table = t as long
+        s.rowidAlias = tables[t].rowidAlias
+        for (unsigned long col = 0; col < tables[t].cols.Length(); col++) {
+            s.cols.Push(tables[t].cols[col].name.Copy())
+        }
+        sources.Push(s)
+        unsigned long k = sources.Length() - 1
+        while (c.rows.Length() < sources.Length()) {
+            c.rows.Push(List<db.Value>())
+            c.rowids.Push(0)
+            c.nulls.Push(false)
+        }
+        try this.Resolve(ref a, where, k)
+        List<long> conj = List<long>()
+        this.Conjuncts(ref a, where, ref conj)
+        List<long> pick = List<long>()
+        long how = try this.Access(ref a, ref c, conj, -1, k, ref pick)
+        if (how == 0) {
+            file.Cursor cur = file.OpenCursor(tables[t].root)
+            try cur.First(ref f)
+            while (cur.valid) {
+                long id = try cur.Rowid(ref f)
+                string rec = try cur.Record(ref f)
+                try cur.Next(ref f)
+                c.rows.At(k) = try this.RowOf(t, rec.AsStr())
+                c.rowids.At(k) = id
+                if (where < 0 || Truth(try this.Eval(ref a, ref c, where)) == 1) {
+                    ids.Push(id)
+                    rows.Push(c.rows[k].Copy())
+                }
+            }
+        } else {
+            for (unsigned long p = 0; p < pick.Length(); p++) {
+                string? rec = try f.TableGet(tables[t].root, pick[p])
+                match (rec) {
+                    Has(r) => {
+                        c.rows.At(k) = try this.RowOf(t, r.AsStr())
+                        c.rowids.At(k) = pick[p]
+                        if (where < 0 || Truth(try this.Eval(ref a, ref c, where)) == 1) {
+                            bool dup = false
+                            for (unsigned long q = 0; q < ids.Length(); q++) {
+                                if (ids[q] == pick[p]) {
+                                    dup = true
+                                }
+                            }
+                            if (!dup) {
+                                ids.Push(pick[p])
+                                rows.Push(c.rows[k].Copy())
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    // The index keys of a row: the indexed columns' values, then the rowid.
+    function KeyOf(this, unsigned long ix, List<db.Value> row, long rowid, long alias) -> List<db.Value> {
+        List<db.Value> key = List<db.Value>()
+        for (unsigned long k = 0; k < indexes[ix].cols.Length(); k++) {
+            long col = indexes[ix].cols[k]
+            if (col == alias) {
+                key.Push(db.Value.Int(rowid))
+            } else {
+                key.Push(row[col as unsigned long].Copy())
+            }
+        }
+        key.Push(db.Value.Int(rowid))
+        return key
+    }
+
+    // The rowid of another row with the same values in a unique index, or 0 (NULLs are never equal).
+    function UniqueClash(ref this, unsigned long ix, List<db.Value> key, long rowid) -> long throws db.DbError {
+        List<db.Value> prefix = List<db.Value>()
+        for (unsigned long k = 0; k + 1 < key.Length(); k++) {
+            if (db.IsNull(key[k])) {
+                return 0
+            }
+            prefix.Push(key[k].Copy())
+        }
+        file.Cursor cur = file.OpenCursor(indexes[ix].root)
+        try cur.Seek(ref f, prefix)
+        while (cur.valid) {
+            string rec = try cur.Record(ref f)
+            List<db.Value> found = try file.DecodeRecord(rec.AsStr())
+            if (file.CompareKeys(found, prefix, true) != 0) {
+                break
+            }
+            long other = IntOf(found[found.Length() - 1])
+            if (other != rowid) {
+                return other
+            }
+            try cur.Next(ref f)
+        }
+        return 0
+    }
+
+    // Checks NOT NULL, CHECK and UNIQUE for a row about to be written as `rowid` (REPLACE removes the rows it clashes
+    // with; IGNORE gives false: the row is not written).
+    function CheckRow(ref this, unsigned long t, ref List<db.Value> row, long rowid, string_view conflict) -> bool throws db.DbError {
+        for (unsigned long k = 0; k < tables[t].cols.Length(); k++) {
+            if (tables[t].cols[k].notNull && db.IsNull(row[k]) && tables[t].rowidAlias != k as long) {
+                if (conflict == "IGNORE") {
+                    return false
+                }
+                if (conflict == "REPLACE" && tables[t].cols[k].hasDefault) {
+                    row.At(k) = tables[t].cols[k].defaultValue.Copy()
+                    continue
+                }
+                throw ConstraintErr($"NOT NULL constraint failed: {tables[t].name}.{tables[t].cols[k].name}")
+            }
+        }
+        if (tables[t].checks.Length() > 0) {
+            parse.Ast defs = tables[t].defs.Copy()
+            List<Source> saved = sources.Copy()
+            Source s = Source()
+            s.name = tables[t].name.Copy()
+            s.table = t as long
+            s.rowidAlias = tables[t].rowidAlias
+            for (unsigned long col = 0; col < tables[t].cols.Length(); col++) {
+                s.cols.Push(tables[t].cols[col].name.Copy())
+            }
+            sources.Clear()
+            sources.Push(s)
+            Ctx c = Ctx()
+            c.rows.Push(row.Copy())
+            c.rowids.Push(rowid)
+            c.nulls.Push(false)
+            bool ok = true
+            try {
+                for (unsigned long i = 0; i < tables[t].checks.Length(); i++) {
+                    long e = tables[t].checks[i]
+                    try this.Resolve(ref defs, e, 0)
+                    if (Truth(try this.Eval(ref defs, ref c, e)) == 0) {
+                        if (conflict == "IGNORE") {
+                            ok = false
+                            break
+                        }
+                        throw ConstraintErr($"CHECK constraint failed: {defs.exprs[e as unsigned long].text}")
+                    }
+                }
+            } catch (db.DbError err) {
+                sources = saved
+                throw err
+            }
+            sources = saved
+            if (!ok) {
+                return false
+            }
+        }
+        for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
+            if (!indexes[ix].unique || !db.SameName(indexes[ix].table.AsStr(), tables[t].name.AsStr())) {
+                continue
+            }
+            List<db.Value> key = this.KeyOf(ix, row, rowid, tables[t].rowidAlias)
+            long other = try this.UniqueClash(ix, key, rowid)
+            if (other != 0) {
+                if (conflict == "IGNORE") {
+                    return false
+                }
+                if (conflict == "REPLACE") {
+                    try this.DeleteRow(t, other)
+                    continue
+                }
+                string names = string("")
+                for (unsigned long k = 0; k < indexes[ix].cols.Length(); k++) {
+                    if (k > 0) {
+                        names.Append(", ")
+                    }
+                    names.Append($"{tables[t].name}.{tables[t].cols[indexes[ix].cols[k] as unsigned long].name}")
+                }
+                throw ConstraintErr($"UNIQUE constraint failed: {names}")
+            }
+        }
+        return true
+    }
+
+    // Writes a row: the record (the INTEGER PRIMARY KEY stored as NULL) and its index keys.
+    function WriteRow(ref this, unsigned long t, List<db.Value> row, long rowid) throws db.DbError {
+        List<db.Value> stored = row.Copy()
+        if (tables[t].rowidAlias >= 0) {
+            stored.At(tables[t].rowidAlias as unsigned long) = db.Value.Null
+        }
+        string rec = file.EncodeRecord(stored)
+        try f.TableInsert(tables[t].root, rowid, rec.AsStr())
+        for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
+            if (db.SameName(indexes[ix].table.AsStr(), tables[t].name.AsStr())) {
+                List<db.Value> key = this.KeyOf(ix, row, rowid, tables[t].rowidAlias)
+                try f.IndexInsert(indexes[ix].root, key)
+            }
+        }
+    }
+
+    function DeleteRow(ref this, unsigned long t, long rowid) throws db.DbError {
+        string? rec = try f.TableGet(tables[t].root, rowid)
+        match (rec) {
+            Has(r) => {
+                List<db.Value> row = try this.RowOf(t, r.AsStr())
+                for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
+                    if (db.SameName(indexes[ix].table.AsStr(), tables[t].name.AsStr())) {
+                        List<db.Value> key = this.KeyOf(ix, row, rowid, tables[t].rowidAlias)
+                        try f.IndexDelete(indexes[ix].root, key)
+                    }
+                }
+                try f.TableDelete(tables[t].root, rowid)
+            }
+            None => {}
+        }
+    }
+
+    // The next rowid: one more than the largest (AUTOINCREMENT: also more than any ever used, from sqlite_sequence).
+    function NextRowid(ref this, unsigned long t) -> long throws db.DbError {
+        long top = try f.MaxRowid(tables[t].root)
+        if (tables[t].autoIncrement) {
+            string nm = tables[t].name.Copy()
+            long seq = try this.SequenceOf(nm.AsStr())
+            if (seq > top) {
+                top = seq
+            }
+        }
+        if (top == 9223372036854775807) {
+            throw db.DbError.Query(string("SQLITE_FULL"), string("database or disk is full (no rowid left)"))
+        }
+        return top + 1
+    }
+
+    function SequenceOf(ref this, string_view table) -> long throws db.DbError {
+        long st = this.FindTable("sqlite_sequence")
+        if (st < 0) {
+            return 0
+        }
+        file.Cursor cur = file.OpenCursor(tables[st as unsigned long].root)
+        try cur.First(ref f)
+        while (cur.valid) {
+            string rec = try cur.Record(ref f)
+            List<db.Value> v = try file.DecodeRecord(rec.AsStr())
+            if (v.Length() >= 2 && db.SameName((TextOf(v[0])).AsStr(), table)) {
+                return IntOf(v[1])
+            }
+            try cur.Next(ref f)
+        }
+        return 0
+    }
+
+    function SetSequence(ref this, string_view table, long value) throws db.DbError {
+        long st = this.FindTable("sqlite_sequence")
+        if (st < 0) {
+            return
+        }
+        unsigned long root = tables[st as unsigned long].root
+        file.Cursor cur = file.OpenCursor(root)
+        try cur.First(ref f)
+        long found = -1
+        while (cur.valid) {
+            string rec = try cur.Record(ref f)
+            List<db.Value> v = try file.DecodeRecord(rec.AsStr())
+            if (v.Length() >= 2 && db.SameName((TextOf(v[0])).AsStr(), table)) {
+                if (IntOf(v[1]) >= value) {
+                    return
+                }
+                found = try cur.Rowid(ref f)
+                break
+            }
+            try cur.Next(ref f)
+        }
+        List<db.Value> row = List<db.Value>()
+        row.Push(db.Text(table))
+        row.Push(db.Value.Int(value))
+        string rec = file.EncodeRecord(row)
+        if (found < 0) {
+            found = (try f.MaxRowid(root)) + 1
+        }
+        try f.TableInsert(root, found, rec.AsStr())
+    }
+
+    // RETURNING: the expressions on the row just written (or about to be deleted).
+    function ReturningRow(ref this, ref parse.Ast a, List<long> returning, unsigned long t, List<db.Value> row, long rowid, ref db.Result out) throws db.DbError {
+        if (returning.Length() == 0) {
+            return
+        }
+        Source s = Source()
+        s.name = tables[t].name.Copy()
+        s.table = t as long
+        s.rowidAlias = tables[t].rowidAlias
+        for (unsigned long col = 0; col < tables[t].cols.Length(); col++) {
+            s.cols.Push(tables[t].cols[col].name.Copy())
+        }
+        unsigned long keep = sources.Length()
+        sources.Push(s)
+        Ctx c = Ctx()
+        for (unsigned long k = 0; k <= keep; k++) {
+            c.rows.Push(List<db.Value>())
+            c.rowids.Push(0)
+            c.nulls.Push(false)
+        }
+        c.rows.At(keep) = row.Copy()
+        c.rowids.At(keep) = rowid
+        List<db.Value> values = List<db.Value>()
+        bool first = out.columns.Length() == 0
+        for (unsigned long k = 0; k < returning.Length(); k++) {
+            parse.Expr x = a.exprs[returning[k] as unsigned long].Copy()
+            if (x.kind == parse.ExprKind.Star) {
+                for (unsigned long col = 0; col < tables[t].cols.Length(); col++) {
+                    if (tables[t].rowidAlias == col as long) {
+                        values.Push(db.Value.Int(rowid))
+                    } else {
+                        values.Push(row[col].Copy())
+                    }
+                    if (first) {
+                        out.columns.Push(tables[t].cols[col].name.Copy())
+                    }
+                }
+                continue
+            }
+            try this.Resolve(ref a, returning[k], keep)
+            values.Push(try this.Eval(ref a, ref c, returning[k]))
+            if (first) {
+                if (x.kind == parse.ExprKind.Column) {
+                    out.columns.Push(x.name.Copy())
+                } else {
+                    out.columns.Push(x.text.Copy())
+                }
+            }
+        }
+        sources.Pop()
+        out.rows.Push(values)
+    }
+
+    function Insert(ref this, ref parse.Ast a, ref Ctx c, ref parse.Stmt s) -> db.Result throws db.DbError {
+        db.Result out = db.Result()
+        long tf = this.FindTable(s.table.AsStr())
+        if (tf < 0) {
+            throw ErrText($"no such table: {s.table}")
+        }
+        unsigned long t = tf as unsigned long
+        if (db.SameName(tables[t].name.AsStr(), "sqlite_sequence") || db.SameName(tables[t].name.AsStr(), "sqlite_schema") || db.SameName(tables[t].name.AsStr(), "sqlite_master")) {
+            throw ErrText($"table {tables[t].name} may not be modified")
+        }
+        // which column each value goes to
+        List<long> target = List<long>()
+        if (s.columns.Length() == 0) {
+            for (unsigned long k = 0; k < tables[t].cols.Length(); k++) {
+                target.Push(k as long)
+            }
+        } else {
+            for (unsigned long k = 0; k < s.columns.Length(); k++) {
+                long col = ColumnIndex(tables[t], s.columns[k].AsStr())
+                if (col < 0) {
+                    if (db.SameName(s.columns[k].AsStr(), "rowid") || db.SameName(s.columns[k].AsStr(), "oid") || db.SameName(s.columns[k].AsStr(), "_rowid_")) {
+                        col = -1
+                    } else {
+                        throw ErrText($"table {tables[t].name} has no column named {s.columns[k]}")
+                    }
+                }
+                target.Push(col)
+            }
+        }
+        // the rows of values
+        List<List<db.Value>> incoming = List<List<db.Value>>()
+        if (s.defaultValues) {
+            incoming.Push(List<db.Value>())
+            target.Clear()
+        } else if (s.select >= 0) {
+            db.Result r = try this.RunSelect(ref a, ref c, s.select)
+            incoming = r.rows.Copy()
+        } else {
+            for (unsigned long r = 0; r < s.rows.Length(); r++) {
+                List<db.Value> row = List<db.Value>()
+                for (unsigned long k = 0; k < s.rows[r].Length(); k++) {
+                    try this.Resolve(ref a, s.rows[r][k], sources.Length())
+                    row.Push(try this.Eval(ref a, ref c, s.rows[r][k]))
+                }
+                incoming.Push(row)
+            }
+        }
+        string conflict = s.orConflict.Copy()
+        if (s.upsert == 0) {
+            conflict = string("IGNORE")
+        }
+        long written = 0
+        for (unsigned long r = 0; r < incoming.Length(); r++) {
+            if (incoming[r].Length() != target.Length()) {
+                throw ErrText($"table {tables[t].name} has {tables[t].cols.Length()} columns but {incoming[r].Length()} values were supplied")
+            }
+            List<db.Value> row = List<db.Value>()
+            for (unsigned long k = 0; k < tables[t].cols.Length(); k++) {
+                if (tables[t].cols[k].defaultNow) {
+                    row.Push(db.Value.Text(NowText(tables[t].cols[k].defaultNowKind.AsStr())))
+                } else {
+                    row.Push(tables[t].cols[k].defaultValue.Copy())
+                }
+            }
+            db.Value given = db.Value.Null
+            bool hasRowid = false
+            for (unsigned long k = 0; k < target.Length(); k++) {
+                if (target[k] < 0 || target[k] == tables[t].rowidAlias) {
+                    given = incoming[r][k].Copy()
+                    hasRowid = !db.IsNull(given)
+                    if (target[k] < 0) {
+                        continue
+                    }
+                }
+                unsigned long col = target[k] as unsigned long
+                row.At(col) = Apply(tables[t].cols[col].affinity, incoming[r][k].Copy())
+            }
+            long rowid = 0
+            if (hasRowid) {
+                db.Value id = Apply(kAffInteger, given)
+                match (id) {
+                    Int(n) => rowid = n
+                    _ => throw db.DbError.Query(string("SQLITE_MISMATCH"), string("datatype mismatch (the rowid must be an integer)"))
+                }
+                string? old = try f.TableGet(tables[t].root, rowid)
+                if (old is Has(_o)) {
+                    if (conflict.AsStr() == "IGNORE") {
+                        continue
+                    }
+                    if (s.upsert == 1) {
+                        try this.Upsert(ref a, ref c, ref s, t, rowid, row, ref out)
+                        written++
+                        continue
+                    }
+                    if (conflict.AsStr() != "REPLACE") {
+                        string pk = string("rowid")
+                        if (tables[t].rowidAlias >= 0) {
+                            pk = tables[t].cols[tables[t].rowidAlias as unsigned long].name.Copy()
+                        }
+                        throw ConstraintErr($"UNIQUE constraint failed: {tables[t].name}.{pk}")
+                    }
+                    try this.DeleteRow(t, rowid)
+                }
+            } else {
+                rowid = try this.NextRowid(t)
+            }
+            if (tables[t].rowidAlias >= 0) {
+                row.At(tables[t].rowidAlias as unsigned long) = db.Value.Int(rowid)
+            }
+            if (s.upsert == 1) {
+                // DO UPDATE: a clash on a unique index updates the row that is there
+                long clash = try this.FirstClash(t, row, rowid)
+                if (clash != 0) {
+                    try this.Upsert(ref a, ref c, ref s, t, clash, row, ref out)
+                    written++
+                    continue
+                }
+            }
+            if (!(try this.CheckRow(t, ref row, rowid, conflict.AsStr()))) {
+                continue
+            }
+            try this.WriteRow(t, row, rowid)
+            if (tables[t].autoIncrement) {
+                string nm = tables[t].name.Copy()
+                try this.SetSequence(nm.AsStr(), rowid)
+            }
+            lastRowid = rowid
+            written++
+            try this.ReturningRow(ref a, s.returning, t, row, rowid, ref out)
+        }
+        out.affected = written
+        out.lastId = lastRowid
+        return out
+    }
+
+    function FirstClash(ref this, unsigned long t, List<db.Value> row, long rowid) -> long throws db.DbError {
+        for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
+            if (indexes[ix].unique && db.SameName(indexes[ix].table.AsStr(), tables[t].name.AsStr())) {
+                List<db.Value> key = this.KeyOf(ix, row, rowid, tables[t].rowidAlias)
+                long other = try this.UniqueClash(ix, key, rowid)
+                if (other != 0) {
+                    return other
+                }
+            }
+        }
+        return 0
+    }
+
+    // INSERT ... ON CONFLICT DO UPDATE SET ...: `excluded.col` is the row that was to be inserted.
+    function Upsert(ref this, ref parse.Ast a, ref Ctx c, ref parse.Stmt s, unsigned long t, long rowid, List<db.Value> excluded, ref db.Result out) throws db.DbError {
+        string? rec = try f.TableGet(tables[t].root, rowid)
+        List<db.Value> old = List<db.Value>()
+        match (rec) {
+            Has(r) => old = try this.RowOf(t, r.AsStr())
+            None => return
+        }
+        if (tables[t].rowidAlias >= 0) {
+            old.At(tables[t].rowidAlias as unsigned long) = db.Value.Int(rowid)
+        }
+        unsigned long keep = sources.Length()
+        Source me = Source()
+        me.name = tables[t].name.Copy()
+        me.table = t as long
+        me.rowidAlias = tables[t].rowidAlias
+        Source ex = Source()
+        ex.name = string("excluded")
+        ex.table = t as long
+        for (unsigned long col = 0; col < tables[t].cols.Length(); col++) {
+            me.cols.Push(tables[t].cols[col].name.Copy())
+            ex.cols.Push(tables[t].cols[col].name.Copy())
+        }
+        sources.Push(me)
+        sources.Push(ex)
+        while (c.rows.Length() < sources.Length()) {
+            c.rows.Push(List<db.Value>())
+            c.rowids.Push(0)
+            c.nulls.Push(false)
+        }
+        c.rows.At(keep) = old.Copy()
+        c.rowids.At(keep) = rowid
+        c.rows.At(keep + 1) = excluded.Copy()
+        c.rowids.At(keep + 1) = rowid
+        List<db.Value> row = old.Copy()
+        bool apply = true
+        if (s.upsertWhere >= 0) {
+            try this.Resolve(ref a, s.upsertWhere, keep)
+            apply = Truth(try this.Eval(ref a, ref c, s.upsertWhere)) == 1
+        }
+        if (apply) {
+            for (unsigned long k = 0; k < s.upsertCols.Length(); k++) {
+                long col = ColumnIndex(tables[t], s.upsertCols[k].AsStr())
+                if (col < 0) {
+                    throw ErrText($"no such column: {s.upsertCols[k]}")
+                }
+                try this.Resolve(ref a, s.upsertSet[k], keep)
+                row.At(col as unsigned long) = Apply(tables[t].cols[col as unsigned long].affinity, try this.Eval(ref a, ref c, s.upsertSet[k]))
+            }
+        }
+        sources.Pop()
+        sources.Pop()
+        TrimCtx(ref c, keep)
+        if (!apply) {
+            return
+        }
+        try this.ChangeRow(t, rowid, old, row.Copy())
+        try this.ReturningRow(ref a, s.returning, t, row, rowid, ref out)
+    }
+
+    // A row replaced by new values (the rowid may change through the INTEGER PRIMARY KEY).
+    function ChangeRow(ref this, unsigned long t, long rowid, List<db.Value> old, own List<db.Value> row) throws db.DbError {
+        long newId = rowid
+        if (tables[t].rowidAlias >= 0) {
+            db.Value id = Apply(kAffInteger, row[tables[t].rowidAlias as unsigned long].Copy())
+            match (id) {
+                Int(n) => newId = n
+                Null => {
+                    newId = try this.NextRowid(t)
+                }
+                _ => throw db.DbError.Query(string("SQLITE_MISMATCH"), string("datatype mismatch (the rowid must be an integer)"))
+            }
+            row.At(tables[t].rowidAlias as unsigned long) = db.Value.Int(newId)
+        }
+        if (newId != rowid) {
+            string? clash = try f.TableGet(tables[t].root, newId)
+            if (clash is Has(_x)) {
+                throw ConstraintErr($"UNIQUE constraint failed: {tables[t].name}.{tables[t].cols[tables[t].rowidAlias as unsigned long].name}")
+            }
+        }
+        // the old keys out first, so the row does not clash with itself
+        for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
+            if (db.SameName(indexes[ix].table.AsStr(), tables[t].name.AsStr())) {
+                List<db.Value> key = this.KeyOf(ix, old, rowid, tables[t].rowidAlias)
+                try f.IndexDelete(indexes[ix].root, key)
+            }
+        }
+        try this.CheckRow(t, ref row, newId, "")
+        if (newId != rowid) {
+            try f.TableDelete(tables[t].root, rowid)
+        }
+        try this.WriteRow(t, row, newId)
+    }
+
+    function Update(ref this, ref parse.Ast a, ref Ctx c, ref parse.Stmt s) -> db.Result throws db.DbError {
+        db.Result out = db.Result()
+        long tf = this.FindTable(s.table.AsStr())
+        if (tf < 0) {
+            throw ErrText($"no such table: {s.table}")
+        }
+        unsigned long t = tf as unsigned long
+        try RefuseInternal(tables[t].name.AsStr())
+        List<long> ids = List<long>()
+        List<List<db.Value>> rows = List<List<db.Value>>()
+        unsigned long keep = sources.Length()
+        try this.Matches(ref a, ref c, t, s.where, ref ids, ref rows)
+        List<long> cols = List<long>()
+        for (unsigned long k = 0; k < s.columns.Length(); k++) {
+            long col = ColumnIndex(tables[t], s.columns[k].AsStr())
+            if (col < 0) {
+                if (db.SameName(s.columns[k].AsStr(), "rowid")) {
+                    col = tables[t].rowidAlias
+                }
+                if (col < 0) {
+                    throw ErrText($"no such column: {s.columns[k]}")
+                }
+            }
+            cols.Push(col)
+            try this.Resolve(ref a, s.setExprs[k], keep)
+        }
+        long done = 0
+        for (unsigned long i = 0; i < ids.Length(); i++) {
+            List<db.Value> old = rows[i].Copy()
+            if (tables[t].rowidAlias >= 0) {
+                old.At(tables[t].rowidAlias as unsigned long) = db.Value.Int(ids[i])
+            }
+            c.rows.At(keep) = old.Copy()
+            c.rowids.At(keep) = ids[i]
+            List<db.Value> row = old.Copy()
+            for (unsigned long k = 0; k < cols.Length(); k++) {
+                unsigned long col = cols[k] as unsigned long
+                row.At(col) = Apply(tables[t].cols[col].affinity, try this.Eval(ref a, ref c, s.setExprs[k]))
+            }
+            try this.ChangeRow(t, ids[i], old, row.Copy())
+            done++
+            if (s.returning.Length() > 0) {
+                long id = ids[i]
+                if (tables[t].rowidAlias >= 0) {
+                    id = IntOf(row[tables[t].rowidAlias as unsigned long])
+                }
+                sources.Pop()
+                try this.ReturningRow(ref a, s.returning, t, row, id, ref out)
+                Source back = Source()
+                back.name = tables[t].name.Copy()
+                back.table = t as long
+                back.rowidAlias = tables[t].rowidAlias
+                for (unsigned long col = 0; col < tables[t].cols.Length(); col++) {
+                    back.cols.Push(tables[t].cols[col].name.Copy())
+                }
+                sources.Push(back)
+            }
+        }
+        sources.Pop()
+        TrimCtx(ref c, keep)
+        out.affected = done
+        out.lastId = lastRowid
+        return out
+    }
+
+    function Delete(ref this, ref parse.Ast a, ref Ctx c, ref parse.Stmt s) -> db.Result throws db.DbError {
+        db.Result out = db.Result()
+        long tf = this.FindTable(s.table.AsStr())
+        if (tf < 0) {
+            throw ErrText($"no such table: {s.table}")
+        }
+        unsigned long t = tf as unsigned long
+        try RefuseInternal(tables[t].name.AsStr())
+        unsigned long keep = sources.Length()
+        List<long> ids = List<long>()
+        List<List<db.Value>> rows = List<List<db.Value>>()
+        try this.Matches(ref a, ref c, t, s.where, ref ids, ref rows)
+        sources.Pop()
+        TrimCtx(ref c, keep)
+        for (unsigned long i = 0; i < ids.Length(); i++) {
+            if (s.returning.Length() > 0) {
+                List<db.Value> row = rows[i].Copy()
+                if (tables[t].rowidAlias >= 0) {
+                    row.At(tables[t].rowidAlias as unsigned long) = db.Value.Int(ids[i])
+                }
+                try this.ReturningRow(ref a, s.returning, t, row, ids[i], ref out)
+            }
+            try this.DeleteRow(t, ids[i])
+        }
+        out.affected = ids.Length() as long
+        out.lastId = lastRowid
+        return out
+    }
+
+    // ---- the schema changed by statements
+
+    // A row of sqlite_schema.
+    function AddSchemaRow(ref this, string_view kind, string_view name, string_view table, unsigned long root, own db.Value sql) throws db.DbError {
+        List<db.Value> row = List<db.Value>()
+        row.Push(db.Text(kind))
+        row.Push(db.Text(name))
+        row.Push(db.Text(table))
+        row.Push(db.Value.Int(root as long))
+        row.Push(sql)
+        string rec = file.EncodeRecord(row)
+        long id = (try f.MaxRowid(1)) + 1
+        try f.TableInsert(1, id, rec.AsStr())
+        try this.BumpCookie()
+    }
+
+    function BumpCookie(ref this) throws db.DbError {
+        string_view one = try f.pager.Page(1)
+        unsigned long cookie = (file.Get32(one, 40) + 1) & 4294967295
+        ref string w = try f.pager.Write(1)
+        file.Put32(ref w, 40, cookie)
+    }
+
+    // Schema rows whose name (or, with `byTable`, whose table) is `name`: their rowids.
+    function SchemaRows(ref this, string_view name, bool byTable) -> List<long> throws db.DbError {
+        List<long> out = List<long>()
+        file.Cursor cur = file.OpenCursor(1)
+        try cur.First(ref f)
+        while (cur.valid) {
+            string rec = try cur.Record(ref f)
+            List<db.Value> v = try file.DecodeRecord(rec.AsStr())
+            unsigned long col = 1
+            if (byTable) {
+                col = 2
+            }
+            if (v.Length() >= 5 && db.SameName((TextOf(v[col])).AsStr(), name)) {
+                out.Push(try cur.Rowid(ref f))
+            }
+            try cur.Next(ref f)
+        }
+        return out
+    }
+
+    function CreateTable(ref this, ref parse.Ast a, ref Ctx c, ref parse.Stmt s) throws db.DbError {
+        if (this.FindTable(s.table.AsStr()) >= 0 || this.FindIndex(s.table.AsStr()) >= 0) {
+            if (s.ifNotExists) {
+                return
+            }
+            throw ErrText($"table {s.table} already exists")
+        }
+        string_view tn = s.table.AsStr()
+        if (tn.length >= 7 && db.SameName(ByteRange(tn, 0, 7), "sqlite_")) {
+            throw ErrText($"object name reserved for internal use: {s.table}")
+        }
+        if (s.def.withoutRowid) {
+            throw db.DbError.Unsupported(string("WITHOUT ROWID tables are not written yet"))
+        }
+        string sql = s.sql.Copy()
+        if (s.kind == parse.StmtKind.CreateTableAs) {
+            db.Result r = try this.RunSelect(ref a, ref c, s.select)
+            sql = string("CREATE TABLE ")
+            AppendQuotedName(ref sql, s.table.AsStr())
+            sql.Append("(")
+            for (unsigned long k = 0; k < r.columns.Length(); k++) {
+                if (k > 0) {
+                    sql.Append(",")
+                }
+                AppendQuotedName(ref sql, r.columns[k].AsStr())
+            }
+            sql.Append(")")
+            parse.Ast created = try parse.Parse(sql.AsStr())
+            parse.Stmt cs = created.stmts[0].Copy()
+            try this.CreateTable(ref created, ref c, ref cs)
+            long t = this.FindTable(s.table.AsStr())
+            for (unsigned long i = 0; i < r.rows.Length(); i++) {
+                long id = try this.NextRowid(t as unsigned long)
+                try this.WriteRow(t as unsigned long, r.rows[i], id)
+            }
+            return
+        }
+        // names must be different
+        for (unsigned long i = 0; i < s.def.columns.Length(); i++) {
+            for (unsigned long k = 0; k < i; k++) {
+                if (db.SameName(s.def.columns[i].name.AsStr(), s.def.columns[k].name.AsStr())) {
+                    throw ErrText($"duplicate column name: {s.def.columns[i].name}")
+                }
+            }
+        }
+        unsigned long root = try f.CreateTree(false)
+        Table t = Table()
+        t.name = s.table.Copy()
+        t.root = root
+        t.sql = sql.Copy()
+        t.defs = try parse.Parse(sql.AsStr())
+        try this.DefineColumns(ref t)
+        if (t.autoIncrement && this.FindTable("sqlite_sequence") < 0) {
+            unsigned long seqRoot = try f.CreateTree(false)
+            try this.AddSchemaRow("table", "sqlite_sequence", "sqlite_sequence", seqRoot, db.Text("CREATE TABLE sqlite_sequence(name,seq)"))
+        }
+        bool hasAutoinc = false
+        for (unsigned long k = 0; k < s.def.columns.Length(); k++) {
+            if (s.def.columns[k].autoIncrement) {
+                hasAutoinc = true
+            }
+        }
+        if (hasAutoinc && !t.autoIncrement) {
+            throw Err("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY")
+        }
+        try this.AddSchemaRow("table", s.table.AsStr(), s.table.AsStr(), root, db.Value.Text(sql.Copy()))
+        tables.Push(t)
+        unsigned long ti = tables.Length() - 1
+        List<List<long>> groups = this.UniqueGroups(ti)
+        for (unsigned long g = 0; g < groups.Length(); g++) {
+            for (unsigned long k = 0; k < groups[g].Length(); k++) {
+                if (groups[g][k] < 0) {
+                    throw Err("a UNIQUE or PRIMARY KEY constraint names a missing column")
+                }
+            }
+            unsigned long ir = try f.CreateTree(true)
+            string name = $"sqlite_autoindex_{s.table}_{g + 1}"
+            try this.AddSchemaRow("index", name.AsStr(), s.table.AsStr(), ir, db.Value.Null)
+            Index x = Index()
+            x.name = name
+            x.table = s.table.Copy()
+            x.root = ir
+            x.cols = groups[g].Copy()
+            x.unique = true
+            indexes.Push(x)
+        }
+        try this.LoadSchema()
+    }
+
+    function CreateIndex(ref this, ref parse.Stmt s) throws db.DbError {
+        if (this.FindIndex(s.name.AsStr()) >= 0 || this.FindTable(s.name.AsStr()) >= 0) {
+            if (s.ifNotExists) {
+                return
+            }
+            throw ErrText($"index {s.name} already exists")
+        }
+        long tf = this.FindTable(s.table.AsStr())
+        if (tf < 0) {
+            throw ErrText($"no such table: {s.table}")
+        }
+        unsigned long t = tf as unsigned long
+        Index x = Index()
+        x.name = s.name.Copy()
+        x.table = tables[t].name.Copy()
+        x.unique = s.unique
+        x.sql = s.sql.Copy()
+        for (unsigned long k = 0; k < s.columns.Length(); k++) {
+            long col = ColumnIndex(tables[t], s.columns[k].AsStr())
+            if (col < 0) {
+                throw ErrText($"no such column: {s.columns[k]}")
+            }
+            x.cols.Push(col)
+        }
+        x.root = try f.CreateTree(true)
+        string tableName = tables[t].name.Copy()
+        try this.AddSchemaRow("index", s.name.AsStr(), tableName.AsStr(), x.root, db.Value.Text(s.sql.Copy()))
+        bool unique = x.unique
+        unsigned long xroot = x.root
+        indexes.Push(x)
+        unsigned long ix = indexes.Length() - 1
+        // the keys of the rows already there
+        file.Cursor cur = file.OpenCursor(tables[t].root)
+        try cur.First(ref f)
+        List<long> ids = List<long>()
+        List<List<db.Value>> rows = List<List<db.Value>>()
+        while (cur.valid) {
+            ids.Push(try cur.Rowid(ref f))
+            string rec = try cur.Record(ref f)
+            rows.Push(try this.RowOf(t, rec.AsStr()))
+            try cur.Next(ref f)
+        }
+        for (unsigned long i = 0; i < ids.Length(); i++) {
+            List<db.Value> key = this.KeyOf(ix, rows[i], ids[i], tables[t].rowidAlias)
+            if (unique && (try this.UniqueClash(ix, key, ids[i])) != 0) {
+                throw ConstraintErr($"UNIQUE constraint failed: index {s.name}")
+            }
+            try f.IndexInsert(xroot, key)
+        }
+        try this.LoadSchema()
+    }
+
+    function DropTable(ref this, ref parse.Stmt s) throws db.DbError {
+        long tf = this.FindTable(s.name.AsStr())
+        if (tf < 0) {
+            if (s.ifExists) {
+                return
+            }
+            throw ErrText($"no such table: {s.name}")
+        }
+        string name = tables[tf as unsigned long].name.Copy()
+        if (tables[tf as unsigned long].root == 1 || db.SameName(name.AsStr(), "sqlite_sequence")) {
+            throw ErrText($"table {name} may not be dropped")
+        }
+        for (unsigned long ix = 0; ix < indexes.Length(); ix++) {
+            if (db.SameName(indexes[ix].table.AsStr(), name.AsStr())) {
+                try f.DropTree(indexes[ix].root)
+            }
+        }
+        try f.DropTree(tables[tf as unsigned long].root)
+        List<long> rows = try this.SchemaRows(name.AsStr(), true)
+        for (unsigned long i = 0; i < rows.Length(); i++) {
+            try f.TableDelete(1, rows[i])
+        }
+        if (tables[tf as unsigned long].autoIncrement) {
+            long st = this.FindTable("sqlite_sequence")
+            if (st >= 0) {
+                List<long> seqIds = List<long>()
+                file.Cursor cur = file.OpenCursor(tables[st as unsigned long].root)
+                try cur.First(ref f)
+                while (cur.valid) {
+                    string rec = try cur.Record(ref f)
+                    List<db.Value> v = try file.DecodeRecord(rec.AsStr())
+                    if (v.Length() >= 1 && db.SameName((TextOf(v[0])).AsStr(), name.AsStr())) {
+                        seqIds.Push(try cur.Rowid(ref f))
+                    }
+                    try cur.Next(ref f)
+                }
+                for (unsigned long i = 0; i < seqIds.Length(); i++) {
+                    try f.TableDelete(tables[st as unsigned long].root, seqIds[i])
+                }
+            }
+        }
+        try this.BumpCookie()
+        try this.LoadSchema()
+    }
+
+    function DropIndex(ref this, ref parse.Stmt s) throws db.DbError {
+        long ix = this.FindIndex(s.name.AsStr())
+        if (ix < 0) {
+            if (s.ifExists) {
+                return
+            }
+            throw ErrText($"no such index: {s.name}")
+        }
+        if (indexes[ix as unsigned long].sql.Length() == 0) {
+            throw Err("index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped")
+        }
+        try f.DropTree(indexes[ix as unsigned long].root)
+        List<long> rows = try this.SchemaRows(s.name.AsStr(), false)
+        for (unsigned long i = 0; i < rows.Length(); i++) {
+            try f.TableDelete(1, rows[i])
+        }
+        try this.BumpCookie()
+        try this.LoadSchema()
+    }
+
+    // Rewrites schema rows: `edit` gives each row's new values.
+    function RewriteSchemaRow(ref this, long rowid, List<db.Value> values) throws db.DbError {
+        string rec = file.EncodeRecord(values)
+        try f.TableInsert(1, rowid, rec.AsStr())
+    }
+
+    function Alter(ref this, ref parse.Stmt s) throws db.DbError {
+        long tf = this.FindTable(s.table.AsStr())
+        if (tf < 0) {
+            throw ErrText($"no such table: {s.table}")
+        }
+        unsigned long t = tf as unsigned long
+        string old = tables[t].name.Copy()
+        try RefuseInternal(old.AsStr())
+        if (s.kind == parse.StmtKind.AlterAdd) {
+            if (ColumnIndex(tables[t], s.added.name.AsStr()) >= 0) {
+                throw ErrText($"duplicate column name: {s.added.name}")
+            }
+            if (s.added.primaryKey || s.added.unique) {
+                throw Err("Cannot add a PRIMARY KEY or UNIQUE column")
+            }
+            if (s.added.notNull && s.added.defaultExpr < 0) {
+                throw Err("Cannot add a NOT NULL column with default value NULL")
+            }
+            // the new definition: the old text with the column added before the closing parenthesis
+            string_view sql = tables[t].sql.AsStr()
+            long close = sql.FindLast(")")
+            if (close < 0) {
+                throw file.Corrupt("a table's schema has no closing parenthesis")
+            }
+            string added = string(ByteRange(sql, 0, close as unsigned long))
+            added.Append(", ")
+            string_view st = s.sql.AsStr()
+            long at = FindWordCi(st, "ADD")
+            string_view def = ByteRange(st, (at + 3) as unsigned long, st.length).Trim()
+            if (def.length > 6 && db.SameName(ByteRange(def, 0, 6), "COLUMN") && (def[6] == 32 || def[6] == 9 || def[6] == 10)) {
+                def = ByteRange(def, 7, def.length).Trim()
+            }
+            added.Append(def)
+            added.Append(ByteRange(sql, close as unsigned long, sql.length))
+            List<long> rows = try this.SchemaRows(old.AsStr(), false)
+            for (unsigned long i = 0; i < rows.Length(); i++) {
+                string? rec = try f.TableGet(1, rows[i])
+                match (rec) {
+                    Has(r) => {
+                        List<db.Value> v = try file.DecodeRecord(r.AsStr())
+                        v.At(4) = db.Value.Text(added.Copy())
+                        try this.RewriteSchemaRow(rows[i], v)
+                    }
+                    None => {}
+                }
+            }
+        } else if (s.kind == parse.StmtKind.AlterRename) {
+            if (this.FindTable(s.name.AsStr()) >= 0) {
+                throw ErrText($"there is already another table or index with this name: {s.name}")
+            }
+            List<long> rows = try this.SchemaRows(old.AsStr(), true)
+            for (unsigned long i = 0; i < rows.Length(); i++) {
+                string? rec = try f.TableGet(1, rows[i])
+                match (rec) {
+                    Has(r) => {
+                        List<db.Value> v = try file.DecodeRecord(r.AsStr())
+                        bool isTable = (TextOf(v[0])).AsStr() == "table"
+                        if (isTable) {
+                            v.At(1) = db.Text(s.name.AsStr())
+                            string sqlText = TextOf(v[4])
+                            v.At(4) = db.Value.Text(RenameInCreate(sqlText.AsStr(), s.name.AsStr()))
+                        } else if (db.IsNull(v[4])) {
+                            string nm = TextOf(v[1])
+                            string prefix = $"sqlite_autoindex_{old}_"
+                            if (nm.AsStr().StartsWith(prefix.AsStr())) {
+                                v.At(1) = db.Value.Text($"sqlite_autoindex_{s.name}_{ByteRange(nm.AsStr(), prefix.Length(), nm.Length())}")
+                            }
+                        } else {
+                            string sqlText = TextOf(v[4])
+                            v.At(4) = db.Value.Text(RenameInIndex(sqlText.AsStr(), s.name.AsStr()))
+                        }
+                        v.At(2) = db.Text(s.name.AsStr())
+                        try this.RewriteSchemaRow(rows[i], v)
+                    }
+                    None => {}
+                }
+            }
+            long st = this.FindTable("sqlite_sequence")
+            if (st >= 0 && tables[t].autoIncrement) {
+                long seq = try this.SequenceOf(old.AsStr())
+                try this.SetSequence(s.name.AsStr(), seq)
+            }
+        } else {
+            throw db.DbError.Unsupported(string("ALTER TABLE RENAME COLUMN is not supported yet"))
+        }
+        try this.BumpCookie()
+        try this.LoadSchema()
+    }
+
+    // ---- PRAGMA (a few that programs use)
+
+    function Pragma(ref this, ref parse.Ast a, ref Ctx c, ref parse.Stmt s) -> db.Result throws db.DbError {
+        db.Result out = db.Result()
+        string name = parse.UpperText(s.name.AsStr())
+        string_view n = name.AsStr()
+        db.Value arg = db.Value.Null
+        if (s.pragmaValue >= 0) {
+            arg = try this.Eval(ref a, ref c, s.pragmaValue)
+        }
+        if (n == "USER_VERSION" || n == "APPLICATION_ID") {
+            unsigned long at = 60
+            if (n == "APPLICATION_ID") {
+                at = 68
+            }
+            if (s.pragmaValue >= 0) {
+                ref string w = try f.pager.Write(1)
+                file.Put32(ref w, at, (IntOf(arg) as unsigned long) & 4294967295)
+                return out
+            }
+            string_view one = try f.pager.Page(1)
+            unsigned long u = file.Get32(one, at)
+            long v = u as long
+            if (u >= 2147483648) {
+                v = v - 4294967296
+            }
+            out.columns.Push(parse.UpperText(s.name.AsStr()).AsStr().ToLower())
+            List<db.Value> row = List<db.Value>()
+            row.Push(db.Value.Int(v))
+            out.rows.Push(row)
+            return out
+        }
+        if (n == "PAGE_SIZE" || n == "PAGE_COUNT" || n == "SCHEMA_VERSION" || n == "FREELIST_COUNT") {
+            string_view one = try f.pager.Page(1)
+            long v = 0
+            if (n == "PAGE_SIZE") {
+                v = f.pager.PageSize() as long
+            } else if (n == "PAGE_COUNT") {
+                v = f.pager.Count() as long
+            } else if (n == "SCHEMA_VERSION") {
+                v = file.Get32(one, 40) as long
+            } else {
+                v = file.Get32(one, 36) as long
+            }
+            out.columns.Push(name.AsStr().ToLower())
+            List<db.Value> row = List<db.Value>()
+            row.Push(db.Value.Int(v))
+            out.rows.Push(row)
+            return out
+        }
+        if (n == "TABLE_INFO") {
+            string tn = TextOf(arg)
+            long tf = this.FindTable(tn.AsStr())
+            out.columns.Push(string("cid"))
+            out.columns.Push(string("name"))
+            out.columns.Push(string("type"))
+            out.columns.Push(string("notnull"))
+            out.columns.Push(string("dflt_value"))
+            out.columns.Push(string("pk"))
+            if (tf < 0) {
+                return out
+            }
+            Table tb = tables[tf as unsigned long].Copy()
+            for (unsigned long k = 0; k < tb.cols.Length(); k++) {
+                List<db.Value> row = List<db.Value>()
+                row.Push(db.Value.Int(k as long))
+                row.Push(db.Value.Text(tb.cols[k].name.Copy()))
+                row.Push(db.Value.Text(tb.cols[k].type.Copy()))
+                row.Push(db.Bool(tb.cols[k].notNull))
+                if (tb.cols[k].hasDefault && !tb.cols[k].defaultNow) {
+                    row.Push(db.Value.Text(db.Show(tb.cols[k].defaultValue)))
+                } else if (tb.cols[k].defaultNow) {
+                    row.Push(db.Value.Text(tb.cols[k].defaultNowKind.Copy()))
+                } else {
+                    row.Push(db.Value.Null)
+                }
+                long pk = 0
+                if (tb.defs.stmts[0].def.columns[k].primaryKey) {
+                    pk = 1
+                }
+                for (unsigned long p = 0; p < tb.defs.stmts[0].def.primaryKey.Length(); p++) {
+                    if (db.SameName(tb.defs.stmts[0].def.primaryKey[p].AsStr(), tb.cols[k].name.AsStr())) {
+                        pk = (p + 1) as long
+                    }
+                }
+                row.Push(db.Value.Int(pk))
+                out.rows.Push(row)
+            }
+            return out
+        }
+        if (n == "INTEGRITY_CHECK" || n == "QUICK_CHECK") {
+            string report = try this.IntegrityCheck()
+            out.columns.Push(string("integrity_check"))
+            List<db.Value> row = List<db.Value>()
+            row.Push(db.Value.Text(report))
+            out.rows.Push(row)
+            return out
+        }
+        if (n == "JOURNAL_MODE") {
+            out.columns.Push(string("journal_mode"))
+            List<db.Value> row = List<db.Value>()
+            string want = TextOf(arg)
+            if (s.pragmaValue >= 0 && !db.SameName(want.AsStr(), "DELETE") && !db.SameName(want.AsStr(), "MEMORY")) {
+                throw db.DbError.Unsupported(string("only the rollback journal (journal_mode=DELETE) is written; WAL is not supported yet"))
+            }
+            if (f.pager.InMemory()) {
+                row.Push(db.Text("memory"))
+            } else {
+                row.Push(db.Text("delete"))
+            }
+            out.rows.Push(row)
+            return out
+        }
+        if (n == "FOREIGN_KEYS" || n == "SYNCHRONOUS" || n == "CACHE_SIZE" || n == "TEMP_STORE" || n == "BUSY_TIMEOUT" || n == "ENCODING") {
+            // accepted and not changed: foreign keys are not enforced, every commit is synced
+            return out
+        }
+        throw db.DbError.Unsupported($"PRAGMA {s.name} is not supported")
+    }
+
+    // Every page is in exactly one place: a tree (with its overflow pages), the freelist, or the lock page; and every
+    // tree's keys are in order. "ok" or the first problems found.
+    public function IntegrityCheck(ref this) -> string throws db.DbError {
+        unsigned long count = f.pager.Count()
+        List<int> used = ListOf<int>(count + 1, 0)
+        string problems = string("")
+        List<unsigned long> roots = List<unsigned long>()
+        roots.Push(1)
+        for (unsigned long i = 0; i < tables.Length(); i++) {
+            if (tables[i].root != 1) {
+                roots.Push(tables[i].root)
+            }
+        }
+        for (unsigned long i = 0; i < indexes.Length(); i++) {
+            roots.Push(indexes[i].root)
+        }
+        for (unsigned long r = 0; r < roots.Length(); r++) {
+            try this.MarkTree(roots[r], ref used, ref problems, 0)
+        }
+        string_view one = try f.pager.Page(1)
+        unsigned long trunk = file.Get32(one, 32)
+        unsigned long guard = 0
+        while (trunk != 0 && guard <= count) {
+            try this.Use(trunk, ref used, ref problems)
+            string tp = string(try f.pager.Page(trunk))
+            unsigned long leaves = file.Get32(tp.AsStr(), 4)
+            for (unsigned long k = 0; k < leaves; k++) {
+                try this.Use(file.Get32(tp.AsStr(), 8 + k * 4), ref used, ref problems)
+            }
+            trunk = file.Get32(tp.AsStr(), 0)
+            guard++
+        }
+        unsigned long lock = 1073741824 / f.pager.PageSize() + 1
+        for (unsigned long n = 1; n <= count; n++) {
+            if (used[n] == 0 && n != lock) {
+                problems.Append($"Page {n} is never used\n")
+            }
+        }
+        if (problems.Length() == 0) {
+            return string("ok")
+        }
+        return problems
+    }
+
+    function Use(ref this, unsigned long n, ref List<int> used, ref string problems) throws db.DbError {
+        if (n == 0 || n >= used.Length()) {
+            problems.Append($"Page {n} is outside the file\n")
+            return
+        }
+        if (used[n] != 0) {
+            problems.Append($"Page {n} is used twice\n")
+        }
+        used.At(n) = 1
+    }
+
+    function MarkTree(ref this, unsigned long n, ref List<int> used, ref string problems, int depth) throws db.DbError {
+        if (depth > 64) {
+            problems.Append("a tree is too deep\n")
+            return
+        }
+        try this.Use(n, ref used, ref problems)
+        file.Node node = try f.NodeAt(n)
+        for (unsigned long i = 0; i < node.cells.Length(); i++) {
+            string_view cell = node.cells[i].AsStr()
+            if (!file.IsLeaf(node.kind)) {
+                try this.MarkTree(file.CellChild(cell), ref used, ref problems, depth + 1)
+            }
+            if (node.kind != file.kInteriorTable) {
+                // overflow pages
+                unsigned long u = 0
+                unsigned long at = 0
+                if (node.kind == file.kInteriorIndex) {
+                    at = 4
+                }
+                unsigned long size = file.GetVarint(cell, at, ref u)
+                at = at + u
+                if (node.kind == file.kLeafTable) {
+                    file.GetVarint(cell, at, ref u)
+                    at = at + u
+                }
+                unsigned long local = file.LocalSize(size, f.pager.PageSize(), node.kind == file.kLeafTable)
+                if (local < size) {
+                    unsigned long next = file.Get32(cell, at + local)
+                    unsigned long guard = 0
+                    while (next != 0 && guard < used.Length()) {
+                        try this.Use(next, ref used, ref problems)
+                        string_view o = try f.pager.Page(next)
+                        next = file.Get32(o, 0)
+                        guard++
+                    }
+                }
+            }
+            if (i > 0 && file.IsTableKind(node.kind)) {
+                if (file.CellRowid(node.cells[i - 1].AsStr(), node.kind) >= file.CellRowid(cell, node.kind)) {
+                    problems.Append($"Page {n}: rowids out of order\n")
+                }
+            }
+        }
+        if (!file.IsLeaf(node.kind)) {
+            try this.MarkTree(node.right, ref used, ref problems, depth + 1)
+        }
+    }
+
+    // ---- statements and transactions
+
+    public function RunStatement(ref this, ref parse.Ast a, unsigned long i, List<db.Value> params) -> db.Result throws db.DbError {
+        parse.Stmt s = a.stmts[i].Copy()
+        Ctx c = Ctx()
+        c.params = params.Copy()
+        sources.Clear()
+        parse.StmtKind kind = s.kind
+        if (kind == parse.StmtKind.Begin) {
+            if (!autocommit) {
+                throw Err("cannot start a transaction within a transaction")
+            }
+            autocommit = false
+            bool changed = try f.pager.Refresh()
+            f.pager.Begin()
+            if (changed) {
+                try this.LoadSchema()
+            }
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.Commit) {
+            if (autocommit) {
+                throw Err("cannot commit - no transaction is active")
+            }
+            try f.pager.Commit()
+            autocommit = true
+            savepoints.Clear()
+            savepointMarks.Clear()
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.Rollback) {
+            if (autocommit) {
+                throw Err("cannot rollback - no transaction is active")
+            }
+            f.pager.Rollback()
+            autocommit = true
+            savepoints.Clear()
+            savepointMarks.Clear()
+            try this.LoadSchema()
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.Savepoint) {
+            if (autocommit) {
+                bool changed = try f.pager.Refresh()
+                f.pager.Begin()
+                if (changed) {
+                    try this.LoadSchema()
+                }
+                autocommit = false
+                savepointBegan = true
+            } else if (savepoints.Length() == 0) {
+                savepointBegan = false
+            }
+            savepoints.Push(s.name.Copy())
+            savepointMarks.Push(f.pager.Mark())
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.Release || kind == parse.StmtKind.RollbackTo) {
+            long at = -1
+            for (unsigned long k = 0; k < savepoints.Length(); k++) {
+                if (db.SameName(savepoints[k].AsStr(), s.name.AsStr())) {
+                    at = k as long
+                }
+            }
+            if (at < 0) {
+                throw ErrText($"no such savepoint: {s.name}")
+            }
+            unsigned long level = savepointMarks[at as unsigned long]
+            if (kind == parse.StmtKind.RollbackTo) {
+                f.pager.RollbackToMark(level)
+                while (savepoints.Length() > (at + 1) as unsigned long) {
+                    savepoints.Pop()
+                    savepointMarks.Pop()
+                }
+                f.pager.ReleaseMark(level + 1)
+                try this.LoadSchema()
+                return db.Result()
+            }
+            f.pager.ReleaseMark(level)
+            while (savepoints.Length() > at as unsigned long) {
+                savepoints.Pop()
+                savepointMarks.Pop()
+            }
+            if (savepoints.Length() == 0 && savepointBegan) {
+                try f.pager.Commit()
+                autocommit = true
+                savepointBegan = false
+            }
+            return db.Result()
+        }
+        // every other statement is atomic: in its own transaction, or inside a savepoint of the open one
+        bool own = autocommit
+        if (own) {
+            bool changed = try f.pager.Refresh()
+            f.pager.Begin()
+            if (changed) {
+                try this.LoadSchema()
+            }
+        }
+        unsigned long mark = f.pager.Mark()
+        long changesBefore = totalChanges
+        db.Result r = db.Result()
+        try {
+            r = try this.Dispatch(ref a, ref c, ref s)
+        } catch (db.DbError err) {
+            if (own) {
+                f.pager.Rollback()
+            } else {
+                f.pager.RollbackToMark(mark)
+                f.pager.ReleaseMark(mark)
+            }
+            sources.Clear()
+            try this.LoadSchema()
+            throw err
+        }
+        f.pager.ReleaseMark(mark)
+        if (own) {
+            try {
+                try f.pager.Commit()
+            } catch (db.DbError err) {
+                f.pager.Rollback()
+                try this.LoadSchema()
+                throw err
+            }
+        }
+        if (kind == parse.StmtKind.Insert || kind == parse.StmtKind.Update || kind == parse.StmtKind.Delete) {
+            changes = r.affected
+            totalChanges = changesBefore + r.affected
+        }
+        return r
+    }
+
+    function Dispatch(ref this, ref parse.Ast a, ref Ctx c, ref parse.Stmt s) -> db.Result throws db.DbError {
+        parse.StmtKind kind = s.kind
+        if (kind == parse.StmtKind.Select) {
+            return try this.RunSelect(ref a, ref c, s.select)
+        }
+        if (kind == parse.StmtKind.Insert) {
+            return try this.Insert(ref a, ref c, ref s)
+        }
+        if (kind == parse.StmtKind.Update) {
+            return try this.Update(ref a, ref c, ref s)
+        }
+        if (kind == parse.StmtKind.Delete) {
+            return try this.Delete(ref a, ref c, ref s)
+        }
+        if (kind == parse.StmtKind.CreateTable || kind == parse.StmtKind.CreateTableAs) {
+            try this.CreateTable(ref a, ref c, ref s)
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.CreateIndex) {
+            try this.CreateIndex(ref s)
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.DropTable) {
+            try this.DropTable(ref s)
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.DropIndex) {
+            try this.DropIndex(ref s)
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.AlterAdd || kind == parse.StmtKind.AlterRename || kind == parse.StmtKind.AlterRenameColumn) {
+            try this.Alter(ref s)
+            return db.Result()
+        }
+        if (kind == parse.StmtKind.Pragma) {
+            return try this.Pragma(ref a, ref c, ref s)
+        }
+        if (kind == parse.StmtKind.Vacuum) {
+            throw db.DbError.Unsupported(string("VACUUM is not supported yet"))
+        }
+        throw Err("this statement is not supported")
+    }
+}
+
+// The working state of one SELECT core's loops.
+struct Group {
+    public List<db.Value> key
+    public List<List<List<db.Value>>> rows
+    public List<List<long>> ids
+    public List<bool> lastNulls
+}
+
+struct Scan {
+    public unsigned long first
+    public long where = -1
+    public bool aggregate
+    public List<long> cols
+    public List<long> orderBy
+    public List<long> orderCols
+    public List<long> groupBy
+    public List<long> conj
+    public List<List<db.Value>> out
+    public List<List<db.Value>> keys
+    public List<Group> groups
+    public bool stop
+}
+
+// ---- helpers
+
+function TrimCtx(ref Ctx c, unsigned long n) {
+    while (c.rows.Length() > n) {
+        c.rows.Pop()
+        c.rowids.Pop()
+        c.nulls.Pop()
+    }
+}
+
+function AddGroup(ref List<List<long>> out, own List<long> g) {
+    for (unsigned long i = 0; i < out.Length(); i++) {
+        if (out[i].Equals(g)) {
+            return
+        }
+    }
+    out.Push(g)
+}
+
+public function ColumnIndex(Table t, string_view name) -> long {
+    for (unsigned long k = 0; k < t.cols.Length(); k++) {
+        if (db.SameName(t.cols[k].name.AsStr(), name)) {
+            return k as long
+        }
+    }
+    return -1
+}
+
+// Which result column an ORDER BY or GROUP BY term names: a whole number from 1, or a result name; -1 when neither.
+function OutputColumn(ref parse.Ast a, long e, List<string> names) -> long {
+    parse.Expr x = a.exprs[e as unsigned long].Copy()
+    if (x.kind == parse.ExprKind.Literal) {
+        match (x.value) {
+            Int(n) => {
+                if (n >= 1 && (n as unsigned long) <= names.Length()) {
+                    return n - 1
+                }
+                return -1
+            }
+            _ => return -1
+        }
+    }
+    if (x.kind == parse.ExprKind.Column && x.table.Length() == 0) {
+        for (unsigned long k = 0; k < names.Length(); k++) {
+            if (db.SameName(names[k].AsStr(), x.name.AsStr())) {
+                return k as long
+            }
+        }
+    }
+    return -1
+}
+
+function NeedArgs(string_view n, unsigned long got, unsigned long least, unsigned long most) throws db.DbError {
+    if (got < least || got > most) {
+        throw ErrText($"wrong number of arguments to function {n}()")
+    }
+}
+
+function CountChars(string_view s) -> unsigned long {
+    unsigned long n = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        if ((s[i] & 192) != 128) {
+            n++
+        }
+    }
+    return n
+}
+
+// The byte offset of character `k` (from 0).
+function CharOffset(string_view s, unsigned long k) -> unsigned long {
+    unsigned long n = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        if ((s[i] & 192) != 128) {
+            if (n == k) {
+                return i
+            }
+            n++
+        }
+    }
+    return s.length
+}
+
+// x OP y under SQL's rules: NULL gives -1 (unknown); a column's numeric affinity turns the other side's text into a
+// number, TEXT affinity turns a number into text; then values compare by kind and value (file.CompareValues).
+function CompareTruth(db.Value x, db.Value y, string_view op, int ax, int ay) -> int {
+    if (db.IsNull(x) || db.IsNull(y)) {
+        return -1
+    }
+    db.Value p = x.Copy()
+    db.Value q = y.Copy()
+    bool numX = ax == kAffInteger || ax == kAffReal || ax == kAffNumeric
+    bool numY = ay == kAffInteger || ay == kAffReal || ay == kAffNumeric
+    if (numX && !numY) {
+        q = Apply(kAffNumeric, q)
+    } else if (numY && !numX) {
+        p = Apply(kAffNumeric, p)
+    } else if (ax == kAffText && ay == kAffBlob) {
+        q = Apply(kAffText, q)
+    } else if (ay == kAffText && ax == kAffBlob) {
+        p = Apply(kAffText, p)
+    }
+    int c = file.CompareValues(p, q)
+    bool r = false
+    if (op == "=") {
+        r = c == 0
+    } else if (op == "!=") {
+        r = c != 0
+    } else if (op == "<") {
+        r = c < 0
+    } else if (op == "<=") {
+        r = c <= 0
+    } else if (op == ">") {
+        r = c > 0
+    } else {
+        r = c >= 0
+    }
+    if (r) {
+        return 1
+    }
+    return 0
+}
+
+function And3(int x, int y) -> int {
+    if (x == 0 || y == 0) {
+        return 0
+    }
+    if (x < 0 || y < 0) {
+        return -1
+    }
+    return 1
+}
+function Or3(int x, int y) -> int {
+    if (x == 1 || y == 1) {
+        return 1
+    }
+    if (x < 0 || y < 0) {
+        return -1
+    }
+    return 0
+}
+function Not3(int x) -> int {
+    if (x < 0) {
+        return -1
+    }
+    return 1 - x
+}
+
+// CAST(v AS type): the type's affinity, applied the way CAST does (text to a number reads its numeric start).
+function Cast(db.Value v, int affinity) -> db.Value {
+    if (db.IsNull(v)) {
+        return db.Value.Null
+    }
+    if (affinity == kAffText) {
+        return db.Value.Text(TextOf(v))
+    }
+    if (affinity == kAffBlob) {
+        match (v) {
+            Text(t) => return db.Value.Blob(t.Copy())
+            Int(_n) => return db.Value.Blob(TextOf(v))
+            Real(_d) => return db.Value.Blob(TextOf(v))
+            _ => return v.Copy()
+        }
+    }
+    db.Value n = NumberOf(v)
+    if (affinity == kAffInteger) {
+        return db.Value.Int(IntOf(n))
+    }
+    if (affinity == kAffReal) {
+        return db.Value.Real(AsDouble(n))
+    }
+    return IntegralReal(n)
+}
+
+// Rows without repeats (the first of equal ones kept).
+function Distinct(List<List<db.Value>> rows) -> List<List<db.Value>> {
+    List<List<db.Value>> out = List<List<db.Value>>()
+    for (unsigned long i = 0; i < rows.Length(); i++) {
+        bool dup = false
+        for (unsigned long k = 0; k < out.Length(); k++) {
+            if (file.CompareKeys(out[k], rows[i], false) == 0) {
+                dup = true
+                break
+            }
+        }
+        if (!dup) {
+            out.Push(rows[i].Copy())
+        }
+    }
+    return out
+}
+
+// The rows in the order of their keys (a merge sort: stable, as ORDER BY with equal keys expects).
+function SortRows(ref List<List<db.Value>> rows, ref List<List<db.Value>> keys, List<bool> desc) {
+    unsigned long n = rows.Length()
+    List<unsigned long> order = List<unsigned long>()
+    for (unsigned long i = 0; i < n; i++) {
+        order.Push(i)
+    }
+    List<unsigned long> tmp = order.Copy()
+    unsigned long width = 1
+    while (width < n) {
+        unsigned long lo = 0
+        while (lo < n) {
+            unsigned long mid = lo + width
+            if (mid > n) {
+                mid = n
+            }
+            unsigned long hi = lo + 2 * width
+            if (hi > n) {
+                hi = n
+            }
+            unsigned long i = lo
+            unsigned long j = mid
+            unsigned long k = lo
+            while (i < mid && j < hi) {
+                if (KeyBefore(keys[order[j]], keys[order[i]], desc)) {
+                    tmp.At(k) = order[j]
+                    j++
+                } else {
+                    tmp.At(k) = order[i]
+                    i++
+                }
+                k++
+            }
+            while (i < mid) {
+                tmp.At(k) = order[i]
+                i++
+                k++
+            }
+            while (j < hi) {
+                tmp.At(k) = order[j]
+                j++
+                k++
+            }
+            lo = hi
+        }
+        List<unsigned long> swap = order
+        order = tmp
+        tmp = swap
+        width = width * 2
+    }
+    List<List<db.Value>> sorted = List<List<db.Value>>()
+    for (unsigned long i = 0; i < n; i++) {
+        sorted.Push(rows[order[i]].Copy())
+    }
+    rows = sorted
+}
+
+function KeyBefore(List<db.Value> a, List<db.Value> b, List<bool> desc) -> bool {
+    for (unsigned long k = 0; k < a.Length(); k++) {
+        int c = file.CompareValues(a[k], b[k])
+        if (c != 0) {
+            if (k < desc.Length() && desc[k]) {
+                return c > 0
+            }
+            return c < 0
+        }
+    }
+    return false
+}
+
+function AppendQuotedName(ref string out, string_view name) {
+    out.PushByte(34)
+    for (unsigned long i = 0; i < name.length; i++) {
+        if (name[i] == 34) {
+            out.PushByte(34)
+        }
+        out.PushByte(name[i])
+    }
+    out.PushByte(34)
+}
+
+// The offset of the word w in s (any letter case), or -1.
+function FindWordCi(string_view s, string_view w) -> long {
+    if (w.length > s.length) {
+        return -1
+    }
+    for (unsigned long i = 0; i + w.length <= s.length; i++) {
+        if (db.SameName(ByteRange(s, i, i + w.length), w)) {
+            bool before = i == 0 || !IsNameByte(s[i - 1])
+            bool after = i + w.length == s.length || !IsNameByte(s[i + w.length])
+            if (before && after) {
+                return i as long
+            }
+        }
+    }
+    return -1
+}
+
+function IsNameByte(unsigned char c) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+// CREATE TABLE old(...) with the new name in its place.
+function RenameInCreate(string_view sql, string_view name) -> string {
+    long t = FindWordCi(sql, "TABLE")
+    long open = sql.Find("(")
+    string out = string(ByteRange(sql, 0, (t + 5) as unsigned long))
+    out.Append(" ")
+    AppendQuotedName(ref out, name)
+    out.Append(ByteRange(sql, open as unsigned long, sql.length))
+    return out
+}
+
+// CREATE INDEX i ON old(...) with the new table name.
+function RenameInIndex(string_view sql, string_view name) -> string {
+    long on = FindWordCi(sql, "ON")
+    long open = sql.Find("(")
+    string out = string(ByteRange(sql, 0, (on + 2) as unsigned long))
+    out.Append(" ")
+    AppendQuotedName(ref out, name)
+    out.Append(ByteRange(sql, open as unsigned long, sql.length))
+    return out
+}
+
+// CURRENT_TIMESTAMP ("YYYY-MM-DD HH:MM:SS"), CURRENT_DATE, CURRENT_TIME, in UTC, from the system clock (the civil date
+// from days since 1970, by the proleptic Gregorian calendar's rules).
+function NowText(string_view kind) -> string {
+    long ns = os.UnixTimeNs()
+    long secs = ns / 1000000000
+    long days = secs / 86400
+    long rest = secs % 86400
+    if (rest < 0) {
+        rest = rest + 86400
+        days--
+    }
+    // days to year, month, day (an era is 400 years, 146097 days)
+    long z = days + 719468
+    long era = z / 146097
+    if (z < 0 && z % 146097 != 0) {
+        era = era - 1
+    }
+    long doe = z - era * 146097
+    long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    long y = yoe + era * 400
+    long doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    long mp = (5 * doy + 2) / 153
+    long d = doy - (153 * mp + 2) / 5 + 1
+    long m = mp + 3
+    if (m > 12) {
+        m = m - 12
+    }
+    if (m <= 2) {
+        y++
+    }
+    string date = $"{y:04}-{m:02}-{d:02}"
+    string time = $"{rest / 3600:02}:{(rest % 3600) / 60:02}:{rest % 60:02}"
+    if (kind == "CURRENT_DATE") {
+        return date
+    }
+    if (kind == "CURRENT_TIME") {
+        return time
+    }
+    date.Append(" ")
+    date.Append(time.AsStr())
+    return date
+}
+
+// ---- the driver
+
+public struct Driver : db.Driver {
+    internal Engine e
+    internal List<parse.Ast> prepared
+    internal List<bool> live
+
+    public constructor(own file.File ff) {
+        e = Engine(ff)
+        prepared = List<parse.Ast>()
+        live = List<bool>()
+    }
+
+    public function Execute(ref this, string_view sql, List<db.Value> params) -> db.Result throws db.DbError {
+        parse.Ast a = try parse.Parse(sql)
+        if (a.stmts.Length() == 0) {
+            return db.Result()
+        }
+        if (params.Length() > 0 && a.stmts.Length() > 1) {
+            throw Err("values can only be given to one statement at a time")
+        }
+        if (params.Length() as long != a.params) {
+            throw ErrText($"the statement has {a.params} parameters, {params.Length()} values were given")
+        }
+        db.Result r = db.Result()
+        for (unsigned long i = 0; i < a.stmts.Length(); i++) {
+            r = try e.RunStatement(ref a, i, params)
+        }
+        return r
+    }
+    public function Prepare(ref this, string_view sql) -> long throws db.DbError {
+        parse.Ast a = try parse.Parse(sql)
+        if (a.stmts.Length() != 1) {
+            throw Err("a prepared statement must be exactly one statement")
+        }
+        prepared.Push(a)
+        live.Push(true)
+        return (prepared.Length() - 1) as long
+    }
+    public function Run(ref this, long statement, List<db.Value> params) -> db.Result throws db.DbError {
+        if (statement < 0 || (statement as unsigned long) >= prepared.Length() || !live[statement as unsigned long]) {
+            throw Err("no such prepared statement")
+        }
+        parse.Ast a = prepared[statement as unsigned long].Copy()
+        if (params.Length() as long != a.params) {
+            throw ErrText($"the statement has {a.params} parameters, {params.Length()} values were given")
+        }
+        return try e.RunStatement(ref a, 0, params)
+    }
+    public function Forget(ref this, long statement) throws db.DbError {
+        if (statement >= 0 && (statement as unsigned long) < prepared.Length()) {
+            live.At(statement as unsigned long) = false
+            prepared.At(statement as unsigned long) = parse.Ast()
+        }
+    }
+    public function Close(ref this) throws db.DbError {
+        if (!e.autocommit) {
+            e.f.pager.Rollback()
+            e.autocommit = true
+        }
+        try {
+            try e.f.pager.file.Close()
+        } catch (os.IoError err) {
+            throw db.DbError.Io($"closing the file: {err.Name()}")
+        }
+    }
+    public function Kind(this) -> db.Dialect {
+        return db.Dialect.Sqlite
+    }
+    // The database's own check (PRAGMA integrity_check): "ok" or what is wrong.
+    public function Check(ref this) -> string throws db.DbError {
+        return try e.IntegrityCheck()
+    }
+}
+
+// A database in memory, gone when the connection ends: `var c = db.Open(sqlite.Memory())`.
+public function Memory() -> Driver {
+    Driver d = Driver(file.File { pager = file.Memory() })
+    d.e.autocommit = true
+    return d
+}
+
+// The database file at `path`, made if missing: `var c = db.Open(try sqlite.Open("game.db"))`.
+public function Open(string_view path) -> Driver throws db.DbError {
+    Driver d = Driver(file.File { pager = try file.Open(path) })
+    d.e.autocommit = true
+    try d.e.LoadSchema()
+    return d
+}
+
+// The file only read: every statement that would change it fails with SQLITE_READONLY.
+public function OpenReadOnly(string_view path) -> Driver throws db.DbError {
+    Driver d = Driver(file.File { pager = try file.Open(path, true) })
+    d.e.autocommit = true
+    try d.e.LoadSchema()
+    return d
+}

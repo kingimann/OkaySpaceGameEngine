@@ -50,9 +50,12 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.net.dns](#okaynetdns)
 - [okay.web](#okayweb)
 - [okay.os.cmdline](#okayoscmdline)
+- [okay.window](#okaywindow)
+- [okay.window.controls](#okaywindowcontrols)
 - [okay.os.layer (internal)](#okayoslayer-internal)
 - [okay.net.layer (internal)](#okaynetlayer-internal)
 - [okay.arch.linux_x64 (low level)](#okayarchlinux_x64-low-level)
+- [okay.db and its drivers (databases)](#okaydb-and-its-drivers-databases)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
 - [Sources](#sources)
@@ -2745,6 +2748,143 @@ Options:
 
 ```
 
+## okay.window
+
+File: `okayscript/okay/window.okay`; `import okay.window`. Windows for programs, without OkayEngine: a `Display` (one
+connection to the system's window server) makes `Window`s, gives their `Event`s, shows a `Canvas` of pixels and text in
+a window, and reads and writes the clipboard. **Incomplete**: on branch `local/okayscript-domains`, **not merged yet**.
+Works on Linux with an X11 server that listens on TCP, tested against a private Xvfb display
+(`okayscript/native/tests/window/run_window.sh`, 6 checks); our own code speaks the X11 protocol (no Xlib or xcb).
+**Not yet:** a local X server reached only through its Unix domain socket (`:0` on most desktops; okay.net has no Unix
+sockets yet, another branch adds them), Wayland, Windows (a Windows program reaches kernel32 only; `Open` throws
+`Unsupported` there), macOS (parked), screens whose pixels are not 32 bits, and text beyond Latin-1 (the server's
+`fixed` font draws it; other characters show as `?`). Not in the script VM.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Open` | `function Open() -> Display throws WindowError` | connects to the display named by `$DISPLAY` | `NoDisplay`, `Refused`, `Lost`, `Protocol`, `Unsupported` |
+| `OpenNamed` | `function OpenNamed(string_view name) -> Display throws WindowError` | connects to `host:N` (TCP port 6000 + N) or `:N` (tried at 127.0.0.1); sends the MIT-MAGIC-COOKIE-1 of `$XAUTHORITY` or `~/.Xauthority` when it has one | as `Open` |
+| `Display.NewWindow` | `function NewWindow(ref this, string_view title, int width, int height) -> Window throws WindowError` | a top-level window, shown at once; its close button gives a `Close` event | |
+| `Display.SetTitle` | `function SetTitle(ref this, Window w, string_view title) throws WindowError` | the title (UTF-8) | |
+| `Display.Place` | `function Place(ref this, ref Window w, int x, int y, int width, int height) throws WindowError` | moves and sizes it (a window manager may change both; a `Resize` event says the size it got) | |
+| `Display.CloseWindow` | `function CloseWindow(ref this, Window w) throws WindowError` | removes the window | |
+| `Display.Show` | `function Show(ref this, Window w, Canvas c) throws WindowError` | the canvas in the window, then its text | |
+| `Display.Capture` | `function Capture(ref this, Window w) -> Canvas throws WindowError` | what the window shows now, read back (for tests) | |
+| `Display.Wait` | `function Wait(ref this, ref Event e, long ms) -> bool throws WindowError` | the next event, or false after `ms` milliseconds (below 0: wait for one); answers other programs' clipboard requests meanwhile | `Lost` |
+| `Display.Sync` | `function Sync(ref this) throws WindowError` | waits until the server has done every request so far | |
+| `Display.SetClipboard` | `function SetClipboard(ref this, Window w, string_view text) throws WindowError` | offers `text` as the clipboard (UTF-8 and Latin-1) | |
+| `Display.Clipboard` | `function Clipboard(ref this, Window w, long ms) -> string throws WindowError` | the clipboard's text, from any program (this one too), or `""` | |
+| `Display.TextWidth` | `function TextWidth(this, string_view text) -> int` | the width of text in the server's font; `charWidth`, `fontAscent`, `fontDescent`, `screenWidth`, `screenHeight` are fields | |
+| `Display.SimulateKey`, `SimulateMove`, `SimulateButton`, `RequestClose` | | input as if a person typed, moved the mouse, clicked or pressed a window's close button (the server's XTEST extension), for tests and automation | `Unsupported` without XTEST |
+| `Display.Close` | `function Close(ref this)` | ends the connection; the server removes its windows | |
+| `Canvas` | `Canvas(int width, int height)` | pixels `0xRRGGBB`, all 0 at first; `width`, `height` | |
+| `Canvas.Fill`, `FillRect`, `Frame`, `SetPixel`, `Pixel` | `function FillRect(ref this, int x, int y, int w, int h, unsigned int color)` and so on | draw; everything outside the canvas is left out | |
+| `Canvas.Text` | `function Text(ref this, int x, int y, string_view text, unsigned int color)` | text whose baseline starts at (x, y), drawn by the server when shown | |
+| `Event` | `kind`, `window`, `x`, `y`, `width`, `height`, `button`, `key`, `text`, `mods` | `EventKind`: `None`, `Redraw`, `KeyDown`, `KeyUp`, `MouseDown`, `MouseUp`, `MouseMove`, `Resize`, `Close`, `FocusIn`, `FocusOut`; `key` is the key's keysym (`'a'`, `KEY_ENTER`, `KEY_LEFT` ...), `text` what it types; `mods` has `MOD_SHIFT`, `MOD_CONTROL`, `MOD_ALT` | |
+| `WindowError`, `ErrorText` | `NoDisplay(string why)`, `Refused(string why)`, `Lost`, `Protocol(string what)`, `Unsupported(string what)` | why, and the error in words | |
+
+A canvas needs no display (the window parts need a running X server, so this page only compiles them):
+
+```okayscript run
+import okay.window
+
+window.Canvas c = window.Canvas(6, 3)
+c.Fill(0x000000)
+c.FillRect(1, 1, 3, 5, 0xff0000)
+print(c.Pixel(2, 2) == 0xff0000)
+print(c.Pixel(0, 0))
+```
+
+```output
+true
+0
+```
+
+A window that shows a greeting until it is closed:
+
+```okayscript check
+import okay.window
+
+try {
+    window.Display d = try window.Open()
+    window.Window w = try d.NewWindow("Hello", 320, 120)
+    window.Canvas c = window.Canvas(320, 120)
+    c.Fill(0x202830)
+    c.Text(20, 60, "Hello from OkayScript", 0xffffff)
+    window.Event e = window.Event()
+    bool open = true
+    while (open) {
+        try d.Show(w, c)
+        if (try d.Wait(ref e, -1)) {
+            open = e.kind != window.EventKind.Close
+        }
+    }
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}
+```
+
+## okay.window.controls
+
+File: `okayscript/okay/window/controls.okay`; `import okay.window.controls`. Buttons, labels, text fields and check
+boxes drawn into a `Form`'s canvas, in immediate mode: each frame the program calls the controls in order, and each call
+draws itself and says what happened to it. **Incomplete**: on branch `local/okayscript-domains`, **not merged yet**;
+tested on Linux against Xvfb with simulated clicks and keys (`tests/window/controls.okay`). Not yet: menus, lists,
+scroll areas, selecting text in a field, the clipboard in a field, keyboard focus moved with Tab, file dialogs.
+Layout: one control per line, or side by side between `Row` and `EndRow`; a text field with `columns` 0 reaches the
+window's right edge, so it follows the window's width. A control is known by its label (a text field by its name).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Form` | `Form(window.Display d)` | a form for the display's font; `canvas` is what to show |
+| `Feed` | `function Feed(ref this, window.Event e)` | give it each event of its window (mouse and keys) |
+| `Begin`, `End` | `function Begin(ref this, int width, int height)`, `function End(ref this)` | start a frame (the canvas cleared at that size), end it (the input of the frame is used up) |
+| `Label` | `function Label(ref this, string_view text)` | text on one line |
+| `Button` | `function Button(ref this, string_view label) -> bool` | true on the frame it was clicked (pressed and released on it) |
+| `Check` | `function Check(ref this, string_view label, ref bool on) -> bool` | a check box: a click turns `on` over; true on that frame |
+| `TextField` | `function TextField(ref this, string_view name, ref string value, int columns = 0) -> bool` | a one-line field: a click gives it the keys, typing adds at the end, Backspace removes the last character; true on the frame Enter was pressed in it |
+| `Row`, `EndRow` | `function Row(ref this)`, `function EndRow(ref this)` | the controls between them go side by side |
+| `Focused` | `function Focused(this) -> string_view` | the text field that has the keys, or `""` |
+
+```okayscript check
+import okay.window
+import okay.window.controls
+
+try {
+    window.Display d = try window.Open()
+    window.Window w = try d.NewWindow("Greeter", 300, 120)
+    controls.Form f = controls.Form(d)
+    string name = string("")
+    string greeting = string("")
+    window.Event e = window.Event()
+    bool open = true
+    while (open) {
+        while (try d.Wait(ref e, 30)) {
+            f.Feed(e)
+            if (e.kind == window.EventKind.Close) {
+                open = false
+            } else if (e.kind == window.EventKind.Resize) {
+                w.width = e.width
+                w.height = e.height
+            }
+        }
+        f.Begin(w.width, w.height)
+        f.Label("Your name")
+        bool entered = f.TextField("name", ref name)
+        if (f.Button("Greet") || entered) {
+            greeting = $"Hello, {name}!"
+        }
+        f.Label(greeting.AsStr())
+        f.End()
+        try d.Show(w, f.canvas)
+    }
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}
+```
+
 ## okay.os.layer (internal)
 
 Files: `okayscript/okay/os/linux.okay` (Linux system calls) and `okayscript/okay/os/windows.okay` (kernel32.dll); both
@@ -2834,10 +2974,21 @@ written by a system call
 -9
 ```
 
+## okay.db and its drivers (databases)
+
+Files: `okayscript/okay/db.okay` and `okayscript/okay/db/` (`sqlite.okay`, `sqlite/file.okay`, `sqlite/parse.okay`,
+`postgres.okay`, `redis.okay`). **Implemented** (native compiler; all three targets, Windows through stand-ins). One
+database interface (`okay.db`: connections, `?` parameters sent apart from the SQL text, prepared statements,
+transactions and savepoints, rows into structs, a query builder, migrations, a pool) with drivers for SQLite (our own
+file format and SQL engine), PostgreSQL (protocol 3.0) and Redis (RESP2/RESP3). Every name, example and limit is on
+[Databases](Databases).
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
+- Windows on Windows and macOS, Wayland, a local X server through its Unix socket, menus, lists, file dialogs,
+  notifications, a system tray icon, printing and accessibility for okay.window (the capability tracker's section 2).
 - TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
   no time-zone database, rule 19a).
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as

@@ -9,7 +9,7 @@
 #  2. `bench`: the library's benchmark runs and reports a time per call; a file outside a project; a failing benchmark.
 #  3. `doc` and `pack`: pages in build/doc; the same files always pack to the same bytes; a non-library is refused.
 #  4. packages: a path dependency; publish (twice is refused); a registry requirement picks the highest allowed version
-#     and the lock keeps it until --update; a dependency of a dependency; requirements no version meets; an archive
+#     and the lock keeps it until --update; pre-release versions; a dependency of a dependency; requirements no version meets; an archive
 #     that changed since the lock (refused); an archive dependency; `add` leaving okayscript.toml unchanged when the
 #     dependency is bad; `remove` (and the lock emptied); an archive naming a file outside its folder (refused).
 #  5. `repl`: a session's values, definitions, a mistake it goes on after, exit(n); :reset and :quit.
@@ -174,6 +174,30 @@ run "still 0.1.0" 0 'version = "0.1.0"' cat okayscript.lock
 run "fetch --update takes 0.2.0" 0 "p_library 0.2.0" "$OK" fetch --update
 run "unpacked" 0 "p_library.okay" ls .okayscript/packages/p_library-0.2.0/src
 here=.
+# pre-release versions (Semantic Versioning 2.0.0): published, never picked by a release requirement, picked when asked
+# for, ordered beta.2 < beta.11 < the release
+for v in 0.3.0-beta.2 0.3.0-beta.11; do
+  sed -i "s/^version = .*/version = \"$v\"/" p_library/okayscript.toml
+  here=p_library
+  run "publish $v" 0 "published p_library $v" "$OK" publish --registry ../reg
+  here=.
+done
+sed -i 's/^version = .*/version = "1.0.0-01"/' p_library/okayscript.toml
+here=p_library
+run "a pre-release number with a leading zero is refused" 2 "is not MAJOR.MINOR.PATCH" "$OK" pack
+here=app
+run "a release requirement skips pre-releases" 0 "p_library 0.2.0" "$OK" fetch --update
+run "a pre-release requirement picks the newest beta" 0 'added p_library = ">=0.3.0-beta.1"' "$OK" add p_library --version ">=0.3.0-beta.1"
+run "beta.11 is above beta.2" 0 'version = "0.3.0-beta.11"' cat okayscript.lock
+here=.
+sed -i 's/^version = .*/version = "0.3.0"/' p_library/okayscript.toml
+here=p_library
+run "publish 0.3.0" 0 "published p_library 0.3.0" "$OK" publish --registry ../reg
+here=app
+run "the release is above its betas" 0 "p_library 0.3.0 " "$OK" fetch --update
+run "back to ^0.2" 0 "added" "$OK" add p_library --version "^0.2"
+here=.
+sed -i 's/^version = .*/version = "0.2.0"/' p_library/okayscript.toml
 # an archive that changed since the lock
 cp reg/p_library/p_library-0.2.0.tar saved.tar
 printf 'x' >> reg/p_library/p_library-0.2.0.tar

@@ -81,7 +81,7 @@ x86-64. Nothing here was run on Windows or macOS.
 | Library search path (11; first gap of the OpenWar application) | Tested and functional | `OKAYSCRIPT_PATH` (folders, `name=folder`) for the native compiler and the script VM; `[build] library_paths`; `okayscript script` in a project gets the project's folders |
 | Package manager: path dependencies (11) | Tested and functional | `add --path`, transitive dependencies, conflicts reported |
 | Package manager: archive dependencies (11) | Tested and functional | ustar archives, path checks, `add --archive` |
-| Package manager: versions and resolution (11) | Tested and functional | semver requirements `^ ~ = >= > <= < *`, one version per package, the newest allowed, the lock kept until `--update` |
+| Package manager: versions and resolution (11) | Tested and functional | semver requirements `^ ~ = >= > <= < *`, pre-releases, one version per package, the newest allowed, the lock kept until `--update` |
 | Lock file (11) | Tested and functional | versions, sources, size and SHA-256 (libsodium); refuses a changed archive; CRC-32 fallback with a warning where libsodium is missing (that fallback is not tested: libsodium is installed here) |
 | Package registry: client and folder registries (11) | Tested and functional | `publish` (immutable versions), `fetch` from a folder |
 | Package registry: hosted (11) | Not implemented | our own Supabase storage; needs the owner's go-ahead |
@@ -91,14 +91,15 @@ x86-64. Nothing here was run on Windows or macOS.
 | Consistent conventions across application types (12) | Tested and functional | every template has the same layout (`src/`, `tests/`, `bench/`, `okayscript.toml`) and the same commands |
 | Publishing applications (12) | Partially implemented | `publish` is for libraries; publishing an application (installers, stores) is the engine's Publishing Manager and is not wired to OkayScript projects |
 | `okayscript remove` (11) | Tested and functional | takes the dependency out of the project file and the lock |
-| Workspaces (several projects), pre-release versions | Not implemented | not started |
+| Pre-release versions (11) | Tested and functional | Semantic Versioning 2.0.0 order, build metadata kept and ignored; a pre-release only when a requirement names one of the same numbers |
+| Workspaces (several projects) | Not implemented | not started |
 
 ## 4. Next steps, in order
 
 1. Signed packages (libsodium signatures), with the hosted registry.
 2. The waiting templates, each when its library lands (webapp, desktop, game, mobile), with tests in `run_project.sh`.
 3. A hosted registry on our own storage, after the owner's go-ahead; then `okayscript search`.
-4. Workspaces, pre-release versions.
+4. Workspaces.
 5. Run the commands on Windows (`_spawnv` in the runner, paths with `\`).
 
 ## Sources

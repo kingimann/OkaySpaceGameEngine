@@ -1,6 +1,6 @@
 // OkayScript projects and packages (Project.hpp). Our own design and code, written from:
 //   - the TOML 1.0.0 specification (the project and lock files are TOML, read by okay.toml's reader);
-//   - Semantic Versioning 2.0.0 (semver.org) for MAJOR.MINOR.PATCH and its order (pre-release tags are not taken yet);
+//   - Semantic Versioning 2.0.0 (semver.org) for MAJOR.MINOR.PATCH, pre-release identifiers, build metadata and their order;
 //   - IEEE Std 1003.1 (POSIX), the pax/ustar interchange format, for the package archive (header fields, octal numbers,
 //     the checksum of the header with its own field as spaces, the 512-byte blocks and the two zero blocks at the end);
 //   - CRC-32 is okayscript's own (BytecodeFile.hpp); SHA-256 is libsodium's crypto_hash_sha256, loaded while the command
@@ -166,20 +166,79 @@ bool ValidName(const std::string& n) {
 
 struct Version {
     long long major = 0, minor = 0, patch = 0;
+    std::vector<std::string> pre;  // the pre-release identifiers ("beta", "1" of 1.0.0-beta.1); none for a release
+    std::string build;             // build metadata after '+' (kept in the text, ignored in the order)
+
+    // Semantic Versioning 2.0.0, section 11: the numbers in order; then a pre-release is below the release; then the
+    // identifiers one by one (numbers by value, below words; words by their ASCII order); then fewer identifiers first.
+    static int ComparePre(const std::vector<std::string>& a, const std::vector<std::string>& b) {
+        if (a.empty() || b.empty()) return a.empty() == b.empty() ? 0 : (a.empty() ? 1 : -1);
+        for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+            const bool an = a[i].find_first_not_of("0123456789") == std::string::npos;
+            const bool bn = b[i].find_first_not_of("0123456789") == std::string::npos;
+            if (an && bn) {
+                if (a[i].size() != b[i].size()) return a[i].size() < b[i].size() ? -1 : 1;  // no leading zeros
+                if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+            } else if (an != bn) {
+                return an ? -1 : 1;
+            } else if (a[i] != b[i]) {
+                return a[i] < b[i] ? -1 : 1;
+            }
+        }
+        return a.size() == b.size() ? 0 : (a.size() < b.size() ? -1 : 1);
+    }
     bool operator<(const Version& o) const {
         if (major != o.major) return major < o.major;
         if (minor != o.minor) return minor < o.minor;
-        return patch < o.patch;
+        if (patch != o.patch) return patch < o.patch;
+        return ComparePre(pre, o.pre) < 0;
     }
-    bool operator==(const Version& o) const { return major == o.major && minor == o.minor && patch == o.patch; }
+    bool operator==(const Version& o) const {
+        return major == o.major && minor == o.minor && patch == o.patch && pre == o.pre;
+    }
     bool operator<=(const Version& o) const { return *this < o || *this == o; }
+    bool SameNumbers(const Version& o) const { return major == o.major && minor == o.minor && patch == o.patch; }
     std::string Text() const {
-        return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+        std::string t = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+        for (std::size_t i = 0; i < pre.size(); ++i) t += (i ? "." : "-") + pre[i];
+        if (!build.empty()) t += "+" + build;
+        return t;
     }
 };
 
-// "1.2.3" (or, with `partsSeen`, "1" or "1.2" too). A number has no leading zero and no sign.
-bool ParseVersion(const std::string& s, Version& v, int* partsSeen = nullptr) {
+// Dot-separated identifiers of ASCII letters, digits and '-', none empty; `numbersPlain`: a numeric one has no leading
+// zero (pre-release identifiers, Semantic Versioning 2.0.0 section 9; build metadata, section 10, allows them).
+bool SplitIdentifiers(const std::string& s, bool numbersPlain, std::vector<std::string>& out) {
+    out.clear();
+    std::size_t at = 0;
+    while (true) {
+        const std::size_t dot = s.find('.', at);
+        const std::string id = s.substr(at, dot == std::string::npos ? std::string::npos : dot - at);
+        if (id.empty()) return false;
+        for (char c : id)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-')) return false;
+        if (numbersPlain && id.size() > 1 && id[0] == '0' && id.find_first_not_of("0123456789") == std::string::npos)
+            return false;
+        out.push_back(id);
+        if (dot == std::string::npos) return true;
+        at = dot + 1;
+    }
+}
+
+// "1.2.3", "1.2.3-beta.1", "1.2.3+build.5" (or, with `partsSeen`, "1" or "1.2" too, without a pre-release). A number has
+// no leading zero and no sign.
+bool ParseVersion(const std::string& text, Version& v, int* partsSeen = nullptr) {
+    std::string s = text, pre, build;
+    const std::size_t plus = s.find('+');
+    if (plus != std::string::npos) {
+        build = s.substr(plus + 1);
+        s.resize(plus);
+    }
+    const std::size_t dash = s.find('-');
+    if (dash != std::string::npos) {
+        pre = s.substr(dash + 1);
+        s.resize(dash);
+    }
     long long parts[3] = {0, 0, 0};
     int n = 0;
     std::size_t i = 0;
@@ -198,11 +257,17 @@ bool ParseVersion(const std::string& s, Version& v, int* partsSeen = nullptr) {
         ++i;
     }
     if (i != s.size()) return false;
-    if (n < 3 && !partsSeen) return false;
+    if (n < 3 && (!partsSeen || dash != std::string::npos || plus != std::string::npos)) return false;
+    Version out;
+    if (dash != std::string::npos && !SplitIdentifiers(pre, true, out.pre)) return false;
+    std::vector<std::string> buildIds;
+    if (plus != std::string::npos && !SplitIdentifiers(build, false, buildIds)) return false;
+    out.build = build;
     if (partsSeen) *partsSeen = n;
-    v.major = parts[0];
-    v.minor = parts[1];
-    v.patch = parts[2];
+    out.major = parts[0];
+    out.minor = parts[1];
+    out.patch = parts[2];
+    v = out;
     return true;
 }
 
@@ -216,6 +281,13 @@ struct Requirement {
     std::vector<Cmp> all;
     std::string text;
     bool Allows(const Version& v) const {
+        // A pre-release is allowed only by a requirement that names a pre-release of the same MAJOR.MINOR.PATCH
+        // (">=1.0.0-beta.1" allows 1.0.0-beta.2, never 1.1.0-alpha): a release requirement never picks a pre-release.
+        if (!v.pre.empty()) {
+            bool named = false;
+            for (const Cmp& c : all) named = named || (!c.v.pre.empty() && c.v.SameNumbers(v));
+            if (!named) return false;
+        }
         for (const Cmp& c : all) {
             if (c.op == "=" && !(v == c.v)) return false;
             if (c.op == ">=" && v < c.v) return false;
@@ -247,7 +319,7 @@ bool ParseRequirement(const std::string& text, Requirement& r, std::string& erro
         Version v;
         int seen = 0;
         if (!ParseVersion(rest, v, &seen)) {
-            error = "`" + part + "` is not a version requirement (examples: ^1.2, ~1.2.3, =1.0.0, >=1.0, <2.0, *)";
+            error = "`" + part + "` is not a version requirement (examples: ^1.2, ~1.2.3, =1.0.0, >=1.0, <2.0, >=1.0.0-beta.1, *)";
             return false;
         }
         if (op.empty() || op == "^") {
@@ -378,7 +450,7 @@ bool LoadProject(const fs::path& root, Project& p, std::string& error) {
     Version v;
     if (p.version.empty()) p.version = "0.1.0";
     if (!ParseVersion(p.version, v)) {
-        error = at + "project.version `" + p.version + "` is not MAJOR.MINOR.PATCH (for example 0.1.0)";
+        error = at + "project.version `" + p.version + "` is not MAJOR.MINOR.PATCH (for example 0.1.0 or 1.0.0-beta.1)";
         return false;
     }
     if (const Value* b = Field(doc, "build")) {

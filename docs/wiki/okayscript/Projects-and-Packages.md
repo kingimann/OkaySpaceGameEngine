@@ -289,8 +289,11 @@ refused. Paths in the lock file are written relative to the project, so the lock
 
 ## Versions and requirements
 
-A version is `MAJOR.MINOR.PATCH` ([Semantic Versioning 2.0.0](https://semver.org); pre-release tags such as `-beta` are
-not taken yet). A requirement is one or more comparisons separated by commas, all of which must hold:
+A version is `MAJOR.MINOR.PATCH`, optionally with pre-release identifiers and build metadata
+([Semantic Versioning 2.0.0](https://semver.org)): `1.0.0`, `1.0.0-beta.2`, `1.0.0+build.7`. Versions are ordered by
+their numbers; a pre-release comes before its release (`1.0.0-beta.11` < `1.0.0`); pre-releases are ordered identifier by
+identifier, numbers by value (`beta.2` < `beta.11`) and below words; build metadata does not count. A requirement is one
+or more comparisons separated by commas, all of which must hold:
 
 | Requirement | Allows |
 |---|---|
@@ -300,6 +303,11 @@ not taken yet). A requirement is one or more comparisons separated by commas, al
 | `=1.2.3` | exactly 1.2.3 |
 | `>=1.0, <2.0` | both comparisons (also `>`, `<=`) |
 | `*` | any version |
+| `>=1.0.0-beta.1` | 1.0.0-beta.1 and later, pre-releases of 1.0.0 included |
+
+A pre-release is only picked by a requirement that names a pre-release of the same `MAJOR.MINOR.PATCH`: `^0.2` never
+picks `0.3.0-beta.1`, and `>=1.0.0-beta.1` picks `1.0.0-beta.2` but not `1.1.0-alpha`. So publishing a beta never
+changes what other projects get, until they ask for it.
 
 When several projects in the tree ask for the same package, one version is picked that meets every requirement (the
 newest such); when there is none, the message lists every requirement and who asked:
@@ -379,7 +387,7 @@ Programs](Scripts-and-Programs#what-works-where).
 
 - Signed packages (libsodium signatures, after a hosted registry).
 - A hosted registry (waits on the owner's go-ahead), and with it `okayscript search`.
-- Pre-release versions (`1.0.0-beta.1`), workspaces with several projects.
+- Workspaces with several projects.
 - The templates in the second table above.
 - Running `okayscript bench` and the package commands on Windows (unverified).
 

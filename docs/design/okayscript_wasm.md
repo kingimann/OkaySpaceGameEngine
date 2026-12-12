@@ -202,6 +202,28 @@ addresses are 64-bit values wrapped to 32 bits at every access, and the bounds c
 through function values go through a forwarding function). These are the next speed items; the native compiler's speed
 target (rule 2b) is for native code and is not changed by this target.
 
+## 7a. Server-side wasm: Supabase Edge Functions (Deno) — Planned
+
+Asked for on 2026-12-12 for OpenWar, which the owner wants hosted only on Supabase. Its OkayScript game logic would run
+as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing of this is built yet.
+
+- **The same module, another host.** The wasm32 module stays as it is. A Deno host is a second loader. It answers the
+  same `env.syscall` numbers as the browser loader does, sharing `makeSyscall`, and it exports a request handler
+  instead of running `main` once.
+- **What the host must give that a page does not:**
+  - random numbers, from `crypto.getRandomValues` (also wanted in the browser);
+  - TCP, through `Deno.connect`;
+  - TLS, through Deno's own `Deno.connectTls`. Under CLAUDE.md rule 5c, TLS is the platform's, never written by us;
+  - wall and monotonic time, which the browser loader already answers.
+- **Async as promises.** Deno's sockets, `fetch` and the database client all answer with promises. OkayScript's
+  `async`/`await` needs a way to wait on a JavaScript promise. This is the same piece the browser needs for `fetch`.
+- **Order (a follow-up PR after #1753):**
+  1. random numbers;
+  2. `async` as promises;
+  3. `fetch`;
+  4. TCP and TLS through the Deno host;
+  5. an Edge Function entry (request in, response out), tested under Deno.
+
 ## 8. What is next (in order)
 
 1. Random numbers from `crypto.getRandomValues` (a GETRANDOM system call in the one table, also for Linux and Windows).

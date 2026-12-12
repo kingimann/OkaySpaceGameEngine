@@ -1283,7 +1283,8 @@ connections): encryption stays with libsodium.
 The script VM (`okayscript script file.okay`, and the engine's scripts) has the same words, run by a scheduler of its
 own on the script's thread: a queue of ready tasks, each run until it ends or stops at an `await` of a task that has
 not ended. A call of an `async function` gives a task; `await t` inside an async function waits for it without holding
-up the others; at the top level of a script, `await t` (or `t.wait()`) runs the tasks until `t` ends. `delay(ms)` is a
+up the others; at the top level, `t.Wait()` runs the tasks until `t` ends (an engine script may also write `await t`
+there; `okayscript script` refuses it, OS2202, as natively since 2026-12-12, design note 238). `delay(ms)` is a
 task that ends after `ms` milliseconds; `t.done()` tells whether `t` has ended; `x is task` tests for a task. An error
 thrown in a task is thrown again by `await` (so `try`/`catch` around it works); one that nobody awaits stops the
 program when its tasks are run, so it is never lost. A task that is never awaited still runs: the tasks go on when the
@@ -1291,9 +1292,10 @@ top level ends, and the `okayscript` command waits for every task and delay befo
 
 Since 2026-12-12 (design note 233) `okayscript script` also has `import okay.async` with `async.Delay(ms)` and
 `async.Offload()` (a task that ends at once: a script has one thread, so there is no pool to move to), `t.Wait()` and
-`t.Done()` as natively, and `await F(x) catch v` gives v when the awaited task fails. Not in scripts: okay.async's
-file tasks (ReadFile, WriteFile, AppendFile), okay.sync, and the refusal of `await` at the top level (OS2202 natively;
-scripts and the engine use it).
+`t.Done()` as natively, and `await F(x) catch v` gives v when the awaited task fails. Since design note 239 a task may
+call `t.Wait()` (it runs the other tasks until t ends), and `import okay.sync` gives `sync.Atomic<T>`, `sync.Order` and
+`sync.Fence` with the native answers (a script has one thread, so the orders change nothing else). Not in scripts:
+okay.async's file tasks (ReadFile, WriteFile, AppendFile) and okay.sync's Mutex, Channel and the kinds that wait.
 
 ```okayscript vm
 async function Step(name, n) {
@@ -1309,9 +1311,9 @@ async function Fails() {
 }
 var a = Step("a", 2)
 var b = Step("b", 2)
-print(await a + await b)
+print(a.Wait() + b.Wait())
 try {
-    await Fails()
+    Fails().Wait()
 } catch (e) {
     print("caught: " + e)
 }

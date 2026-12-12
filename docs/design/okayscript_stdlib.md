@@ -125,4 +125,18 @@ false dependency), which by itself made the old code much faster: before #1786 t
 | Atanh | 7.0 | 5.8 |
 
 All still correctly rounded on 1,000,000 inputs each (run_math.sh: true-err 0.500, never worse than `<cmath>`).
-Next here: the plain-double approach for the float Erf, Erfc, Gamma and LogGamma, and Asinh's small-argument path.
+Float Erf, Erfc and Gamma (2026-12-12): plain double instead of hi + lo. Erf and Erfc use ErfcCore's fitted h
+polynomials with e^(-x^2) by the double Exp (x^2 is exact for a float x); Gamma (0 < x < 36) shifts to y >= 10 and uses
+Stirling's series with LogGammaBig's coefficients. Same kind of loop, 5,000,000 calls, median of 5 runs on main with
+#1786, results' sums identical; the double Erf and Gamma, whose code did not change, timed in the same runs:
+
+| Function | Before | After |
+|---|---|---|
+| Erf (float) | 27.8 | 22.1 |
+| Erfc (float) | 32.6 | 21.8 |
+| Gamma (float) | 52.1 | 29.1 |
+| Erf (double) | 26.3 | 26.2 |
+| Gamma (double) | 50.8 | 49.8 |
+
+ErfF32, ErfcF32 and GammaF32 correctly rounded on 1,000,000 inputs each. LogGamma float is unchanged: in plain double
+it would lose too much next to its zeros at 1 and 2. Next here: Asinh's small-argument path.

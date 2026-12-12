@@ -140,6 +140,8 @@ public:
 
     ArrayRef AsArray() const;
     MapRef AsMap() const;
+    /// The map itself when this is one, else nullptr (a look without copying the shared pointer).
+    const ValueMap* MapPtr() const { auto* m = std::get_if<MapRef>(&m_data); return m ? m->get() : nullptr; }
     std::uint64_t AsObjectId() const;
     Color4 AsColor() const;
     /// A number: true is 1, a vector its length, a colour its alpha, a list or map its size, numeric text that number.

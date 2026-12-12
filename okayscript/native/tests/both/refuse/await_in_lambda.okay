@@ -1,0 +1,9 @@
+// A lambda is no async function: `await` in it is OS2202 on both sides (design note 238).
+import okay.async
+
+async function Ten() -> long {
+    return 10
+}
+
+var f = () => await Ten()
+print(Ten().Wait())

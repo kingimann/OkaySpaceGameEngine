@@ -24,7 +24,9 @@ import okay.sasl
 // its own, as okay.https is, so a program that sends mail without TLS does not load the TLS library; this module has
 // the plain-text half of STARTTLS. Login refuses to send a password over a connection that is not encrypted
 // (NeedsEncryption) unless the program sets `allowPlainAuth` (for a server on this machine or a test). Not there:
-// pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING; POP3 and IMAP (reading mail) are not in the library.
+// pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING. Reading mail is okay.pop3's and okay.imap's.
+//
+// Lines are read with net.LineBuffer and AUTH PLAIN's token made by okay.sasl, the copies okay.pop3 and okay.imap use too.
 //
 // Our own code, written from RFC 5321 (sections 2.3.8, 3.1 to 3.3, 4.1.1, 4.2, 4.5.2, 4.5.3), RFC 4954 (sections 4 and
 // 6), RFC 4616 section 2, RFC 6152, RFC 3207, RFC 8314 section 3.3 and the LOGIN mechanism's

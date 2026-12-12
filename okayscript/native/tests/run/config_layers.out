@@ -1,0 +1,36 @@
+rest: --verbose | input.txt | --=x | --server.port=1
+keys: server.port server.host debug ratio title server.tags server.limits.users top log.level names empty log_file a_
+server.port = [9090] from [environment variable CFGTEST_SERVER_PORT]
+server.host = [cli.example] from [command line --server.host]
+debug = [On] from [environment variable CFGTEST_DEBUG]
+ratio = [1.5] from [extra.json]
+title = [Okay] from [app.toml]
+server.limits.users = [5] from [app.toml]
+server.tags = [-] from [app.toml]
+top = [yes] from [site.ini]
+log.level = [warn] from [site.ini]
+log_file = [/tmp/a.log] from [environment variable CFGTEST_LOG__FILE]
+log.file = [-] from []
+a_ = [kept as a_] from [environment variable CFGTEST_A__]
+empty = [-] from [extra.json]
+nothing = [-] from []
+port 9090 users 5 ratio 1.5 debug true top true
+wrong kinds give the default: -1 -2.5 true 7
+port as double 9090.0, ratio as long -1, users as text 5
+tags: a/b/3 (3), names: x/y/z, host as list: cli.example, missing: 0
+require port 9090
+require ratio 1.5
+require debug true
+require host cli.example
+require tags a,b,3
+server.timeout is not set (looked in: defaults, app.toml, local.toml (not found), site.ini, extra.json, environment variable CFGTEST_SERVER_TIMEOUT, command line --server.timeout=...)
+server.host (from command line --server.host) is not a whole number
+title (from app.toml) is not true or false
+empty (from extra.json) is not text
+bad.toml: line 2, column 1: the key is defined twice
+bad.ini: line 1: a section header without its closing ']'
+list.json: the JSON value is not an object
+broken.json: line 1, column 7: expected a value (an object, an array, a string, a number, true, false or null)
+settings.yaml: not a .toml, .ini, .cfg or .json file
+gone.ini: no such file or folder
+x is not set (looked in: no layers were added)

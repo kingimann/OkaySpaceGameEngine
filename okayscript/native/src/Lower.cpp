@@ -1900,10 +1900,12 @@ private:
         if (opt_.standIns) return CallNamed("syscall", {I(186)});  // gettid: the stand-ins' threads share fs 0
         if (opt_.objectFile) return R(SymAddr(kThreadSelf, true));  // design note 96: this thread's own header
         if (!P.usesThreads) return I(0);
+        if (P.hosted) return CallNamed("__okay_tp_get_gs", {});  // the C library owns FS (Program::hosted)
         return CallNamed(opt_.target == Target::WindowsX64 ? "__okay_os_tp_get" : "__okay_tp_get", {});
     }
     void SetThreadPointer(Operand block) {
         if (opt_.target == Target::WindowsX64) CallNamed("__okay_os_tp_set", {block}, false);
+        else if (P.hosted) CallNamed("syscall", {I(158), I(0x1001), block});  // arch_prctl(ARCH_SET_GS, block)
         else if (opt_.target == Target::LinuxArm64) CallNamed("__okay_tp_set", {block}, false);
         else CallNamed("syscall", {I(158), I(0x1002), block});  // arch_prctl(ARCH_SET_FS, block)
     }
@@ -5093,7 +5095,8 @@ Function SpawnEntry(const Program& p, const FuncInfo& g, const LowerOptions& opt
     std::vector<Inst> code;
     // A Linux object's threads are the C library's (design note 96): pthread_create passes the block as the start
     // function's first argument.
-    const int blk = options.objectFile && options.target != Target::WindowsX64 ? 0 : 3;
+    // So does a hosted program's (Program::hosted).
+    const int blk = (options.objectFile || p.hosted) && options.target != Target::WindowsX64 ? 0 : 3;
     code.push_back(call(p.funcs[static_cast<std::size_t>(p.threadFn.at("ThreadEnter"))].symbol, -1, {v(blk)}));
     const int pay = next++;
     code.push_back(op(Op::Add, pay, v(blk), n(kThreadHeader + p.tlsSize)));

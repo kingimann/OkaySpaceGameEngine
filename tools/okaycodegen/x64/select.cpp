@@ -44,7 +44,7 @@ void refuse(Image& im, const std::string& why) {
 bool sysvOnlyBuiltin(const std::string& f) {
     return f == "__okay_setjmp" || f == "__okay_longjmp" || f == "syscall" || f == "__okay_sigreturn" ||
            (f.compare(0, 14, "__okay_atomic_") == 0) || f == "__okay_cpuid" || f == "__okay_xgetbv" ||
-           f == "__okay_tp_get" || f == "__okay_thread_start" || f == "__okay_spin_hint";
+           f == "__okay_tp_get" || f == "__okay_tp_get_gs" || f == "__okay_thread_start" || f == "__okay_spin_hint";
 }
 
 int homeOf(int v) {
@@ -120,6 +120,9 @@ const std::vector<unsigned char>* atomicCode(const std::string& f) {
         // __okay_tp_get(): the thread pointer, the first word of the thread's block at fs:0 (64 is the FS segment
         // prefix, ModRM 04 with SIB 25 an absolute disp32 of 0). The block's first word is its own address.
         {"__okay_tp_get", {0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00}},
+        // __okay_tp_get_gs(): the same through GS (65), for a program whose C library owns FS (OkayScript's hosted
+        // programs set GS's base with arch_prctl(ARCH_SET_GS)).
+        {"__okay_tp_get_gs", {0x65, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00}},
         // __okay_spin_hint(): PAUSE (F3 90), for a loop that waits on a value another thread changes.
         {"__okay_spin_hint", {0xF3, 0x90}},
         // __okay_thread_start(flags rdi, stack top rsi, tid word rdx, entry rcx, argument r8): Linux clone (56) with
@@ -172,6 +175,7 @@ std::string atomicText(const std::string& f) {
         {"__okay_atomic_store4", "mov [rdi], esi"},
         {"__okay_atomic_store8", "mov [rdi], rsi"},
         {"__okay_tp_get", "mov rax, fs:[0]"},
+        {"__okay_tp_get_gs", "mov rax, gs:[0]"},
         {"__okay_spin_hint", "pause"},
         {"__okay_thread_start", "mov [rsi-16], rcx; mov [rsi-8], r8; sub rsi, 16; mov r10, rdx; mov eax, 56; syscall; "
                                 "test rax, rax; jnz 1f; xor ebp, ebp; pop rax; pop rcx; call rax; ud2; 1:"},

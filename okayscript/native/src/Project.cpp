@@ -6,6 +6,7 @@
 //   - CRC-32 is okayscript's own (BytecodeFile.hpp).
 #include "Project.hpp"
 
+#include "Format.hpp"
 #include "Frontend.hpp"
 #include "Target.hpp"
 
@@ -161,20 +162,14 @@ struct Requirement {
     }
 };
 
-std::string Trim(const std::string& s) {
-    const std::size_t a = s.find_first_not_of(" \t");
-    if (a == std::string::npos) return {};
-    return s.substr(a, s.find_last_not_of(" \t") - a + 1);
-}
-
-bool ParseRequirement(const std::string& text, Requirement& r, std::string& error) {
+bool ParseRequirement(const std::string& text, Requirement& r, std::string& error) {  // dup-allow: the okayscript command links no engine code (okay::str); it splits at commas only here
     r = Requirement();
     r.text = text;
     std::stringstream parts(text);
     std::string part;
     bool any = false;
     while (std::getline(parts, part, ',')) {
-        part = Trim(part);
+        part = Trimmed(part);
         any = true;
         if (part == "*") continue;
         std::string op;
@@ -183,7 +178,7 @@ bool ParseRequirement(const std::string& text, Requirement& r, std::string& erro
                 op = o;
                 break;
             }
-        const std::string rest = Trim(part.substr(op.size()));
+        const std::string rest = Trimmed(part.substr(op.size()));
         Version v;
         int seen = 0;
         if (!ParseVersion(rest, v, &seen)) {
@@ -455,7 +450,7 @@ bool WriteUstar(const std::vector<ArchiveEntry>& entries, std::string& out, std:
         std::memset(h + 148, ' ', 8);
         unsigned sum = 0;
         for (unsigned char c : h) sum += c;
-        char ck[8];
+        char ck[16];
         std::snprintf(ck, sizeof ck, "%06o", sum);
         std::memcpy(h + 148, ck, 6);
         h[154] = '\0';
@@ -963,7 +958,7 @@ const TemplateInfo kWaiting[] = {
     {"system", "boot code and linker scripts for kernels; device code works today with `embedded`"},
 };
 
-int NewCommand(int argc, char** argv) {
+int ScaffoldCommand(int argc, char** argv) {
     std::vector<std::string> pos;
     std::string into;
     for (int i = 2; i < argc; ++i) {
@@ -1156,7 +1151,7 @@ bool AddDependencyLine(const fs::path& file, const std::string& name, const std:
     while (std::getline(ss, l)) lines.push_back(l);
     int section = -1, end = static_cast<int>(lines.size());
     for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
-        const std::string t = Trim(lines[static_cast<std::size_t>(i)]);
+        const std::string t = Trimmed(lines[static_cast<std::size_t>(i)]);
         if (t.empty() || t[0] != '[') continue;
         if (section >= 0) {
             end = i;
@@ -1171,16 +1166,16 @@ bool AddDependencyLine(const fs::path& file, const std::string& name, const std:
     } else {
         bool replaced = false;
         for (int i = section + 1; i < end && !replaced; ++i) {
-            const std::string t = Trim(lines[static_cast<std::size_t>(i)]);
+            const std::string t = Trimmed(lines[static_cast<std::size_t>(i)]);
             const std::size_t eq = t.find('=');
-            if (eq != std::string::npos && Trim(t.substr(0, eq)) == name) {
+            if (eq != std::string::npos && Trimmed(t.substr(0, eq)) == name) {
                 lines[static_cast<std::size_t>(i)] = line;
                 replaced = true;
             }
         }
         if (!replaced) {
             int at = end;
-            while (at > section + 1 && Trim(lines[static_cast<std::size_t>(at - 1)]).empty()) --at;
+            while (at > section + 1 && Trimmed(lines[static_cast<std::size_t>(at - 1)]).empty()) --at;
             lines.insert(lines.begin() + at, line);
         }
     }
@@ -1341,7 +1336,7 @@ const char* ProjectHelp() {
 int ProjectCommand(int argc, char** argv, const ProjectTools& tools) {
     if (argc < 2) return -1;
     const std::string cmd = argv[1];
-    if (cmd == "new") return NewCommand(argc, argv);
+    if (cmd == "new") return ScaffoldCommand(argc, argv);
     if (cmd == "add") return AddCommand(argc, argv);
     if (cmd == "fetch") return FetchCommand(argc, argv);
     if (cmd == "pack" || cmd == "publish") return PackCommand(argc, argv);

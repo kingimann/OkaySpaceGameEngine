@@ -5973,6 +5973,28 @@ int main() {
         sc->Screen() = keep;
     }
 
+    // PR 1720's WARP bisect: BISECT_EXTRA_FRAMES plain frames of a small scene before the water step (the water's traced
+    // reflection came and went with the frames drawn before it), and the frame count printed.
+    if (SceneRenderer* bsc = r->Scene3D()) {
+        const int extra = 32;   // BISECT_EXTRA_FRAMES
+        // (bisect C1: the frames are the TAA step's box exactly: an unlit 1 m cube turned 23 degrees, on opaque black)
+        Scene bs{"taa"};
+        GameObject* bb = bs.CreateGameObject("Box");
+        auto* bmr = bb->AddComponent<MeshRenderer>();
+        bmr->mesh = Mesh::Cube(1.0f);
+        bmr->unlit = true;
+        bmr->color = Color::FromBytes(240, 240, 240);
+        bb->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
+        bs.renderSettings.skybox = false;
+        bs.Start(); bs.Update(0.0f); ApplySceneLight(bs);
+        const Vec3 be{0, 0, 4};
+        const Mat4 bvp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(be, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const float opaque[4] = {0, 0, 0, 1};
+        for (int k = 0; k < extra; ++k) r->RenderScene(bs, bvp, be, 64, 64, opaque);
+        std::printf("  [bisect] %d extra frames; after the TAA step (bisect C4: these frames moved there): GPU frames %llu, API frame %llu\n", extra,
+                    (unsigned long long)r->GpuFrames(), (unsigned long long)r->GetDevice()->LastFrame().apiFrame);
+        (void)bsc;
+    }
     TEST_STEP("render scale: at 50 % TAA brings the edges close to a full-size frame's; a moving box leaves no trail");
     {
         // A rotated white box and thin bars: the 16-sample reference at 64 x 64, TAA at full size, and TAA drawing a 32 x 32
@@ -9782,22 +9804,6 @@ int main() {
         sc->Screen() = keep;
     }
 
-    // PR 1720's WARP bisect: BISECT_EXTRA_FRAMES plain frames of a small scene before the water step (the water's traced
-    // reflection came and went with the frames drawn before it), and the frame count printed.
-    if (SceneRenderer* bsc = r->Scene3D()) {
-        const int extra = 32;   // BISECT_EXTRA_FRAMES
-        Scene bs{"bisect frames"};
-        GameObject* bb = bs.CreateGameObject("Box");
-        bb->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.5f);
-        bs.renderSettings.skybox = false;
-        bs.Start(); bs.Update(0.0f); ApplySceneLight(bs);
-        const Vec3 be{0, 0, 4};
-        const Mat4 bvp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(be, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        for (int k = 0; k < extra; ++k) r->RenderScene(bs, bvp, be, 64, 64, clear);
-        std::printf("  [bisect] %d extra frames; before the water step: GPU frames %llu, API frame %llu\n", extra,
-                    (unsigned long long)r->GpuFrames(), (unsigned long long)r->GetDevice()->LastFrame().apiFrame);
-        (void)bsc;
-    }
     TEST_STEP("ray tracing, round 7: water reflects a block above the view by its traced rays (no screen-space hit there)");
     if (SceneRenderer* wsc = r->Scene3D()) {
         // A flat, dark, clear water; a red block that glows (emission: its traced hit is red whatever lights it) above the

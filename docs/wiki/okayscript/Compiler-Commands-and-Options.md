@@ -233,7 +233,7 @@ word of the language, gives `program`). The program's `main` is always the symbo
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
 simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
-544 of the 612 test programs run in headless Chromium with the native output; no threads or files yet). Details
+586 of the 612 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
 per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |
@@ -307,7 +307,7 @@ game.run();                          // main: prints 10 (and calls show_score)
 game.exports.AddPoints(10, 5);       // 15
 ```
 
-Not yet on wasm32: threads, files and processes (the browser has none: an IoError), strings and structs
+Not yet on wasm32: files, sockets and processes (the browser has none: an IoError), strings and structs
 across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's
 position are printed). Design and status: `docs/design/okayscript_wasm.md`.
 

@@ -488,6 +488,44 @@ bool BodyChecker::run() {
         case kI64Const: r_.s(64); push(kI64); break;
         case kF32Const: r_.skip(4); push(kF32); break;
         case kF64Const: r_.skip(8); push(kF64); break;
+        case kPrefixFE: {
+            // the threads proposal's atomics OkayCodegen writes (binary.hpp's OpcodeFE): the alignment must be exact
+            const std::uint64_t sub = r_.u();
+            auto mem = [&](int width) {
+                const std::uint64_t align = r_.u();
+                r_.u();
+                if (m_.memories == 0) fail("an atomic access with no memory");
+                if ((1ull << (align > 63 ? 63 : align)) != static_cast<std::uint64_t>(width)) fail("an atomic access not aligned to its width");
+            };
+            auto width = [&](unsigned w1, unsigned w2, unsigned w4, unsigned w8) {
+                return sub == w1 ? 1 : sub == w2 ? 2 : sub == w4 ? 4 : sub == w8 ? 8 : 0;
+            };
+            int w;
+            if (sub == kAtomicFence) {
+                if (r_.byte() != 0) fail("atomic.fence without its 0 byte");
+            } else if ((w = width(kI64AtomicLoad8U, kI64AtomicLoad16U, kI64AtomicLoad32U, kI64AtomicLoad)) != 0) {
+                mem(w);
+                unop(kI32, kI64);
+            } else if ((w = width(kI64AtomicStore8, kI64AtomicStore16, kI64AtomicStore32, kI64AtomicStore)) != 0) {
+                mem(w);
+                pop(kI64);
+                pop(kI32);
+            } else if ((w = width(kI64AtomicRmw8AddU, kI64AtomicRmw16AddU, kI64AtomicRmw32AddU, kI64AtomicRmwAdd)) != 0 ||
+                       (w = width(kI64AtomicRmw8XchgU, kI64AtomicRmw16XchgU, kI64AtomicRmw32XchgU, kI64AtomicRmwXchg)) != 0) {
+                mem(w);
+                pop(kI64);
+                unop(kI32, kI64);
+            } else if ((w = width(kI64AtomicRmw8CmpxchgU, kI64AtomicRmw16CmpxchgU, kI64AtomicRmw32CmpxchgU,
+                                  kI64AtomicRmwCmpxchg)) != 0) {
+                mem(w);
+                pop(kI64);
+                pop(kI64);
+                unop(kI32, kI64);
+            } else {
+                fail("the atomic instruction " + std::to_string(sub) + " is not one this validator knows");
+            }
+            break;
+        }
         case kPrefixFD: {
             const std::uint64_t sub = r_.u();
             if (!vector(sub)) fail("the vector instruction " + std::to_string(sub) + " is not one this validator knows");
@@ -499,6 +537,16 @@ bool BodyChecker::run() {
                 static const unsigned char conv[8][2] = {{kF32, kI32}, {kF32, kI32}, {kF64, kI32}, {kF64, kI32},
                                                          {kF32, kI64}, {kF32, kI64}, {kF64, kI64}, {kF64, kI64}};
                 unop(conv[sub][0], conv[sub][1]);
+            } else if (sub == kMemoryInit || sub == kDataDrop) {
+                const std::uint64_t seg = r_.u();
+                if (!m_.haveDataCount || seg >= m_.dataCount) fail("a data segment that does not exist (or no datacount)");
+                if (sub == kMemoryInit) {
+                    if (r_.byte() != 0) fail("memory index not 0");
+                    if (m_.memories == 0) fail("no memory");
+                    pop(kI32);
+                    pop(kI32);
+                    pop(kI32);
+                }
             } else if (sub == kMemoryCopy || sub == kMemoryFill) {
                 if (r_.byte() != 0) fail("memory index not 0");
                 if (sub == kMemoryCopy && r_.byte() != 0) fail("memory index not 0");
@@ -566,12 +614,14 @@ bool constExpr(Reader& r, const ModuleInfo& m, unsigned char t) {
     return r.ok();
 }
 
-bool limits(Reader& r, std::uint64_t maxAllowed, std::uint64_t* minOut = nullptr) {
+// `shareable`: a memory, which the threads proposal lets be shared (flag 3: a maximum and shared; a shared memory
+// must have a maximum).
+bool limits(Reader& r, std::uint64_t maxAllowed, std::uint64_t* minOut = nullptr, bool shareable = false) {
     const unsigned char flag = r.byte();
     const std::uint64_t mn = r.u();
     std::uint64_t mx = maxAllowed;
-    if (flag == 1) mx = r.u();
-    else if (flag != 0) r.fail("limits flag not 0 or 1");
+    if (flag == 1 || (flag == 3 && shareable)) mx = r.u();
+    else if (flag != 0) r.fail(shareable ? "limits flag not 0, 1 or 3" : "limits flag not 0 or 1");
     if (mn > mx || mx > maxAllowed) r.fail("limits out of range");
     if (minOut) *minOut = mn;
     return r.ok();
@@ -663,7 +713,7 @@ bool validateModule(const std::vector<unsigned char>& bytes, std::string& error,
                     limits(r, 0xFFFFFFFFull);
                     ++m.tables;
                 } else if (kind == 2) {
-                    limits(r, 65536);
+                    limits(r, 65536, nullptr, true);
                     ++m.memories;
                 } else if (kind == 3) {
                     const unsigned char t = r.byte();

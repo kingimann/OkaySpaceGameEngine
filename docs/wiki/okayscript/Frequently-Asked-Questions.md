@@ -61,7 +61,7 @@ case mapping or normalization (no third-party data tables, by the project's rule
 linux-arm64 and windows-x64 **Experimental**: every test program runs for them in our own ARM64 simulator and through
 Linux stand-ins for `kernel32.dll`, and 36 programs (plus 11 C interop programs) run on real Windows and ARM64 machines in the
 `okaycodegen-run` workflow. wasm32 (WebAssembly in a browser) is **Experimental** since 2026-12-12: most test programs
-run in headless Chromium, without threads or files. macOS, Windows on ARM, Android and iOS targets are not
+run in headless Chromium, threads included (in Web Workers), without files or sockets. macOS, Windows on ARM, Android and iOS targets are not
 started. See
 [Platform Compatibility](Platform-Compatibility).
 

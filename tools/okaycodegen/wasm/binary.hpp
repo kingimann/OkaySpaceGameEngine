@@ -56,7 +56,20 @@ enum Opcode : unsigned char {
     kPrefixFC = 0xFC
 };
 // 5.4.6 and 5.4.7, after 0xFC: the bulk memory instructions.
-enum OpcodeFC : unsigned char { kMemoryCopy = 10, kMemoryFill = 11 };
+enum OpcodeFC : unsigned char { kMemoryInit = 8, kDataDrop = 9, kMemoryCopy = 10, kMemoryFill = 11 };
+
+// After 0xFE: the atomic instructions of the WebAssembly threads proposal (shared memory; the i64 forms OkayCodegen
+// writes, each with a memarg whose alignment is the access's width), and atomic.fence (followed by a 0 byte).
+const unsigned char kPrefixFE = 0xFE;
+enum OpcodeFE : unsigned {
+    kMemoryAtomicNotify = 0x00, kMemoryAtomicWait32 = 0x01, kMemoryAtomicWait64 = 0x02, kAtomicFence = 0x03,
+    kI64AtomicLoad = 0x11, kI64AtomicLoad8U = 0x14, kI64AtomicLoad16U = 0x15, kI64AtomicLoad32U = 0x16,
+    kI64AtomicStore = 0x18, kI64AtomicStore8 = 0x1B, kI64AtomicStore16 = 0x1C, kI64AtomicStore32 = 0x1D,
+    kI64AtomicRmwAdd = 0x1F, kI64AtomicRmw8AddU = 0x22, kI64AtomicRmw16AddU = 0x23, kI64AtomicRmw32AddU = 0x24,
+    kI64AtomicRmwXchg = 0x42, kI64AtomicRmw8XchgU = 0x45, kI64AtomicRmw16XchgU = 0x46, kI64AtomicRmw32XchgU = 0x47,
+    kI64AtomicRmwCmpxchg = 0x49, kI64AtomicRmw8CmpxchgU = 0x4C, kI64AtomicRmw16CmpxchgU = 0x4D,
+    kI64AtomicRmw32CmpxchgU = 0x4E
+};
 
 // 5.4.8, after 0xFD: the vector (SIMD128) instructions used, each opcode a LEB128 number. Where an operation exists for
 // several lane shapes the comment gives the others' opcodes; the writer and the validator take them from here.

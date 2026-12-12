@@ -23,6 +23,7 @@ using Bytes = std::vector<unsigned char>;
 const std::uint32_t kLowReserved = 1024;  // addresses below this are never given out: 0 stays the null address
 const int kSpGlobal = 0;
 const int kTpGlobal = 1;
+const std::uint32_t kSharedMaxPages = 16384;  // a shared memory's maximum: 1 GiB
 
 void section(Bytes& out, unsigned char id, const Bytes& body) {
     out.push_back(id);
@@ -89,6 +90,11 @@ struct ModuleState {
     // 0), and reaches the function through a forwarding function of that type (so a function value called with fewer
     // or more arguments than its function takes, as a closure's unused env, still works)
     int maxInts = 0, maxFps = 0;
+    // A module with threads (it calls __okay_thread_start): its memory is shared and imported (env.memory), its data
+    // passive (written once by _start), its atomics wasm's atomic instructions, and it exports __okay_thread_entry
+    // for the loader's thread workers.
+    bool threads = false;
+    std::uint32_t threadStartIndex = 0;
     std::string error;
 
     std::uint32_t type(Sig s) {
@@ -837,8 +843,44 @@ bool FuncWriter::emitCall(const Inst& in) {
     }
     std::string kind;
     int width = 0;
+    if (isAtomic(fn, kind, width) && ms_.threads) {
+        // The threads proposal's atomic instructions (0xFE), the i64 forms of each width; the alignment is the width's.
+        auto pickW = [&](unsigned w1, unsigned w2, unsigned w4, unsigned w8) {
+            return width == 1 ? w1 : width == 2 ? w2 : width == 4 ? w4 : w8;
+        };
+        const int align = width == 8 ? 3 : width == 4 ? 2 : width == 2 ? 1 : 0;
+        const Operand p = in.args.size() > 0 ? in.args[0] : Operand::none();
+        const Operand x = in.args.size() > 1 ? in.args[1] : Operand::none();
+        const Operand y = in.args.size() > 2 ? in.args[2] : Operand::none();
+        auto atomic = [&](unsigned code) {
+            op(kPrefixFE);
+            u(code);
+            memarg(align);
+        };
+        address(p);
+        if (kind == "load") {
+            atomic(pickW(kI64AtomicLoad8U, kI64AtomicLoad16U, kI64AtomicLoad32U, kI64AtomicLoad));
+        } else if (kind == "store") {
+            get(x);
+            atomic(pickW(kI64AtomicStore8, kI64AtomicStore16, kI64AtomicStore32, kI64AtomicStore));
+            if (in.dst >= 0) { i64c(0); set(in.dst); }
+            return true;
+        } else if (kind == "xchg") {
+            get(x);
+            atomic(pickW(kI64AtomicRmw8XchgU, kI64AtomicRmw16XchgU, kI64AtomicRmw32XchgU, kI64AtomicRmwXchg));
+        } else if (kind == "xadd") {
+            get(x);
+            atomic(pickW(kI64AtomicRmw8AddU, kI64AtomicRmw16AddU, kI64AtomicRmw32AddU, kI64AtomicRmwAdd));
+        } else {  // cas: the old value; y stored when it was x (at the width)
+            get(x);
+            get(y);
+            atomic(pickW(kI64AtomicRmw8CmpxchgU, kI64AtomicRmw16CmpxchgU, kI64AtomicRmw32CmpxchgU, kI64AtomicRmwCmpxchg));
+        }
+        set(in.dst);
+        return true;
+    }
     if (isAtomic(fn, kind, width)) {
-        // One thread: an atomic operation is the plain one (wasm threads are a later step).
+        // One thread: an atomic operation is the plain one.
         static const unsigned char loadOp[9] = {0, kI64Load8U, kI64Load16U, 0, kI64Load32U, 0, 0, 0, kI64Load};
         static const unsigned char storeOp[9] = {0, kI64Store8, kI64Store16, 0, kI64Store32, 0, 0, 0, kI64Store};
         const int align = width == 8 ? 3 : width == 4 ? 2 : width == 2 ? 1 : 0;
@@ -863,6 +905,21 @@ bool FuncWriter::emitCall(const Inst& in) {
             op(kEnd);
         }
         localGet(t(0));
+        set(in.dst);
+        return true;
+    }
+    if (fn == "__okay_atomic_fence" && ms_.threads) {
+        op(kPrefixFE);
+        u(kAtomicFence);
+        op(0x00);
+        if (in.dst >= 0) { i64c(0); set(in.dst); }
+        return true;
+    }
+    if (fn == "__okay_thread_start" && ms_.threads) {
+        // (flags, stack top, the tid word, entry, argument): the loader runs entry(argument) on a new worker
+        for (std::size_t i = 0; i < 5; ++i) get(i < in.args.size() ? in.args[i] : Operand::none());
+        op(kCall);
+        u(ms_.threadStartIndex);
         set(in.dst);
         return true;
     }
@@ -1675,6 +1732,14 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     };
     std::vector<Import> imports;
     imports.push_back({"syscall", syscallType});
+    for (const Function& f : m.funcs)
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Call && in.func == "__okay_thread_start") ms.threads = true;
+    if (ms.threads) {
+        ms.threadStartIndex = nextFunc++;
+        imports.push_back({"thread_start", ms.type(Sig::i64s(5, 1))});
+    }
     std::set<std::string> defined;
     for (const Function& f : m.funcs) defined.insert(f.name);
     // JavaScript's functions: the ones the code calls (and does not define itself), each imported with its own
@@ -1763,10 +1828,33 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         }
         return false;
     };
+    // the data segments: each global with a byte that is not 0 (memory starts zeroed)
+    std::vector<std::pair<std::uint64_t, Bytes>> segs;
+    for (const Global& g : m.globals) {
+        if (!ms.dataAddr.count(g.name)) continue;
+        Bytes bytes = g.bytes;
+        if (static_cast<int>(bytes.size()) < g.size) bytes.resize(static_cast<std::size_t>(g.size), 0);
+        auto put = [&](int off, const std::string& sym) {
+            std::uint64_t v = 0;
+            if (!symbolValue(sym, v)) {
+                error = "data " + g.name + " names " + sym + ", which this module does not have";
+                return false;
+            }
+            if (off < 0 || static_cast<std::size_t>(off) + 8 > bytes.size()) bytes.resize(static_cast<std::size_t>(off) + 8, 0);
+            for (int i = 0; i < 8; ++i) bytes[static_cast<std::size_t>(off + i)] = static_cast<unsigned char>(v >> (8 * i));
+            return true;
+        };
+        if (!g.reloc.empty() && !put(0, g.reloc)) return {};
+        for (const auto& r : g.relocs)
+            if (!put(r.first, r.second)) return {};
+        bool any = false;
+        for (unsigned char c : bytes) any = any || c != 0;
+        if (any) segs.push_back({ms.dataAddr[g.name], std::move(bytes)});
+    }
     // the code
     Bytes code;
     uleb(code, m.funcs.size() + jsImports.size() + options.exports.size() + tableFuncs.size() +
-                   (options.entry.empty() ? 0 : 1));
+                   (options.entry.empty() ? 0 : 1) + (ms.threads ? 1 : 0));
     for (const Function& f : m.funcs) {
         FuncWriter w(ms, f);
         if (!w.write(code)) {
@@ -1884,6 +1972,22 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         uleb(c, 1);
         uleb(c, 1);
         c.push_back(kI64);  // local 2: the entry's result
+        // a module with threads: its data written into the shared memory once, here (memory.init, then data.drop)
+        for (std::size_t i = 0; ms.threads && i < segs.size(); ++i) {
+            c.push_back(kI32Const);
+            sleb(c, static_cast<std::int32_t>(segs[i].first));
+            c.push_back(kI32Const);
+            sleb(c, 0);
+            c.push_back(kI32Const);
+            sleb(c, static_cast<std::int32_t>(segs[i].second.size()));
+            c.push_back(kPrefixFC);
+            uleb(c, kMemoryInit);
+            uleb(c, i);
+            c.push_back(0x00);
+            c.push_back(kPrefixFC);
+            uleb(c, kDataDrop);
+            uleb(c, i);
+        }
         auto callAll = [&](const std::string& n, bool passArgs = false) {
             const std::pair<int, int> pc = ms.paramCounts[n];
             for (int i = 0; i < pc.first + pc.second; ++i) {
@@ -1929,6 +2033,49 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         startIndex = nextFunc++;
         funcTypes.push_back(ms.type(Sig::i64s(2, 0)));
     }
+    // __okay_thread_entry(stack top, entry, argument), what a thread worker calls: its stack pointer, then the entry
+    // (a table index) with the argument where okay.thread's entries read it (the first and the fourth integer
+    // argument: Lower.cpp SpawnEntry), then exit (this thread) should the entry come back
+    std::uint32_t threadEntryIndex = 0;
+    if (ms.threads) {
+        Bytes c;
+        uleb(c, 0);
+        c.push_back(kLocalGet);
+        uleb(c, 0);
+        c.push_back(kGlobalSet);
+        uleb(c, kSpGlobal);
+        for (int i = 0; i < ms.maxInts + ms.maxFps; ++i) {
+            if (i < ms.maxInts && (i == 0 || i == 3)) {
+                c.push_back(kLocalGet);
+                uleb(c, 2);
+            } else {
+                c.push_back(kI64Const);
+                sleb(c, 0);
+            }
+        }
+        c.push_back(kLocalGet);
+        uleb(c, 1);
+        c.push_back(kI32WrapI64);
+        c.push_back(kCallIndirect);
+        uleb(c, indirectType);
+        uleb(c, 0);
+        c.push_back(kDrop);
+        c.push_back(kDrop);
+        c.push_back(kI64Const);
+        sleb(c, 60);
+        for (int i = 0; i < 6; ++i) {
+            c.push_back(kI64Const);
+            sleb(c, 0);
+        }
+        c.push_back(kCall);
+        uleb(c, ms.syscallIndex);
+        c.push_back(kDrop);
+        c.push_back(kEnd);
+        uleb(code, c.size());
+        code.insert(code.end(), c.begin(), c.end());
+        threadEntryIndex = nextFunc++;
+        funcTypes.push_back(ms.type(Sig::i64s(3, 0)));
+    }
     // the sections, in the order 5.5.16 gives
     Bytes out(kMagic, kMagic + 8);
     {
@@ -1945,12 +2092,21 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     }
     {
         Bytes b;
-        uleb(b, imports.size());
+        uleb(b, imports.size() + (ms.threads ? 1 : 0));
         for (const Import& im : imports) {
             name(b, "env");
             name(b, im.name);
             b.push_back(0x00);
             uleb(b, im.type);
+        }
+        if (ms.threads) {
+            // env.memory: shared (limits flag 3: a maximum, shared), at most 1 GiB
+            name(b, "env");
+            name(b, "memory");
+            b.push_back(0x02);
+            b.push_back(0x03);
+            uleb(b, (dataEnd + 65535) / 65536);
+            uleb(b, kSharedMaxPages);
         }
         section(out, kSecImport, b);
     }
@@ -1970,7 +2126,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         section(out, kSecTable, b);
     }
     const std::uint64_t pages = (dataEnd + 65535) / 65536;
-    {
+    if (!ms.threads) {
         Bytes b;
         uleb(b, 1);
         b.push_back(0x00);
@@ -1997,6 +2153,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         std::vector<std::pair<std::string, std::uint32_t>> ex;
         ex.push_back({"memory", 0xFFFFFFFFu});
         if (!options.entry.empty()) ex.push_back({"_start", startIndex});
+        if (ms.threads) ex.push_back({"__okay_thread_entry", threadEntryIndex});
         for (const auto& e : jsExports) ex.push_back(e);
         uleb(b, ex.size() + 1);
         for (const auto& e : ex) {
@@ -2025,29 +2182,6 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         for (std::uint32_t i : tableEntries) uleb(b, i);
         section(out, kSecElement, b);
     }
-    // the data segments: each global with a byte that is not 0 (memory starts zeroed)
-    std::vector<std::pair<std::uint64_t, Bytes>> segs;
-    for (const Global& g : m.globals) {
-        if (!ms.dataAddr.count(g.name)) continue;
-        Bytes bytes = g.bytes;
-        if (static_cast<int>(bytes.size()) < g.size) bytes.resize(static_cast<std::size_t>(g.size), 0);
-        auto put = [&](int off, const std::string& sym) {
-            std::uint64_t v = 0;
-            if (!symbolValue(sym, v)) {
-                error = "data " + g.name + " names " + sym + ", which this module does not have";
-                return false;
-            }
-            if (off < 0 || static_cast<std::size_t>(off) + 8 > bytes.size()) bytes.resize(static_cast<std::size_t>(off) + 8, 0);
-            for (int i = 0; i < 8; ++i) bytes[static_cast<std::size_t>(off + i)] = static_cast<unsigned char>(v >> (8 * i));
-            return true;
-        };
-        if (!g.reloc.empty() && !put(0, g.reloc)) return {};
-        for (const auto& r : g.relocs)
-            if (!put(r.first, r.second)) return {};
-        bool any = false;
-        for (unsigned char c : bytes) any = any || c != 0;
-        if (any) segs.push_back({ms.dataAddr[g.name], std::move(bytes)});
-    }
     {
         Bytes b;
         uleb(b, segs.size());
@@ -2058,14 +2192,25 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         Bytes b;
         uleb(b, segs.size());
         for (const auto& s : segs) {
-            uleb(b, 0);
-            b.push_back(kI32Const);
-            sleb(b, static_cast<std::int32_t>(s.first));
-            b.push_back(kEnd);
+            if (ms.threads) {
+                uleb(b, 1);  // passive: _start writes it (each thread's instantiation must not write it again)
+            } else {
+                uleb(b, 0);
+                b.push_back(kI32Const);
+                sleb(b, static_cast<std::int32_t>(s.first));
+                b.push_back(kEnd);
+            }
             uleb(b, s.second.size());
             b.insert(b.end(), s.second.begin(), s.second.end());
         }
         section(out, kSecData, b);
+    }
+    // "okay.threads": a module with threads imports its memory, so the loader makes it, this many pages to start (u32)
+    if (ms.threads) {
+        Bytes b;
+        name(b, "okay.threads");
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<unsigned char>(pages >> (8 * i)));
+        section(out, kSecCustom, b);
     }
     // the "name" custom section (Core Specification appendix 7.4): function names for the browser's stack traces
     {

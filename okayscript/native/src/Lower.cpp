@@ -1890,7 +1890,8 @@ private:
     }
     void SetThreadPointer(Operand block) {
         if (opt_.target == Target::WindowsX64) CallNamed("__okay_os_tp_set", {block}, false);
-        else if (opt_.target == Target::LinuxArm64) CallNamed("__okay_tp_set", {block}, false);
+        // linux-arm64 (TPIDR_EL0) and wasm32 (the module's thread pointer global, one per worker) set it themselves
+        else if (opt_.target == Target::LinuxArm64 || opt_.target == Target::Wasm32) CallNamed("__okay_tp_set", {block}, false);
         else CallNamed("syscall", {I(158), I(0x1002), block});  // arch_prctl(ARCH_SET_FS, block)
     }
     Operand ThreadBuiltin(const Expr& e) {

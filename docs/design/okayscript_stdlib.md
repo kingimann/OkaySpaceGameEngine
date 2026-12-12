@@ -56,7 +56,7 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 | Compression | Tested and functional | `okay.compress`: DEFLATE, zlib, gzip both ways with an output limit; the engine's inflate and deflate moved in (one copy; interop tests vs the C++ pass) (L-96) | streaming; Brotli is still an engine port; LZMA, Zstandard |
 | Archives | Tested and functional | `okay.zip` (read, extract, write, ZIP64), `okay.tar` (ustar, pax, `.tar.gz`), safe extraction (`fs.JoinInside`) (L-116) | ZIP encryption; GNU tar long-name records |
 | Cryptography | Not implemented in the library | libsodium in the engine (rule 18) | owned by `claude/okayscript-systems` (vetted third-party code allowed for cryptography only, owner 2026-12-12) |
-| Unicode | Partially implemented (encodings Tested and functional) | UTF-8 decode/encode, validity, `CharCount`, `Chars` (okay.text, L-29); `okay.unicode` (2026-12-12): UTF-16 and UTF-32 bytes in both byte orders, byte-order marks, Latin-1, repair, cutting on boundaries, cell width (moved from `engine.core.utf8`, one copy; `run/unicode_encodings`, `utf8_compare`) | normalization, case mapping, categories, collation wait on the owner (Unicode data tables, rule 19a) |
+| Unicode | Tested and functional | UTF-8 in okay.text; `okay.unicode`: UTF-16/32 bytes, byte-order marks, Latin-1, repair (moved from `engine.core.utf8`); `okay.unicode.chars`: categories, properties, full case mapping and folding; `okay.unicode.normal`: NFC/NFD/NFKC/NFKD (UCD 18.0.0, owner approval #422) (L-29, L-30, L-120) | collation (UCA), segmentation (UAX #29), line breaking, bidi, scripts |
 | Localization | Tested and functional | `okay.locale`: PO catalogs, fallback chains, BCP 47 tags, named placeholders; `okay.locale.formats` with CLDR 49: every language's plural rules, number marks, month and day names, date patterns (L-112) | collation, other calendars, time-zone names, currencies, units |
 | Configuration | Tested and functional | `okay.config`: defaults, TOML/INI/JSON files, environment, `--key=value`, typed and required getters, where each value came from (L-113) | - |
 | Error handling | Tested and functional | typed errors (enums, `throws`, `try`, `catch`), panics with stack traces, `Optional<T>` (L-63, L-100, L-101) | VM differs (any value can be thrown) |
@@ -84,9 +84,9 @@ dates, logs), so they come first:
 6. `okay.geo`, `okay.locale`, `okay.config`.
 7. Speed: `okay.math` toward the C library.
 
-Waiting on an owner decision (rule 19a, data tables): Unicode normalization, case mapping and character categories;
-CLDR locale data (month names, separators, plural rules per language); proportional font metrics for PDF text layout
-(Adobe's AFM files). Waiting on another lane: TLS (STARTTLS for SMTP, HTTPS), cryptography.
+Data tables (rule 19a): the owner allowed the Unicode Character Database, CLDR and Adobe's Core14 AFM metrics on
+2026-12-12 (#422); all three are in (okay.unicode.chars and okay.unicode.normal, okay.locale.formats, okay.pdf's widths).
+Waiting on another lane: TLS (STARTTLS for SMTP is written on top of #1757, held until it merges), cryptography.
 
 ## Progress
 

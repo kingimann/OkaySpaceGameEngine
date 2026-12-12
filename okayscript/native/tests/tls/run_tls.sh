@@ -5,7 +5,8 @@
 # output must equal tls_client_server.out. It runs its own OkayScript TLS servers and also talks to `openssl s_server
 # -WWW` (an independent TLS server) started here; then wss_threads.okay (HTTPS and wss:// from router.ServeThreads)
 # and https_proxy.okay (HTTPS_PROXY and NO_PROXY through a CONNECT proxy written in OkayScript), https_split_utf8.okay
-# (a UTF-8 character split between TLS records) and smtp_starttls.okay (okay.smtps: STARTTLS and implicit TLS).
+# (a UTF-8 character split between TLS records), smtp_starttls.okay (okay.smtps: STARTTLS and implicit TLS), pop3_tls.okay
+# (okay.pop3s: STLS and implicit TLS) and imap_tls.okay (okay.imaps: STARTTLS and implicit TLS).
 # linux-x64 only (hosted programs; Windows TLS is not done).
 #   run_tls.sh <okayscript>
 # Skipped (exit 0, "SKIP") when the openssl program or libssl is not installed, unless OKAY_REQUIRE_TLS_TESTS is set.
@@ -46,7 +47,7 @@ for _ in $(seq 1 50); do
 done
 # tls_client_server.okay (okay.tls, okay.https) and wss_threads.okay (router.ServeThreads over TLS, wss:// clients)
 failed=0
-for prog in tls_client_server wss_threads https_proxy https_split_utf8 smtp_starttls; do
+for prog in tls_client_server wss_threads https_proxy https_split_utf8 smtp_starttls pop3_tls imap_tls; do
   if ! "$OK" build "$prog.okay" -o "$D/$prog" 2> "$D/cerr"; then
     echo "FAIL tls $prog: did not compile: $(head -n 3 "$D/cerr")"; failed=1; continue
   fi

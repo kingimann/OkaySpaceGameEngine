@@ -1,0 +1,11 @@
+// `+=` on an event goes through a name or a field, not an item of an array: OS2224 on both sides (design note 237).
+struct Door {
+    public event Opened(int n)
+}
+
+function Show(int v) {
+    print(v)
+}
+
+Door[2] doors = [Door(), Door()]
+doors[0].Opened += Show

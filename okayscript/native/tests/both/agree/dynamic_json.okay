@@ -1,0 +1,59 @@
+// ParseJson and DescribeJsonError on both sides (L-88, design note 236): JSON text read by RFC 8259 with okay.json's
+// reader rules, each mistake with its line and column (columns count characters), a map's keys in the order of the
+// text, numbers (a whole number that fits a long is a long, anything else the nearest double), escapes, and a document
+// written back with ToJson. The expected lines were worked out by hand from RFC 8259 and the reader's messages.
+
+function Show(string_view text) {
+    try {
+        dynamic v = try ParseJson(text)
+        print(v)
+    } catch (JsonError e) {
+        print(DescribeJsonError(e))
+    }
+}
+
+function Line(string_view text) -> long {
+    long line = 0
+    dynamic v = ParseJson(text) catch dynamic()
+    try {
+        dynamic w = try ParseJson(text)
+    } catch (JsonError e) {
+        match (e) {
+            Invalid(l, c, why) => {
+                line = l
+            }
+        }
+    }
+    return line
+}
+
+function main() {
+    Show(" {\"b\": [1, -2.5e1, true, null], \"a\": {}, \"c\": \"x\\ty\"} ")
+    Show("[0, -0, 9223372036854775807, 9223372036854775808, 1E2, 0.1]")
+    Show("\"\\u00e9\\ud83d\\ude00\"")
+    Show("")
+    Show("[1, 2")
+    Show("[1 2]")
+    Show("{\"a\" 1}")
+    Show("{\"a\": 1, \"a\": 2}")
+    Show("[01]")
+    Show("1e400")
+    Show("\"\\ud800\"")
+    Show("\"a\\qb\"")
+    Show("[1] x")
+    Show("tru")
+    Show("{\n  \"k\": 1,\n  \"k2\" 2\n}")
+    print(Line("{\n\n  oops\n}"))
+    dynamic doc = ParseJson("{\"list\": [10, 20, 30], \"name\": \"n\"}") catch dynamic()
+    long sum = 0
+    foreach (i, v in doc["list"]) {
+        sum += (i as long) * (v as long)
+    }
+    print(sum)
+    string text = doc.ToJson()
+    print(text)
+    dynamic again = ParseJson(text) catch dynamic()
+    print(again == doc)
+    dynamic bad = ParseJson("[") catch DynamicList()
+    print(bad.Count())
+}

@@ -2,6 +2,7 @@
 // test gives are served from a made-up localhost origin by the script itself (nothing goes to the network), with the
 // cross-origin isolation headers shared memory needs (localhost is a secure context, which isolation also needs).
 //   const { browser, page, origin } = await openPage({ "/index.html": ["text/html", text or Buffer], ... });
+// An entry may also be a function of the request (Playwright's Request) giving [contentType, body, status, headers].
 // Every other path answers 404. The page is opened at origin + "/index.html". Our own code.
 const { chromium } = require("playwright");
 
@@ -23,19 +24,21 @@ async function openPage(files, prepare = () => {}) {
   }
   await prepare(page);
   await page.route(ORIGIN + "/**", (route) => {
-    const file = files[new URL(route.request().url()).pathname];
-    const [contentType, body] = file || ["text/plain", ""];
-    return route.fulfill({ status: file ? 200 : 404, contentType, body: typeof body === "function" ? body() : body,
-                           headers: ISOLATED });
+    const entry = files[new URL(route.request().url()).pathname];
+    const file = typeof entry === "function" ? entry(route.request()) : entry;  // a function answers from the request
+    const [contentType, body, status = 200, headers = {}] = file || ["text/plain", ""];
+    return route.fulfill({ status: file ? status : 404, contentType, body: typeof body === "function" ? body() : body,
+                           headers: { ...ISOLATED, ...headers } });
   });
   await page.goto(ORIGIN + "/index.html");
   return { browser, page, origin: ORIGIN };
 }
 
 // A page with one program: index.html (`body` inside), the loader as /okay_loader.js and the module as /prog.wasm.
-function programPage(loader, wasm, body = "", prepare = () => {}) {
+function programPage(loader, wasm, body = "", prepare = () => {}, more = {}) {
   const fs = require("fs");
   return openPage({
+    ...more,
     "/index.html": ["text/html", "<!doctype html><title>t</title>" + body],
     "/okay_loader.js": ["text/javascript", fs.readFileSync(loader)],
     "/prog.wasm": ["application/wasm", fs.readFileSync(wasm)],
@@ -86,4 +89,28 @@ async function startAndCheck(page, expect) {
   return problems;
 }
 
-module.exports = { openPage, programPage, startProgram, startAndCheck, verdict, ORIGIN, ISOLATED };
+// Run in the page (page.evaluate(listChanges, selector)): the MutationRecords kept in window.okayChanges since the last
+// call, sorted out and forgotten. The keys (data-okay-key) of the elements put into and taken out of the list `selector`
+// (a moved item is in both), each sorted; every other change as "type attribute element item": the element by its id,
+// else its class, else its tag; the item by the key of the nearest marked element around it, "-" outside one. For the
+// keyed list tests (keyed/, notes/).
+function listChanges(selector) {
+  const list = document.querySelector(selector);
+  const keysOf = (nodes) => Array.from(nodes).filter((n) => n.nodeType === 1).map((n) => n.dataset.okayKey);
+  const into = [], out = [], other = [];
+  for (const r of window.okayChanges) {
+    if (r.target === list && r.type === "childList") {
+      into.push(...keysOf(r.addedNodes));
+      out.push(...keysOf(r.removedNodes));
+    } else {
+      const at = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+      const item = at.closest("[data-okay-key]");
+      other.push(r.type + " " + (r.attributeName || "") + " " + (at.id || at.className || at.tagName.toLowerCase()) + " " +
+                 (item ? item.dataset.okayKey : "-"));
+    }
+  }
+  window.okayChanges = [];
+  return { into: into.sort().join(","), out: out.sort().join(","), other };
+}
+
+module.exports = { openPage, programPage, startProgram, startAndCheck, verdict, listChanges, ORIGIN, ISOLATED };

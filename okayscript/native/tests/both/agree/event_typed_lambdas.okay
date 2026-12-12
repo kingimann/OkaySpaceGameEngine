@@ -1,0 +1,18 @@
+// Lambdas with typed parameters as event handlers, written in place or held in a local first (design note 241).
+event Tick(int n, string_view s)
+Tick += (int n, string_view s) => print(s)
+var h = (int n, string_view s) => print(n * 2)
+Tick += h
+var k = own (int n, string_view s) => print(n + 1)
+Tick += k
+emit Tick(4, "a")
+
+class Door {
+    public event Opened(int n)
+}
+function Wire(Door d) {
+    var show = (int n) => print(n)
+    d.Opened += show
+    emit d.Opened(7)
+}
+Wire(Door())

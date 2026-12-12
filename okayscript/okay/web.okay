@@ -28,6 +28,8 @@ when os == web {
         function okay_web_by_id(ptr<unsigned char> id, unsigned long length) -> unsigned int
         function okay_web_make(ptr<unsigned char> tag, unsigned long length) -> unsigned int
         function okay_web_append(unsigned int parent, unsigned int child)
+        function okay_web_insert_before(unsigned int parent, unsigned int child, unsigned int before)
+        function okay_web_append_text(unsigned int parent, ptr<unsigned char> text, unsigned long length)
         function okay_web_remove(unsigned int element)
         function okay_web_release(unsigned int element)
         function okay_web_set_text(unsigned int element, ptr<unsigned char> text, unsigned long length)
@@ -167,6 +169,20 @@ when os == web {
                 okay_web_append(id, child.id)
             }
         }
+        // `child` put in this element just before its child `before` (moved there when it was somewhere else on the
+        // page: the same element, not a copy); as the last child when `before` does not exist or is not a child of this
+        // element (DOM insertBefore).
+        public function InsertBefore(this, Element child, Element before) {
+            unsafe {
+                okay_web_insert_before(id, child.id, before.id)
+            }
+        }
+        // `text` as this element's last child, a text node (DOM createTextNode and appendChild): what was there stays.
+        public function AppendText(this, string_view text) {
+            unsafe {
+                okay_web_append_text(id, text.Data(), text.Length())
+            }
+        }
         // Taken off the page (it can be appended again).
         public function Remove(this) {
             unsafe {
@@ -199,6 +215,10 @@ when os == web {
         unsafe {
             return Element { id = okay_web_body() }
         }
+    }
+    // No element (Exists is false): a starting value, and "none" where an element is optional (InsertBefore's `before`).
+    public function NoElement() -> Element {
+        return Element { id = 0 }
     }
     // The first element a CSS selector matches (document.querySelector), or one that does not exist.
     public function Find(string_view selector) -> Element {

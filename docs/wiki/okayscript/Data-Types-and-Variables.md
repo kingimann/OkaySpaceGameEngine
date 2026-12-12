@@ -159,8 +159,12 @@ print(h *% 3)
 
 ### Checked and saturating arithmetic
 
-Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); the script VM does
-not have it.
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); in `okayscript script`
+too, with the same answers: the Checked and Saturating functions since design note 230, the Overflows tests,
+`MinValue<T>()`, `MaxValue<T>()` and `Narrow<To>(x)` since design note 240 (2026-12-12). Since design note 241 a script
+also reads a type argument of two words (`MaxValue<unsigned char>()`), and a call whose T only literals decide takes
+the type its value goes to, as natively: `long x = math.SaturatingAdd(2147483647, 5)` adds two longs, and with nowhere
+to go (`print(math.SaturatingAdd(9223372036854775807, 5))`) a literal past int is OS2003 on both sides.
 
 When a result that does not fit is something the program must handle, not a bug to stop on, okay.math has functions
 that neither panic nor wrap, in any build, for every integer type:
@@ -796,8 +800,14 @@ café
 line 2, column 18: expected a value (an object, an array, a string, a number, true, false or null)
 ```
 
-Not done yet: passing a `dynamic` to the script VM and back; `d.name` for `d["name"]`; `foreach` giving a map's keys
-directly; pretty-printed JSON (design note 62.3).
+**In scripts:** `okayscript script` has `dynamic` too since 2026-12-12 (design note 236): the same kinds, `as`, `[ ]`,
+operators, `foreach`, methods, `print` and `ParseJson` with the same lines, columns and messages, and a map keeps the
+order its keys were added in. Since design note 241 it checks a dynamic's ownership as natively: one walked by a
+`foreach` is not changed (OS2006) or moved (OS2057) inside the loop, an item or a field is not moved out (OS2058;
+`.Copy()` makes a new one), text before a dynamic in an order comparison is refused (`"a" < d`, OS2012), `"x" + d` is a
+dynamic, and a `List<dynamic>`'s items and a `Map<K, dynamic>`'s values are dynamics.
+
+Not done yet: `d.name` for `d["name"]`; `foreach` giving a map's keys directly; pretty-printed JSON (design note 62.3).
 
 ## Vectors (SIMD)
 

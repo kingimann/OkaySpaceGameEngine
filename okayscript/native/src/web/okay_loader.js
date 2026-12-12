@@ -70,6 +70,7 @@ function webImports(m) {
     return BigInt(pending.length);
   };
   const str = (at, length) => m.readString(at, length);
+  const take = (at) => { m.bytesAt(at, pending.length).set(pending); pending = new Uint8Array(0); };
   let found = [];  // okay_web_find_all's elements, until okay_web_found has taken them
   // okay.web's OnNavigate: the handlers that run when the address changes with no page load (Go, popstate, a click on
   // a[data-okay-link]); the page's listeners are added with the first handler.
@@ -101,6 +102,14 @@ function webImports(m) {
     okay_web_by_id: (at, n) => keep(document.getElementById(str(at, n))),
     okay_web_make: (at, n) => keep(document.createElement(str(at, n))),
     okay_web_append: (parent, child) => { if (el(parent) && el(child)) el(parent).appendChild(el(child)); },
+    okay_web_insert_before: (parent, child, before) => {
+      const p = el(parent), c = el(child), b = el(before);
+      if (!p || !c) return;
+      try {
+        p.insertBefore(c, b && b.parentNode === p ? b : null);
+      } catch (err) { /* refused by the DOM (an element put inside itself): nothing changes */ }
+    },
+    okay_web_append_text: (id, at, n) => { if (el(id)) el(id).appendChild(document.createTextNode(str(at, n))); },
     okay_web_remove: (id) => { if (el(id)) el(id).remove(); },
     okay_web_release: (id) => { if (id > 0 && id < objects.length) objects[id] = null; },
     okay_web_set_text: (id, at, n) => { if (el(id)) el(id).textContent = str(at, n); },
@@ -150,7 +159,8 @@ function webImports(m) {
     okay_web_forget: (at, n) => { try { localStorage.removeItem(str(at, n)); } catch (err) { /* turned off */ } },
     okay_web_log: (at, n) => { console.log(str(at, n)); },
     okay_web_now: () => performance.now(),
-    okay_web_take: (at) => { m.bytesAt(at, pending.length).set(pending); pending = new Uint8Array(0); },
+    okay_web_take: take,
+    okay_web_answer_take: take,  // okay.web.fetch's own name for it (a C name is declared once)
     okay_web_run: () => { throw new OkayRunning(); },
     okay_web_path: () => give(location.pathname),
     okay_web_go: (at, n) => {
@@ -166,9 +176,50 @@ function webImports(m) {
       }
       navigateHandlers.push([code, env]);
     },
+    // okay.web.fetch: a request sent with fetch(); the handler runs when the answer (or the failure) is in, with the
+    // answer as its "event", read by okay_web_answer_status and okay_web_answer_part (0 the reason, 1 the header fields
+    // as "name: value" lines, 2 the body's bytes). Status 0: no answer (the network failed, or the browser refused it).
+    okay_web_fetch: (request, code, env) => {
+      const v = new DataView(m.bytesAt(request, 64).slice().buffer);
+      const [ma, mn, ua, un, ha, hn, ba, bn] = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => v.getBigUint64(8 * i, true));
+      const method = str(ma, mn);
+      const headers = new Headers();
+      let answer;
+      try {
+        for (const line of str(ha, hn).split("\n")) {
+          const colon = line.indexOf(":");
+          if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+        }
+        const body = bn > 0 ? m.bytesAt(ba, bn).slice() : undefined;
+        answer = fetch(new URL(str(ua, un), location.href), { method, headers, body });
+      } catch (err) {
+        answer = Promise.reject(err);
+      }
+      answer.then(async (r) => {
+        const fields = [];
+        r.headers.forEach((value, name) => fields.push(name + ": " + value));
+        return { okayAnswer: true, status: r.status, reason: r.statusText, headers: fields.join("\n"),
+                 body: new Uint8Array(await r.arrayBuffer()) };
+      }).catch((err) => ({ okayAnswer: true, status: 0, reason: String((err && err.message) || err), headers: "",
+                           body: new Uint8Array(0) }))
+        .then((a) => m.callHandler(code, env, a));
+    },
+    okay_web_answer_status: () => (m.currentEvent() && m.currentEvent().okayAnswer ? m.currentEvent().status : -1),
+    okay_web_answer_part: (part) => {
+      const a = m.currentEvent();
+      if (!a || !a.okayAnswer) return -1n;
+      if (part === 2) {
+        pending = a.body;
+        return BigInt(pending.length);
+      }
+      return give(part === 0 ? a.reason : a.headers);
+    },
     okay_web_event_target: () => keep(m.currentEvent() ? m.currentEvent().target : null),
     okay_web_event_key: () => give(m.currentEvent() && typeof m.currentEvent().key === "string" ? m.currentEvent().key : ""),
-    okay_web_prevent_default: () => { if (m.currentEvent()) m.currentEvent().preventDefault(); },
+    okay_web_prevent_default: () => {
+      const ev = m.currentEvent();
+      if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+    },
   };
 }
 

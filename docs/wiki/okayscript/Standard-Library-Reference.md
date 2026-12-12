@@ -3414,6 +3414,8 @@ simulator and the windows-x64 stand-ins (`tests/run/html_page`). Not in the scri
 | `Mark`, `State`, `ScriptSafeJson` | `Page.Mark(element, component, key) -> bool`, `Page.State(parent, id, json) -> long`, `function ScriptSafeJson(string_view json) -> string` | the server's half of hydration (W12): a component's root marked (`data-okay-component`, `data-okay-key`) and the state a front end starts from as `<script type="application/json" id="...">`, with `<`, `>`, `&`, U+2028 and U+2029 written as JSON escapes so the text can never end the element. The browser's half is `okay.web.hydrate` (wasm32) |
 | `AppendText`, `AppendAttr`, `Escape` | `function AppendText(ref string out, string_view s)`, `function AppendAttr(ref string out, string_view s)`, `function Escape(string_view s) -> string` | text escaped for between tags (`& < >` and U+00A0) or for a double-quoted attribute value (`& "` and U+00A0) |
 | `Bind`, `BindAttribute` | `Page.Bind(element, field) -> bool`, `Page.BindAttribute(element, attribute, field) -> bool` | reactive state (W12): the element shows the field `field` of its component's state as its text (`data-okay-field`) or in one attribute (`data-okay-attr="attribute:field"`), so `okay.web.hydrate`'s `Patch` sets it when the field changes in the browser. The component still writes the text or attribute itself. A field name is an ASCII letter or `_` then letters, digits and `_` (`GoodField`); an `on...` attribute is refused |
+| `KeyedList` | `Page.KeyedList(element, name) -> bool` | keyed lists (W12; **Experimental**, branch `claude/okayscript-web-8`, in review): the element marked as the container of the list `name` (`data-okay-list`); its children are the items, each a component root marked with `Mark` (the key tells one item from another). The browser's half is `okay.web.hydrate`'s `Keyed`. `name` is checked as an element name is |
+| `Children`, `TagOf`, `TextOf`, `Attributes`, `AttributeName`, `AttributeValue` | `.Children(n) -> List<long>`, `.TagOf(n) -> string_view`, `.TextOf(n) -> string_view`, `.Attributes(n) -> unsigned long`, `.AttributeName(n, i)`, `.AttributeValue(n, i)` | a page read back (branch `claude/okayscript-web-8`): a node's children in order, an element's tag (`""` for text), a text node's text (`""` for an element), and an element's attributes in the order they were set; what `hydrate.Build` uses to make the same elements in the browser |
 | `GoodTag`, `GoodAttrName`, `GoodField`, `IsVoid`, `IsRawText`, `SafeUrl`, `AttrAllowed` | | the checks `Page` makes, for code that writes HTML itself; `AttrAllowed(tag, name, value)` is `Set`'s whole attribute rule (a good name, not `on...`, a safe URL), which `Patch` also keeps to in the browser |
 
 ```okayscript run
@@ -3488,7 +3490,8 @@ web.Run()
 
 | Name | Signature | What it does |
 |---|---|---|
-| `Element` | `struct Element` with `.Exists()`, `.SetText(text)`, `.Text() -> string`, `.SetAttribute(name, value)`, `.Attribute(name, ref string out) -> bool`, `.RemoveAttribute(name)`, `.SetStyle(property, value)`, `.AddClass(name)`, `.RemoveClass(name)`, `.HasClass(name) -> bool`, `.Value() -> string`, `.SetValue(text)`, `.Append(child)`, `.Remove()`, `.Focus()`, `.On(event, own () => void handler)`, `.Release()` | an element of the page; copies are the same element. `Text` is DOM `textContent`; `Value` a form field's value; `SetStyle` with an empty value removes the property; `Release` lets the loader forget it |
+| `Element` | `struct Element` with `.Exists()`, `.SetText(text)`, `.Text() -> string`, `.SetAttribute(name, value)`, `.Attribute(name, ref string out) -> bool`, `.RemoveAttribute(name)`, `.SetStyle(property, value)`, `.AddClass(name)`, `.RemoveClass(name)`, `.HasClass(name) -> bool`, `.Value() -> string`, `.SetValue(text)`, `.Append(child)`, `.InsertBefore(child, before)`, `.AppendText(text)`, `.Remove()`, `.Focus()`, `.On(event, own () => void handler)`, `.Release()` | an element of the page; copies are the same element. `Text` is DOM `textContent`; `Value` a form field's value; `SetStyle` with an empty value removes the property; `InsertBefore` puts `child` just before its child `before` (moved, not copied; at the end when `before` does not exist or is not a child) and `AppendText` adds a text node (both branch `claude/okayscript-web-8`); `Release` lets the loader forget it |
+| `NoElement` | `function NoElement() -> Element` | no element (`Exists()` is false): a starting value, and "none" for `InsertBefore` (branch `claude/okayscript-web-8`) |
 | `Body` | `function Body() -> Element` | `document.body` |
 | `Find` | `function Find(string_view selector) -> Element` | the first element a CSS selector matches; one that does not exist when none does |
 | `FindAll` | `function FindAll(string_view selector) -> List<Element>` | every element a CSS selector matches, in page order (`querySelectorAll`); empty when none does |
@@ -3516,7 +3519,7 @@ elements already there, so nothing is drawn again. Tested in headless Chromium (
 the page made by a native OkayScript program, hydrated by the same component module built for wasm32; the test checks
 that no element was added, removed or replaced and that clicks count on from the server's numbers).
 
-Reactive state (2026-12-12, branch `claude/okayscript-web-7`, **in review**): the server marks the elements that
+Reactive state (2026-12-12, merged, #1782): the server marks the elements that
 show a field of a component's state (`Page.Bind` for the text, `Page.BindAttribute` for one attribute); in the browser
 `Patch` compares the old and new state field by field (okay.meta) and sets only the elements bound to fields that
 changed, and `Live<T>` keeps a component's state and patches on every `Set`. Nothing is drawn again: the hydration test
@@ -3550,13 +3553,89 @@ web.Run()
 | `Root` | `function Root(string_view component, string_view key) -> web.Element` | the root marked `data-okay-component`/`data-okay-key` (`Exists()` is false when there is none) |
 | `Selector`, `Inside` | `function Selector(component, key) -> string`, `function Inside(component, key, inner) -> string` | the root's attribute selector (`"` and `\` escaped as CSS strings need), and a descendant selector inside it, for `web.Find` |
 | `Done` | `function Done(web.Element root)` | the root marked `data-okay-hydrated="yes"` |
-| `Patch` | `function Patch<T>(string_view component, string_view key, T old, T now) -> unsigned long` | for each field of `T` whose value differs, the elements inside that component's root bound to it set: a `Page.Bind` element's text, a `Page.BindAttribute` element's attribute (by `html.AttrAllowed`: no `on...` attribute, no `javascript:` URL). Fields of type `string`, `bool` and numbers are compared and shown as `$"{value}"` shows them (`true`/`false`); others (lists, structs, enums) are passed over. Gives how many elements were set |
+| `Patch` | `function Patch<T>(string_view component, string_view key, T old, T now) -> unsigned long` | for each field of `T` whose value differs, the elements bound to it set (inside that component's root, and since branch `claude/okayscript-web-8` the root itself): a `Page.Bind` element's text, a `Page.BindAttribute` element's attribute (by `html.AttrAllowed`: no `on...` attribute, no `javascript:` URL). Fields of type `string`, `bool` and numbers are compared and shown as `$"{value}"` shows them (`true`/`false`); others (lists, structs, enums) are passed over. Gives how many elements were set |
 | `Live` | `class Live<T>`, `Live<T>(component, key, own T start)`, `.Now() -> T`, `.Set(own T now) -> unsigned long` | a component's state kept in the browser: `Now` a copy (T must have `Copy`, as a struct listing `Copying` has), `Set` patches the page and keeps the new state. A class, so every handler that captures it shares one state |
+| `Build` | `function Build(html.Page page, long node) -> web.Element` | the elements of `node` of `page` and everything under it made in the browser (off the page until appended): the same tags, attributes in the same order and text as the server writes for that node, so one `okay.html` render function draws a piece on both sides. Text becomes text nodes, never markup |
+| `Keyed` | `class Keyed<T>`, `Keyed<T>(listName, componentName, own (T) => string key, own (T) => html.Page render, List<T> start)`, `.Set(List<T> now) -> ListChanges`, `.Now() -> List<T>`, `.Length()`, `.Exists()` | a keyed list (see above): the constructor takes over the items the server drew for `start` (one not drawn is made, a marked child not in `start` is taken out); `Set` brings the page to `now`. `render` gives a page whose root's first child is the item's root. A key that comes twice is kept the first time. T must have `Copy` |
+| `ListChanges` | `struct ListChanges { added, removed, moved, set }` | what one `Set` changed: items made, taken out, moved, and bound elements patched |
+
+Keyed lists (2026-12-12, branch `claude/okayscript-web-8`, **Experimental**, in review): the server marks a list's
+container with `Page.KeyedList` and each item's root with `Page.Mark` (the item's key); in the browser `Keyed<T>` takes
+the drawn items over and `Set(now)` brings the page to a new list with the fewest changes. Items whose keys are gone are
+taken out, new ones are made with the component's own `okay.html` render function (`Build`), and of the items that stay
+only those out of order are moved (all but one longest run of items already in order, found by patience sorting), so
+every other item stays the same element with its focus, form values and handlers. Items that stay get `Patch` for the
+fields that changed. `Patch` now also sets the bindings on a component's root itself. Tested in headless Chromium
+(`okayscript/native/tests/wasm/keyed/`: a MutationObserver sees only the items whose keys came, went or moved; moves,
+additions, removals, a reversal, a repeated key, an emptied list) and by the Notes front end
+(`okayscript/native/tests/wasm/notes/`).
+
+```okayscript check target=wasm32
+import okay.html
+import okay.json
+import okay.web as web
+import okay.web.hydrate as hydrate
+
+struct Item : json.Fields, Copying {
+    public string key
+    public string label
+}
+
+function Draw(Item it) -> html.Page {
+    html.Page p = html.Page()
+    long li = p.AddText(p.Root(), "li", it.label.AsStr())
+    p.Mark(li, "item", it.key.AsStr())
+    return p
+}
+
+List<Item> start = List<Item>()
+start.Push(Item { key = string("a"), label = string("Apples") })
+hydrate.Keyed<Item> list = hydrate.Keyed<Item>("shelf", "item", own (Item it) => string(it.key.AsStr()),
+                                               own (Item it) => Draw(it), start)
+web.ById("add").On("click", own () => {
+    List<Item> next = list.Now()
+    next.Push(Item { key = $"{next.Length()}", label = string("More") })
+    hydrate.ListChanges c = list.Set(next)
+    web.Log($"added {c.added}")
+})
+web.Run()
+```
+
+### okay.web.fetch
+
+File: `okayscript/okay/web/fetch.okay`; `import okay.web.fetch as fetch`. **Experimental** (2026-12-12, branch
+`claude/okayscript-web-8`, in review; stage W10's fetch): okay.http's client in the browser, for `--target wasm32`
+only. `Send` sends an `http.Request` with the browser's `fetch()` and gives the answer as an `http.Response`, the same
+types a server and `http.Send` use. The page cannot wait, so the answer comes to a handler. `q.target` is the address: a
+path of the page's site, anything relative to the page, or a whole URL (another site answers only when its CORS rules
+allow). The browser adds Host, Content-Length and cookies itself and leaves out the header fields the Fetch standard
+forbids. Status 0 means no answer came (a network failure, a bad address, a refusal); `reason` is then the browser's
+message. A redirect is followed. Tested through the Notes front end in headless Chromium (`tests/wasm/notes`: GET, POST,
+PUT and DELETE with JSON bodies and a Bearer header, answers 200, 201, 204, 401 and 422); response header fields and
+status 0 are not checked by a test yet.
+
+```okayscript check target=wasm32
+import okay.http
+import okay.web as web
+import okay.web.fetch as fetch
+
+http.Request q = http.NewRequest("POST", "/api/notes")
+q.headers.Add("Content-Type", "application/json")
+q.body = string("{\"title\":\"milk\"}")
+fetch.Send(q, own (http.Response r) => {
+    web.Log($"{r.status} {r.body.AsStr()}")
+})
+web.Run()
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Send` | `function Send(http.Request q, own (http.Response) => void done)` | `q` sent with `fetch()` (its method, header fields and body; `target` as the address); `done` runs with the answer: status, reason, header fields and body (status 0: no answer) |
 
 ### okay.web.route
 
 File: `okayscript/okay/web/route.okay`; `import okay.web.route as route`. **Experimental** (2026-12-12, branch
-`claude/okayscript-web-7`, **in review**): client-side routing (stage W12), for `--target wasm32` only. The page's
+merged #1782): client-side routing (stage W12), for `--target wasm32` only. The page's
 path chooses the view, and moving between views changes the address without loading a page, so Back, Forward,
 bookmarks and shared links keep working. Patterns follow `okay.http.router`'s rules exactly (both use
 `okay.http.pattern`): words matched as written, `:name` for one segment, a last `*name` for the rest; the path is cut

@@ -1,0 +1,113 @@
+module okay.web.fetch
+import okay.http
+import okay.mem as mem
+import okay.web as web
+
+// okay.web.fetch: okay.http's client in the browser (docs/design/okayscript_web.md, stage W10: "fetch as okay.http's
+// client on the web, same Response"). A program built for wasm32 sends an http.Request with the browser's fetch() and
+// gets an http.Response back, the same types a server's handlers and okay.http's Send use, so the messages are read
+// and written with the same okay.json code on both sides:
+//
+//   http.Request q = http.NewRequest("POST", "/api/notes")
+//   q.headers.Add("Content-Type", "application/json")
+//   q.body = json.Write(input)
+//   fetch.Send(q, own (http.Response r) => {
+//       if (r.status == 201) { ... }
+//   })
+//
+// The page cannot wait, so the answer comes to a handler, as an event does (okay.web's On): Send gives control back at
+// once and `done` runs when the answer is in. `q.target` is the address: a path of the page's own site ("/api/notes"),
+// anything relative to the page's address, or a whole URL (another site answers only when it allows it: CORS). The
+// method, the header fields and the body are sent as they are; the browser adds Host, Content-Length, cookies and the
+// rest itself and refuses to send some fields (the Fetch standard's forbidden request-header names), which are then left
+// out. Status 0 means no answer came (the network failed, the address was bad, or the browser refused the request): the
+// reason is then the browser's message. A redirect is followed by the browser, and the answer is the last one's.
+//
+// For wasm32 only (it imports okay.web). Our own code, written from the WHATWG Fetch Living Standard (fetch(), the
+// Request, Response and Headers interfaces; forbidden request-header names) and RFC 9110 (fields, status codes).
+
+when os == web {
+    extern "C" {
+        // `request`: eight words, the address and the length of the method, the URL, the header lines and the body
+        function okay_web_fetch(ptr<unsigned long> request, unsigned long code, unsigned long env)
+        function okay_web_answer_status() -> int
+        function okay_web_answer_part(int part) -> long
+        function okay_web_answer_take(ptr<unsigned char> to)
+    }
+}
+
+// `q` sent with the browser's fetch(); `done` runs with the answer when it is in (status 0: none came; see above).
+public function Send(http.Request q, own (http.Response) => void done) {
+    string fields = string("")
+    for (unsigned long i = 0; i < q.headers.Count(); i++) {
+        fields.Append(q.headers.Name(i))
+        fields.Append(": ")
+        fields.Append(q.headers.Value(i))
+        fields.Append("\n")
+    }
+    () => void handler = own () => {
+        http.Response r = Answer()
+        done(r)
+    }
+    unsafe {
+        ptr<unsigned long> h = mem.Alloc(16) as ptr<unsigned long>   // kept until the page ends, as okay.web's handlers
+        *(h as ptr<() => void>) = handler
+        string_view method = q.method.AsStr()
+        string_view url = q.target.AsStr()
+        string_view lines = fields.AsStr()
+        string_view body = q.body.AsStr()
+        unsigned long[8] words = [method.Data() as unsigned long, method.Length(), url.Data() as unsigned long,
+                                  url.Length(), lines.Data() as unsigned long, lines.Length(),
+                                  body.Data() as unsigned long, body.Length()]
+        okay_web_fetch(&words[0], h[0], h[1])   // the loader reads the text before it returns
+    }
+}
+
+// The answer the handler is running for, as an http.Response.
+function Answer() -> http.Response {
+    http.Response r = http.Response()
+    unsafe {
+        r.status = okay_web_answer_status()
+    }
+    if (r.status < 0) {
+        r.status = 0
+    }
+    r.reason = Part(0)
+    string fields = Part(1)
+    string_view f = fields.AsStr()
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= f.length; i++) {
+        if (i == f.length || f[i] == 10) {
+            string_view line = f[start..i]
+            unsigned long colon = 0
+            while (colon < line.length && line[colon] != 58) {
+                colon++
+            }
+            if (colon > 0 && colon < line.length) {
+                unsigned long v = colon + 1
+                while (v < line.length && line[v] == 32) {
+                    v++
+                }
+                r.headers.Add(line[0..colon], line[v..line.length])
+            }
+            start = i + 1
+        }
+    }
+    r.body = Part(2)
+    return r
+}
+
+// One part of the answer (0 the reason, 1 the header lines, 2 the body), "" when there is none.
+function Part(int part) -> string {
+    string out = string("")
+    unsafe {
+        long n = okay_web_answer_part(part)
+        if (n > 0) {
+            ptr<unsigned char> buffer = mem.Alloc(n as unsigned long)
+            okay_web_answer_take(buffer)
+            out.AppendBytes(buffer, n as unsigned long)
+            mem.Free(buffer, n as unsigned long)
+        }
+    }
+    return out
+}

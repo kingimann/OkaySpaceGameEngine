@@ -5581,9 +5581,8 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     const std::uint32_t base = giBase + m_giRecords;
     // Without this frame's light clusters (clustered lighting off, or on with no lights: ClustersPrepare said no) the
     // results go into a buffer of their own, sized here. It was sized in RayTracingPrepare only when clustered lighting
-    // was off, so a frame with it on and no lights wrote past the end of a 4-record buffer: on Direct3D 11 those writes
-    // are dropped and lit read nothing traced (PR 1720: the traced water lost its reflection on WARP, unless an earlier
-    // scene had grown the buffer).
+    // was off, so a frame with it on and no lights wrote past the end of a 4-record buffer (Direct3D 11 drops such writes:
+    // lit read nothing traced there).
     if (!m_stats.clustered) {
         const std::uint32_t need = base + kRtRecordsPerPixel * (std::uint32_t)w * (std::uint32_t)h;
         if (!m_rtOut.Valid() || m_rtOutCap < need) {
@@ -5713,8 +5712,6 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     m_stats.rtHistory = m_rtHistValid && RayTracedHistory() > 0.0f;
     m_stats.rtHistoryBytes = (std::uint64_t)m_rtHistCap * 16u * 2u;
     m_stats.rtSsrMask = ssrMask.Valid();
-    m_stats.rtHistWrite = (std::uint32_t)(m_rtHistCur ^ 1);
-    m_stats.sequenceFrame = SequenceFrame();
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtOut"), outU);
     const Mat4 inv = vp.Inverse();
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtInv"), inv.m);

@@ -272,8 +272,6 @@ public:
         std::uint64_t rtHistoryBytes = 0;        ///< the denoise history's two buffers (16 bytes a pixel each; 0 off)
         bool rtSsrMask = false;                  ///< the reflection pass skipped last frame's SSR hits
         bool rtResultsFit = false;               ///< the buffer the traced results go into holds all of this frame's records
-        std::uint32_t rtHistWrite = 0;           ///< which of the denoise history's two buffers this frame wrote (0 or 1)
-        std::uint64_t sequenceFrame = 0;         ///< SequenceFrame() of this frame (the jitter and the rays' noise turn by it)
         std::uint32_t decals = 0;                ///< decals projected this frame (the ranked uniforms, or all in the clusters)
         bool decalsClustered = false;            ///< the decals went through the light clusters (lit CLUSTERED)
         std::uint32_t transmissive = 0;          ///< see-through items (MeshRenderer::transmission) drawn after the copy
@@ -381,8 +379,6 @@ public:
     static constexpr int kRayTracedGIRays = 64, kRayTracedGITexels = 8;
     /// The ray-traced programs were built (the device has compute and the driver took them).
     bool RayTracingReady() const { return m_rtOn; }
-    /// The frame's ray-traced scene (null before the first traced frame), for tests that check what the rays can hit.
-    const RayScene* RayTracingScene() const { return m_rt.get(); }
     // ---- end of the ray tracing block ----
     /// Water surfaces drawn by lit WATER (Water.hpp: the waves per pixel, refraction, absorption, reflections, foam,
     /// caustics and the underwater view). Off (this switch, or OKAY_WATER=0 when the program starts): the Water's mesh drawn

@@ -1,0 +1,11 @@
+// A read-only slice is not given where a plain slice (whose items may change) is wanted (design note 210).
+function Grow(long[] xs) {
+    xs[0] += 1
+}
+
+function Pass(const long[] xs) {
+    Grow(xs)
+}
+
+long[2] a = [1, 2]
+Pass(a)

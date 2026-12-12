@@ -301,6 +301,17 @@ struct BoxTree {
     }
 };
 
+// A soup face's normal (not unit length), and the axis it points most along (the face is projected along that axis).
+Point3 FaceNormal(const Soup& s, int t) {
+    const auto& T = s.T[(std::size_t)t];
+    return Cross3(Sub3(s.P[(std::size_t)T[1]], s.P[(std::size_t)T[0]]), Sub3(s.P[(std::size_t)T[2]], s.P[(std::size_t)T[0]]));
+}
+int WidestAxis(const Point3& n) {
+    int ax = 0;
+    for (int j = 1; j < 3; ++j) if (std::fabs(n[(std::size_t)j]) > std::fabs(n[(std::size_t)ax])) ax = j;
+    return ax;
+}
+
 // ---- The arrangement: crossing points and cut segments -------------------------------------------------------------
 struct CrossPoint { Point3 x; int lo, hi, tri; double t; };
 
@@ -309,8 +320,13 @@ struct Arrangement {
     std::vector<CrossPoint> pts;                                    // id = soup corner count + index
     std::unordered_map<std::uint64_t, std::vector<int>> onEdge;     // soup edge -> points on it
     std::vector<std::vector<int>> inside;                           // per triangle: points inside it
-    std::vector<std::vector<std::pair<int, int>>> segs;             // per triangle: cut segments
-    int pairs = 0, odd = 0;
+    // A cut segment: where faces f0 and f1 cross, from point a to point b, with the points where a third face crosses it
+    // on the way (`mids`: three faces meeting at one point, see CutAtTriplePoints).
+    struct Seg { int a, b, f0, f1; std::vector<int> mids; };
+    std::vector<Seg> segList;
+    std::vector<std::vector<int>> segs;                             // per triangle: its cut segments (into segList)
+    std::unordered_map<std::uint64_t, int> triple;                  // three faces (sorted) -> the point where they meet
+    int pairs = 0, odd = 0, triples = 0;
     bool withinPieces = false;   // also cut a piece against itself (the self-crossing repair)
     explicit Arrangement(const Soup& soup) : s(soup), inside(soup.T.size()), segs(soup.T.size()) {}
 
@@ -394,8 +410,74 @@ struct Arrangement {
         edgesThrough(A, st, ct, ot, B, u);
         if (n != 2 || got[0] == got[1]) { if (n != 0) ++odd; return; }
         ++pairs;
-        segs[(std::size_t)t].push_back({got[0], got[1]});
-        segs[(std::size_t)u].push_back({got[0], got[1]});
+        segs[(std::size_t)t].push_back((int)segList.size());
+        segs[(std::size_t)u].push_back((int)segList.size());
+        segList.push_back({got[0], got[1], t, u, {}});
+    }
+
+    const Point3& At(int id) const { const int nv = (int)s.P.size(); return id < nv ? s.P[(std::size_t)id] : pts[(std::size_t)(id - nv)].x; }
+
+    // Three faces that cross each other meet at one point inside all three: there the cut segment of faces t and u
+    // crosses the segment of t and w inside t (and likewise inside u and w). Without that point the two segments cannot
+    // both be edges of t's triangles (the old code dropped one: "cut lines could not be placed", a hole in the result;
+    // boxes fitted into boxes, shelves into a case, branches at a fork). Each such point is made once per three faces
+    // (the meeting of three planes, kept by the three face numbers) and every segment through it is split there, so the
+    // three faces share it. The crossing is tested on each face's own plane with exact orientation tests (the
+    // segments' ends as rounded); the point is where the two segments cross in that plane, lifted onto the segment.
+    void CutAtTriplePoints() {
+        const int nv = (int)s.P.size();
+        auto segOf = [&](int f, int g) {   // the segment of faces f and g, -1 when they did not cross
+            for (int k : segs[(std::size_t)f]) { const Seg& sg = segList[(std::size_t)k]; if ((sg.f0 == g && sg.f1 == f) || (sg.f0 == f && sg.f1 == g)) return k; }
+            return -1;
+        };
+        for (std::size_t t = 0; t < segs.size(); ++t) {
+            const std::vector<int>& list = segs[t];
+            if (list.size() < 2) continue;
+            const Point3 n = FaceNormal(s, (int)t);
+            const int ax = WidestAxis(n);
+            const int pu = (ax + 1) % 3, pv = (ax + 2) % 3;
+            auto to2 = [&](int id) { const Point3& p = At(id); return Point2{p[(std::size_t)pu], p[(std::size_t)pv]}; };
+            for (std::size_t i = 0; i < list.size(); ++i)
+                for (std::size_t j = i + 1; j < list.size(); ++j) {
+                    const Seg& A = segList[(std::size_t)list[i]];
+                    const Seg& B = segList[(std::size_t)list[j]];
+                    const int u = A.f0 == (int)t ? A.f1 : A.f0, w = B.f0 == (int)t ? B.f1 : B.f0;
+                    if (u == w || A.a == B.a || A.a == B.b || A.b == B.a || A.b == B.b) continue;
+                    const Point2 a0 = to2(A.a), a1 = to2(A.b), b0 = to2(B.a), b1 = to2(B.b);
+                    const int o1 = exact::Orient2d(a0, a1, b0), o2 = exact::Orient2d(a0, a1, b1), o3 = exact::Orient2d(b0, b1, a0), o4 = exact::Orient2d(b0, b1, a1);
+                    if (o1 * o2 >= 0 || o3 * o4 >= 0) continue;   // they do not cross inside both
+                    // Three planes meet at one point only when no two of them are parallel: two faces in parallel planes
+                    // (pieces flush against each other, pushed a hair apart) give two cut lines a hair apart that only
+                    // seem to cross after rounding; joining them there would pinch the pieces between them.
+                    const Point3 nu = FaceNormal(s, u), nw = FaceNormal(s, w);
+                    const double box = Dot3(n, Cross3(nu, nw));
+                    if (!(std::fabs(box) > 1e-7 * Len3(n) * Len3(nu) * Len3(nw))) continue;
+                    int f3[3] = {(int)t, u, w};
+                    std::sort(f3, f3 + 3);
+                    const std::uint64_t key = ((std::uint64_t)(std::uint32_t)f3[0] * 0x9E3779B97F4A7C15ull) ^ ((std::uint64_t)(std::uint32_t)f3[1] * 0xC2B2AE3D27D4EB4Full + 0x165667B1ull) ^
+                                              ((std::uint64_t)(std::uint32_t)f3[2] * 0x27D4EB2F165667C5ull + 0x85EBCA77ull);
+                    auto ins = triple.emplace(key, -1);
+                    if (ins.second) {
+                        // Where they cross in this plane: along A by the ratio of the two orientations' sizes.
+                        const double da = exact::Orient2dValue(b0, b1, a0), db = exact::Orient2dValue(b0, b1, a1);
+                        double r = da / (da - db);
+                        if (!(r > 0.0)) r = 0.0;
+                        if (!(r < 1.0)) r = 1.0;
+                        const Point3& p0 = At(A.a);
+                        const Point3& p1 = At(A.b);
+                        Point3 x;
+                        for (int k = 0; k < 3; ++k) x[(std::size_t)k] = p0[(std::size_t)k] + r * (p1[(std::size_t)k] - p0[(std::size_t)k]);
+                        ins.first->second = nv + (int)pts.size();
+                        pts.push_back({x, -1, -1, -1, 0.0});
+                        ++triples;
+                        const int id = ins.first->second;
+                        for (int f : f3) inside[(std::size_t)f].push_back(id);
+                        const int k3 = segOf(u, w);
+                        for (int k : {list[i], list[j], k3})
+                            if (k >= 0) segList[(std::size_t)k].mids.push_back(id);
+                    }
+                }
+        }
     }
 };
 
@@ -647,6 +729,7 @@ Mesh Run(const Mesh& combined, const std::vector<int>& meshOf, int meshCount, co
     Arrangement ar(s);
     ar.withinPieces = withinPieces;
     tree.SelfPairs([&](int t, int u) { ar.Pair(t, u); });
+    ar.CutAtTriplePoints();
     r.crossingPairs = ar.pairs;
 
     // Every point's place; points closer than a hundred-millionth of the model's size become one (two different
@@ -697,9 +780,8 @@ Mesh Run(const Mesh& combined, const std::vector<int>& meshOf, int meshCount, co
         }
         ++r.cutFaces;
         // Project to the plane where the face is widest, keeping its turn counter-clockwise.
-        const Point3 n = Cross3(Sub3(s.P[(std::size_t)T[1]], s.P[(std::size_t)T[0]]), Sub3(s.P[(std::size_t)T[2]], s.P[(std::size_t)T[0]]));
-        int ax = 0;
-        for (int j = 1; j < 3; ++j) if (std::fabs(n[(std::size_t)j]) > std::fabs(n[(std::size_t)ax])) ax = j;
+        const Point3 n = FaceNormal(s, t);
+        const int ax = WidestAxis(n);
         int u = (ax + 1) % 3, v = (ax + 2) % 3;
         if (n[(std::size_t)ax] < 0) std::swap(u, v);
         auto to2 = [&](int id) { const Point3& p = placeOf(id); return Point2{p[(std::size_t)u], p[(std::size_t)v]}; };
@@ -731,12 +813,20 @@ Mesh Run(const Mesh& combined, const std::vector<int>& meshOf, int meshCount, co
             if (fc.local.count(rr)) continue;
             fc.InsertPoint(fc.Add(rr, to2(rr)));
         }
-        for (const auto& sg : ar.segs[(std::size_t)t]) {
-            const int ga = rep_[(std::size_t)sg.first], gb = rep_[(std::size_t)sg.second];
-            if (ga == gb) continue;
-            auto ia = fc.local.find(ga), ib = fc.local.find(gb);
-            if (ia == fc.local.end() || ib == fc.local.end()) { ++fc.skipped; continue; }
-            fc.InsertSegment(ia->second, ib->second);
+        for (int si : ar.segs[(std::size_t)t]) {
+            const Arrangement::Seg& sg = ar.segList[(std::size_t)si];
+            // The segment's points in order from a to b (a, the triple points on it, b).
+            std::vector<std::pair<double, int>> chain{{-1.0, sg.a}, {1e300, sg.b}};
+            const Point3& pa = placeOf(sg.a);
+            for (int id : sg.mids) chain.push_back({Len3(Sub3(placeOf(id), pa)), id});
+            std::sort(chain.begin(), chain.end());
+            for (std::size_t k = 0; k + 1 < chain.size(); ++k) {
+                const int ga = rep_[(std::size_t)chain[k].second], gb = rep_[(std::size_t)chain[k + 1].second];
+                if (ga == gb) continue;
+                auto ia = fc.local.find(ga), ib = fc.local.find(gb);
+                if (ia == fc.local.end() || ib == fc.local.end()) { ++fc.skipped; continue; }
+                fc.InsertSegment(ia->second, ib->second);
+            }
         }
         fc.Improve();
         r.skipped += fc.skipped;

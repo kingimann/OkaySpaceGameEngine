@@ -19,11 +19,11 @@ import okay.tls as tls
 // The parts of an https URL: http.ParseUrl's, with the port 443 when the URL names none.
 public function ParseUrl(string_view text) -> http.Url throws http.HttpError {
     long colon = text.Find("://")
-    if (colon < 0 || !http.SameNoCase(text[0..(colon as unsigned long)], "https")) {
+    if (colon < 0 || !http.SameNoCase(text.ByteRange(0, (colon as unsigned long)), "https")) {
         throw http.HttpError.BadUrl("only https URLs")
     }
     string plain = string("http")
-    plain.Append(text[(colon as unsigned long)..text.Length()])
+    plain.Append(text.ByteRange((colon as unsigned long), text.Length()))
     http.Url u = try http.ParseUrl(plain)
     string_view a = u.authority.AsStr()
     // no port written: the authority ends with the host (a name, an IPv4 address, or "[v6]")

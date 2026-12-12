@@ -50,6 +50,22 @@ extern "C" {
     function SetFilePointerEx(unsigned long file, long distance, ptr<long> position, unsigned int method) -> int
     function SetFileInformationByHandle(unsigned long file, int infoClass, ptr<unsigned char> info, unsigned int size) -> int
     function FlushFileBuffers(unsigned long file) -> int
+    function LoadLibraryW(ptr<unsigned short> name) -> unsigned long
+    function GetProcAddress(unsigned long module, ptr<unsigned char> name) -> ptr<unsigned char>
+    function FreeLibrary(unsigned long module) -> int
+}
+
+// kernel32's loader, declared once here for okay.dylib and okay.window's Windows part (design note 60): load a
+// library by its UTF-16 name (0 when it fails; LastErrorCode says why), find a function or variable in it by its
+// 0-ended name (0 when none), let it go (0 when that fails).
+public unsafe function LoadLibrary(ptr<unsigned short> name) -> unsigned long {
+    return LoadLibraryW(name)
+}
+public unsafe function ProcAddress(unsigned long module, ptr<unsigned char> name) -> ptr<unsigned char> {
+    return GetProcAddress(module, name)
+}
+public unsafe function UnloadLibrary(unsigned long module) -> int {
+    return FreeLibrary(module)
 }
 
 const unsigned long kInvalidHandle = 18446744073709551615  // INVALID_HANDLE_VALUE, (HANDLE)-1
@@ -848,4 +864,20 @@ public function TempFolder(ref string out) {
         }
     }
     out = string("C:\\Windows")
+}
+
+// ---- signals (okay.os.WatchSignals, 2026-12-12): not supported on Windows yet. Windows has no signals to block and
+// read; its console events (Ctrl+C, closing the window, log-off, shut-down) come to a handler that
+// SetConsoleCtrlHandler registers, which Windows calls on a new thread of its own, and the language cannot give
+// kernel32 such a callback yet. So every call gives -95 (EOPNOTSUPP: okay.os's IoError.NotSupported).
+public function SignalWatchOpen(unsigned long set) -> long {
+    return -95
+}
+public function SignalWatchWait(long handle, long ms) -> long {
+    return -95
+}
+public function SignalWatchClose(long handle) {
+}
+public function SendSignal(long pid, long number) -> long {
+    return -95
 }

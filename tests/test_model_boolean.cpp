@@ -307,6 +307,31 @@ void SelfCrossingsAreResolved() {
     CHECK(r2.crossingPairs == 0 && Near(Volume(g), Volume(Mesh::Sphere(1, 8, 12)), 1e-6));
 }
 
+void ThreeFacesMeetingAtOnePoint() {
+    // Three bars along x, y and z crossing in one mesh (a jack): every face of one bar is crossed by faces of the
+    // other two, and where three faces meet the two cut lines inside a face cross each other. Those points must be
+    // shared by all three faces, or a cut line is dropped and the joined surface has holes (round I: the bookshelf's
+    // boards in its case, the building's walls on its base).
+    const float b[3][6] = {{-1.0f, -0.2f, -0.2f, 1.0f, 0.2f, 0.2f}, {-0.15f, -1.0f, -0.18f, 0.25f, 1.0f, 0.22f}, {-0.22f, -0.17f, -1.0f, 0.18f, 0.23f, 1.0f}};
+    Mesh m;
+    for (const auto& x : b) m.Combine(BoxAt(x[0], x[1], x[2], x[3], x[4], x[5]));
+    auto vol = [&](std::initializer_list<int> which) {   // volume of the overlap of the listed boxes
+        double v = 1.0;
+        for (int ax = 0; ax < 3; ++ax) {
+            double lo = -1e9, hi = 1e9;
+            for (int i : which) { lo = std::max(lo, (double)b[i][ax]); hi = std::min(hi, (double)b[i][ax + 3]); }
+            v *= std::max(0.0, hi - lo);
+        }
+        return v;
+    };
+    const double expect = vol({0}) + vol({1}) + vol({2}) - vol({0, 1}) - vol({0, 2}) - vol({1, 2}) + vol({0, 1, 2});
+    BooleanReport r;
+    const Mesh f = ResolveSelfCrossings(m, {}, &r);
+    std::printf("three bars: %d pairs, %d cut lines not placed, volume %.7f expected %.7f, closed %d\n", r.crossingPairs, r.skipped, Volume(f), expect, (int)r.closed);
+    CHECK(r.skipped == 0 && r.closed && ClosedByPlace(f));
+    CHECK(Near(Volume(f), expect, 1e-5));
+}
+
 void FasterThanTheVoxelBoolean() {
     // The old boolean sampled both models on a grid of up to 96 cells a side (detail 0.03) and rebuilt the surface
     // from it; VoxelRemesh at the same grid is that sampling for one model.
@@ -339,6 +364,7 @@ int main() {
     SurfaceDataIsCarried();
     SlightlyOpenInputs();
     SelfCrossingsAreResolved();
+    ThreeFacesMeetingAtOnePoint();
     FasterThanTheVoxelBoolean();
     TEST_MAIN_RESULT();
 }

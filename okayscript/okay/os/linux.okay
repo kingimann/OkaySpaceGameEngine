@@ -692,6 +692,7 @@ function RunWith(string_view path, unsigned long argv, unsigned long envBlock, s
         long pid = sys.Syscall5(sys.CLONE, 17, 0, 0, 0, 0)  // SIGCHLD: the parent is told when it ends
         if (pid == 0) {
             // the copy: standard output to the pipe, then the program; on failure, the error through `fail`
+            UnblockForChild()
             if (capture) {
                 sys.Syscall3(sys.DUP3, out[1] as long, 1, 0)
             }
@@ -816,6 +817,7 @@ unsafe function SpawnWith(string_view path, unsigned long argv, unsigned long en
     long pid = sys.Syscall5(sys.CLONE, 17, 0, 0, 0, 0)  // SIGCHLD
     if (pid == 0) {
         // the copy: the child's ends on 0, 1 and 2 (dup3 with no flags: kept across execve), then the program
+        UnblockForChild()
         if (ends[0] >= 0) {
             sys.Syscall3(sys.DUP3, ends[0] as long, 0, 0)
         }
@@ -958,4 +960,104 @@ public function TempFolder(ref string out) {
         return
     }
     out = string("/tmp")
+}
+
+// ---- signals read as data (okay.os.WatchSignals, 2026-12-12). Written from the Linux man pages rt_sigprocmask(2),
+// signalfd(2) and signal(7). A set of signals is one 64-bit word, bit n-1 for signal n (the kernel's sigset_t for the
+// first 64 signals, passed with size 8). The signals are blocked in the calling thread (SIG_BLOCK 0), so they are not
+// delivered (their default action, ending the program, does not happen) but stay pending, and a signalfd reads each
+// pending one as a 128-byte struct signalfd_siginfo whose first 32-bit word, ssi_signo, is the signal's number. A
+// signal sent to the process is pending for any thread that blocks it, so the threads must all block it: threads
+// started after this inherit the mask; threads started before it do not. Blocked signals stay blocked after the
+// watcher closes (pending ones wait for the next watcher). A program this one starts (Run, Spawn) gets them unblocked
+// again (signalsBlocked, SIG_UNBLOCK 1 in the started copy before execve), since execve keeps the mask.
+
+unsigned long signalsBlocked = 0  // the signals SignalWatchOpen blocked (atomic)
+
+// Unblock, in a started copy before execve, what SignalWatchOpen blocked.
+unsafe function UnblockForChild() {
+    unsigned long set = sys.AtomicLoad(&signalsBlocked)
+    if (set != 0) {
+        sys.Syscall4(sys.RT_SIGPROCMASK, 1, &set as long, 0, 8)  // SIG_UNBLOCK
+    }
+}
+
+// Block the signals of `set` in this thread and open a signalfd for them (non-blocking, closed on execve): the
+// descriptor, or the error.
+public function SignalWatchOpen(unsigned long set) -> long {
+    unsafe {
+        long r = sys.Syscall4(sys.RT_SIGPROCMASK, 0, &set as long, 0, 8)  // SIG_BLOCK
+        if (r < 0) {
+            return r
+        }
+        unsigned long old = sys.AtomicLoad(&signalsBlocked)
+        while (true) {
+            unsigned long seen = sys.AtomicCompareExchange(&signalsBlocked, old, old | set)
+            if (seen == old) {
+                break
+            }
+            old = seen
+        }
+        // SFD_CLOEXEC = O_CLOEXEC, SFD_NONBLOCK = O_NONBLOCK (2048); the same values on x86-64 and arm64
+        return sys.Syscall4(sys.SIGNALFD4, -1, &set as long, 8, kCloexec | 2048)
+    }
+}
+
+// Wait at most `ms` milliseconds (less than 0: no limit) for one of the watched signals: its number, 0 when the time
+// ran out, or the error. A read that finds none (EAGAIN, -11) waits with ppoll for the descriptor to be readable.
+public function SignalWatchWait(long handle, long ms) -> long {
+    unsigned char[128] info
+    int[2] fd
+    fd[0] = handle as int
+    fd[1] = 1  // POLLIN
+    long deadline = if (ms >= 0) MonotonicNs() + ms * 1000000 else 0
+    while (true) {
+        long n = 0
+        unsafe {
+            n = sys.Syscall3(sys.READ, handle, &info[0] as long, 128)
+        }
+        if (n == 128) {
+            return (info[0] as long) | ((info[1] as long) << 8) | ((info[2] as long) << 16) | ((info[3] as long) << 24)
+        }
+        if (n >= 0) {
+            return -5  // EIO: a short read; signalfd(2) always gives whole records
+        }
+        if (n != -11 && n != -4) {
+            return n
+        }
+        long r = 0
+        unsafe {
+            if (ms < 0) {
+                r = sys.Syscall5(sys.PPOLL, &fd[0] as long, 1, 0, 0, 8)
+            } else {
+                long left = deadline - MonotonicNs()
+                if (left <= 0) {
+                    return 0
+                }
+                var t = TimeSpec { sec = left / 1000000000, nsec = left % 1000000000 }
+                r = sys.Syscall5(sys.PPOLL, &fd[0] as long, 1, &t as long, 0, 8)
+            }
+        }
+        if (r < 0 && r != -4) {
+            return r
+        }
+        if (r == 0 && ms >= 0) {
+            return 0
+        }
+    }
+    return 0
+}
+
+// Close the signalfd (the signals stay blocked).
+public function SignalWatchClose(long handle) {
+    unsafe {
+        sys.Syscall1(sys.CLOSE, handle)
+    }
+}
+
+// Send signal `number` to process `pid` (kill(2)): 0 or the error.
+public function SendSignal(long pid, long number) -> long {
+    unsafe {
+        return sys.Syscall2(sys.KILL, pid, number)
+    }
 }

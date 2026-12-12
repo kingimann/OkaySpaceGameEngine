@@ -1,0 +1,23 @@
+true
+none
+none
+true
+SIGTERM
+15
+2
+SIGUSR1
+in use
+invalid argument
+-1
+SIGTERM
+not an open file
+0
+1
+7
+true
+SIGTERM
+143
+none
+none
+SIGHUP
+12

@@ -1,0 +1,17 @@
+// An error of one type passed up as another (OS2092, S-99).
+enum Low {
+    Gone,
+}
+enum High {
+    Failed,
+}
+
+function Read() -> int throws Low {
+    throw Low.Gone
+}
+
+function Load() -> int throws High {
+    return try Read()
+}
+
+print(Load() catch 0)

@@ -1,0 +1,1 @@
+bad/readonly_type_not_slice.okay:4:17: error OS2002: `const` before a type is for a slice (`const T[]`, a read-only view of items); a value of any other type is changed only where it is kept, which says so itself

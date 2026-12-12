@@ -1514,7 +1514,7 @@ function LookupLinux(string_view name) -> List<Address> throws NetError {
     throw last
 }
 
-unsigned long queryCount = 0
+threadlocal unsigned long queryCount = 0  // per thread: lookups may run on several threads at once
 
 // A query id: the clock's low bits mixed with a count (RFC 5452 asks for ids that are hard to guess; this is not that,
 // so a reply is also checked against the question and the server's address).

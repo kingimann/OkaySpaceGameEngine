@@ -1,0 +1,86 @@
+module xml_pull_file
+import okay.fs
+import okay.io
+import okay.os
+import okay.xml
+
+// okay.xml's pull reader (2026-12-12) over a file through an okay.io Reader, in bounded memory: a generated
+// OpenStreetMap-style document of 25000 nodes, each with a tag whose value holds a reference, and one way of two nd
+// elements (2396739 bytes: the lines written below, counted), is written in OKAY_TEST_DIR and read back element by
+// element. What it must give follows from how it was written: 1 + 25000 + 25000 + 1 + 2 = 50004 elements, at most
+// 3 deep, node ids summing to 25000 * 25001 / 2 = 312512500, the last tag's value with &amp; put in. The Pull
+// takes 64 KiB from the Reader at a time, and its buffer must stay at most 128 KiB for the whole file, which is 36
+// times larger. (It was 250000 nodes, 24 MB, until the linux-arm64 simulator ran out of steps on it; natively that took
+// well under a second, and 65542 bytes of buffer were measured on linux-x64: one piece and the 6 bytes of a tag cut at
+// its end.)
+
+// The events of the file, counted.
+function Count(ref xml.Pull r) {
+    try {
+        r.SkipSpaceText(true)
+        long elements = 0
+        long nodeCount = 0
+        long tags = 0
+        long idSum = 0
+        long deepest = 0
+        string lastValue = string()
+        while (true) {
+            xml.Event e = try r.Next()
+            if (e == xml.Event.EndDocument) {
+                break
+            }
+            if (e == xml.Event.StartElement) {
+                elements++
+                if (r.Depth() > deepest) {
+                    deepest = r.Depth()
+                }
+                if (r.Name() == "node") {
+                    nodeCount++
+                    long id = 0
+                    if (ParseI64(r.Attribute("id"), ref id)) {
+                        idSum = idSum + id
+                    }
+                } else if (r.Name() == "tag") {
+                    tags++
+                    lastValue.Clear()
+                    lastValue.Append(r.Attribute("v"))
+                }
+            }
+        }
+        print($"elements {elements}, nodes {nodeCount}, tags {tags}, deepest {deepest}")
+        print($"ids sum to {idSum}; last tag value: {lastValue}")
+        print($"buffer at most 128 KiB: {r.BufferPeak() <= 131072}")
+    } catch (xml.ReadError e) {
+        print(xml.Describe(e))
+    }
+}
+
+function main() {
+    string dir = string("")
+    os.Env("OKAY_TEST_DIR", ref dir)
+    if (dir.Length() == 0) {
+        dir.Append(".")
+    }
+    string path = fs.Join(dir.AsStr(), "xml_pull_file.osm")
+    long nodes = 25000
+    try {
+        var w = try io.CreateWriter(path.AsStr())
+        try w.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\">\n")
+        string line = string()
+        for (long i = 1; i <= nodes; i++) {
+            line.Clear()
+            line.Append($" <node id=\"{i}\" lat=\"51.{i % 10000}\" lon=\"-0.{i % 997}\">\n  <tag k=\"name\" v=\"Shop {i} &amp; Co\"/>\n </node>\n")
+            try w.Write(line.AsStr())
+        }
+        try w.Write(" <way id=\"1\"><nd ref=\"1\"/><nd ref=\"2\"/></way>\n</osm>\n")
+        try w.Close()
+        fs.Info info = try fs.Stat(path.AsStr())
+        print($"file over 2 MB: {info.size > 2000000} ({info.size} bytes)")
+
+        var r = xml.PullReader(try io.OpenReader(path.AsStr()))
+        Count(ref r)
+        try fs.Remove(path.AsStr())
+    } catch (os.IoError e) {
+        print($"io error {e}")
+    }
+}

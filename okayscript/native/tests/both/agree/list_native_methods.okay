@@ -1,0 +1,16 @@
+// The native List's methods in both (L-52, design note 214): At, Swap, Reserve, Resize, Fill, Copy, and IndexOf as a
+// `long?` (Has(the index) or None).
+List<long> xs = [3, 1, 2]
+print(xs.At(0))
+xs.Swap(0, 1)
+print(xs)
+xs.Reserve(10)
+xs.Resize(5, 7)
+print(xs)
+print(xs.IndexOf(2))
+print(xs.IndexOf(9))
+var ys = xs.Copy()
+ys[0] = 50
+print(xs[0])
+xs.Fill(4)
+print(xs)

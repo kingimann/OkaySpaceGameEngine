@@ -260,7 +260,50 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         }
         if (m == "Length" && a.empty()) { out = CountValue<V>(arr->size()); return true; }
         if (m == "Contains") { out = V{find(arg(0)) >= 0}; return true; }
-        if (m == "IndexOf")  { out = V{(float)find(arg(0))}; return true; }
+        if (m == "IndexOf")  {
+            const int i = find(arg(0));
+            if constexpr (HasInt<V>::value) {   // natively a `long?`: Has(the index) or None (design note 214)
+                if (strict) {
+                    const V at = V::Int((std::int64_t)i, IntKind::I64);
+                    out = MakeOptional<V>(i >= 0 ? &at : nullptr);
+                    return true;
+                }
+            }
+            out = V{(float)i};
+            return true;
+        }
+        // the native List's other methods (L-52, design note 214): an item, two items swapped, room kept, a new
+        // length with a value for the new items, every item set, and a copy
+        if (m == "At" && a.size() == 1) {
+            const int i = SafeInt(arg(0).AsFloat());
+            if (i < 0 || i >= (int)arr->size()) { if (strict) IndexPanic(arg(0), arr->size()); return true; }
+            out = (*arr)[(std::size_t)i];
+            return true;
+        }
+        if (m == "Swap" && a.size() == 2) {
+            const int i = SafeInt(arg(0).AsFloat()), j = SafeInt(arg(1).AsFloat());
+            if (i < 0 || i >= (int)arr->size()) { if (strict) IndexPanic(arg(0), arr->size()); return true; }
+            if (j < 0 || j >= (int)arr->size()) { if (strict) IndexPanic(arg(1), arr->size()); return true; }
+            std::swap((*arr)[(std::size_t)i], (*arr)[(std::size_t)j]);
+            return true;
+        }
+        if (m == "Reserve" && a.size() == 1) {
+            const int n = SafeInt(arg(0).AsFloat());
+            if (n > 0 && n < (1 << 20)) arr->reserve((std::size_t)n);
+            return true;
+        }
+        if (m == "Resize" && a.size() == 2) {
+            const int n = SafeInt(arg(0).AsFloat());
+            if (n < 0 || n > (1 << 24)) throw RuntimeError("Resize: " + std::to_string(n) + " items is out of range", 0);
+            arr->resize((std::size_t)n, ItemFor(v, arg(1)));
+            return true;
+        }
+        if (m == "Fill" && a.size() == 1) {
+            const V item = ItemFor(v, arg(0));
+            for (V& x : *arr) x = item;
+            return true;
+        }
+        if (m == "Copy" && a.empty()) { out = V::MakeArray(); *out.AsArray() = *arr; return true; }
         if (m == "Clear")    { arr->clear(); return true; }
         if (m == "Dequeue")  { if (!arr->empty()) { out = arr->front(); arr->erase(arr->begin()); } return true; }
         if (m == "First")    { if (!arr->empty()) out = arr->front(); return true; }

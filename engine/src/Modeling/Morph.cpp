@@ -131,8 +131,10 @@ struct Ring { Vec3 c; float rx, ry; int part; };
 // Grow a region outward through rings: each ring is one extrusion (an edge loop), its corners placed on the ring by the
 // region's own outline (kept from the start, so a square of faces stays a square). The rings' first axis starts as
 // `ref` (laid into the region's plane) and is carried along the path. The region ends as the cap past the last ring,
-// pushed out by `bulge` times the smaller half size. Returns the wall faces of each ring.
-std::vector<std::vector<int>> Grow(Build& B, const std::vector<int>& region, const std::vector<Ring>& rings, Vec3 ref, float bulge = 0.3f) {
+// pushed out by `bulge` times the smaller half size. `round` (0..1) moves the outline's corners toward the ellipse through
+// the ring (a square of faces becomes a rounder loop: 1 puts every corner on the ellipse by its direction from the middle).
+// Returns the wall faces of each ring.
+std::vector<std::vector<int>> Grow(Build& B, const std::vector<int>& region, const std::vector<Ring>& rings, Vec3 ref, float bulge = 0.3f, float round = 0.0f) {
     std::vector<std::vector<int>> rows;
     if (region.empty() || rings.empty()) return rows;
     const std::vector<int> loop0 = BoundaryLoop(B.pm, region);
@@ -155,6 +157,14 @@ std::vector<std::vector<int>> Grow(Build& B, const std::vector<int>& region, con
     shapeOf(inner, iu, iv);
     float s1 = 1e-6f, s2 = 1e-6f;
     for (std::size_t i = 0; i < lu.size(); ++i) { s1 = std::max(s1, std::fabs(lu[i])); s2 = std::max(s2, std::fabs(lv[i])); }
+    if (round > 0.0f)
+        for (std::size_t i = 0; i < lu.size(); ++i) {
+            const float a = lu[i] / s1, b = lv[i] / s2, e = std::sqrt(a * a + b * b), m = std::max(std::fabs(a), std::fabs(b));
+            if (e < 1e-6f) continue;
+            const float f = (1.0f - round) + round * m / e;
+            lu[i] *= f;
+            lv[i] *= f;
+        }
     Vec3 prevDir = n0, prevC = c0;
     for (std::size_t k = 0; k < rings.size(); ++k) {
         const Ring& r = rings[k];
@@ -412,6 +422,11 @@ struct QuadDims {
     float earH = 0.05f;
 };
 
+// How far out the legs stand, as a share of the body's half width: a dog's, horse's or cat's legs stand under the outer
+// part of the chest and hips (seen from the front the gap between them is about as wide as each pair is apart from the
+// side), not near the middle.
+constexpr float kQuadLegOut = 0.68f;
+
 void BuildQuadruped(Build& B, const QuadDims& d) {
     const int torso = B.Part("torso"), neck = B.Part("neck"), head = B.Part("head"), tail = B.Part("tail");
     const float g = d.girth;
@@ -426,7 +441,8 @@ void BuildQuadruped(Build& B, const QuadDims& d) {
         {{0, cy, at(0.66f)}, d.bodyHX * g * 1.05f, d.bodyHY * g * 1.05f, torso},
         {{0, cy + 0.01f, at(0.84f)}, d.bodyHX * g * 0.98f, d.bodyHY * g * 1.1f, torso},
         {{0, cy + 0.02f, at(1.0f)}, d.bodyHX * g * 0.84f, d.bodyHY * g * 0.98f, torso}};
-    const std::vector<std::vector<int>> rows = Grow(B, s.back, tr, {1, 0, 0}, 0.0f);
+    // (rounded toward an ellipse: a four-legged body is oval across, not a box with rounded corners)
+    const std::vector<std::vector<int>> rows = Grow(B, s.back, tr, {1, 0, 0}, 0.0f, 0.4f);
     const float zFront = at(1.0f);
     // Legs: back legs from the bottom faces of rows 1 and 2, front legs from rows 4 and 5.
     for (int side = 0; side < 2; ++side) {
@@ -436,7 +452,7 @@ void BuildQuadruped(Build& B, const QuadDims& d) {
             const int leg = B.Part(std::string(fr ? "front_leg" : "back_leg") + sf), paw = B.Part(std::string(fr ? "front_paw" : "back_paw") + sf);
             const std::vector<int> from = fr ? Join({rows[3], rows[4]}) : Join({rows[0], rows[1]});
             const std::vector<int> region = B.memo->Pick([&] { return FacesFacing(B, from, {0, -1, 0}, [&](const Vec3& c) { return c.x * sx > 0; }); });
-            const float x = sx * d.bodyHX * g * 0.5f;
+            const float x = sx * d.bodyHX * g * kQuadLegOut;
             const float zl = fr ? at(0.85f) : at(0.12f);
             const float L = d.legH;
             std::vector<Ring> lr;
@@ -497,7 +513,7 @@ void BuildQuadruped(Build& B, const QuadDims& d) {
     for (int side = 0; side < 2; ++side) {
         const float sx = side == 0 ? 1.0f : -1.0f;
         const std::string sf = side == 0 ? "_l" : "_r";
-        const float x = sx * d.bodyHX * g * 0.5f, L = d.legH;
+        const float x = sx * d.bodyHX * g * kQuadLegOut, L = d.legH;
         B.Joint("back_thigh" + sf, "hips", {x, L + d.bodyHY * 0.3f, zb}, {x, L * 0.45f, zb - 0.01f});
         B.Joint("back_shin" + sf, "back_thigh" + sf, {x, L * 0.45f, zb - 0.01f}, {x, L * 0.08f, zb - 0.015f});
         B.Joint("back_foot" + sf, "back_shin" + sf, {x, L * 0.08f, zb - 0.015f}, {x, L * 0.05f, zb + d.pawR * 2.5f});

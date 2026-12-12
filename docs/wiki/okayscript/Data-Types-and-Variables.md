@@ -1167,8 +1167,11 @@ items are numbers, `bool`, `char`, `string_view` or structs of them, as for a mo
 - Read it: `NAME[i]` (checked against the length like any array), `NAME.length`, `foreach (x in NAME)`, and as a
   value: `var t = NAME` makes a copy that can change. `public const` makes it readable from other modules
   (`tables.NAMES[2]`).
+- Lent as a **read-only slice**: a parameter written `const T[] xs` takes it, and `NAME[a..b]` is a `const T[]`
+  (2026-12-12, design note 210; [Arrays and Collections](Arrays-and-Collections#read-only-slices-const-t)). Threads may
+  read a constant array at once (the race check, OS2084, leaves it out: nothing changes it).
 - Not allowed (OS2022, "is a constant array"): changing an item (`=`, `+=`, `++`), assigning the whole array, `ref` to
-  an item, `&NAME[i]`, lending it where a slice `T[]` is wanted (a slice can change its items) and `NAME[a..b]`. Copy it
+  an item, `&NAME[i]`, and lending it where a plain slice `T[]` is wanted (a plain slice can change its items). Copy it
   into a variable first.
 - `const T[] NAME = []` and `const T[] NAME = F()` are OS2020 (the length comes from a literal with at least one item;
   write `T[N]` for a call).

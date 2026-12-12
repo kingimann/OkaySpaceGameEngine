@@ -399,6 +399,8 @@ public:
     /// those that are struct objects copied too (natively a struct holds its struct fields in place); a field that
     /// holds a class object or a list still shares it, as natively.
     V CopyStruct(const V& v);
+    /// A kept value's own copy: a struct (CopyStruct) or a fixed array `T[N]` with its items (design note 212).
+    V CopyKept(const V& v);
     /// Op::PlaceGuard (design note 134): walk the dotted name `path` from a parameter or `foreach` name (kind 0, 1) or
     /// from the `this` of a struct method (kind 2); true while every value walked is a struct object. `obj` is the
     /// last value walked.

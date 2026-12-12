@@ -21,6 +21,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.dylib](#okaydylib)
 - [okay.crypto](#okaycrypto)
 - [okay.collections (prelude)](#okaycollections-prelude)
+- [okay.cache](#okaycache)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.hash](#okayhash)
 - [okay.checksum](#okaychecksum)
@@ -33,8 +34,17 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.log](#okaylog)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
+- [okay.jwt](#okayjwt)
 - [okay.binary](#okaybinary)
+- [okay.protobuf](#okayprotobuf)
+- [okay.tiles](#okaytiles)
+- [okay.mvt](#okaymvt)
+- [okay.osm](#okayosm)
 - [okay.math](#okaymath)
+- [okay.geometry](#okaygeometry)
+- [okay.spatial](#okayspatial)
+- [okay.bigint](#okaybigint)
+- [okay.decimal](#okaydecimal)
 - [okay.meta](#okaymeta)
 - [okay.random](#okayrandom)
 - [okay.time](#okaytime)
@@ -46,10 +56,13 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.thread](#okaythread)
 - [okay.async](#okayasync)
 - [okay.process](#okayprocess)
+- [okay.jobs](#okayjobs)
+- [okay.metrics](#okaymetrics)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
 - [okay.tls](#okaytls)
 - [okay.https](#okayhttps)
+- [okay.supabase](#okaysupabase)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.window](#okaywindow)
@@ -93,7 +106,7 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 | Function | What it does | Errors and panics |
 |---|---|---|
 | `print(x)` | writes `x` and a newline to standard output. `x` is a whole number, a float (the shortest text that reads back as the same value), a `char`, a `bool` (`true`/`false`) or a `string_view`; since round E3 also anything with text: a `string`, an enum (its case's name, then its values), an array, a `List`, a `Map`, a `T?`, and a struct or class with `AppendText` (okay.core's Text), through okay.core's `PrintText`. `print()` writes only a newline. | anything else is OS2002 |
-| `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes a `string_view` literal only (OS2002). A function may end with it instead of `return`. | always panics |
+| `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes any text: a literal, a `string_view`, a `string` or `$".."` (since 2026-12-12, design note 211; a number is OS2002). A function may end with it instead of `return`. | always panics |
 | `SizeOf<T>()` | the size of `T` in bytes (an `unsigned long` constant) | |
 | `NeedsCleanup<T>()` | `true` when `T` needs cleanup (a `bool` constant) | |
 | `Hash(x)` | an `unsigned long` hash of a whole number, `bool`, `char`, plain enum or `string_view` (okay.collections' `HashU64` / `HashStr`), a float (`HashF32` / `HashF64`, round E3), or `x.Hash()` for a struct, an array or an enum with values | OS2002 for other types |
@@ -237,7 +250,7 @@ File: `okayscript/okay/mem.okay`. The heap allocator, `Box<T>`, and the live cou
 ## okay.dylib
 
 File: `okayscript/okay/dylib.okay`. Libraries loaded while the program runs: a DLL on Windows, a shared object (`.so`)
-on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); linux-x64
+on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary, declared once in okay.os.layer's Windows file, which okay.window's Windows part uses too); linux-x64
 programs (**Tested and functional** since 2026-12-12: a program that imports okay.dylib is *hosted*, dynamically linked
 to the C library, which starts it, so dlopen, dlsym and dlclose work; its threads are started by the C library too);
 Linux x64 and ARM64 objects (`--emit obj`, through the C or C++ program's dlopen). A linux-arm64 program has no C
@@ -1064,8 +1077,8 @@ y = -2.0
 
 File: `okayscript/okay/xml.okay`; `import okay.xml`. **Implemented** on all three targets (design note 185; tracker
 row L-92). XML 1.0 documents read as the specification (Fifth Edition) says a well-formed document is, **without a
-DTD**: elements, attributes, text, CDATA sections, comments and processing instructions (passed over), the five
-predefined entities and character references. Line ends are given as LF; attribute values are normalized (each space,
+DTD**: elements, attributes, text, CDATA sections, comments and processing instructions (`Read` passes them over; a
+`Pull` gives them), the five predefined entities and character references. Line ends are given as LF; attribute values are normalized (each space,
 tab and line end a space). Only UTF-8 is read (an encoding declaration naming another is refused). A DOCTYPE is refused,
 so no entity of a document's own is expanded and nothing is fetched from outside. Every rule that makes a document not
 well-formed is a `ReadError` with its line and column (columns in bytes): an end tag that does not match, an attribute
@@ -1084,7 +1097,69 @@ The document is a tree of numbered nodes (`long`), elements and text; a number t
 | `Children`, `Elements`, `First` | `function Elements(this, long node, string_view name = "") -> List<long>` | every node inside an element in order; only its elements (only those named `name`); the first element named `name` or -1 | as above |
 | `Text` | `function Text(this, long node) -> string` | a text node's text, or all the text inside an element, in order | as above |
 | `HasAttribute`, `Attribute`, `AttributeNames` | `function Attribute(this, long node, string_view name, string_view def = "") -> string` | an element's attribute (or `def`), whether it has one, their names in order | as above |
-| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason), Unreadable(os.IoError error) }` | "line L, column C: reason"; "the input could not be read: E" (a Pull's Source failed) | |
+
+**The pull reader** (2026-12-12, **Implemented**, tests `run/xml_pull_*`): `Pull` reads a document one event at a time
+instead of as a tree, so a file of many gigabytes (an OpenStreetMap `.osm` file) is read element by element in bounded
+memory. `Read` is built on it, so both apply the same rules with the same code: a document `Read` refuses gives the same
+`ReadError`, line and column from a `Pull`. A `Pull` reads a text given whole in place (`PullOf`), or takes the document
+in pieces from an `okay.io` `Reader` (`PullReader`) or from a `Source` of your own (`PullSource`), whose `More` may hand
+over any number of bytes at a time (tags, references and UTF-8 characters cut between pieces are fine). From pieces it
+keeps one buffer, takes 64 KiB at a time and drops what it has read, so the buffer stays near 64 to 128 KiB (65542
+bytes measured over a 24 MB file); one name or reference longer than that grows it to fit (no fixed limit). What an
+event gives (its text, its attributes) is held besides, so one text of 1 GB takes 1 GB. A text given whole is checked to
+be UTF-8 first (a line that is not is the error, as for `Read`, even after an error of another kind); pieces are checked
+as they come, so an earlier error of another kind is given first, after the events before it.
+
+`Next` gives an `Event`: `StartElement`, `EndElement`, `Text` (character data up to the next markup, references put in,
+line ends as LF), `CData` (a section of its own), `Comment`, `ProcessingInstruction` (target in `Name`, data after the
+spaces in `Text`), then `EndDocument` (again on every later call). `<a/>` gives a start and an end at the same place.
+The XML declaration and the spaces around the root give no events. What `Name`, `Text` and the attribute methods give
+is valid until the next `Next` (the compiler refuses a view read after it; copy with `string(..)` to keep it).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `PullOf` | `function PullOf(string_view text) -> Pull` | a reader of a text given whole (it looks into `text`) | |
+| `PullReader` | `function PullReader(own io.Reader reader) -> Pull` | a reader of what the Reader reads (closed with the Pull) | |
+| `PullSource`, `Source` | `function PullSource(own Source source) -> Pull`; `interface Source { function More(ref this, ref string out, unsigned long most) -> unsigned long throws os.IoError }` | a reader of a Source: `More` adds 1 to `most` bytes to `out` and gives how many, 0 at the end | |
+| `Next` | `function Next(ref this) -> Event throws ReadError` | the next event | `ReadError` as `Read`; `Unreadable` when the Source throws |
+| `Name`, `Text` | `function Name(this) -> string_view` | the event's element name or instruction target; its text | |
+| `AttributeCount`, `AttributeName`, `AttributeValue` | `function AttributeValue(this, unsigned long k) -> string_view` | a StartElement's attributes in the order written (0 for other events) | `xml: no such attribute in this start tag` past the count |
+| `Attribute`, `HasAttribute` | `function Attribute(this, string_view key, string_view def = "") -> string_view` | an attribute by name, or `def` | |
+| `Depth`, `Line`, `Column` | `function Depth(this) -> long` | the elements open around the event (an element's start and end count it: the root is 1); the place of its first byte (from 1, columns in bytes) | |
+| `SkipSpaceText`, `SkipComments`, `SkipInstructions` | `function SkipSpaceText(ref this, bool on)` | leave out Text of only spaces and line ends, comments, processing instructions (still checked) | |
+| `BufferPeak` | `function BufferPeak(this) -> unsigned long` | the most bytes the buffer has held (0 for a text given whole) | |
+
+```okayscript run
+import okay.xml
+
+var r = xml.PullOf("<osm><node id=\"1\" lat=\"51.5\"><tag k=\"name\" v=\"A &amp; B\"/></node><way id=\"2\"><nd ref=\"1\"/></way></osm>")
+try {
+    while (true) {
+        xml.Event e = try r.Next()
+        if (e == xml.Event.EndDocument) {
+            break
+        }
+        if (e == xml.Event.StartElement) {
+            print($"{r.Depth()} {r.Name()} {r.AttributeCount()} {r.Attribute("v", "-")}")
+        }
+    }
+    var bad = xml.PullOf("<a>\n<b></a>")
+    while (try bad.Next() != xml.Event.EndDocument) {
+    }
+} catch (xml.ReadError e) {
+    print(xml.Describe(e))
+}
+```
+
+```output
+1 osm 0 -
+2 node 2 -
+3 tag 2 A & B
+2 way 1 -
+3 nd 1 -
+line 2, column 6: the end tag's name is not the start tag's
+```
 
 ```okayscript run
 import okay.xml
@@ -1141,6 +1216,42 @@ print(t)
 ```output
 WARNING low on memory
 2023-11-14T22:13:20.123Z
+```
+
+### Fields and JSON lines (2026-12-12)
+
+Status: **Implemented**, tested on all three targets (`run/log_fields`). Key/value fields go on every line of a logger
+(`With`) or on one message (`At(level)`, then `Str`, `Int`, `Float`, `Bool`, then `Send`). Plain lines get
+` key=value` after the message; a value that is empty or holds a space, a control character, `"`, `=` or `\` is quoted
+and escaped as a JSON string (`path="/maps/a b.json"`). With `JsonLines()` each line is one JSON object:
+`{"time":..,"level":..,"msg":..,` then the fields`}` (RFC 8259 escaping, okay.json's `AppendQuoted`; `"time"` only with
+`WithTimes`; a number that is not finite is `null`). `At` on a level that is off gives an Entry that does nothing: no
+copy is made and no text is built. Keys should be plain words (the plain form writes them as they are).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `JsonLines` | `function JsonLines(ref this, bool on = true)` | write each line as one JSON object (false: plain lines again) |
+| `With`, `WithInt`, `WithFloat`, `WithBool` | `function With(this, string_view key, string_view value) -> Logger` | a copy of the logger whose every line carries the field (after the ones it has); the logger itself is unchanged |
+| `At` | `function At(this, Level level) -> Entry` | a message at `level` to add fields to |
+| `Entry.Str`, `Int`, `Float`, `Bool` | `function Str(own this, string_view key, string_view value) -> Entry` | adds a field (nothing when the level is off) |
+| `Entry.Send` | `function Send(this, string_view message)` | writes the message with the logger's and the entry's fields |
+| `Entry.Line`, `Entry.Enabled` | `function Line(this, string_view message) -> string` | the line `Send` would write (`""` when off); whether the level is on |
+
+```okayscript run
+import okay.log
+
+var lg = log.Logger()
+lg.ToStdout()
+var req = lg.With("request", "r-17")
+req.At(log.Level.Warning).Str("path", "/maps/a b.json").Int("bytes", 512).Send("slow read")
+req.At(log.Level.Debug).Str("never", "built").Send("not written")
+req.JsonLines()
+req.At(log.Level.Error).Str("error", "line1\nline2").Bool("retry", true).Send("upstream failed")
+```
+
+```output
+WARNING slow read request=r-17 path="/maps/a b.json" bytes=512
+{"level":"ERROR","msg":"upstream failed","request":"r-17","error":"line1\nline2","retry":true}
 ```
 
 ## okay.dynamic
@@ -1779,7 +1890,8 @@ use. All three targets; the work is done by `okay.os.layer` (one file per system
 empty", `InUse` "in use", `InvalidArgument` "invalid argument" (for example a path with a 0 byte), `NameTooLong` "name
 too long", `NotOpen` "not an open file", `NotAProgram` "not a program that can be run", `OtherDrive` "on another drive
 or file system", `NoSpace` "no space left", `OutOfMemory` "out of memory", `TooManyOpen` "too many open files",
-`PipeClosed` "the other end of the pipe is closed", `DeviceFailed` "input/output error", and `Other(int number)`
+`PipeClosed` "the other end of the pipe is closed", `DeviceFailed` "input/output error", `NotSupported` "not supported
+on this system" (Linux 95; signal watching on Windows), and `Other(int number)`
 "error" (any other Linux error number). Windows error codes are turned into these first.
 
 ```okayscript run
@@ -1814,6 +1926,59 @@ true
 no newline, then one
 no such file or folder
 ```
+
+### Signals: a graceful end (2026-12-12)
+
+Status: **Implemented** on linux-x64 and linux-arm64 (tested on linux-x64: `run/os_signals`; the arm64 simulator of the
+test run does not pass these system calls through, so arm64 is built but unverified); **not supported on Windows yet**
+(every call gives `NotSupported`, `run/os_signals_windows`: Windows' console events come to a handler that
+`SetConsoleCtrlHandler` registers and Windows calls on a thread of its own, and the language cannot hand kernel32 such a
+callback yet).
+
+`WatchSignals` blocks the signals asked for (`rt_sigprocmask`), so they no longer end the program, and reads them from a
+descriptor (`signalfd`) instead: the program learns of them when it asks, in plain code. **Call it on the main thread
+before any thread is started** (`spawn`, `thread.Pool`, okay.async's workers, okay.net's reactor): blocking is per
+thread and a thread inherits it when it starts, so a thread started earlier does not block the signals, and one the
+kernel hands to it still ends the program. Programs started with `Run` or okay.process get them unblocked again. One
+watcher at a time; closing it leaves the signals blocked, and those that come meanwhile wait for the next watcher. As
+signal(7) says, a signal that is sent again before it was read is one signal, not two.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Signal` | `public enum Signal { Hangup, Interrupt, Quit, User1, User2, Terminate }` | SIGHUP 1, SIGINT 2 (Ctrl+C), SIGQUIT 3, SIGUSR1 10, SIGUSR2 12, SIGTERM 15 (the "stop" of kill, systemd and container runtimes); the numbers are the same on x86-64 and arm64 | |
+| `SignalNumber` | `function SignalNumber(Signal s) -> int` | its Linux number | |
+| `SignalFromNumber` | `function SignalFromNumber(long number) -> Signal?` | the Signal of a number; `None` for one that cannot be watched (SIGKILL 9 and SIGSTOP 19 can never be caught) | |
+| `SignalName` | `function SignalName(Signal s) -> string_view` | `"SIGTERM"` and so on | |
+| `WatchSignals` | `function WatchSignals(Signal[] signals) -> SignalWatcher throws IoError` | blocks `signals` in this thread and opens the watcher | `InvalidArgument` (empty list), `InUse` (another watcher is open), `NotSupported` (Windows) |
+| `SignalWatcher.Wait` | `function Wait(this) -> Signal throws IoError` | waits for a watched signal (one that came before is given at once) | `NotOpen` after Close |
+| `SignalWatcher.WaitFor` | `function WaitFor(this, long ms) -> Signal? throws IoError` | waits at most `ms` milliseconds (0, or less: only looks); `None` when the time ran out | `NotOpen` |
+| `SignalWatcher.Handle` | `function Handle(this) -> long` | the descriptor, readable while a signal waits: add it to an okay.net `Poller` (`p.Add(w.Handle(), token, net.kReadable)`) and read it with `WaitFor(0)`; -1 once closed | |
+| `SignalWatcher.Close` | `function Close(ref this)` | stops watching (also when the watcher ends); another `WatchSignals` may follow | |
+| `ProcessId` | `function ProcessId() -> long` | this program's process id | |
+| `SendSignal` | `function SendSignal(long pid, Signal s) throws IoError` | sends `s` to process `pid` (`kill`) | `Other(3)` no such process, `NotAllowed`, `NotSupported` (Windows) |
+
+```okayscript run
+import okay.os
+
+try {
+    var w = try os.WatchSignals([os.Signal.Interrupt, os.Signal.Terminate])
+    try os.SendSignal(os.ProcessId(), os.Signal.Terminate)
+    os.Signal s = try w.Wait()
+    print(os.SignalName(s))
+    os.Signal? none = try w.WaitFor(10)
+    print(none is None)
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+SIGTERM
+true
+```
+
+A server's main thread usually waits for the signal and then tells the other threads to stop
+(`os.Signal s = try w.Wait()`, then close the listening socket or a `sync.Channel`).
 
 Running another program (`Run`, `RunCapture`) is shown as a compiled-only example, because the wiki checker does not
 start other programs:
@@ -2209,6 +2374,7 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `TryReceive` | `function TryReceive(this, ref T out) -> bool` | design note 118, **Implemented**: the next item only if one is there now; `false` when empty (open or closed: `Closed()` says which) | |
 | `ReceiveFor` | `function ReceiveFor(this, ref T out, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for an item; `false` when the time ran out, or closed and empty | |
 | `Closed`, `Length` | `function Closed(this) -> bool` | design note 118, **Implemented**: whether `Close` was called; how many items wait now (for reports: other threads change it at once) | |
+| `SendDroppingOldest` | `function SendDroppingOldest(this, own T value) -> int` | 2026-12-12, **Implemented**: sends without ever waiting; when full, the oldest item is dropped (cleaned up) to make room. 1 sent, 2 sent after dropping one, 0 closed (the value cleaned up) | |
 | `Select` | `public struct Select` | design note 120, **Implemented**: waits on several channels at once; cases are `Receive` calls inside `while (sel.Next())`; the first ready case written wins | |
 | `Select(ms)` | `constructor(long ms = -1)` | at most `ms` milliseconds; 0 only looks once (the default branch); negative: no limit | |
 | `Select.Next` | `function Next(ref this) -> bool` | starts the next round; waits until a channel changes when the last round received nothing; `false` once a case received, the time ran out or every channel is closed and empty | |
@@ -2218,6 +2384,67 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Shared<T>(v)` | `constructor(own T v)` | | |
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |
 | `Get` | `function Get(this) -> ref T` | the T, to read only (changing it through `Get` is OS2006) | |
+
+### Topics: publish/subscribe between threads (2026-12-12)
+
+Status: **Implemented**, tested on all three targets (`run/sync_topic`).
+
+A `Topic<T>` hands every message to every subscriber. Each subscriber has a bounded inbox of its own (a `Channel<T>`);
+`Publish` puts a copy of the value into each open inbox and **never waits**: when an inbox is full its oldest message is
+dropped to take the new one, and counted (`Dropped`), so a slow subscriber loses old messages and holds up nobody. T must
+have `Copy()` (numbers, `bool`, `char`, `string`, and structs and enums made `Copying`): each subscriber gets its own
+copy. Publish, Subscribe and Subscribers may be called from any thread (the list of inboxes is under a `Mutex`). Share
+the Topic as a Channel is shared (`sync.Shared<sync.Topic<T>>`); a `Subscription` may move to the thread that reads it.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Topic<T>` | `public struct Topic<T>`, `constructor()` | a topic with no subscribers | |
+| `Subscribe` | `function Subscribe(this, unsigned long capacity) -> Subscription<T>` | a new subscriber with an inbox of `capacity` messages; it gets what is published after this call; on a closed Topic the subscription is closed at once | panic for capacity 0 |
+| `Publish` | `function Publish(this, T value) -> unsigned long` | a copy to every open subscriber, without waiting; how many got it (0 after `Close`) | |
+| `Subscribers` | `function Subscribers(this) -> unsigned long` | the open subscribers now (closed ones are taken off the list here or at the next `Publish`) | |
+| `Published` | `function Published(this) -> unsigned long` | how many times `Publish` ran while open | |
+| `Close`, `Closed` | `function Close(this)` | ends the Topic: every inbox closes (its reader gets what is left, then `false`) | |
+| `Subscription<T>` | `public struct Subscription<T>` | one subscriber's end; its end (or `Close`) unsubscribes | |
+| `Receive`, `TryReceive`, `ReceiveFor` | `function Receive(this, ref T out) -> bool` | as `Channel`'s: wait for the next message, only look, or wait at most `ms`; `false` once closed and empty | |
+| `Dropped` | `function Dropped(this) -> unsigned long` | messages dropped from this inbox because it was full (the oldest each time) | |
+| `Pending` | `function Pending(this) -> unsigned long` | messages waiting now | |
+| `Inbox` | `function Inbox(this) -> ref Channel<T>` | the inbox, for a `Select` case: `sel.Receive(sub.Inbox(), ref msg)` | |
+| `Close`, `Closed` | `function Close(this)` | unsubscribe: nothing more comes in; what waits can still be received | |
+
+```okayscript run
+module topic_example
+import okay.sync
+
+function main() {
+    var prices = sync.Topic<long>()
+    var fast = prices.Subscribe(8)
+    var slow = prices.Subscribe(2)
+    for i in 1..5 {
+        prices.Publish((i * 10) as long)
+    }
+    long p = 0
+    while (fast.TryReceive(ref p)) {
+        print(p)
+    }
+    print(slow.Dropped())
+    while (slow.TryReceive(ref p)) {
+        print(p)
+    }
+    slow.Close()
+    print(prices.Subscribers())
+}
+```
+
+```output
+10
+20
+30
+40
+2
+30
+40
+1
+```
 
 ```okayscript run
 module sync_example
@@ -2575,6 +2802,10 @@ script VM. **https** is [okay.https](#okayhttps) (the same messages over [okay.t
 on linux-x64; Windows through the stand-ins): `Open`/`OpenGet`/`Stream` give a `BodyReader` that hands out a response's
 body a part at a time, and `WriteRequestHead`/`WriteRequestChunk`/`EndChunks` send a request body in chunks.
 
+Network bytes need not be UTF-8: every cut of a read buffer, a line or a field is a byte range (`ByteRange`), so a read
+that ends inside a character, or a field value with stray bytes, does not panic (since 2026-12-12, design note 211;
+before, `s[a..b]`'s character check stopped the program: `run/http_split_utf8`).
+
 **What it reads.** Bodies framed by `Content-Length`, by the chunked transfer coding (extensions skipped, trailer
 fields read and dropped) or, for a response only, by the end of the connection. No body for a response to `HEAD` or
 with status 1xx, 204 or 304. A bare LF ends a line as CRLF does; empty lines before a request line are skipped. The
@@ -2873,24 +3104,41 @@ Options:
 
 File: `okayscript/okay/window.okay`; `import okay.window`. Windows for programs, without OkayEngine: a `Display` (one
 connection to the system's window server) makes `Window`s, gives their `Event`s, shows a `Canvas` of pixels and text in
-a window, and reads and writes the clipboard. **Incomplete**: on branch `local/okayscript-domains`, **not merged yet**.
+a window, and reads and writes the clipboard. **Incomplete**: on branches `local/okayscript-domains` and
+`local/okayscript-desktop`, **not merged yet**.
 Works on Linux with an X11 server that listens on TCP, tested against a private Xvfb display
-(`okayscript/native/tests/window/run_window.sh`, 6 checks); our own code speaks the X11 protocol (no Xlib or xcb).
+(`okayscript/native/tests/window/run_window.sh`, 12 checks with the controls and the reference text editor); our own
+code speaks the X11 protocol (no Xlib or xcb).
+**Windows: Experimental, unverified.** The same API over user32, gdi32 and comdlg32, which a program loads while it runs
+(okay.os.layer's loader, as okay.dylib does) and calls through C function pointers. A program cannot give Windows a
+function of its own to call, so the windows use user32's `DefWindowProcW` and the Display reads each message before it is
+dispatched: keys, the mouse and `WM_PAINT` become events; the close button, Alt+F4 and `RequestClose` give `Close` events
+and leave the window open; sizes and the focus are read after each message. `Show` draws into a DIB section with a
+fixed-pitch font (Consolas, or another fixed-pitch font) and copies it in at once; `ChooseFile` shows the system's Open
+and Save As dialogs. It is built for windows-x64 and its start runs through the kernel32 stand-ins, which have no
+user32 (`tests/run/window_windows.okay` stops there with that error); everything after that has **not run on Windows
+yet** (the same test's `window_windows.real.out` is for the real Windows run of `okaycodegen-run`). A window closed
+while `DefWindowProcW` runs (from the taskbar) is gone at once; its `Close` event comes after.
 **Not yet:** a local X server reached only through its Unix domain socket (`:0` on most desktops; okay.net has no Unix
-sockets yet, another branch adds them), Wayland, Windows (a Windows program reaches kernel32 only; `Open` throws
-`Unsupported` there), macOS (parked), screens whose pixels are not 32 bits, and text beyond Latin-1 (the server's
-`fixed` font draws it; other characters show as `?`). Not in the script VM.
+sockets yet, another branch adds them; the place is marked SEAM in `Connect`), Wayland, macOS (parked), screens whose
+pixels are not 32 bits, and characters above U+FFFF (shown as `?`). Not in the script VM.
+**Text on X11** is drawn by the server with a fixed-width font: the one `$OKAY_WINDOW_FONT` names (an X logical font
+description) when it is set and the server has it, else the misc-fixed 6x13 font with Unicode glyphs
+(`-misc-fixed-medium-r-semicondensed--13-120-75-75-c-60-iso10646-1`, on most desktops), else `fixed` (Latin-1, in
+every X server; other characters show as `?`). With a Unicode font, text is sent as 16-bit characters, so a character
+the font has is drawn with its glyph (`tests/window/unicode.okay`, with the server's Type1 Courier 10 Pitch).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
-| `Open` | `function Open() -> Display throws WindowError` | connects to the display named by `$DISPLAY` | `NoDisplay`, `Refused`, `Lost`, `Protocol`, `Unsupported` |
+| `Open` | `function Open() -> Display throws WindowError` | connects to the display named by `$DISPLAY` (Windows: loads user32, gdi32 and comdlg32) | `NoDisplay`, `Refused`, `Lost`, `Protocol`, `Unsupported` |
 | `OpenNamed` | `function OpenNamed(string_view name) -> Display throws WindowError` | connects to `host:N` (TCP port 6000 + N) or `:N` (tried at 127.0.0.1); sends the MIT-MAGIC-COOKIE-1 of `$XAUTHORITY` or `~/.Xauthority` when it has one | as `Open` |
 | `Display.NewWindow` | `function NewWindow(ref this, string_view title, int width, int height) -> Window throws WindowError` | a top-level window, shown at once; its close button gives a `Close` event | |
 | `Display.SetTitle` | `function SetTitle(ref this, Window w, string_view title) throws WindowError` | the title (UTF-8) | |
 | `Display.Place` | `function Place(ref this, ref Window w, int x, int y, int width, int height) throws WindowError` | moves and sizes it (a window manager may change both; a `Resize` event says the size it got) | |
 | `Display.CloseWindow` | `function CloseWindow(ref this, Window w) throws WindowError` | removes the window | |
-| `Display.Show` | `function Show(ref this, Window w, Canvas c) throws WindowError` | the canvas in the window, then its text | |
-| `Display.Capture` | `function Capture(ref this, Window w) -> Canvas throws WindowError` | what the window shows now, read back (for tests) | |
+| `Display.Show` | `function Show(ref this, Window w, Canvas c) throws WindowError` | the canvas in the window with its text: both are drawn into a pixmap of the window first and copied in at once, so the window never shows pixels without their text | |
+| `Display.Capture`, `CaptureScreen` | `function Capture(ref this, Window w) -> Canvas throws WindowError`, `function CaptureScreen(ref this) -> Canvas throws WindowError` | what the window (or the whole screen) shows now, read back (for tests and screenshots) | |
+| `Display.HasSystemFileDialog`, `ChooseFile` | `function ChooseFile(ref this, Window w, bool save, string_view title, string_view folder, string_view name, ref string path) -> bool throws WindowError` | the system's own Open or Save As dialog, where it has one (Windows: `GetOpenFileNameW`, `GetSaveFileNameW`); X11 has none (`Unsupported`): `okay.window.controls.FileDialog` draws one | `Unsupported` |
 | `Display.Wait` | `function Wait(ref this, ref Event e, long ms) -> bool throws WindowError` | the next event, or false after `ms` milliseconds (below 0: wait for one); answers other programs' clipboard requests meanwhile | `Lost` |
 | `Display.Sync` | `function Sync(ref this) throws WindowError` | waits until the server has done every request so far | |
 | `Display.SetClipboard` | `function SetClipboard(ref this, Window w, string_view text) throws WindowError` | offers `text` as the clipboard (UTF-8 and Latin-1) | |
@@ -2899,9 +3147,11 @@ sockets yet, another branch adds them), Wayland, Windows (a Windows program reac
 | `Display.SimulateKey`, `SimulateMove`, `SimulateButton`, `RequestClose` | | input as if a person typed, moved the mouse, clicked or pressed a window's close button (the server's XTEST extension), for tests and automation | `Unsupported` without XTEST |
 | `Display.Close` | `function Close(ref this)` | ends the connection; the server removes its windows | |
 | `Canvas` | `Canvas(int width, int height)` | pixels `0xRRGGBB`, all 0 at first; `width`, `height` | |
-| `Canvas.Fill`, `FillRect`, `Frame`, `SetPixel`, `Pixel` | `function FillRect(ref this, int x, int y, int w, int h, unsigned int color)` and so on | draw; everything outside the canvas is left out | |
+| `Canvas.Fill`, `FillRect`, `Frame`, `SetPixel`, `Pixel` | `function FillRect(ref this, int x, int y, int w, int h, unsigned int color)` and so on | draw; everything outside the canvas and its clip rectangle is left out | |
+| `Canvas.Clip`, `NoClip`, `ClipArea` | `function Clip(ref this, int x, int y, int w, int h)` | drawing (pixels and text) only inside a rectangle from now on; the whole canvas again; the rectangle now | |
+| `Canvas.Cover` | `function Cover(ref this, int x, int y, int w, int h)` | text drawn before it does not show inside the rectangle: for something laid over what is drawn (an open menu) | |
 | `Canvas.Text` | `function Text(ref this, int x, int y, string_view text, unsigned int color)` | text whose baseline starts at (x, y), drawn by the server when shown | |
-| `Event` | `kind`, `window`, `x`, `y`, `width`, `height`, `button`, `key`, `text`, `mods` | `EventKind`: `None`, `Redraw`, `KeyDown`, `KeyUp`, `MouseDown`, `MouseUp`, `MouseMove`, `Resize`, `Close`, `FocusIn`, `FocusOut`; `key` is the key's keysym (`'a'`, `KEY_ENTER`, `KEY_LEFT` ...), `text` what it types; `mods` has `MOD_SHIFT`, `MOD_CONTROL`, `MOD_ALT` | |
+| `Event` | `kind`, `window`, `x`, `y`, `width`, `height`, `button`, `key`, `text`, `mods`, `time` | `EventKind`: `None`, `Redraw`, `KeyDown`, `KeyUp`, `MouseDown`, `MouseUp`, `MouseMove`, `Resize`, `Close`, `FocusIn`, `FocusOut`; `key` is the key's keysym (`'a'`, `KEY_ENTER`, `KEY_LEFT`, `KEY_PAGE_UP`, `KEY_F1` + n ...), `text` what it types; `mods` has `MOD_SHIFT`, `MOD_CONTROL`, `MOD_ALT`; `time` is when (milliseconds of the window server's clock, for double clicks); button 4 and 5 are the wheel | |
 | `WindowError`, `ErrorText` | `NoDisplay(string why)`, `Refused(string why)`, `Lost`, `Protocol(string what)`, `Unsupported(string what)` | why, and the error in words | |
 
 A canvas needs no display (the window parts need a running X server, so this page only compiles them):
@@ -2948,25 +3198,49 @@ try {
 
 ## okay.window.controls
 
-File: `okayscript/okay/window/controls.okay`; `import okay.window.controls`. Buttons, labels, text fields and check
-boxes drawn into a `Form`'s canvas, in immediate mode: each frame the program calls the controls in order, and each call
-draws itself and says what happened to it. **Incomplete**: on branch `local/okayscript-domains`, **not merged yet**;
-tested on Linux against Xvfb with simulated clicks and keys (`tests/window/controls.okay`). Not yet: menus, lists,
-scroll areas, selecting text in a field, the clipboard in a field, keyboard focus moved with Tab, file dialogs.
-Layout: one control per line, or side by side between `Row` and `EndRow`; a text field with `columns` 0 reaches the
-window's right edge, so it follows the window's width. A control is known by its label (a text field by its name).
+File: `okayscript/okay/window/controls.okay`; `import okay.window.controls`. The controls of a window, drawn into a
+`Form`'s canvas in immediate mode: each frame the program calls the controls in order, and each call draws itself and
+says what happened to it. What a control must remember between frames (a text area's text, a list's selection, a scroll
+position, a file dialog) is a value the program keeps and passes with `ref`. **Incomplete**: on branches
+`local/okayscript-domains` and `local/okayscript-desktop`, **not merged yet**; tested on Linux against Xvfb with
+simulated clicks, the wheel and keys (`tests/window/controls.okay`, `tests/window/widgets.okay`), and in a whole
+program, the reference text editor `examples/okayscript_desktop/text_editor`, driven from outside
+(`tests/window/editor_driver.okay`). `TextEdit` is also tested without a display on every target
+(`tests/run/window_textedit.okay`). **Not yet:** a caret or selection in the one-line `TextField` (it adds and removes
+at its end), keyboard focus moved with Tab, menus opened from the keyboard (Alt), a horizontal scroll bar (a long line
+scrolls with the caret), right-to-left text, wide characters (each character is one cell wide; see okay.window for
+which characters show).
+Layout: one control per line, or side by side between `Row` and `EndRow`; a width of 0 reaches the right edge and a
+`TextArea`, `ListBox` or scroll area height of 0 reaches the bottom (above the status line), so they follow the window's
+size. A control is known by its label (a text field, text area, list or scroll area by its name).
 
 | Name | Signature | What it does |
 |---|---|---|
 | `Form` | `Form(window.Display d)` | a form for the display's font; `canvas` is what to show |
-| `Feed` | `function Feed(ref this, window.Event e)` | give it each event of its window (mouse and keys) |
-| `Begin`, `End` | `function Begin(ref this, int width, int height)`, `function End(ref this)` | start a frame (the canvas cleared at that size), end it (the input of the frame is used up) |
+| `Feed` | `function Feed(ref this, window.Event e)` | give it each event of its window (mouse, wheel and keys) |
+| `SyncClipboard` | `function SyncClipboard(ref this, ref window.Display d, window.Window w) throws window.WindowError` | after `Feed`, before `Begin`: offers what a text area copied or cut, and fetches the clipboard when Ctrl+V was pressed |
+| `Begin`, `End` | `function Begin(ref this, int width, int height)`, `function End(ref this)` | start a frame (the canvas cleared at that size), end it (open menus drawn on top; the input of the frame used up) |
 | `Label` | `function Label(ref this, string_view text)` | text on one line |
 | `Button` | `function Button(ref this, string_view label) -> bool` | true on the frame it was clicked (pressed and released on it) |
 | `Check` | `function Check(ref this, string_view label, ref bool on) -> bool` | a check box: a click turns `on` over; true on that frame |
 | `TextField` | `function TextField(ref this, string_view name, ref string value, int columns = 0) -> bool` | a one-line field: a click gives it the keys, typing adds at the end, Backspace removes the last character; true on the frame Enter was pressed in it |
-| `Row`, `EndRow` | `function Row(ref this)`, `function EndRow(ref this)` | the controls between them go side by side |
-| `Focused` | `function Focused(this) -> string_view` | the text field that has the keys, or `""` |
+| `TextArea` | `function TextArea(ref this, string_view name, ref TextEdit t, int width = 0, int height = 0, bool lineNumbers = false) -> bool` | multi-line text: a click puts the caret, dragging, Shift with a click or an arrow key and a double click (a word) select; arrows, Home, End (with Ctrl: the whole text), Page Up and Down move; Backspace, Delete, Enter (keeping the indentation) and Tab edit; Ctrl+A, C, X, V select all, copy, cut, paste; Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo; the wheel and its scroll bar scroll; true on a frame the text changed |
+| `ListBox` | `function ListBox(ref this, string_view name, List<string> items, ref ListState s, int width = 0, int rows = 0) -> ListAction` | a list: a click chooses (`Selected`), a double click or Enter opens (`Opened`), Up, Down, Home, End, Page Up and Down choose; the wheel and its scroll bar scroll |
+| `BeginScroll`, `EndScroll` | `function BeginScroll(ref this, string_view name, ref ScrollState s, int width = 0, int height = 0)`, `function EndScroll(ref this, ref ScrollState s)` | the controls between them go into an area that scrolls up and down (the wheel, its scroll bar) |
+| `MenuBar`, `Menu`, `EndMenuBar` | `function Menu(ref this, string_view label) -> bool` | a menu bar along the top; `Menu` is true while that menu is open (a click on its label opens and closes it) |
+| `ContextMenu` | `function ContextMenu(ref this, string_view name) -> bool` | a menu a right click on the control placed last opens at the mouse; true while open |
+| `MenuItem`, `MenuSeparator`, `EndMenu` | `function MenuItem(ref this, string_view label, string_view shortcut = "", bool enabled = true) -> bool` | the open menu's items: true on the frame one was chosen (the menu closes); a disabled item is grey and does nothing; a press outside the menu or Escape closes it, and that press goes no further |
+| `StatusLine` | `function StatusLine(ref this, string_view text)` | a line of text along the bottom of the window |
+| `Shortcut` | `function Shortcut(ref this, unsigned int key, unsigned int modifiers) -> bool` | true once for a key pressed on this frame with exactly these modifiers (`window.MOD_CONTROL` ...); no control sees the key afterwards |
+| `SetFocus`, `Focused` | `function SetFocus(ref this, string_view name)`, `function Focused(this) -> string_view` | the control that takes the keys |
+| `SetSpacing` | `function SetSpacing(ref this, int pixels)` | the gap between controls and around them (6 at first) |
+| `ShowFileDialog` | `function ShowFileDialog(ref this, ref FileDialog dlg) -> DialogResult` | the file dialog laid out in the whole window: its folders and files (folders first), Up, a name field, Open or Save, Cancel; `Waiting`, `Chosen` (`dlg.path`) or `Cancelled` (Cancel or Escape) |
+| `TextEdit` | `TextEdit()`; `SetText`, `Text`, `Saved`, `modified`, `LineCount`, `Line`, `LineStart`, `LineEnd`, `LineOf`, `CaretLine`, `CaretColumn`, `caret`, `anchor`, `Select`, `SelectAll`, `SelectWord`, `SelectedText`, `HasSelection`, `Insert`, `DeleteSelection`, `Undo`, `Redo`, `CanUndo`, `CanRedo`, `Find(what, matchCase = true)`, `Press(e, page, clipboard, ref copied)` | the text of a text area: places are byte offsets into its UTF-8 (the caret moves over whole characters); typing joins one undo step; `modified` comes back to false when undo reaches the saved text; `Find` selects the next match after the selection, from the start again when none is after it; a tab reaches the next multiple of `TAB_WIDTH` (4) columns |
+| `ListState`, `ListAction` | `selected` (-1 none), `top`; `None`, `Selected`, `Opened` | a list's state, and what it did |
+| `ScrollState` | `offset`, `content` | how far a scroll area is scrolled, and how tall its content was |
+| `FileDialog`, `DialogMode`, `DialogResult` | `function Start(ref this, ref window.Display d, window.Window w, DialogMode how, string_view startFolder, string_view startName) throws window.WindowError`; `Open`, `Save`; `Waiting`, `Chosen`, `Cancelled` | a file dialog: X11 has none of the system's, so the form draws one from the folder's listing (okay.fs); where the system has one (`Display.HasSystemFileDialog`), `Start` shows it |
+
+A form with a label, a field and a button:
 
 ```okayscript check
 import okay.window
@@ -3006,6 +3280,87 @@ try {
 }
 ```
 
+A `TextEdit` needs no display: here keys are given to it as a text area gives them.
+
+```okayscript run
+import okay.window
+import okay.window.controls
+
+controls.TextEdit t = controls.TextEdit()
+t.SetText("one\ntwo")
+window.Event e = window.Event()
+e.kind = window.EventKind.KeyDown
+e.key = window.KEY_END
+string copied = string("")
+t.Press(e, 10, "", ref copied)
+e.key = 's' as unsigned int
+e.text = string("s")
+t.Press(e, 10, "", ref copied)
+print($"[{t.Line(0)}] line {t.CaretLine()} column {t.CaretColumn()} modified {t.modified}")
+print(t.Find("two"))
+print(t.SelectedText())
+t.Undo()
+print($"[{t.Text()}] modified {t.modified}")
+```
+
+```output
+[ones] line 0 column 4 modified true
+true
+two
+[one
+two] modified false
+```
+
+A small editor: a menu bar, a text area that fills the window, a context menu and a status line (the reference text
+editor, `examples/okayscript_desktop/text_editor/text_editor.okay`, adds files, find, more windows and the rest):
+
+```okayscript check
+import okay.window
+import okay.window.controls
+
+try {
+    window.Display d = try window.Open()
+    window.Window w = try d.NewWindow("Notes", 480, 320)
+    controls.Form f = controls.Form(d)
+    controls.TextEdit t = controls.TextEdit()
+    f.SetFocus("text")
+    window.Event e = window.Event()
+    bool open = true
+    while (open) {
+        while (try d.Wait(ref e, 30)) {
+            f.Feed(e)
+            open = e.kind != window.EventKind.Close
+        }
+        try f.SyncClipboard(ref d, w)
+        f.Begin(w.width, w.height)
+        f.MenuBar()
+        if (f.Menu("Edit")) {
+            if (f.MenuItem("Undo", "Ctrl+Z", t.CanUndo())) {
+                t.Undo()
+            }
+            if (f.MenuItem("Select all", "Ctrl+A")) {
+                t.SelectAll()
+            }
+            f.EndMenu()
+        }
+        f.EndMenuBar()
+        f.TextArea("text", ref t, 0, 0, true)
+        if (f.ContextMenu("text menu")) {
+            if (f.MenuItem("Select all")) {
+                t.SelectAll()
+            }
+            f.EndMenu()
+        }
+        f.StatusLine($"Line {t.CaretLine() + 1}, Column {t.CaretColumn() + 1}")
+        f.End()
+        try d.Show(w, f.canvas)
+    }
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}
+```
+
 ## okay.os.layer (internal)
 
 Files: `okayscript/okay/os/linux.okay` (Linux system calls) and `okayscript/okay/os/windows.okay` (kernel32.dll); both
@@ -3032,6 +3387,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
 | `Run(program, args, folder, capture, ref output)` | `pipe2`, `clone`, `dup3`, `chdir`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
 | `Spawn(program, args, pipes, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildKill`, `ChildRelease` (okay.process) | `pipe2`, `clone`, `dup3`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |
+| `SignalWatchOpen(set)`, `SignalWatchWait(handle, ms)`, `SignalWatchClose(handle)`, `SendSignal(pid, number)` (okay.os signals) | `rt_sigprocmask` (SIG_BLOCK; the started copy of `Run` and `Spawn` unblocks them), `signalfd4`, `read`, `ppoll`, `close`, `kill` | not supported: -95 |
 
 ## okay.net.layer (internal)
 
@@ -3067,7 +3423,8 @@ use `okay.os` and `okay.fs`.
   `UNLINKAT`, `RENAMEAT2`, `GETCWD`, `CLOCK_GETTIME`, `NANOSLEEP`, `SCHED_GETAFFINITY`, `PIPE2`, `DUP3`, `CLONE`,
   `EXECVE`, `WAIT4`, `LSEEK`, `PREAD64`, `PWRITE64`, `CHDIR`, and for `okay.net`: `SOCKET`, `CONNECT`, `ACCEPT4`, `SENDTO`, `RECVFROM`, `SHUTDOWN`, `BIND`,
   `LISTEN`, `GETSOCKNAME`, `GETPEERNAME`, `SETSOCKOPT`, `GETSOCKOPT`, `FCNTL`, `PPOLL`, `EPOLL_CREATE1`, `EPOLL_CTL`,
-  `EPOLL_PWAIT`, `EVENTFD2`, and for `okay.process`: `PIDFD_OPEN`, `PIDFD_SEND_SIGNAL`.
+  `EPOLL_PWAIT`, `EVENTFD2`, for `okay.process`: `PIDFD_OPEN`, `PIDFD_SEND_SIGNAL`, and for okay.os signals:
+  `RT_SIGPROCMASK` (x86-64 14, arm64 135), `SIGNALFD4` (x86-64 289, arm64 74), `KILL`.
 - **Targets.** On linux-x64 any number works. On linux-arm64 the number must be one of these constants (the compiler
   turns it into the ARM64 number; `OPEN` does not exist there, OS2031). On windows-x64 only `READ`, `WRITE`, `WRITEV`,
   `GETPID`, `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD` and `MPROTECT` work, through kernel32
@@ -3095,6 +3452,891 @@ written by a system call
 -9
 ```
 
+## okay.jwt
+
+File: `okayscript/okay/jwt.okay`; `import okay.jwt`. **Implemented** (the format and the claim checks) on linux-x64;
+tests `run/jwt_rfc` and `run/jwt_checks`. **Signature checking needs okay.crypto (not yet in the library)**: this
+module has no cryptography (rule 18), so it cannot check an HS256 signature by itself. A signature is made and checked
+by a function the program passes; until okay.crypto has HMAC-SHA-256, nothing here proves who made a token.
+
+JSON Web Tokens of RFC 7519 in the JWS Compact Serialization of RFC 7515: `header.payload.signature`, each part
+base64url without padding (RFC 4648 section 5, through okay.base64's `URL` alphabet with `pad` false). `Decode`
+checks the shape and the JSON and keeps the exact signing input; `Verify` runs the caller's check; `Validate` checks
+`exp`, `nbf`, `iss` and `aud`; `Encode` builds a token with the caller's signer.
+
+**Refused by `Decode`** (`JwtError`): not three parts (five parts, an encrypted JWE, is named as such), an empty
+header, a part that is not strict base64url (`=`, `+`, `/`, a space, a length of 1 more than a multiple of 4, unused
+bits set), a header or claims that are not a JSON object (bad JSON, bad UTF-8, a key twice), no `alg` or a non-string
+one, a `crit` header (no extension is understood, RFC 7515 4.1.11), and registered claims of the wrong type (`iss`,
+`sub`, `jti` not strings; `exp`, `nbf`, `iat` not numbers; `aud` not a string or an array of strings).
+
+**`alg: none`** (an unsigned token) is refused by `Verify` and `Encode`; only `AcceptUnsigned` and `EncodeUnsigned`
+take it, on purpose. `Verify` also wants the algorithm the program expects and refuses any other one, so a token
+cannot choose its own algorithm.
+
+**Times.** `exp`, `nbf` and `iat` are NumericDates: seconds since 1970-01-01T00:00:00Z, maybe with a fraction.
+`Validate` compares them exactly: valid while `now < exp + leeway` and once `now >= nbf - leeway`. The time is the
+program's: `os.UnixTimeNs() / 1000000000`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Decode` | `function Decode(string_view text) -> Token throws JwtError` | takes a token apart and checks it as above; the signature is not checked |
+| `Token` | `struct Token { dynamic header; dynamic claims; string signature; string signingInput }` | `signature` is the signature's bytes; `signingInput` is `header.payload` as it came (what is signed) |
+| `Token` methods | `.Algorithm() -> string_view`, `.HeaderText(name) -> string_view?`, `.Text(name) -> string_view?`, `.Issuer()`, `.Subject()`, `.Id()` | a header parameter or claim that is a string (None when missing or another kind); any claim through `t.claims["name"]` (okay.dynamic) |
+| | `.Seconds(name) -> long?`, `.Expires()`, `.NotBefore()`, `.IssuedAt()` | a NumericDate in whole seconds (a fraction rounded down) |
+| | `.Audience() -> List<string>`, `.HasAudience(string_view a) -> bool` | `aud` as one string or an array |
+| `Verify` | `function Verify<F: (string_view, string_view) => bool>(Token t, string_view algorithm, F check) throws JwtError` | `Unsigned` for `none`, `WrongAlgorithm` when the token names another algorithm, `BadSignature` when `check(signingInput, signature)` is false |
+| `AcceptUnsigned` | `function AcceptUnsigned(Token t) throws JwtError` | accepts `alg: none` with an empty signature, on purpose |
+| `Checks` | `struct Checks { long now; long leeway; string issuer; string audience; bool needExpiry }`, `Checks(long now, long leeway = 0)` | what `Validate` checks; `""` leaves `issuer` or `audience` unchecked; `needExpiry` (true) refuses a token with no `exp` |
+| `Validate` | `function Validate(Token t, Checks c) throws JwtError` | `Expired`, `NotYetValid`, `WrongIssuer`, `WrongAudience`, `MissingClaim(name)` |
+| `Header` | `function Header(string_view algorithm) -> dynamic` | `{"alg":algorithm,"typ":"JWT"}` |
+| `Encode` | `function Encode<F: (string_view) => string>(dynamic header, dynamic claims, F sign) -> string throws JwtError` | header and claims as JSON (no spaces), base64url, then `sign(signingInput)`'s bytes; `Unsigned` for `alg: none` |
+| `EncodeUnsigned` | `function EncodeUnsigned(dynamic claims) -> string throws JwtError` | `{"alg":"none"}` and an empty third part |
+| `JwtError` | `enum JwtError { Malformed(string_view why), BadHeader(string why), BadClaims(string why), Unsigned, WrongAlgorithm(string got), BadSignature, Expired, NotYetValid, WrongIssuer, WrongAudience, MissingClaim(string_view name) }` | what went wrong |
+| `Describe` | `function Describe(JwtError e) -> string` | `"the token has expired (exp)"` |
+
+The example token of RFC 7519 section 3.1 (its HS256 signature is not checked here: that needs okay.crypto):
+
+```okayscript run
+import okay.jwt
+
+function main() {
+    string_view text = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    try {
+        jwt.Token t = try jwt.Decode(text)
+        print($"{t.Algorithm()} {t.Issuer() ?? "none"} {t.Expires() ?? 0} {t.signature.Length()} bytes")
+        print(t.claims["http://example.com/is_root"].AsBool())
+        try jwt.Validate(t, jwt.Checks(1300819380, 60))
+        print("valid within a minute of leeway")
+        try jwt.Validate(t, jwt.Checks(1300819440, 60))
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+    try {
+        jwt.Token _bad = try jwt.Decode("eyJhbGciOiJIUzI1NiJ9.e30")
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+}
+```
+
+```output
+HS256 joe 1300819380 32 bytes
+true
+valid within a minute of leeway
+the token has expired (exp)
+malformed token: two parts (a token has three: header.payload.signature)
+```
+
+## okay.supabase
+
+File: `okayscript/okay/supabase.okay`; `import okay.supabase`. **Implemented** on linux-x64 (query building also run
+on linux-arm64 and through the Windows stand-ins); tests `run/supabase_query` and `run/supabase_client`. **Not usable
+with a hosted Supabase project yet**: those are https only, and okay.http has no TLS, so `NewClient` refuses an
+`https://` URL with `NoTls`. It works with any `http://` URL (a local Supabase, or a proxy in front of one). The
+client was tested against a stand-in server written for the test, not against real PostgREST or Supabase Auth.
+
+A client for Supabase's REST API (PostgREST, under `/rest/v1`) and its Auth API (GoTrue, under `/auth/v1`) over
+okay.http, written from the PostgREST and Supabase Auth API documentation. Every request carries `apikey: <key>` and
+`Authorization: Bearer <the user's access token, or the key when there is none>`, on a new connection.
+
+**Queries.** `From(table)` and chained calls build the path: filters `column=operator.value` in the order they are
+added (`Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `Like`, `ILike` (`*` stands for `%`), `Is`, `In`, `Contains` (`cs`),
+`ContainedBy` (`cd`), `Not`, and any other operator through `Filter`), logic trees (`Or`, `And`, `NotOr`, `NotAnd`
+of conditions made by `Condition`, `ConditionIn`, `AllOf`, `AnyOf`, `Negate`), `Select`, `Order`, `Limit`,
+`Offset`, `OnConflict`, `Columns`, the `Range` header and `CountExact` (`Prefer: count=exact`). The path is
+`/rest/v1/table?select=...&filters...&order=...&limit=...&offset=...&on_conflict=...&columns=...`.
+
+**Encoding.** Inside an `in` list, a `cs`/`cd` array and a condition, a value holding `, . : ( ) * { }`, a double
+quote, a backslash or white space, or empty, or the word `null`, goes in double quotes, with `"` and `\` after a
+backslash (PostgREST's reserved characters; in `like` and `ilike` conditions a `*` is the wildcard and is not
+quoted, and an `is` value is never quoted). A plain filter's value is not quoted. Then names and values are
+percent-encoded byte by byte (RFC 3986), all but letters, digits, `- . _ ~` and the syntax characters `( ) , : * !`:
+`"` is `%22`, a space `%20`, `{` `%7B`, `é` `%C3%A9`.
+
+**Replies.** REST calls give a `Result`: the status, the body (JSON text), `count` (the total of `Content-Range`, -1
+when there is none) and, for a status of 400 or more, `code` and `message` from the error body. An error status is not
+thrown: `Check()` throws it as `Api`. Auth calls throw `Api(status, code, message)` for an error status, and parse the
+session JSON (`access_token`, `token_type`, `expires_in`, `expires_at`, `refresh_token`, `user`). The access token is a
+JWT ([okay.jwt](#okayjwt) reads it; its signature needs okay.crypto).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `NewClient` | `function NewClient(string_view url, string_view apiKey) -> Client throws SupabaseError` | `http://host[:port][/path]` (a `/` at the end dropped); `NoTls` for `https://`, `BadUrl` otherwise |
+| `Client` | `struct Client { string url; string apiKey; string accessToken; long timeout }` | `accessToken` `""`: the key is the bearer; `timeout` in milliseconds per wait (10000) |
+| `.Get`, `.Delete` | `.Get(Query q) -> Result`, `.Delete(Query q, bool returnRows = false) -> Result` (both `throws SupabaseError`) | GET the rows; DELETE the rows the filters select |
+| `.Insert`, `.Upsert`, `.Update` | `.Insert(Query q, string_view rows, bool returnRows = true) -> Result`, same for `Upsert` and `Update` | POST (`Prefer: return=representation` with `returnRows`); POST with `resolution=merge-duplicates`; PATCH |
+| `.Rpc` | `.Rpc(string_view name, string_view args) -> Result` | POST `/rest/v1/rpc/name` with the JSON arguments |
+| `.SignUp` | `.SignUp(string_view email, string_view password) -> Session` | POST `/auth/v1/signup`; without a session (email to confirm) `accessToken` is `""` and `user` is the new user |
+| `.SignInWithPassword` | `.SignInWithPassword(string_view email, string_view password) -> Session` | POST `/auth/v1/token?grant_type=password` |
+| `.Refresh` | `.Refresh(string_view refreshToken) -> Session` | POST `/auth/v1/token?grant_type=refresh_token` |
+| `.GetUser` | `.GetUser(string_view token = "") -> User` | GET `/auth/v1/user` with that token (`""`: the client's) |
+| `.SignOut`, `.Recover` | `.SignOut(string_view token = "")`, `.Recover(string_view email)` | POST `/auth/v1/logout`; POST `/auth/v1/recover` |
+| `From` | `function From(string_view table) -> Query` | a query on a table or view |
+| `Query` | `.Select(cols)`, `.Eq/.Neq/.Gt/.Gte/.Lt/.Lte/.Like/.ILike/.Is(col, value)`, `.In/.Contains/.ContainedBy(col, string_view[] values)`, `.Filter/.Not(col, op, value)`, `.Or/.And/.NotOr/.NotAnd(string_view[] conditions)`, `.Order(col, bool descending = false, int nulls = NULLS_DEFAULT)`, `.Limit(n)`, `.Offset(n)`, `.Range(from, to)`, `.CountExact()`, `.OnConflict(cols)`, `.Columns(cols)` | each gives the query back; `NULLS_FIRST`, `NULLS_LAST`; `Range(10, -1)` is `10-` |
+| | `.Path() -> string`, `.QueryText() -> string`, `.RangeText() -> string` | the request path, its query string, the `Range` value |
+| `Condition`, `ConditionIn` | `function Condition(string_view column, string_view op, string_view value) -> string`, `ConditionIn(column, string_view[] values)` | `age.lt.18`, `id.in.(1,2)` |
+| `AllOf`, `AnyOf`, `Negate` | `function AllOf(string_view[] conditions) -> string` | `and(...)`, `or(...)`, `not.` before a condition |
+| `Quote`, `Encode`, `AppendEncoded` | `function Quote(string_view v, bool wildcard = false) -> string`, `Encode(string_view text) -> string` | the quoting and the percent-encoding above |
+| `TotalOf` | `function TotalOf(string_view contentRange) -> long` | `"0-24/3573458"` gives 3573458; `*` or bad text -1 |
+| `Result` | `struct Result { int status; string body; long count; string code; string message }`, `.Ok()`, `.Check()`, `.Json() -> dynamic` | `Json` throws `BadReply` for a body that is not JSON |
+| `Session`, `User` | `struct Session { accessToken; refreshToken; tokenType; expiresIn; expiresAt; User user }`, `struct User { id; email; phone; role; dynamic raw }` | `ParseSession(string_view body, bool needToken = true) -> Session` reads one |
+| `SupabaseError` | `enum SupabaseError { NoTls, BadUrl(string why), Http(http.HttpError e), Api(int status, string code, string message), BadReply(string why) }` | what went wrong |
+| `Describe` | `function Describe(SupabaseError e) -> string` | `"400 invalid_grant: Invalid login credentials"` |
+
+```okayscript run
+import okay.supabase
+
+function main() {
+    supabase.Query q = supabase.From("people").Select("id,name").Gte("age", "18")
+        .In("name", ["Hebdon,John", "Ada"]).Order("age", true, supabase.NULLS_LAST).Limit(10)
+    print(q.Path().AsStr())
+    string young = supabase.Condition("age", "lt", "18")
+    string old = supabase.Condition("age", "gt", "65")
+    print(supabase.From("people").Or([young.AsStr(), old.AsStr()]).Path().AsStr())
+    try {
+        supabase.Client _c = try supabase.NewClient("https://example.supabase.co", "key")
+    } catch (supabase.SupabaseError e) {
+        print(supabase.Describe(e).AsStr())
+    }
+}
+```
+
+```output
+/rest/v1/people?select=id,name&age=gte.18&name=in.(%22Hebdon,John%22,Ada)&order=age.desc.nullslast&limit=10
+/rest/v1/people?or=(age.lt.18,age.gt.65)
+https needs TLS, which okay.http does not have yet (only http:// URLs work for now)
+```
+
+## okay.bigint
+
+File: `okayscript/okay/bigint.okay`; `import okay.bigint`. **Implemented** on all three targets (linux-x64 run here;
+windows-x64 run with the kernel32 stand-ins; linux-arm64 compiled, its run is unverified). Whole numbers of any size:
+`BigInt`, a sign and a magnitude of 32-bit limbs, always normalised (no zero limb at the top; zero is never negative),
+so equal numbers have equal fields. Written from Knuth, *The Art of Computer Programming*, volume 2, section 4.3.1
+(algorithms A, S, M and D, with D's normalisation, q-hat test and add-back step) and 4.4 (radix conversion).
+Multiplication is the schoolbook method (no Karatsuba), so it takes time in proportion to the product of the lengths.
+`BigInt` lists `Equality`, `Hashing`, `Copying`, `Ordered` and `Text`: `==`, `<`, `Hash()`, `Copy()` (a `BigInt` owns
+its limbs, so assigning one moves it), `print(x)` and `$"{x}"` (decimal) all work. The operators `+ - * / %` and unary
+`-` call `Plus`, `Minus`, `Times`, `Divide`, `Remainder` and `Negate`.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Zero`, `FromLong`, `FromULong` | `function FromLong(long v) -> BigInt` | the value | |
+| `Parse` | `function Parse(string_view text) -> BigInt throws ParseError` | an optional `+` or `-`, then one or more digits 0-9 (leading zeros allowed; no spaces or `_`) | `ParseError` |
+| `ParseHex` | `function ParseHex(string_view text) -> BigInt throws ParseError` | an optional sign, an optional `0x` or `0X`, then hex digits in either case | `ParseError` |
+| `ParseError`, `Describe` | `enum ParseError { Invalid(long at, string_view reason) }` | "at byte N: reason" (the offset from 0): `no digits`, `not a decimal digit`, `not a hex digit` | |
+| `Sign`, `IsZero`, `IsNegative`, `IsEven`, `IsOdd` | `function Sign(this) -> int` | -1, 0 or 1; the tests | |
+| `BitLength` | `function BitLength(this) -> unsigned long` | how many bits \|value\| needs (0 for zero) | |
+| `Compare` | `function Compare(this, BigInt other) -> int` | -1, 0 or 1 (what `<` and the others use) | |
+| `Plus`, `Minus`, `Times`, `Negate`, `Abs` | `function Plus(this, BigInt other) -> BigInt` | `+`, `-`, `*`, unary `-`, \|x\| | |
+| `Divide`, `Remainder`, `DivMod` | `function DivMod(this, BigInt other) -> (BigInt, BigInt)` | the quotient rounded toward zero and the remainder with the dividend's sign, as `/` and `%` on `long` (-7 / 2 is -3, -7 % 2 is -1) | a zero divisor panics, as for `long` |
+| `FloorDivMod` | `function FloorDivMod(this, BigInt other) -> (BigInt, BigInt)` | the quotient rounded toward minus infinity and the remainder with the divisor's sign (-7, 2 gives -4, 1) | a zero divisor panics |
+| `Pow` | `function Pow(this, unsigned long e) -> BigInt` | this^e by squaring (0^0 is 1) | |
+| `Gcd` | `function Gcd(BigInt a, BigInt b) -> BigInt` | the greatest common divisor of \|a\| and \|b\| (Euclid; `Gcd(0, 0)` is 0) | |
+| `ShiftLeft`, `ShiftRight` | `function ShiftRight(this, unsigned long n) -> BigInt` | times 2^n; divided by 2^n rounded toward minus infinity (as `>>` on `long`: -1 shifted right stays -1) | |
+| `And`, `Or`, `Xor`, `Not`, `Bit` | `function And(this, BigInt other) -> BigInt` | on the two's complement form, where a negative number has endless 1 bits on the left (as `&`, `\|`, `^`, `~` on `long`: -12 & 10 is 0, `Not` is -x - 1); `Bit(k)` is bit k of that form | |
+| `ToLong`, `ToULong` | `function ToLong(this) -> long?` | the value, or `None` when it does not fit (also for a negative value in `ToULong`) | |
+| `ToText`, `ToHex`, `AppendText` | `function ToHex(this) -> string` | decimal digits; lower-case hex digits of the magnitude with `-` before a negative value and no `0x` | |
+
+```okayscript run
+import okay.bigint
+
+bigint.BigInt f = bigint.FromLong(1)
+for (long i = 2; i <= 30; i++) {
+    f = f * bigint.FromLong(i)
+}
+print(f)
+print(bigint.FromLong(2).Pow(128))
+var (q, r) = f.DivMod(bigint.FromLong(1000000007))
+print($"{q} {r}")
+print(bigint.FromLong(-7).FloorDivMod(bigint.FromLong(2)))
+try {
+    print(try bigint.ParseHex("-0xFF") + try bigint.Parse("12x"))
+} catch (bigint.ParseError e) {
+    print(bigint.Describe(e))
+}
+print(f.ToLong())
+```
+
+```output
+265252859812191058636308480000000
+340282366920938463463374607431768211456
+265252857955421052948361 109361473
+(-4, 1)
+at byte 2: not a decimal digit
+None
+```
+
+## okay.decimal
+
+File: `okayscript/okay/decimal.okay`; `import okay.decimal`. **Implemented** on all three targets (linux-x64 run here;
+windows-x64 run with the kernel32 stand-ins; linux-arm64 compiled, its run is unverified). Exact decimal numbers for
+money and anything else counted in fixed steps: a `Decimal` is units × 10^-scale, the units in a `long` and the scale
+from 0 to `MAX_SCALE` (18) digits after the point, so 0.1 + 0.2 is exactly 0.3. Every operation is checked: a result
+that does not fit a `long` is `DecimalError.Overflow` in every build, never a wrapped value. A product or quotient
+whose middle steps pass a `long` is worked out exactly with okay.bigint. The rounding directions are IEEE 754-2008's
+(section 4.3) applied to decimal digits; the rest is our own design. `Decimal` lists `Equality`, `Hashing`, `Ordered`
+and `Text`: `==` and `<` compare values across scales (1.5 == 1.50, with equal hashes), and `print` writes the text.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Rounding` | `enum Rounding { HalfEven, HalfUp, Down, Floor, Ceiling, Up }` | to the nearer step with ties to even (banker's) or away from zero; toward zero; toward minus or plus infinity; away from zero | |
+| `FromUnits` | `function FromUnits(long units, int scale) -> Decimal throws DecimalError` | units × 10^-scale | `BadScale` |
+| `FromLong`, `FromCents` | `function FromCents(long cents) -> Decimal` | a whole number; a count of hundredths (1999 is 19.99) | |
+| `Parse` | `function Parse(string_view text) -> Decimal throws DecimalError` | an optional sign, one or more digits, then optionally `.` and 1 to 18 digits; the scale is the number of digits after the point. No exponent, spaces or separators (`.5` and `1.` are refused) | `Invalid(at, reason)`; `Overflow` when the digits do not fit a `long` |
+| `Units`, `Scale`, `Sign`, `IsZero` | `function Units(this) -> long` | the parts and tests | |
+| `Compare`, `Equals`, `Hash` | `function Compare(this, Decimal other) -> int` | by value across scales | |
+| `Add`, `Sub` | `function Add(this, Decimal other) -> Decimal throws DecimalError` | exact; the result has the larger scale | `Overflow` |
+| `Negate`, `Abs` | `function Negate(this) -> Decimal throws DecimalError` | | `Overflow` for the smallest `long` |
+| `Mul` | `function Mul(this, Decimal other, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError` | the product rounded once to `resultScale` digits | `Overflow`, `BadScale` |
+| `Div` | `function Div(this, Decimal other, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError` | the quotient rounded once, from its exact remainder | `DivideByZero`, `Overflow`, `BadScale` |
+| `PercentOf` | `function PercentOf(this, Decimal percent, int resultScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError` | this × percent / 100 | `Overflow`, `BadScale` |
+| `Rescale` | `function Rescale(this, int newScale, Rounding mode = Rounding.HalfEven) -> Decimal throws DecimalError` | exact to more digits, rounded to fewer | `Overflow`, `BadScale` |
+| `Allocate` | `function Allocate(this, long parts) -> List<Decimal> throws DecimalError` | `parts` parts at this scale adding up to exactly this; the first ones get one unit more (100.00 in 3 is 33.34, 33.33, 33.33) | `BadShares` for fewer than 1 part |
+| `AllocateByRatios` | `function AllocateByRatios(this, long[] ratios) -> List<Decimal> throws DecimalError` | one part per ratio, adding up to exactly this, by the largest-remainder method: each gets the whole units of its exact share, and the units left go one each to the largest remainders (the earlier part on a tie) | `BadShares` for no ratios, a negative one, or a zero sum |
+| `ToCents` | `function ToCents(this, Rounding mode = Rounding.HalfEven) -> long throws DecimalError` | the value in hundredths | `Overflow` |
+| `ToText`, `AppendText` | `function ToText(this) -> string` | exactly `scale` digits after the point (`-12.50`, `0.005`, `7`) | |
+| `DecimalError`, `Describe` | `enum DecimalError { Overflow, DivideByZero, BadScale(int scale), BadShares, Invalid(long at, string_view reason) }` | a sentence for each | |
+
+```okayscript run
+import okay.decimal
+
+try {
+    decimal.Decimal a = try decimal.Parse("0.1")
+    decimal.Decimal b = try decimal.Parse("0.2")
+    decimal.Decimal sum = try a.Add(b)
+    print($"{sum} {sum == decimal.FromUnits(30, 2) catch a}")
+    decimal.Decimal price = try decimal.Parse("19.99")
+    decimal.Decimal tax = try decimal.Parse("7.5")
+    print(try price.PercentOf(tax, 2))
+    print(try decimal.FromLong(1).Div(decimal.FromLong(3), 2, decimal.Rounding.Ceiling))
+    decimal.Decimal half = try decimal.Parse("2.5")
+    print(try half.Rescale(0))
+    decimal.Decimal pot = try decimal.Parse("100.00")
+    print(try pot.Allocate(3))
+    long[3] ratios = [1, 2, 3]
+    print(try decimal.FromCents(1000).AllocateByRatios(ratios))
+    print(try decimal.Parse("1.2.3"))
+} catch (decimal.DecimalError e) {
+    print(decimal.Describe(e))
+}
+```
+
+```output
+0.3 true
+1.50
+0.34
+2
+[33.34, 33.33, 33.33]
+[1.67, 3.33, 5.00]
+at byte 3: not a decimal digit
+```
+
+## okay.protobuf
+
+File: `okayscript/okay/protobuf.okay`; `import okay.protobuf`. **Implemented** (built and tested on linux-x64; nothing in it
+is target-specific). The Protocol Buffers wire format without a schema, written from the "Encoding" page of the Protocol Buffers
+documentation: records of a tag (field number << 3 | wire type) and a value; varints of 7 bits a byte, lowest first,
+at most 10 bytes; wire types 0 VARINT, 1 I64, 2 LEN, 5 I32 (3 and 4, groups, are deprecated: the reader skips a whole
+group and decodes none); negative `int32`/`int64` as 10-byte varints; ZigZag for `sint32`/`sint64`; field numbers 1 to
+2^29 - 1; packed repeated fields as one LEN record. The program knows its own message layout and calls the matching
+write or read for each field.
+
+`Writer` (its bytes are the public field `bytes`, or `AsStr()`). A field number of 0 or above `MAX_FIELD` panics (a
+mistake in the program).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `UInt64`, `UInt32`, `Int64`, `Int32`, `SInt64`, `SInt32`, `Bool`, `Enum` | `function UInt64(ref this, unsigned int field, unsigned long v)` (the value's own type for each) | one VARINT record |
+| `Fixed32`, `Fixed64`, `SFixed32`, `SFixed64`, `Float`, `Double` | `function Double(ref this, unsigned int field, double v)` | one I32 or I64 record (little-endian) |
+| `Bytes`, `String` | `function Bytes(ref this, unsigned int field, string_view v)` | one LEN record |
+| `Message` | `function Message(ref this, unsigned int field, Writer sub)` | another Writer's bytes as a LEN record |
+| `BeginMessage`, `EndMessage` | `function BeginMessage(ref this, unsigned int field)` | an embedded message written in place: its length goes in front at `EndMessage` (nothing is written twice); they nest. `EndMessage` with none open panics |
+| `BeginPacked`, `EndPacked`, `RawVarint`, `RawFixed32`, `RawFixed64` | | a packed field written value by value |
+| `PackedUInt64`, `PackedUInt32`, `PackedInt64`, `PackedInt32`, `PackedSInt64`, `PackedSInt32`, `PackedFixed32`, `PackedFixed64`, `PackedFloat`, `PackedDouble` | `function PackedUInt32(ref this, unsigned int field, unsigned int[] values)` | one packed LEN record (nothing for no values) |
+| `Tag`, `Clear`, `Length`, `OpenCount` | | a tag alone; empty the writer (keeps its room); its size; open `BeginMessage`s |
+
+`Reader` over a `string_view`. `Next` checks each record whole before anything is read from it, so no input makes it
+panic or read outside the bytes; every mistake is a `ReadError` with the byte offset.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Reader` | `Reader(string_view bytes)` | a reader over a whole message | |
+| `Next` | `function Next(ref this) -> bool throws ReadError` | moves to the next record (past an unread value: that is how unknown fields are skipped); false at the end | truncated or too-long varints, a length past the end, a cut fixed value, wire type 6 or 7, field 0 or above 2^29 - 1, an end group with no matching start, groups over 64 deep |
+| `Number`, `Wire`, `Offset`, `AtEnd` | | the record's field number, `WireType`, the offset of its tag; whether all is read | |
+| `ReadUInt64`, `ReadUInt32`, `ReadInt64`, `ReadInt32`, `ReadSInt64`, `ReadSInt32`, `ReadBool`, `ReadEnum` | `function ReadUInt64(this) -> unsigned long throws ReadError` | a VARINT value (the 32-bit ones keep the low 32 bits) | `WrongWireType` for another wire type |
+| `ReadFixed32`, `ReadFixed64`, `ReadSFixed32`, `ReadSFixed64`, `ReadFloat`, `ReadDouble` | | an I32 or I64 value | `WrongWireType` |
+| `ReadBytes` | `function ReadBytes(this) -> string_view throws ReadError` | a LEN value's bytes (a view of the input; not checked as UTF-8) | `WrongWireType` |
+| `ReadMessage` | `function ReadMessage(this) -> Reader throws ReadError` | a reader over an embedded message; its errors keep the outer offsets | `WrongWireType` |
+| `ReadPackedVarints`, `ReadPackedUInt32`, `ReadPackedFixed32`, `ReadPackedFixed64` | `function ReadPackedVarints(this, ref List<unsigned long> out) throws ReadError` | a packed field's values added to `out`; an unpacked record of the same field gives its one value | truncated varint; `BadPackedLength` (fixed sizes) |
+| `Decode`, `Dump` | `function Decode(string_view message) -> List<Record> throws ReadError` | every record (number, wire type, offset, value or bytes), and the same as text, one line each, to look at a message | as `Next` |
+| `ZigZag32`, `ZigZag64`, `UnZigZag32`, `UnZigZag64`, `VarintSize`, `AppendVarint` | | the encodings on their own | |
+| `ReadError`, `ErrorKind`, `Describe`, `KindText` | `enum ReadError { Invalid(unsigned long offset, ErrorKind kind) }` | "byte N: what was wrong" | |
+
+```okayscript run
+import okay.protobuf
+import okay.text
+
+var w = protobuf.Writer()
+w.UInt64(1, 150)
+w.String(2, "testing")
+w.BeginMessage(3)
+w.SInt32(1, -2)
+w.EndMessage()
+print(text.HexEncode(w.AsStr()))
+try {
+    var r = protobuf.Reader(w.AsStr())
+    while (try r.Next()) {
+        if (r.Number() == 1) {
+            print("id", try r.ReadUInt64())
+        } else if (r.Number() == 2) {
+            print("name", try r.ReadBytes())
+        } else {
+            print("skipped field", r.Number(), "at byte", r.Offset())
+        }
+    }
+    var cut = protobuf.Reader("\x12\x07test")
+    while (try cut.Next()) {}
+} catch (protobuf.ReadError e) {
+    print(protobuf.Describe(e))
+}
+```
+
+```output
+089601120774657374696e671a020803
+id 150
+name testing
+skipped field 3 at byte 12
+byte 1: a length is more than the bytes left
+```
+
+Tests: `run/protobuf_wire` (the Encoding page's examples, boundary values, ZigZag, every writer, in-place and separate
+sub-messages), `run/protobuf_read` (the examples read back, packed and unpacked, groups skipped, every error with its
+offset, 2000 random records written and read back).
+
+## okay.tiles
+
+File: `okayscript/okay/tiles.okay`; `import okay.tiles`. **Implemented** (built and tested on linux-x64; nothing in it
+is target-specific). Web Mercator (EPSG:3857: a sphere of radius 6378137 m) and the XYZ tile grid of web maps, written
+from the EPSG:3857 definition, the OpenStreetMap wiki page "Slippy map tilenames" and the Bing Maps "Tile System"
+article (quadkeys). Zoom z has 2^z x 2^z tiles, x from 0 at 180 degrees west, y from 0 at the north edge; zoom levels
+are 0 to 30. Wherever a tile is found, latitudes are clamped to +-`MAX_LATITUDE` (85.0511287798 degrees, where the
+map is square) and longitudes to +-180, so every point falls in a tile (a point on an edge takes the tile east or south
+of it; the last row and column take the grid's edges). Tile-taking functions check the tile is on its grid.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Tile` | `struct Tile { int z, long x, long y }` | a tile; prints as `z/x/y`; `Equals` and `Hash` (a `Map` key) | |
+| `Bounds` | `struct Bounds { double west, south, east, north }` | an area in degrees, or in metres (west the smallest x, south the smallest y) | |
+| `LonLatToMeters`, `MetersToLonLat` | `function LonLatToMeters(double lon, double lat) -> (double, double)` | degrees to EPSG:3857 metres (latitude clamped) and back | |
+| `TileAt`, `TileAtMeters` | `function TileAt(double lon, double lat, int z) -> Tile throws TileError` | the tile holding a point | `BadZoom`, `BadCoordinate` (NaN, infinite) |
+| `FractionalTile`, `FractionalTileMeters` | `function FractionalTile(double lon, double lat, int z) -> (double, double) throws TileError` | the point on the grid in tiles, 0 to 2^z each way | as `TileAt` |
+| `TileBounds`, `TileMeters` | `function TileBounds(Tile t) -> Bounds throws TileError` | a tile's edges in degrees, in metres | `BadTile`, `BadZoom` |
+| `Key`, `ParseKey` | `function ParseKey(string_view key) -> Tile throws TileError` | `"z/x/y"` and back | `BadKey` (byte offset), `BadZoom`, `BadTile` |
+| `Quadkey`, `QuadkeyToTile` | `function Quadkey(Tile t) -> string throws TileError` | the Bing quadkey (tile 3,5 at level 3 is `"213"`; zoom 0 is `""`) and back | `BadQuadkey` (offset of a character not 0-3, or more than 30) |
+| `Parent`, `Children`, `Ancestor` | `function Children(Tile t) -> Tile[4] throws TileError` | one level up; the four one level down in quadkey order; the tile at a lower zoom that holds it | `BadZoom` at the top or bottom of the tree |
+| `Covering`, `CoveringMeters` | `function Covering(Bounds box, int z) -> TileRange throws TileError` | the tiles of zoom z over a box, as a `TileRange` (`Count()`, `foreach`, row by row; `minX` ... `maxY`); a box ending exactly on a tile edge does not take the tile past it | `BadBounds` (west > east or south > north: a box across 180 degrees is two boxes), `BadCoordinate`, `BadZoom` |
+| `CoveringList` | `function CoveringList(Bounds box, int z, unsigned long cap) -> List<Tile> throws TileError` | the same as a list | `TooManyTiles(count, cap)` before anything is made |
+| `GridOf` | `function GridOf(Tile t, unsigned int extent) -> Grid throws TileError` | a tile's own grid of extent x extent units, y down (vector tiles use 4096) | `BadExtent` (not 1 to 2^20), `BadTile` |
+| `Grid.Local`, `LocalFraction`, `LocalMeters`, `ToLonLat` | `function Local(this, double lon, double lat) -> (long, long)` | a point's whole-number coordinates in the tile (rounded; points outside the tile go below 0 or past extent), unrounded, from metres; and back to degrees | |
+| `Check`, `CheckZoom`, `TilesPerSide`, `ClampLatitude` | | the checks and the grid's size on their own | |
+| `TileError`, `Describe` | `enum TileError { BadZoom(long), BadTile(int, long, long), BadCoordinate, BadBounds, BadQuadkey(unsigned long), BadKey(unsigned long), TooManyTiles(unsigned long, unsigned long), BadExtent(unsigned int) }` | the mistake in words | |
+
+Constants: `EARTH_RADIUS` (6378137.0), `HALF_WORLD` (pi times it: 20037508.342789244 m), `MAX_LATITUDE`, `MAX_ZOOM` (30).
+
+```okayscript run
+import okay.tiles
+
+try {
+    var t = try tiles.TileAt(-79.3832, 43.6532, 10)
+    print(t, try tiles.Quadkey(t), try tiles.Parent(t))
+    var b = try tiles.TileBounds(t)
+    print($"west {b.west:.4} north {b.north:.4}")
+    var g = try tiles.GridOf(t, 4096)
+    print(g.Local(-79.3832, 43.6532))
+    var (x, y) = tiles.LonLatToMeters(-79.3832, 43.6532)
+    print($"{x:.1} {y:.1}")
+    print(try tiles.QuadkeyToTile("213"))
+    print(try tiles.TileAt(0.0, 0.0, 31))
+} catch (tiles.TileError e) {
+    print(tiles.Describe(e))
+}
+```
+
+```output
+10/286/373 0302231312 9/143/186
+west -79.4531 north 43.8345
+(815, 2924)
+-8836897.4 5411930.0
+3/3/5
+zoom 31 is outside 0 to 30, or past the top or bottom of the tile tree
+```
+
+Tests: `run/tiles_grid` (hand-worked tiles, metres and bounds, the Bing quadkey example, tile-local coordinates, the
+grid's edges at zoom 0, 1 and 30, coverings, every error, and 3000 random points checked against their tiles).
+
+## okay.mvt
+
+File: `okayscript/okay/mvt.okay`; `import okay.mvt` (it uses [okay.protobuf](#okayprotobuf)). **Implemented** (built
+and tested on linux-x64; nothing in it is target-specific). Mapbox Vector Tiles, written from the Mapbox Vector Tile
+Specification 2.1: a tile's layers (name, features, keys, values, extent, version 2), features (optional id, tags,
+type, geometry) and values (string, float, double, int64, uint64, sint64, bool); geometry as MoveTo/LineTo/ClosePath
+commands with ZigZag-encoded differences from a cursor, in whole-number tile coordinates (x right, y down). An exterior
+ring has a positive area by the surveyor's formula (it looks clockwise with y down), an interior ring a negative one.
+The writer takes coordinates already in tile space (`okay.tiles` `Grid.Local` makes them) and does not clip or simplify.
+It does what the specification says an encoder must or should: drops repeated consecutive points and a ring's closing
+point, drops lines of fewer than 2 points and rings of fewer than 3 points or of no area (and the holes of a dropped
+exterior ring), turns each ring to its role's winding, and keeps each key and value once per layer.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Point` | `struct Point { int x, int y }` | a point on the tile's grid | |
+| `Value` | `enum Value { Text(string s), Float(float f), Double(double d), Int(long i), UInt(unsigned long u), SInt(long z), Bool(bool b) }` | a property's value (`Int` is int64, `SInt` sint64) | |
+| `GeomType` | `enum GeomType : unsigned int { Unknown, Point, LineString, Polygon }` | the feature types (0 to 3) | |
+| `Feature` | `mvt.Feature()`; fields `hasId`, `id`, `type`, `parts` (`List<List<Point>>`), `exterior` (`List<bool>`), `keys`, `values` | a feature; `parts` holds all points in one part, or one part per line or ring; `exterior` says which rings are exterior | |
+| `Feature.AddPoint`, `AddLine`, `AddPolygon`, `AddHole` | `function AddPolygon(ref this, Point[] ring)` | geometry (several of one kind make a multi-geometry; a hole belongs to the polygon before it) | |
+| `Feature.SetId`, `Set`, `Get` | `function Set(ref this, string_view key, Value v)`, `function Get(this, string_view key) -> Value?` | the id; a property; a property's value | |
+| `LayerBuilder` | `LayerBuilder(string_view name, unsigned int extent = 4096)` | a layer being built; `FeatureCount`, `KeyCount`, `ValueCount` | |
+| `LayerBuilder.Add` | `function Add(ref this, Feature f) throws BuildError` | encodes the feature into the layer | `MixedGeometry`, `HoleWithoutPolygon`, `EmptyGeometry` (nothing left to write), `CoordinateOutOfRange` (beyond +-2^29); nothing is added |
+| `TileBuilder` | `TileBuilder()`; `function AddLayer(ref this, LayerBuilder layer) throws BuildError`; `AsStr()`, `Length()` | the tile's bytes, layer by layer | `EmptyLayer`, `DuplicateLayer` (a name used twice), `BadExtent` (0) |
+| `Decode` | `function Decode(string_view bytes) -> Tile throws DecodeError` | `Tile { List<Layer> layers }`, `Layer { name, version, extent, features }`, each `Feature` with its points (rings without the closing point), ring roles from their areas, and properties; unknown fields are skipped | `DecodeError.Wire` (okay.protobuf's error), or `Invalid(offset, reason)`: an unknown command id, a count past the end, a ClosePath with a count other than 1, a MoveTo or LineTo of count 0, geometry that breaks its type's rules, a first ring that is not exterior, coordinates past 32 bits, an unknown value type or a value with no type or two, tags not in pairs or past the keys or values, no geometry, a geometry type above 3, a layer with no name, a version other than 1 or 2, extent 0, two layers of one name |
+| `RingArea2`, `Command` | `function RingArea2(Point[] ring) -> long` | twice a ring's signed area (surveyor's formula; positive is exterior); a command integer | |
+| `BuildError`, `DescribeBuild`, `DecodeError`, `Describe` | | the mistakes in words | |
+
+```okayscript run
+import okay.mvt
+import okay.text
+
+var park = mvt.Feature()
+mvt.Point[4] ring = [mvt.Point { x = 3, y = 6 }, mvt.Point { x = 20, y = 34 }, mvt.Point { x = 8, y = 12 }, mvt.Point { x = 3, y = 6 }]
+park.AddPolygon(ring)  // given anticlockwise and closed: the writer turns it and drops the closing point
+park.SetId(42)
+park.Set("name", mvt.Value.Text(string("park")))
+var layer = mvt.LayerBuilder("parks")
+var tile = mvt.TileBuilder()
+try {
+    try layer.Add(park)
+    try tile.AddLayer(layer)
+} catch (mvt.BuildError e) {
+    print(mvt.DescribeBuild(e))
+}
+print(text.HexEncode(tile.AsStr()))
+try {
+    var t = try mvt.Decode(tile.AsStr())
+    ref var f = t.layers.At(0).features.At(0)
+    print(t.layers[0].name, f.type, f.id, f.parts[0], f.exterior[0], f.Get("name"))
+    var broken = try mvt.Decode("\x1a\x05\x0a\x01")
+    print(broken.layers.Length())
+} catch (mvt.DecodeError e) {
+    print(mvt.Describe(e))
+}
+```
+
+```output
+1a2f0a057061726b731213082a120200001803220909060c120a0c182c0f1a046e616d6522060a047061726b2880207802
+parks Polygon 42 [(3, 6), (8, 12), (20, 34)] true Has(Text(park))
+byte 1: a length is more than the bytes left
+```
+
+Tests: `run/mvt_encode` (the specification's geometry examples to the exact command integers, a whole tile worked by
+hand, cleaning and turning of rings and lines, key and value de-duplication, what the writer refuses), `run/mvt_decode`
+(the examples read back with properties and ring roles, 400 random features written and read back, 32 malformed
+tiles with their errors, and the defaults and skipped extensions).
+
+## okay.geometry
+
+File: `okayscript/okay/geometry.okay`; `import okay.geometry`. **Implemented** on all three targets (tests
+`run/geometry_area`, `geometry_simplify`, `geometry_clip`, `geometry_rings`). Planar geometry on `double` coordinates
+(geography on the sphere is not here). y grows **up**: a counter-clockwise ring (y up) has a positive signed area and
+looks clockwise on a y-down screen or tile. A ring is a `List<Point>` whose last point equals its first; area, centroid
+and point-in-polygon also take one that is not closed. Functions that build rings (simplify, clip, assemble) give
+closed rings and drop rings left with fewer than 3 distinct corners or a zero area. NaN coordinates: areas and
+lengths become NaN, `Box.Expand` skips them, a point with one is never inside, `CheckRing` says `NotFinite`.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Point` | `struct Point { double x, y }` | a point; `==`, `Copy`, `Hash` (-0.0 equals 0.0, so it can be a Map key); prints `(x, y)` | |
+| `Box` | `struct Box { double minX, minY, maxX, maxY }` | closed axis-aligned box; `IsEmpty`, `Width`, `Height`, `Area`, `Center`, `Expand(ref this, Point)`, `ExpandBox`, `Union`, `Intersects` (touching counts), `Contains(Point)`, `ContainsBox`, `Buffer(margin)`; prints `[minX, minY, maxX, maxY]` | |
+| `EmptyBox`, `BoxOf`, `PolygonBox` | `function BoxOf(Point[] pts) -> Box` | the empty box (min above max); the box of points; of a polygon's exterior | |
+| `Line`, `Ring`, `Polygon`, `MultiPolygon`, `PolygonOf` | `type Ring = List<Point>`; `struct Polygon { List<Point> exterior; List<List<Point>> holes }`; `type MultiPolygon = List<Polygon>` | the shapes; `PolygonOf(own exterior)` has no holes | |
+| `SignedArea`, `WindingOf`, `Reverse` | `function SignedArea(Point[] ring) -> double` | shoelace area (positive counter-clockwise); `Winding.CounterClockwise`, `Clockwise` or `Flat`; turn a point list round in place | |
+| `PolygonArea`, `Orient` | `function Orient(ref Polygon p, bool exteriorCounterClockwise = true)` | exterior area less the holes'; wind the exterior one way and the holes the other | |
+| `Centroid`, `RingCentroid`, `Length` | `function Centroid(Polygon p) -> Point?` | area-weighted centre (holes taken out); `None` for zero or NaN area; a line's length | |
+| `Locate`, `LocateInRing`, `ContainsPoint` | `function Locate(Point p, Polygon poly) -> Location` | even-odd rule: `Location.Inside`, `Boundary` (on an edge or a hole's edge, by an exact zero cross product) or `Outside` (also inside a hole); `ContainsPoint` is Inside or Boundary | |
+| `SimplifyDouglasPeucker` | `function SimplifyDouglasPeucker(Point[] line, double tolerance) -> List<Point>` | Douglas & Peucker (1973), iterative (no deep recursion); keeps the ends and points farther than `tolerance` from the segment between kept points (one exactly at it is dropped) | |
+| `SimplifyVisvalingam` | `function SimplifyVisvalingam(Point[] line, double minArea) -> List<Point>` | Visvalingam & Whyatt (1993): drops the smallest effective-area point while below `minArea`, neighbours updated (a recomputed area below the dropped one's takes that area); a priority queue | |
+| `Simplifier`, `SimplifyLine`, `SimplifyRing`, `SimplifyPolygon` | `function SimplifyPolygon(Polygon p, Simplifier how, double tolerance) -> Polygon?` | either method; rings stay closed and collapse to an empty list; a polygon is `None` when its exterior collapses, collapsed holes are dropped | |
+| `ClipRing`, `ClipPolygon` | `function ClipPolygon(Polygon p, Box box, double buffer = 0.0) -> Polygon?` | Sutherland & Hodgman (1974) against the box grown by `buffer`; a concave ring that leaves and comes back stays ONE ring joined by zero-width edges along the box (as the method gives); `None` when nothing is left | |
+| `ClipLine` | `function ClipLine(Point[] line, Box box, double buffer = 0.0) -> List<List<Point>>` | Liang & Barsky (1984); one piece per stretch inside the box; corner touches and NaN segments give nothing | |
+| `SegmentsIntersect`, `RingSelfIntersects` | `function RingSelfIntersects(Point[] ring) -> bool` | closed segments share a point; a ring crosses, touches or folds back on itself (every edge pair: O(n^2)) | |
+| `CheckRing`, `CheckPolygon` | `function CheckRing(Point[] ring) -> RingCheck` | the first of `NotFinite`, `TooFewPoints` (under 4 with the closing one), `NotClosed`, `ZeroArea`, `SelfIntersecting`, else `Valid`; holes are not checked against the exterior | |
+| `AssembleRings` | `function AssembleRings(List<List<Point>> pieces) -> RingAssembly` | joins unordered pieces whose ends meet (any direction) into closed rings; `RingAssembly { rings, unclosed }` (`unclosed`: input indexes of pieces in no ring, sorted). Where more than two pieces meet the first fitting one is taken | |
+| `BuildPolygons` | `function BuildPolygons(List<List<Point>> outerPieces, List<List<Point>> innerPieces) -> PolygonBuild` | OpenStreetMap multipolygons: rings from both sets, each inner ring into the smallest outer that contains it (its first point not on that outer's edge decides); exteriors counter-clockwise, holes clockwise; `PolygonBuild { polygons, unclosedOuter, unclosedInner, orphanInner }` | |
+
+```okayscript run
+import okay.geometry as g
+
+List<g.Point> sq = List<g.Point>()
+sq.Push(g.Point(0.0, 0.0))
+sq.Push(g.Point(4.0, 0.0))
+sq.Push(g.Point(4.0, 4.0))
+sq.Push(g.Point(0.0, 4.0))
+sq.Push(g.Point(0.0, 0.0))
+var poly = g.PolygonOf(sq.Copy())
+print($"{g.PolygonArea(poly)} {g.WindingOf(sq.Items())} {g.Locate(g.Point(4.0, 1.0), poly)}")
+var clipped = g.ClipPolygon(poly, g.Box(2.0, 2.0, 10.0, 10.0))
+if (clipped is Has(c)) {
+    print(c.exterior)
+}
+List<g.Point> zig = List<g.Point>()
+zig.Push(g.Point(0.0, 0.0))
+zig.Push(g.Point(1.0, 0.1))
+zig.Push(g.Point(2.0, -0.1))
+zig.Push(g.Point(3.0, 5.0))
+zig.Push(g.Point(4.0, 0.0))
+print(g.SimplifyDouglasPeucker(zig.Items(), 0.5))
+```
+
+```output
+16.0 CounterClockwise Boundary
+[(2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0), (2.0, 2.0)]
+[(0.0, 0.0), (2.0, -0.1), (3.0, 5.0), (4.0, 0.0)]
+```
+
+## okay.spatial
+
+File: `okayscript/okay/spatial.okay`; `import okay.spatial` (it uses okay.geometry's `Box` and `Point`). **Implemented**
+on all three targets (tests `run/spatial_rtree`, which checks every query against a brute-force scan of 2,000 random
+boxes, and `run/spatial_geohash`). An R-tree of boxes with values, and geohash cells.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `RTree<T>` | `RTree<T>(unsigned long maxEntries = 16)` | an R-tree (Guttman 1984), M children per node at most, m = max(2, 2M/5) at least; entries are numbered in the order they were added | `maxEntries` under 4 panics |
+| `Insert` | `function Insert(ref this, geo.Box box, own T value)` | ChooseLeaf (least enlargement) and the quadratic split | |
+| `Remove` | `function Remove(ref this, geo.Box box, T value) -> bool` | takes out the first entry with this box and value (`==` on T); CondenseTree puts back the entries of nodes left under m; false when there is none. A removed value's memory stays until the tree ends | |
+| `Search`, `SearchPoint` | `function Search(this, geo.Box box) -> List<T>` | the values whose boxes intersect `box` (touching counts) / contain the point, in the tree's order (copies) | |
+| `Nearest` | `function Nearest(this, geo.Point p, unsigned long k) -> List<T>` | the k values with boxes nearest to p, nearest first, ties in entry order (best-first search, Hjaltason & Samet 1999); distance 0 inside a box | |
+| `Length`, `Height`, `Bounds`, `CheckShape` | `function CheckShape(this) -> bool` | entries; levels (1: the root is a leaf); box of everything; Guttman's invariants (one leaf depth, fill m to M, exact boxes) | |
+| `BulkLoad` | `function BulkLoad<T>(geo.Box[] boxes, own List<T> values, unsigned long maxEntries = 16) -> RTree<T>` | Sort-Tile-Recursive packing (Leutenegger, Lopez & Edgington 1997), with even shares per slice and node so every node holds at least m; the tree then takes Insert and Remove | lists of different lengths panic |
+| `BoxDistance2` | `function BoxDistance2(geo.Box b, geo.Point p) -> double` | squared distance from p to the box (0 inside) | |
+| `GeohashEncode` | `function GeohashEncode(double latitude, double longitude, long precision) -> string throws GeohashError` | 1 to 12 characters; bits alternate longitude, latitude; a value on a cell edge goes to the north or east cell | `BadPrecision`, `OutOfRange` (also NaN) |
+| `GeohashDecode` | `function GeohashDecode(string_view hash) -> geo.Box throws GeohashError` | the cell: x longitude, y latitude; `Center()` is the decoded point; capital letters are read as small ones | `Empty`, `TooLong` (over 12), `BadCharacter(position)` (from 1; a, i, l, o are not digits) |
+| `GeohashAdjacent`, `GeohashNeighbours` | `function GeohashAdjacent(string_view hash, long dx, long dy) -> string? throws GeohashError` | the cell dx east, dy north (longitude wraps; past a pole `None`); the 8 around, N, NE, E, SE, S, SW, W, NW, without those past a pole | as `GeohashDecode` |
+| `GeohashError`, `DescribeGeohashError` | `enum GeohashError { BadPrecision(long), OutOfRange, Empty, TooLong(long), BadCharacter(long) }` | the reason in words | |
+
+```okayscript run
+import okay.spatial
+import okay.geometry as geo
+
+spatial.RTree<long> t = spatial.RTree<long>()
+t.Insert(geo.Box(0.0, 0.0, 1.0, 1.0), 10)
+t.Insert(geo.Box(5.0, 5.0, 6.0, 6.0), 20)
+t.Insert(geo.Box(0.5, 0.5, 3.0, 3.0), 30)
+print(t.Search(geo.Box(0.8, 0.8, 0.9, 0.9)).Length())
+print(t.Nearest(geo.Point(4.0, 4.0), 2))
+try {
+    print(try spatial.GeohashEncode(57.64911, 10.40744, 11))
+    print(try spatial.GeohashNeighbours("s"))
+    print(try spatial.GeohashDecode("ezs4a"))
+} catch (spatial.GeohashError e) {
+    print(spatial.DescribeGeohashError(e))
+}
+```
+
+```output
+2
+[20, 30]
+u4pruydqqvj
+[u, v, t, m, k, 7, e, g]
+character 5 is not a geohash digit
+```
+
+## okay.jobs
+
+File: `okayscript/okay/jobs.okay`; `import okay.jobs`. Status: **Implemented**, tested on all three targets
+(`run/jobs_cron`, `run/jobs_queue`). Scheduled tasks and a job queue for long-running programs. Written from the POSIX
+crontab description (five fields; `*`, numbers, ranges, lists; when both day fields are restricted a day matching
+either is due) plus the usual extensions (steps, names, 7 for Sunday, @shorthands); the rest is our own design on
+okay.sync.
+
+**Cron.** Five fields separated by spaces or tabs: minute (0-59), hour (0-23), day of month (1-31), month (1-12 or
+`jan`-`dec`), day of week (0-7 or `sun`-`sat`; 0 and 7 are Sunday). Each field is a comma-separated list of `*`, `v`,
+`a-b`, each with an optional step `/n` (`*/15`, `1-10/3`; `5/20` is 5 to the field's end every 20). Names are in any
+case. The shorthands `@yearly` (`@annually`), `@monthly`, `@weekly`, `@daily` (`@midnight`) and `@hourly` stand for
+their usual five fields. When both day fields are restricted (neither is exactly `*`; `*/2` counts as restricted), a day
+matching either is due; otherwise only the restricted one counts. Times are UTC.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ParseCron` | `function ParseCron(string_view text) -> Cron throws CronError` | parses a cron expression | `CronError` |
+| `Cron.Next` | `function Next(this, long afterSeconds) -> long?` | the first minute strictly after `afterSeconds` (Unix seconds) at which it runs; `None` when there is none in the next 28 years (`0 0 30 2 *`) | |
+| `Cron.Matches` | `function Matches(this, time.DateTime t) -> bool` | whether the minute of `t` is one it runs at | |
+| `CronError` | `public enum CronError { FieldCount(long found), BadValue(CronField), OutOfRange(CronField), BadRange(CronField), BadStep(CronField), BadShorthand }` | what is wrong, with the field | |
+| `CronField`, `FieldName` | `public enum CronField { Minute, Hour, DayOfMonth, Month, DayOfWeek }` | the field, and its name ("day of month") | |
+| `CronErrorText` | `function CronErrorText(CronError e) -> string` | the error in words, field first: `hour: a value outside 0-23` | |
+| `Schedule` | `public struct Schedule` | a Cron schedule or a fixed interval; `NextMs(afterMs) -> long?` | |
+| `OnCron`, `CronSchedule` | `function CronSchedule(string_view expression) -> Schedule throws CronError` | a Cron schedule (times in Unix milliseconds, UTC) | `CronError` |
+| `Every` | `function Every(long ms) -> Schedule` | every `ms` milliseconds after the time the task was last due | panic below 1 |
+| `Scheduler` | `public struct Scheduler`, `constructor()` | named tasks on schedules, run by the caller | |
+| `Add` | `function Add(ref this, string_view name, Schedule when, own () => void run)` | adds a task (a function value that keeps what it uses, `own () => ..`, and handles its own errors); a name already there is replaced | |
+| `RunDue` | `function RunDue(ref this, long nowMs) -> long` | runs each task that is due at `nowMs`, once (a task that was due several times while nobody called runs once); how many ran. A task is first due at its schedule's first time after the first `RunDue` that sees it | |
+| `NextDueMs` | `function NextDueMs(ref this, long nowMs) -> long?` | the earliest time a task is due, to sleep until | |
+| `Runs`, `Remove`, `Length` | `function Runs(this, string_view name) -> long` | how many times a task ran (-1: none of that name); remove a task; how many | |
+| `JobQueue<T>` | `public struct JobQueue<T>`, `constructor(RetryPolicy retry = RetryPolicy())` | jobs carrying a `T` (which must have `Copy()`), safe from any thread | |
+| `RetryPolicy` | `public struct RetryPolicy { maxAttempts = 5, baseDelayMs = 1000, maxDelayMs = 300000 }` | at most `maxAttempts` attempts; the wait after attempt n is `baseDelayMs * 2^(n-1)`, at most `maxDelayMs` (no random spread); `DelayMs(attempts)` | |
+| `Job<T>` | `public struct Job<T> { id, payload, attempts, readyAtMs, lastError }` | one job: its number (from 1), what it carries, attempts made, when it may run next, the last failure's reason | |
+| `Outcome` | `public enum Outcome { Done, Retry(string reason), Fail(string reason) }` | what a handler says: done; failed, try again after the back-off (dead after `maxAttempts`); failed for good (dead now) | |
+| `Submit`, `SubmitAt` | `function Submit(this, own T payload) -> long` | adds a job (that may run at once, or from `readyAtMs`); its id, -1 once closed | |
+| `WorkOn` | `function WorkOn<T>(JobQueue<T> q, (Job<T>) => Outcome handler)` | works the queue on the calling thread until it is closed and empty, or stopped. Several threads: `thread.Each(4, 4, (a, b) => jobs.WorkOn(q, (j) => ..))`, or `spawn` a function given a `sync.Shared<jobs.JobQueue<T>>` (the handler is made on each worker's own thread, so the thread checker sees what it uses) | |
+| `Take`, `Finish` | `function Take(this, long nowMs) -> Job<T>?` | by hand, on a clock you choose: the oldest job ready at `nowMs`; `Finish(job, outcome, nowMs)` reports it | |
+| `Close`, `Stop` | `function Close(this)` | `Close`: no more jobs (Submit gives -1), workers end once nothing waits or runs, retries included; `Stop`: workers end after their current job, waiting jobs stay | |
+| `Waiting`, `Running`, `Completed`, `Retried` | `function Completed(this) -> long` | counts (Retried: attempts put back to wait) | |
+| `DeadLetters` | `function DeadLetters(this) -> List<Job<T>>` | copies of the jobs that kept failing (or said Fail), oldest first | |
+
+```okayscript run
+module jobs_example
+import okay.jobs
+import okay.thread
+import okay.time
+
+function main() {
+    try {
+        var c = try jobs.ParseCron("0 0 29 2 *")
+        time.DateTime t = time.DateTime()
+        time.ParseIso("2026-03-01T00:00:00Z", ref t)
+        print(time.FromUnix(c.Next(t.UnixSeconds()) ?? 0).Iso())
+        var _bad = try jobs.ParseCron("0 24 * * *")
+    } catch (jobs.CronError e) {
+        print(jobs.CronErrorText(e))
+    }
+    var q = jobs.JobQueue<long>(jobs.RetryPolicy { maxAttempts = 3, baseDelayMs = 1, maxDelayMs = 4 })
+    for i in 1..6 {
+        q.Submit(i as long)
+    }
+    q.Close()
+    thread.Each(2, 2, (a, b) => jobs.WorkOn(q, (job) => {
+        if (job.payload == 4) {
+            return jobs.Outcome.Retry(string("four never works"))
+        }
+        return jobs.Outcome.Done
+    }))
+    print(q.Completed())
+    foreach (d in q.DeadLetters()) {
+        print($"job {d.id}: {d.attempts} attempts, {d.lastError.AsStr()}")
+    }
+}
+```
+
+```output
+2028-02-29T00:00:00Z
+hour: a value outside 0-23
+4
+job 4: 3 attempts, four never works
+```
+
+## okay.metrics
+
+File: `okayscript/okay/metrics.okay`; `import okay.metrics`. Status: **Implemented**, tested on all three targets
+(`run/metrics_prometheus`). Counters, gauges and histograms with labels that many threads update at once (atomic
+operations, no lock on the update path), a `Registry` that writes them in the Prometheus text exposition format 0.0.4
+(written from its public description), and a `Health` registry of named checks. The program serves both on its own
+router: `/metrics` with content type `text/plain; version=0.0.4` and `reg.Text()`, `/health` with
+`report.HttpStatus()` and `report.Json()`.
+
+Format: per family `# HELP name text` (`\` and line breaks escaped as `\\` and `\n`), `# TYPE name counter|gauge|histogram`,
+then `name{label="value",...} number` per sample (in label values `\`, `"` and line breaks escaped); a histogram writes
+`name_bucket{...,le="bound"}` with cumulative counts, then `le="+Inf"` (the count), `name_sum` and `name_count`. Special
+values are `+Inf`, `-Inf`, `NaN`. Families in the order registered, samples in the order first used. Metric names are
+`[a-zA-Z_:][a-zA-Z0-9_:]*`; label names `[a-zA-Z_][a-zA-Z0-9_]*`, not starting with `__`, and not `le` on a histogram.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Registry` | `public struct Registry`, `constructor()` | the metrics of a program; safe from any thread | |
+| `Counter`, `Gauge` | `function Counter(this, string_view name, string_view help) -> Counter throws MetricError` | registers a metric without labels | `BadName`, `Duplicate` |
+| `Histogram` | `function Histogram(this, string_view name, string_view help, double[] bounds) -> Histogram throws MetricError` | registers a histogram with these upper bounds (`+Inf` is added by itself) | `BadName`, `Duplicate`, `BadBuckets` (not finite and strictly increasing, or none) |
+| `CounterFamily`, `GaugeFamily`, `HistogramFamily` | `function CounterFamily(this, string_view name, string_view help, string_view[] labels) -> CounterFamily throws MetricError` (`HistogramFamily` also takes `double[] bounds`) | a metric with labels | as above, `BadLabelName` |
+| `...Family.With` | `function With(this, string_view[] values) -> Counter` | the sample of one set of label values (in the order of the names), made on first use | panic when the number of values is not the number of names |
+| `Text` | `function Text(this) -> string` | every metric in the text format | |
+| `Counter` | `Inc()`, `Add(unsigned long n)`, `Value() -> unsigned long`, `Clone()` | a whole number that only goes up; copies (`Clone`) are the same counter, to hand to threads | |
+| `Gauge` | `Set(double)`, `Add(double)`, `Inc()`, `Dec()`, `Value() -> double`, `Clone()` | a number that goes up and down (`Add` is a compare-and-exchange loop) | |
+| `Histogram` | `Observe(double v)`, `Count()`, `Sum()`, `Clone()` | counts `v` in the first bucket whose bound is at or above it (a value equal to a bound is in that bucket) | |
+| `MetricError`, `MetricErrorText` | `public enum MetricError { BadName, BadLabelName, Duplicate, BadBuckets }` | what is wrong, and in words | |
+| `Health` | `public struct Health`, `constructor()` | named checks; belongs to the thread that serves `/health` | |
+| `Health.Add` | `function Add(ref this, string_view name, own () => CheckResult check)` | adds a check (a function value that keeps what it uses); a name already there is replaced | |
+| `Ok`, `Fail`, `CheckResult` | `function Ok(string_view message = "") -> CheckResult` | what a check says: `{ ok, message }` | |
+| `Health.Run` | `function Run(this) -> HealthReport` | runs every check in the order added; the report is ok only when all are | |
+| `HealthReport.HttpStatus`, `Json` | `function Json(this) -> string` | 200 or 503; `{"status":"ok"\|"fail","checks":{"name":{"status":..,"message":..},..}}` (RFC 8259 escaping) | |
+
+```okayscript run
+module metrics_example
+import okay.metrics
+
+function main() {
+    var reg = metrics.Registry()
+    try {
+        var reqs = try reg.CounterFamily("http_requests_total", "Requests served.", ["code"])
+        reqs.With(["200"]).Add(2)
+        var lat = try reg.Histogram("latency_seconds", "Time to answer.", [0.5, 1.0])
+        lat.Observe(0.5)
+        lat.Observe(3.0)
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    print(reg.Text().AsStr())
+    var health = metrics.Health()
+    health.Add("database", own () => metrics.Fail("no connection"))
+    var report = health.Run()
+    print(report.HttpStatus())
+    print(report.Json())
+}
+```
+
+```output
+# HELP http_requests_total Requests served.
+# TYPE http_requests_total counter
+http_requests_total{code="200"} 2
+# HELP latency_seconds Time to answer.
+# TYPE latency_seconds histogram
+latency_seconds_bucket{le="0.5"} 1
+latency_seconds_bucket{le="1.0"} 1
+latency_seconds_bucket{le="+Inf"} 2
+latency_seconds_sum 3.5
+latency_seconds_count 2
+
+503
+{"status":"fail","checks":{"database":{"status":"fail","message":"no connection"}}}
+```
+
+## okay.cache
+
+File: `okayscript/okay/cache.okay`; `import okay.cache`. Status: **Implemented**, tested on all three targets
+(`run/cache_lru`). `Cache<K, V>`: an in-memory cache of at most a given number of entries; when full, a new key drops
+the entry used longest ago (least recently used); an entry may also expire a time after it was put. Built on okay.collections'
+`Map` (key to slot) and one `List` of slots linked in the order of use, so get, put and eviction take constant time
+apart from hashing. Expired entries are dropped when looked at, or by `PurgeExpired`. Times are nanoseconds on one clock:
+the plain calls read `os.MonotonicNs()`, the `...At` calls take the time from the caller. K needs `Hash`, `==` and
+`Copy()`; V needs `Copy()` (`Get` gives a copy). One thread's value: share it inside a `sync.Mutex`.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Cache<K, V>` | `constructor(unsigned long maxEntries, long ttlNs = 0)` | at most `maxEntries` entries, each living `ttlNs` nanoseconds after it is put (0: until dropped) | panic for 0 entries |
+| `Get`, `GetAt` | `function Get(ref this, K key) -> V?` | a copy of the value, now the most recently used; `None` when missing or expired (a miss) | |
+| `Put`, `PutFor`, `PutAt` | `function Put(ref this, K key, own V value) -> bool` | puts or replaces the value (with the cache's time to live, `PutFor`'s own, or `PutAt(key, value, nowNs, ttlNs)`); it becomes the most recent; `true` when the least recently used entry was dropped for it | |
+| `Contains`, `ContainsAt` | `function Contains(ref this, K key) -> bool` | there and not expired; not counted, order kept | |
+| `Remove`, `Clear` | `function Remove(ref this, K key) -> bool` | removes one entry (`false` when missing); removes all (the counts stay) | |
+| `PurgeExpired` | `function PurgeExpired(ref this, long nowNs) -> unsigned long` | drops every expired entry; how many | |
+| `Keys` | `function Keys(this) -> List<K>` | the keys, most recently used first | |
+| `Length`, `Capacity` | `function Length(this) -> unsigned long` | entries now; the bound | |
+| `Hits`, `Misses`, `Evictions`, `Expirations` | `function Hits(this) -> unsigned long` | gets that found a live entry; gets that did not; entries dropped for room; entries dropped because they expired | |
+
+```okayscript run
+import okay.cache
+
+var c = cache.Cache<long, string>(2)
+c.Put(1, string("one"))
+c.Put(2, string("two"))
+print(c.Get(1) ?? string("missing"))
+c.Put(3, string("three"))
+print(c.Get(2) ?? string("missing"))
+var t = cache.Cache<long, long>(8, 100)
+t.PutAt(7, 49, 0, 100)
+print(t.GetAt(7, 99) ?? -1)
+print(t.GetAt(7, 100) ?? -1)
+print($"{c.Hits()} {c.Misses()} {c.Evictions()}")
+```
+
+```output
+one
+missing
+49
+-1
+1 1 1
+```
+
+## okay.osm
+
+File: `okayscript/okay/osm.okay`; `import okay.osm` (it uses [okay.protobuf](#okayprotobuf) and [okay.io](#okayio)).
+**Implemented** for raw blocks (built and tested on linux-x64, linux-arm64 and the Windows stand-ins; nothing in it is
+target-specific); **Incomplete** for compressed blocks, which need a `Decompressor` that the library does not have yet.
+OpenStreetMap `.osm.pbf` files, written from the OpenStreetMap wiki page "PBF Format" (its fileformat.proto and
+osmformat.proto field numbers). A file is a run of blocks: a 4-byte big-endian length, a BlobHeader (type 1,
+indexdata 2, datasize 3) and a Blob (raw 1, raw_size 2, zlib_data 3, lzma_data 4, OBSOLETE_bzip2_data 5, lz4_data 6,
+zstd_data 7). The first block is "OSMHeader", the others "OSMData"; other types are skipped. A BlobHeader must be less
+than 64 KiB and a Blob less than 32 MiB. Required features other than "OsmSchema-V0.6", "DenseNodes" and
+"HistoricalInformation" are refused. Coordinates are `offset + granularity * value` nanodegrees (granularity 100 and
+offsets 0 when not given); times are `timestamp * date_granularity` milliseconds.
+
+The reader reads one block at a time (memory: one block and its lists) and gives one element at a time in
+`r.element`, whose lists are reused. Tags, member roles and user names are **views** into the block's string table:
+they are good until the next `Next` (copy them with `string(..)` to keep them). Zlib blocks go through a `Decompressor`
+the caller gives (`okay.compress`, being written, will give one); without one a zlib block is the error
+`NoDecompressor`, "zlib blobs need okay.compress (not yet in the library)". lzma, bzip2, lz4 and zstd blocks are
+`Unsupported`. Input is untrusted: every length, index and count is checked, so no file makes the reader panic or read
+outside its bytes.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Open`, `FromBytes` | `function Open(string_view path) -> Reader throws Error`, `function FromBytes(string_view bytes) -> Reader throws Error` | a reader of a file (read through `okay.io.Reader`) or of bytes in memory (they must stay while it is used); the header block is read and checked first | `Error.Io`, and the errors below |
+| `OpenWith`, `FromBytesWith` | `function OpenWith(string_view path, own Decompressor d) -> Reader throws Error` | the same with a Decompressor (needed when the header block is compressed too) | |
+| `Decompressor` | `interface Decompressor { function Zlib(this, string_view data, unsigned long rawSize, ref string out) -> bool }` | turns a zlib stream into its bytes (appended to `out`); false for bad data | |
+| `Reader.header` | `Header { hasBBox, left, right, top, bottom, required, optional, writingProgram, source, replicationTimestamp, replicationSequence, replicationBaseUrl }` | the OSMHeader block (bbox in nanodegrees) | |
+| `Reader.Next` | `function Next(ref this) -> bool throws Error` | the next element into `r.element`; false at the end | the errors below |
+| `Reader.SetDecompressor`, `BlobOffset` | `function SetDecompressor(ref this, own Decompressor d)`, `function BlobOffset(this) -> unsigned long` | the Decompressor for the next blocks; the file offset of the block being read | |
+| `Element` | `kind` (`Kind.Node`, `Way`, `Relation`), `id`, `latNano`, `lonNano` (exact), `lat`, `lon` (degrees), `tags` (`List<Tag>`), `refs`, `refLatNano`, `refLonNano` (ways; the places only with "LocationsOnWays"), `members` (`List<Member>`), `info`; `Get(key) -> string_view?` | one element | |
+| `Tag`, `Member`, `MemberType`, `Info` | `Tag { key, value }`, `Member { type, id, role }`, `MemberType { Node, Way, Relation }`, `Info { present, version, timestamp, changeset, uid, user, visible }` | parts of an element (`timestamp` in ms; `version` -1 and `visible` true when not given) | |
+| `Writer` | `Writer(long granularity = 100, long latOffset = 0, long lonOffset = 0, unsigned long perBlock = 8000)`; `AddOptionalFeature`, `WriteHeader(program)`, `AddNode(id, latNano, lonNano, Tag[] tags)`, `AddWay(id, long[] refs, Tag[] tags)`, `AddRelation(id, Member[] members, Tag[] tags)`, `Flush()`, `AsStr()`, `Clear()` | writes a file of raw blocks: nodes as DenseNodes, a block every `perBlock` elements and at `Flush`; in a block nodes come first, then ways, then relations; coordinates rounded to the grid (half away from zero); no Info | a granularity or block size below 1 panics |
+| `AppendBlob`, `AppendZlibBlob` | `function AppendBlob(ref string out, string_view type, string_view block)` | one framed block of raw or zlib data (made elsewhere) | |
+| `Error`, `ErrorKind`, `Describe` | `enum Error { Io(from os.IoError e), Wire(from protobuf.ReadError e), Invalid(ErrorKind kind, unsigned long blob, string detail) }` | `Invalid` gives the file offset of the block at fault; `Wire` offsets count from the start of the block's bytes. Kinds: `Truncated`, `HeaderTooBig`, `BlobTooBig`, `BadBlob`, `OutOfOrder` (no header first, or a second one), `UnknownFeature`, `NoDecompressor`, `Unsupported`, `DecompressFailed`, `BadStringIndex`, `KeysValsMismatch`, `BadDenseTags` (no 0 after a node's tags, a key with no value, data after the last node), `LengthMismatch`, `BadMemberType`, `MissingField` | |
+
+```okayscript run
+import okay.osm
+
+var w = osm.Writer()
+w.WriteHeader("example")
+osm.Tag[1] tags = [osm.Tag { key = "name", value = "Café" }]
+w.AddNode(1, 51500700000, -124600000, tags)
+w.AddNode(2, 51500800000, -124500000, tags[0..0])
+long[2] refs = [1, 2]
+w.AddWay(10, refs, tags)
+w.Flush()
+try {
+    var r = try osm.FromBytes(w.AsStr())
+    print(r.header.writingProgram, r.header.required)
+    while (try r.Next()) {
+        ref var e = r.element
+        match (e.kind) {
+            Node => print($"node {e.id} {e.lat:.7} {e.lon:.7} {e.Get("name") ?? "-"}")
+            Way => print("way", e.id, e.refs, e.Get("name") ?? "-")
+            Relation => print("relation", e.id)
+        }
+    }
+    string zfile = string()
+    osm.AppendBlob(ref zfile, "OSMHeader", "")
+    osm.AppendZlibBlob(ref zfile, "OSMData", "x", 10)
+    var z = try osm.FromBytes(zfile.AsStr())
+    try z.Next()
+} catch (osm.Error e) {
+    print(osm.Describe(e))
+}
+```
+
+```output
+example [OsmSchema-V0.6, DenseNodes]
+node 1 51.5007000 -0.1246000 Café
+node 2 51.5008000 -0.1245000 -
+way 10 [1, 2] Café
+osm: block at byte 19: zlib blobs need okay.compress (not yet in the library): give the reader a Decompressor
+```
+
+Tests: `run/osm_read` (Writer files with dense nodes, negative and extreme coordinates, UTF-8 tags, an empty value,
+ways, relations with all three member types; a granularity of 1000 with offsets and rounding; a hand-made file with a
+bbox, replication fields, plain nodes with Info, DenseInfo, a way with node places, an unknown block type and skipped
+fields), `run/osm_stream` (1250 elements in 179 blocks streamed from a file; 12000 nodes in zlib blocks through a test
+stand-in Decompressor that takes only stored deflate blocks, and its bad Adler-32, wrong size and missing-Decompressor
+errors), `run/osm_errors` (every framing, order and block mistake with its error, and 3000 randomly changed files read
+without a crash).
+
 ## okay.db and its drivers (databases)
 
 Files: `okayscript/okay/db.okay` and `okayscript/okay/db/` (`sqlite.okay`, `sqlite/file.okay`, `sqlite/parse.okay`,
@@ -3108,8 +4350,8 @@ file format and SQL engine), PostgreSQL (protocol 3.0) and Redis (RESP2/RESP3). 
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- Windows on Windows and macOS, Wayland, a local X server through its Unix socket, menus, lists, file dialogs,
-  notifications, a system tray icon, printing and accessibility for okay.window (the capability tracker's section 2).
+- Windows on macOS, Wayland, a local X server through its Unix socket, notifications, a system tray icon, printing,
+  drag and drop and accessibility for okay.window (the capability tracker's section 2).
 - TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
   no time-zone database, rule 19a).
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
@@ -3148,15 +4390,41 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 ## Sources
 
+- `okayscript/okay/log.okay` fields (2026-12-12): RFC 8259 section 7 (string escaping, through okay.json's
+  `AppendQuoted`); the plain `key=value` form is our own design.
+- `okayscript/okay/cache.okay` (okay.cache): our own design (an LRU list over okay.collections' Map, with expiry).
+- `okayscript/okay/metrics.okay` (okay.metrics): the Prometheus text exposition format 0.0.4 (its public description:
+  HELP and TYPE lines, sample lines, label value and help text escaping, histogram buckets, +Inf, NaN); the health
+  registry is our own design.
+- `okayscript/okay/jobs.okay` (okay.jobs): the POSIX crontab description (XCU "crontab", the five fields and the rule
+  for the two day fields); the job queue and scheduler are our own design.
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
   `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
+- `okayscript/okay/geometry.okay` (shoelace formula, even-odd rule, Douglas & Peucker 1973, Visvalingam & Whyatt 1993,
+  Sutherland & Hodgman 1974, Liang & Barsky 1984, the OSM wiki's multipolygon description) and
+  `okayscript/okay/spatial.okay` (Guttman 1984, Leutenegger, Lopez & Edgington 1997, Hjaltason & Samet 1999, the
+  public geohash description); tests `run/geometry_*` and `run/spatial_*`.
+- `okayscript/okay/xml.okay`'s pull reader (2026-12-12): its code and comments; XML 1.0 (Fifth Edition) for the events
+  it gives (sections 2.4 to 2.8, 3.1, 4.1) and RFC 3629 for checking pieces as UTF-8; tests `run/xml_pull_events`,
+  `xml_pull_errors`, `xml_pull_pieces`, `xml_pull_osm`, `xml_pull_file`.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
   `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `okay.arch.linux_x64`;
   `okayscript/native/src/Target.cpp` (the system-call table).
 - Design: `docs/scripting/okayscript_systems_design.md` sections 8, 22, 24 (okay.math), 28 (okay.os, okay.fs), 30
   (okay.sync, okay.thread), 35 (IoError), 43 (`float` math), 62 (okay.dynamic), 67 (okay.meta), 68 (okay.json,
   okay.binary).
+- `okayscript/okay/protobuf.okay`: written from the Protocol Buffers documentation, "Encoding" (wire format).
+- `okayscript/okay/tiles.okay`: written from the EPSG:3857 definition, the OpenStreetMap wiki "Slippy map tilenames"
+  and the Bing Maps "Tile System" article (quadkeys).
+- `okayscript/okay/mvt.okay`: written from the Mapbox Vector Tile Specification, version 2.1.
+- `okayscript/okay/osm.okay`: written from the OpenStreetMap wiki page "PBF Format" (fileformat.proto and
+  osmformat.proto field numbers, framing, limits, features, coordinates).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
   `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).
+- `okayscript/okay/jwt.okay`: written from RFC 7519 (JWT), RFC 7515 (JWS, sections 2, 4.1, 5 and 7.1, appendix A.1)
+  and RFC 4648 section 5; tests `run/jwt_rfc`, `run/jwt_checks`.
+- `okayscript/okay/supabase.okay`: written from the PostgREST API documentation ("Tables and Views", "Pagination and
+  Count", "Preferences", "URL Grammar"), the Supabase Auth (GoTrue) API documentation and RFC 3986; tests
+  `run/supabase_query`, `run/supabase_client`.

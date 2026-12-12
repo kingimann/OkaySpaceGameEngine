@@ -44,7 +44,7 @@ struct BooleanReport {
     int crossingPairs = 0;      ///< triangle pairs that cross
     int cutFaces = 0;           ///< triangles of the inputs that were cut again
     int pieces = 0;             ///< pieces between the cut lines
-    int skipped = 0;            ///< cut segments that could not be placed (crossing each other after rounding)
+    int skipped = 0;            ///< cut segments that could not be placed (crossing each other after rounding; where three faces meet they are split at the shared point first)
     bool inputsClosed = false;  ///< both inputs had no open edges
     bool closed = false;        ///< the result has no open edges (welded by place)
     double ms = 0;

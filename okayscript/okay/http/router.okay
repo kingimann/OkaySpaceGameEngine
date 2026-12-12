@@ -1,6 +1,7 @@
 module okay.http.router
 import okay.http
 import okay.http.form
+import okay.http.sse
 import okay.json
 import okay.net
 import okay.sync
@@ -257,6 +258,21 @@ public interface Site {
     function Direct(this, http.Request q, ref http.Connection c) -> bool {
         return false
     }
+    // Long-lived event streams that no thread waits on: the topic when `q` opens one (None, the default: not such a
+    // stream). The worker then sends the event stream's head (okay.http.sse's Start) and gives the connection to Adopt.
+    function StreamTopic(this, http.Request q) -> string? {
+        return None
+    }
+    // The connection of a stream StreamTopic named, its head sent, handed over: the site keeps it (an sse.Hub's Add,
+    // after sending what a reconnecting browser missed: sse.LastEventId(q)) and the worker goes back to other requests.
+    // The default ends the stream.
+    function Adopt(this, http.Request q, own http.Connection c, own http.Stream s, string_view topic) {
+        try {
+            bool _kept = try c.EndStream(ref s)
+        } catch (http.HttpError e) {
+        }
+        c.Close()
+    }
 }
 
 // Connections accepted from `listener` and served by `workers` threads (at least 1) until `connections` were accepted
@@ -312,21 +328,39 @@ function Worker(sync.Channel<net.TcpStream> queue, Site site, long ms, unsigned 
         http.Connection c = http.Over(s)
         c.SetTimeout(ms)
         c.maxBody = maxBody
-        while (c.IsOpen()) {
-            http.Request? next = http.NextRequest(ref c)
-            if (next is None) {
-                break
-            }
-            http.Request q = next ?? http.Request()
-            served++
-            if (site.Direct(q, ref c)) {
-                continue
-            }
-            if (!http.Answer(ref c, q, r.Handle(q))) {
-                break
-            }
-        }
-        c.Close()
+        served = served + ServeOne(c, r, site)
     }
+    return served
+}
+
+// The requests of one connection until it ends or is handed to the site as a kept stream; how many.
+function ServeOne(own http.Connection c, Router r, Site site) -> unsigned long {
+    unsigned long served = 0
+    while (c.IsOpen()) {
+        http.Request? next = http.NextRequest(ref c)
+        if (next is None) {
+            break
+        }
+        http.Request q = next ?? http.Request()
+        served++
+        if (site.Direct(q, ref c)) {
+            continue
+        }
+        string? topic = site.StreamTopic(q)
+        if (!(topic is None)) {
+            http.Stream st = http.Stream()
+            try {
+                st = try sse.Start(ref c, q)
+            } catch (http.HttpError e) {
+                break
+            }
+            site.Adopt(q, c, st, (topic ?? string("")).AsStr())
+            return served
+        }
+        if (!http.Answer(ref c, q, r.Handle(q))) {
+            break
+        }
+    }
+    c.Close()
     return served
 }

@@ -68,6 +68,8 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.image](#okayimage)
 - [okay.audio](#okayaudio)
 - [okay.audio.flac](#okayaudioflac)
+- [okay.cbor](#okaycbor)
+- [okay.msgpack](#okaymsgpack)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
 - [Sources](#sources)
@@ -3734,6 +3736,125 @@ b2
 truncated FLAC metadata (code 3)
 ```
 
+## okay.cbor
+
+File: `okayscript/okay/cbor.okay`; `import okay.cbor`. **Implemented** on all three targets (test `run/cbor_basic`).
+CBOR (RFC 8949) to and from `dynamic` values ([okay.dynamic](#okaydynamic)), in the same shape as
+[okay.toml](#okaytoml). Bytes are held in a `string`, which may hold any bytes. Reading takes every major type in
+definite and indefinite lengths. Where CBOR has more than `dynamic` holds, these are the choices:
+
+- Integers outside a `long` (up to 2^64 - 1, down to -2^64) become the nearest `double`, as `FromUnsigned` does.
+- Byte strings become text holding the bytes (`dynamic` has no kind for bytes). `Write` writes text that is valid UTF-8
+  as a text string and other text as a byte string, so bytes that are not UTF-8 come back as they were. A byte string
+  that holds valid UTF-8 comes back as a text string.
+- Tags 2 and 3 (bignums) are read as the number: a `long` when it fits, else the nearest `double`, and a `ReadError`
+  when even a double cannot hold it. Every other tag is dropped and its content kept: `1(1363896240)` reads as
+  `1363896240`.
+- `undefined` reads as null. Other simple values (0 to 19, 32 to 255) are a `ReadError`.
+- Map keys must be text, bytes, or integers that fit a `long`. Integers become their decimal digits (`1` becomes
+  `"1"`). Any other key is a `ReadError`, and so is a key given twice once that change is made.
+- Text strings, and each chunk of an indefinite one, must be valid UTF-8.
+
+Everything the RFC calls not well-formed is a `ReadError` with the byte offset. That covers additional information 28
+to 30, an indefinite integer or tag, a two-byte simple value below 32, a stray break, wrong chunks, cut-short bytes,
+and bytes left after the item. Against hostile input, a length or count larger than the bytes left is refused before
+anything is made from it. Arrays, maps and tags nest at most `kMaxDepth` (512) deep, and no input makes `Read` panic.
+`Write` gives RFC 8949 section 4.2.1's core deterministic encoding, all of it:
+
+- Every head (the bytes that give an item's type and length) is in its shortest form.
+- Only definite lengths are written.
+- Map keys are sorted by the bytes of their encodings.
+- Each float is written as the shortest of half, single and double that keeps its value. NaN is written as `f97e00`
+  (so NaN payloads are not kept), and a whole-number double stays a float.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view bytes) -> dynamic throws ReadError` | the one item in `bytes` | `ReadError` |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(unsigned long offset, string_view reason) }` | "byte N: reason" | |
+| `Write` | `function Write(dynamic value) -> string throws WriteError` | the value in the core deterministic encoding | `WriteError` |
+| `WriteError`, `DescribeWriteError` | `enum WriteError { TooDeep }` | lists and maps nested more than 512 deep | |
+| `kMaxDepth` | `const long kMaxDepth = 512` | the nesting limit for reading and writing | |
+
+```okayscript run
+import okay.cbor
+
+dynamic save = DynamicMap()
+save.Set("speed", FromDouble(1.5))
+save.Set("level", FromLong(3))
+save.Set("name", FromText("Ann"))
+string bytes = cbor.Write(save) catch string("not written")
+print(HexEncode(bytes.AsStr()))
+print(cbor.Read(bytes.AsStr()) catch dynamic())
+try {
+    dynamic bad = try cbor.Read("a")
+} catch (cbor.ReadError e) {
+    print(cbor.Describe(e))
+}
+```
+
+```output
+a3646e616d6563416e6e656c6576656c03657370656564f93e00
+{"name":"Ann","level":3,"speed":1.5}
+byte 0: a string length larger than the bytes left
+```
+
+## okay.msgpack
+
+File: `okayscript/okay/msgpack.okay`; `import okay.msgpack`. **Implemented** on all three targets (test
+`run/msgpack_basic`). MessagePack (the specification's `spec.md`) to and from `dynamic` values, in the same shape as
+[okay.cbor](#okaycbor). Reading takes every format, with these choices:
+
+- A uint 64 above a `long`'s range becomes the nearest `double`.
+- A `bin` becomes text holding the bytes. `Write` writes text that is valid UTF-8 as a `str` and other text as a
+  `bin`, so the bytes come back as they were.
+- A `str` must be valid UTF-8.
+- Map keys must be a `str`, a `bin`, or an integer that fits a `long`. Integers become their decimal digits. Any other
+  key is a `ReadError`, and so is a key given twice once that change is made.
+- The extension types (`fixext`, `ext 8/16/32`, the timestamp, type -1, among them) are a `ReadError`: an
+  extension's bytes mean what its type number says, and `dynamic` has no kind that keeps both.
+- `0xC1`, which the specification never uses, is a `ReadError`.
+
+The limits are the same as okay.cbor's: lengths larger than the bytes left are refused first, nesting is at most 512
+deep, bytes after the value are an error, and no input makes `Read` panic. `Write` uses the format with the fewest
+bytes for each value:
+
+- A `long` takes the smallest fixint, int or uint format that holds it.
+- A double takes float 32 when a float holds it exactly, else float 64. NaN is written as `ca7fc00000`.
+- Text takes `fixstr`, `str 8/16/32`, or `bin 8/16/32`.
+- Lists and maps take the smallest array and map formats. Map keys keep their order.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view bytes) -> dynamic throws ReadError` | the one value in `bytes` | `ReadError` |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(unsigned long offset, string_view reason) }` | "byte N: reason" | |
+| `Write` | `function Write(dynamic value) -> string throws WriteError` | the value, each part in its smallest format | `WriteError` |
+| `WriteError`, `DescribeWriteError` | `enum WriteError { TooDeep, TooLong }` | nested more than 512 deep; text, a list or a map of more than 2^32 - 1 bytes or items | |
+| `kMaxDepth` | `const long kMaxDepth = 512` | the nesting limit for reading and writing | |
+
+```okayscript run
+import okay.msgpack
+
+dynamic tags = DynamicList()
+tags.Push(FromText("ok"))
+dynamic d = DynamicMap()
+d.Set("id", FromLong(300))
+d.Set("tags", tags)
+string bytes = msgpack.Write(d) catch string("not written")
+print(HexEncode(bytes.AsStr()))
+print(msgpack.Read(bytes.AsStr()) catch dynamic())
+try {
+    dynamic bad = try msgpack.Read("ab")
+} catch (msgpack.ReadError e) {
+    print(msgpack.Describe(e))
+}
+```
+
+```output
+82a26964cd012ca47461677391a26f6b
+{"id":300,"tags":["ok"]}
+byte 1: bytes after the end of the value
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3796,7 +3917,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `image.okay`, `audio.okay`, `audio/flac.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `image.okay`, `audio.okay`, `audio/flac.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `cbor.okay` (RFC 8949), `msgpack.okay` (MessagePack spec.md), `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `config.okay`: every public name, its comment
   and its code.
 - `okayscript/okay/compress.okay` (RFC 1950, 1951, 1952), `archive.okay`, `zip.okay` (PKWARE APPNOTE.TXT 6.3.x),

@@ -239,7 +239,7 @@ word of the language, gives `program`). The program's `main` is always the symbo
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
 simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
-679 of the 713 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
+709 of the 748 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
 per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |
@@ -332,9 +332,12 @@ import { serveOkayScript } from "./server.js";
 Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }));
 ```
 
-Not yet on wasm32: files and processes (the browser has none: an IoError), UDP, `net.Poller` and name lookup, structs and arrays
-across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's
-position are printed). Design and status: `docs/design/okayscript_wasm.md`.
+A panic prints its message, the failed check's position and then the stack as `  at <function>` lines (the
+JavaScript engine's WebAssembly frames, by the module's function names; without lines and columns, which only the
+failed check has).
+
+Not yet on wasm32: files and processes (the browser has none: an IoError), UDP, `net.Poller`, structs and arrays across
+the JavaScript boundary. Design and status: `docs/design/okayscript_wasm.md`.
 
 ## Debug and release builds: --release, -O, --no-opt
 

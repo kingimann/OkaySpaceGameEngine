@@ -18,14 +18,15 @@ import okay.net
 // their code checked; a timeout on every read and write; BODY=8BITMIME when the message has bytes above 127 and the
 // server offers 8BITMIME (RFC 6152). AUTH (RFC 4954) with PLAIN (RFC 4616) or LOGIN (draft-murchison-sasl-login).
 //
-// Encryption: there is no TLS in okay.net yet (it is another session's work), so this client cannot encrypt. It sees
-// STARTTLS in the EHLO reply (OffersStartTls) but cannot start it, and Login refuses to send a password over the plain
-// connection (NeedsEncryption) unless the program sets `allowPlainAuth` (for a server on this machine or a test).
-// STARTTLS (RFC 3207) and SMTPS (port 465) wait on the TLS module. Not there: pipelining, SIZE checks, SMTPUTF8,
-// DSN, CHUNKING; POP3 and IMAP (reading mail) are not in the library.
+// Encryption is okay.smtps's (the TLS handshake, through okay.tls): smtps.StartTls upgrades a plain connection with
+// STARTTLS (RFC 3207) and smtps.OpenTls connects with TLS from the first byte (port 465, RFC 8314). It is a module of
+// its own, as okay.https is, so a program that sends mail without TLS does not load the TLS library; this module has
+// the plain-text half of STARTTLS. Login refuses to send a password over a connection that is not encrypted
+// (NeedsEncryption) unless the program sets `allowPlainAuth` (for a server on this machine or a test). Not there:
+// pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING; POP3 and IMAP (reading mail) are not in the library.
 //
 // Our own code, written from RFC 5321 (sections 2.3.8, 3.1 to 3.3, 4.1.1, 4.2, 4.5.2, 4.5.3), RFC 4954 (sections 4 and
-// 6), RFC 4616 section 2, RFC 6152, RFC 3207 (only to recognise the STARTTLS keyword) and the LOGIN mechanism's
+// 6), RFC 4616 section 2, RFC 6152, RFC 3207, RFC 8314 section 3.3 and the LOGIN mechanism's
 // internet draft (draft-murchison-sasl-login-00). No other project's code was read or followed.
 
 // What went wrong.
@@ -37,6 +38,7 @@ public enum SmtpError {
     NoMechanism           // the server offers neither AUTH PLAIN nor AUTH LOGIN
     BadAddress            // an address with a CR, LF, '<' or '>' (it could add a command of its own)
     NotOpen               // no connection (Open first)
+    NoStartTls            // StartTls on a server that does not offer STARTTLS, or a second time
 }
 
 public function ErrorText(SmtpError e) -> string {
@@ -48,10 +50,11 @@ public function ErrorText(SmtpError e) -> string {
         }
         BadReply => o.Append("the server's reply is not SMTP")
         Rejected(code) => o.Append($"the server answered {code}")
-        NeedsEncryption => o.Append("a password would be sent unencrypted (no TLS yet; set allowPlainAuth for a local server)")
+        NeedsEncryption => o.Append("a password would be sent unencrypted (StartTls or OpenTls first, or set allowPlainAuth for a local server)")
         NoMechanism => o.Append("the server offers no AUTH mechanism this client has (PLAIN, LOGIN)")
         BadAddress => o.Append("an address with CR, LF, '<' or '>'")
         NotOpen => o.Append("not connected")
+        NoStartTls => o.Append("the server does not offer STARTTLS (or the connection is already encrypted)")
     }
     return o
 }
@@ -62,7 +65,7 @@ const unsigned long MAX_LINES = 100
 // An SMTP connection. After each command, lastCode and lastText hold the server's reply (the text of every line,
 // joined with "\n").
 public struct Client {
-    net.TcpStream stream
+    internal net.TcpStream stream  // okay.smtps does the TLS handshake on it
     string pending  // bytes read but not used yet
     long timeoutMs = 60000
     public int lastCode = 0
@@ -71,6 +74,7 @@ public struct Client {
     public List<string> refused     // the recipients the last Send's RCPT TO refused
     public bool allowPlainAuth = false
     bool extended = false  // the server answered EHLO
+    string hello            // the name given in EHLO, said again after STARTTLS
 
     public constructor() {
         stream = net.TcpStream()
@@ -78,6 +82,7 @@ public struct Client {
         lastText = string("")
         extensions = List<string>()
         refused = List<string>()
+        hello = string("")
     }
 
     // Connect to `host` on `port` (25, or 587 for submission), read the greeting and say EHLO `helloName` (this
@@ -98,9 +103,17 @@ public struct Client {
         timeoutMs = ms
         stream.SetTimeout(ms)
         pending = string("")
-        extensions = List<string>()
+        hello = string(helloName)
         try Expect(220)
-        try Command($"EHLO {helloName}")
+        try Hello()
+    }
+
+    // EHLO (HELO when the server does not know EHLO), its extensions read anew.
+    function Hello(ref this) throws SmtpError {
+        string helloName = hello.Copy()
+        extensions = List<string>()
+        extended = false
+        try Command($"EHLO {helloName.AsStr()}")
         if (lastCode == 250) {
             extended = true
             string all = lastText.Copy()
@@ -116,7 +129,7 @@ public struct Client {
         if (lastCode < 500) {
             throw SmtpError.Rejected(lastCode)
         }
-        try Command($"HELO {helloName}")
+        try Command($"HELO {helloName.AsStr()}")
         if (lastCode != 250) {
             throw SmtpError.Rejected(lastCode)
         }
@@ -137,9 +150,37 @@ public struct Client {
         }
         return false
     }
-    // Does the server offer STARTTLS (RFC 3207)? This client cannot start it yet (no TLS module).
+    // Does the server offer STARTTLS (RFC 3207)?
     public function OffersStartTls(this) -> bool {
         return HasExtension("STARTTLS")
+    }
+    // Whether the connection is encrypted (okay.smtps's StartTls or OpenTls).
+    public function IsEncrypted(this) -> bool {
+        return stream.IsTls()
+    }
+    // The plain-text half of STARTTLS (RFC 3207), for okay.smtps.StartTls: STARTTLS and the server's 220. Bytes the
+    // server sent after its 220 are refused (BadReply, the connection closed): read after the handshake, they would
+    // pass for encrypted ones.
+    internal function BeginStartTls(ref this) throws SmtpError {
+        if (!stream.IsOpen()) {
+            throw SmtpError.NotOpen
+        }
+        if (stream.IsTls() || !OffersStartTls()) {
+            throw SmtpError.NoStartTls
+        }
+        try Command("STARTTLS")
+        if (lastCode != 220) {
+            throw SmtpError.Rejected(lastCode)
+        }
+        if (pending.Length() != 0) {
+            Close()
+            throw SmtpError.BadReply
+        }
+    }
+    // After okay.smtps's handshake: EHLO again, since what the server said before it is forgotten (RFC 3207 section 4.2).
+    internal function EndStartTls(ref this) throws SmtpError {
+        pending = string("")
+        try Hello()
     }
     // Does the AUTH extension list `mechanism`?
     public function OffersAuth(this, string_view mechanism) -> bool {
@@ -157,13 +198,13 @@ public struct Client {
         return false
     }
 
-    // Log in (RFC 4954) with PLAIN when the server offers it, else LOGIN. Refused with NeedsEncryption unless
-    // `allowPlainAuth` is set: the connection is not encrypted, so the password would cross the network as it is.
+    // Log in (RFC 4954) with PLAIN when the server offers it, else LOGIN. Refused with NeedsEncryption on a connection
+    // that is not encrypted unless `allowPlainAuth` is set: the password would cross the network as it is.
     public function Login(ref this, string_view user, string_view password) throws SmtpError {
         if (!stream.IsOpen()) {
             throw SmtpError.NotOpen
         }
-        if (!allowPlainAuth) {
+        if (!stream.IsTls() && !allowPlainAuth) {
             throw SmtpError.NeedsEncryption
         }
         if (OffersAuth("PLAIN")) {

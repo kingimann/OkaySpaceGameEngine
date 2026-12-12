@@ -6,7 +6,7 @@ import okay.json
 // The server's page.okay and the browser's client.okay both import this module, so both sides agree on the state and on
 // the HTML's shape.
 
-public struct Counter : json.Fields {
+public struct Counter : json.Fields, Copying {
     public string key
     public string label
     public long count
@@ -17,15 +17,21 @@ public struct Board : json.Fields {
 }
 
 // The counter drawn under `parent`: <div class="counter" data-okay-component="counter" data-okay-key=KEY><span
-// class="label">LABEL</span><button class="count">COUNT</button></div>. The root's number.
+// class="label">LABEL</span><button class="count" data-count=COUNT>COUNT</button></div>, the label's text bound to the
+// field label, the button's text to count and its data-count attribute to count as well (reactive state: the browser's
+// hydrate.Patch sets them when those fields change). The root's number.
 public function Render(ref html.Page p, long parent, Counter c) -> long {
     long root = p.Add(parent, "div")
     p.Set(root, "class", "counter")
     p.Mark(root, "counter", c.key.AsStr())
     long label = p.AddText(root, "span", c.label.AsStr())
     p.Set(label, "class", "label")
+    p.Bind(label, "label")
     string n = $"{c.count}"
     long button = p.AddText(root, "button", n.AsStr())
     p.Set(button, "class", "count")
+    p.Set(button, "data-count", n.AsStr())
+    p.Bind(button, "count")
+    p.BindAttribute(button, "data-count", "count")
     return root
 }

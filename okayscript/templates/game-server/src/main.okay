@@ -1,0 +1,80 @@
+// A dedicated game server: `okayscript run` listens for UDP datagrams on 127.0.0.1:7777 and runs the game 20 ticks a
+// second, sending every player the state after each tick. `okayscript run -- <port> [--ticks n] [--public]`: --ticks n
+// stops after n ticks (0: never); --public listens on every network interface, not only this machine.
+import okay.os
+import okay.net
+import okay.text
+import world
+
+const long kTicksPerSecond = 20
+
+function Run(unsigned short port, long ticks, bool everywhere) throws net.NetError {
+    net.Address at = net.Loopback4(port)
+    if (everywhere) {
+        at = net.Any4(port)
+    }
+    net.UdpSocket socket = try net.BindUdp(at)
+    net.Address bound = try socket.LocalAddress()
+    print($"game server on {bound.Text()}, {kTicksPerSecond} ticks a second")
+    world.World game = world.World()
+    List<net.Address> clients = []
+    long tickNs = 1000000000 / kTicksPerSecond
+    long nextTick = os.MonotonicNs() + tickNs
+    while (ticks == 0 || game.tick < ticks) {
+        long now = os.MonotonicNs()
+        if (now >= nextTick) {
+            game.Step()
+            string state = game.Snapshot()
+            for c in clients {
+                try socket.SendTo(state.AsStr(), c)
+            }
+            nextTick += tickNs
+            continue
+        }
+        long waitMs = (nextTick - now) / 1000000 + 1
+        if (!try socket.WaitReadable(waitMs)) {
+            continue
+        }
+        string message = string("")
+        net.Address from = net.Any4(0)
+        try socket.ReceiveFrom(ref message, 1024, ref from)
+        string who = from.Text()
+        if (!game.Apply(who.AsStr(), message.AsStr())) {
+            try socket.SendTo("error: join <name>, move <dx> <dy> or leave\n", from)
+        }
+        // the players to send the state to: the ones in the game
+        clients.Clear()
+        for p in game.players {
+            net.Address a = try net.ParseAddress(p.address.AsStr())
+            clients.Push(a)
+        }
+    }
+    print($"stopped after {game.tick} ticks")
+}
+
+function main() {
+    List<string> args = os.Args()
+    long port = 7777
+    long ticks = 0
+    bool everywhere = false
+    unsigned long i = 1
+    while (i < args.Length()) {
+        string_view a = args[i].AsStr()
+        if (a == "--ticks" && i + 1 < args.Length()) {
+            i += 1
+            text.ParseI64(args[i].AsStr(), ref ticks)
+        } else if (a == "--public") {
+            everywhere = true
+        } else if (!text.ParseI64(a, ref port) || port < 0 || port > 65535) {
+            print($"not a port: {a}")
+            os.Exit(64)
+        }
+        i += 1
+    }
+    try {
+        try Run(port as unsigned short, ticks, everywhere)
+    } catch (net.NetError e) {
+        print($"the server stopped: {net.ErrorText(e)}")
+        os.Exit(1)
+    }
+}

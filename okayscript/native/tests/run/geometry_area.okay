@@ -1,0 +1,165 @@
+// okay.geometry, part 1: points and boxes, signed area (shoelace), winding, Reverse, Orient, centroids, length,
+// point in polygon (even-odd rule, holes, points on edges and vertices, rays through vertices), segment intersection,
+// self-intersection and ring checks, and degenerate input (empty, one point, all points equal, NaN).
+// Expected output worked out by hand:
+//   unit square (0,0) (1,0) (1,1) (0,1): area 1, counter-clockwise (y up); reversed -1, clockwise.
+//   L-shape (0,0) (2,0) (2,1) (1,1) (1,2) (0,2): area 3 = rectangle [0,2]x[0,1] (area 2, centre (1, 0.5)) and
+//     [0,1]x[1,2] (area 1, centre (0.5, 1.5)); centroid ((2*1 + 0.5) / 3, (2*0.5 + 1.5) / 3) = (2.5/3, 2.5/3) = 0.833333.
+//   square [0,4]^2 with the hole [1,2]^2: area 16 - 1 = 15; centroid (16*2 - 1*1.5) / 15 = 30.5 / 15 = 2.033333 both ways.
+//   triangle (0,0) (6,0) (0,3): area 9, centroid ((0+6+0)/3, (0+0+3)/3) = (2, 1).
+//   line (0,0) (3,4) (3,10): length 5 + 6 = 11.
+//   bow-tie-like ring (0,0) (4,4) (4,0) (0,2): area (0 - 16 + 8 + 0) / 2 = -4; edge (0,0)-(4,4) crosses (4,0)-(0,2) at
+//     x = 4/3, so it is self-intersecting. Spike ring (0,0) (2,0) (2,2) (2,1) (0,1): area (0 + 4 - 2 + 2 + 0)/2 = 2,
+//     edges (2,0)-(2,2) and (2,2)-(2,1) fold back on each other.
+import okay.geometry as g
+
+function P(double x, double y) -> g.Point {
+    return g.Point(x, y)
+}
+
+function RingOf(double[] xy) -> List<g.Point> {
+    List<g.Point> r = List<g.Point>()
+    unsigned long i = 0
+    while (i + 1 < xy.length) {
+        r.Push(g.Point(xy[i], xy[i + 1]))
+        i += 2
+    }
+    return r
+}
+
+function Closed(double[] xy) -> List<g.Point> {
+    List<g.Point> r = RingOf(xy)
+    if (r.Length() > 0) {
+        g.Point first = r[0]
+        r.Push(first)
+    }
+    return r
+}
+
+function ShowPoint(g.Point? p) -> string {
+    if (p is Has(v)) {
+        return $"({v.x:.6}, {v.y:.6})"
+    }
+    return string("none")
+}
+
+// ---- boxes
+g.Box e = g.EmptyBox()
+print($"empty: {e.IsEmpty()} width {e.Width()} area {e.Area()}")
+e.Expand(P(1.0, 2.0))
+e.Expand(P(-1.0, 5.0))
+print($"expanded: {e} empty {e.IsEmpty()} width {e.Width()} height {e.Height()} area {e.Area()} centre {e.Center()}")
+e.Expand(P(0.0 / 0.0, 7.0))
+print($"NaN x skipped: {e}")
+g.Box f = g.Box(1.0, 7.0, 3.0, 9.0)
+print($"touching corner intersects: {e.Intersects(f)}, apart: {e.Intersects(g.Box(1.5, 0.0, 2.0, 1.0))}")
+print($"union: {e.Union(f)} buffer 1: {f.Buffer(1.0)}")
+print($"contains (1,7): {e.Contains(P(1.0, 7.0))} (1.1,7): {e.Contains(P(1.1, 7.0))}")
+print($"contains box: {e.Union(f).ContainsBox(f)} {f.ContainsBox(e)} empty in f: {f.ContainsBox(g.EmptyBox())} f in empty: {g.EmptyBox().ContainsBox(f)}")
+print($"empty intersects: {g.EmptyBox().Intersects(f)} union with empty: {f.Union(g.EmptyBox())}")
+
+// ---- area, winding, centroid, length
+double[10] sq = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0]
+var square = RingOf(sq)
+print($"square: area {g.SignedArea(square.Items())} {g.WindingOf(square.Items())} box {g.BoxOf(square.Items())}")
+g.Reverse(ref square)
+print($"reversed: area {g.SignedArea(square.Items())} {g.WindingOf(square.Items())} closed {square[0] == square[4]}")
+double[12] lxy = [0.0, 0.0, 2.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.0, 2.0]
+var lshape = Closed(lxy)
+var lpoly = g.PolygonOf(lshape.Copy())
+print($"L: area {g.SignedArea(lshape.Items())} polygon {g.PolygonArea(lpoly)} centroid {ShowPoint(g.Centroid(lpoly))} ring {ShowPoint(g.RingCentroid(lshape.Items()))} box {g.PolygonBox(lpoly)}")
+var lopen = RingOf(lxy)
+print($"L not closed: area {g.SignedArea(lopen.Items())} centroid {ShowPoint(g.RingCentroid(lopen.Items()))}")
+double[8] outer4 = [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0]
+double[8] hole1 = [1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 1.0]
+var holed = g.PolygonOf(Closed(outer4))
+holed.holes.Push(Closed(hole1))
+print($"holed: area {g.PolygonArea(holed)} centroid {ShowPoint(g.Centroid(holed))} hole area {g.SignedArea(holed.holes[0].Items())}")
+double[6] tri = [0.0, 0.0, 6.0, 0.0, 0.0, 3.0]
+var triangle = g.PolygonOf(Closed(tri))
+print($"triangle: area {g.PolygonArea(triangle)} centroid {ShowPoint(g.Centroid(triangle))}")
+double[6] path = [0.0, 0.0, 3.0, 4.0, 3.0, 10.0]
+print($"length {g.Length(RingOf(path).Items())}")
+
+// Orient: a clockwise exterior with a counter-clockwise hole becomes counter-clockwise with a clockwise hole, and back.
+var wrong = holed.Copy()
+g.Reverse(ref wrong.exterior)
+g.Reverse(ref wrong.holes.At(0))
+print($"before orient: {g.SignedArea(wrong.exterior.Items())} {g.SignedArea(wrong.holes[0].Items())}")
+g.Orient(ref wrong)
+print($"orient: {g.SignedArea(wrong.exterior.Items())} {g.SignedArea(wrong.holes[0].Items())}")
+g.Orient(ref wrong, false)
+print($"orient the other way: {g.SignedArea(wrong.exterior.Items())} {g.SignedArea(wrong.holes[0].Items())}")
+
+// ---- point in polygon
+function Where(g.Point p, g.Polygon poly) -> string {
+    return $"({p.x}, {p.y}) {g.Locate(p, poly)} contains {g.ContainsPoint(poly, p)}"
+}
+print(Where(P(0.5, 0.5), holed))
+print(Where(P(1.5, 1.5), holed))   // in the hole
+print(Where(P(1.0, 1.5), holed))   // on the hole's edge
+print(Where(P(2.0, 2.0), holed))   // on a corner of the hole
+print(Where(P(4.0, 2.0), holed))   // on the exterior's edge
+print(Where(P(0.0, 0.0), holed))   // on the exterior's corner
+print(Where(P(5.0, 2.0), holed))
+print(Where(P(3.0, 1.0), holed))   // the ray to the right runs along nothing; height of the hole's corner
+print(Where(P(1.5, 1.5), lpoly))
+print(Where(P(0.5, 1.5), lpoly))
+print(Where(P(1.5, 0.5), lpoly))
+// a diamond: the ray from (-0.5, 0) and from (-2, 0) to the right passes through the vertex (1, 0) and (-1, 0)
+double[8] dia = [0.0, -1.0, 1.0, 0.0, 0.0, 1.0, -1.0, 0.0]
+var diamond = g.PolygonOf(Closed(dia))
+print(Where(P(-0.5, 0.0), diamond))
+print(Where(P(-2.0, 0.0), diamond))
+print(Where(P(0.5, 0.5), diamond))  // on the edge (1,0)-(0,1)
+print(Where(P(0.0, 1.5), diamond))  // above the top vertex
+print(Where(P(0.0 / 0.0, 0.0), diamond))
+
+// ---- segments
+print($"cross: {g.SegmentsIntersect(P(0.0, 0.0), P(2.0, 2.0), P(0.0, 2.0), P(2.0, 0.0))}")
+print($"collinear apart: {g.SegmentsIntersect(P(0.0, 0.0), P(1.0, 1.0), P(2.0, 2.0), P(3.0, 3.0))}")
+print($"collinear overlap: {g.SegmentsIntersect(P(0.0, 0.0), P(2.0, 2.0), P(1.0, 1.0), P(3.0, 3.0))}")
+print($"end to end: {g.SegmentsIntersect(P(0.0, 0.0), P(1.0, 0.0), P(1.0, 0.0), P(1.0, 1.0))}")
+print($"T: {g.SegmentsIntersect(P(0.0, 0.0), P(2.0, 0.0), P(1.0, 0.0), P(1.0, 5.0))}")
+print($"parallel: {g.SegmentsIntersect(P(0.0, 0.0), P(1.0, 0.0), P(0.0, 1.0), P(1.0, 1.0))}")
+print($"near miss: {g.SegmentsIntersect(P(0.0, 0.0), P(2.0, 0.0), P(1.0, 0.001), P(1.0, 5.0))}")
+
+// ---- self-intersection and ring checks
+double[8] bow = [0.0, 0.0, 4.0, 4.0, 4.0, 0.0, 0.0, 2.0]
+double[10] spike = [0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 2.0, 1.0, 0.0, 1.0]
+double[12] eight = [0.0, 0.0, 2.0, 0.0, 1.0, 1.0, 2.0, 2.0, 0.0, 2.0, 1.0, 1.0]
+double[6] line3 = [0.0, 0.0, 1.0, 0.0, 2.0, 0.0]
+double[6] tri3 = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+print($"bow: area {g.SignedArea(Closed(bow).Items())} self {g.RingSelfIntersects(Closed(bow).Items())} {g.CheckRing(Closed(bow).Items())}")
+print($"spike: area {g.SignedArea(Closed(spike).Items())} {g.CheckRing(Closed(spike).Items())}")
+print($"figure eight (touches at (1,1)): {g.CheckRing(Closed(eight).Items())}")
+print($"square: {g.CheckRing(Closed(outer4).Items())} self {g.RingSelfIntersects(Closed(outer4).Items())}")
+print($"not closed: {g.CheckRing(RingOf(outer4).Items())}")
+print($"triangle open: {g.CheckRing(RingOf(tri3).Items())} closed: {g.CheckRing(Closed(tri3).Items())}")
+print($"on one line: {g.CheckRing(Closed(line3).Items())}")
+var withNan = Closed(outer4)
+withNan.At(2).y = 0.0 / 0.0
+print($"NaN: {g.CheckRing(withNan.Items())} area {g.SignedArea(withNan.Items())} centroid {ShowPoint(g.RingCentroid(withNan.Items()))}")
+var repeated = Closed(outer4)
+repeated.Insert(1, P(0.0, 0.0))
+repeated.Insert(3, P(4.0, 0.0))
+print($"repeated points are ignored: {g.CheckRing(repeated.Items())} area {g.SignedArea(repeated.Items())}")
+print($"polygon: {g.CheckPolygon(holed)}")
+var badHole = holed.Copy()
+badHole.holes.Push(Closed(bow))
+print($"polygon with a bad hole: {g.CheckPolygon(badHole)}")
+
+// ---- degenerate input
+List<g.Point> none = List<g.Point>()
+List<g.Point> one = List<g.Point>()
+one.Push(P(3.0, 4.0))
+List<g.Point> same = List<g.Point>()
+for i in 0..5 {
+    same.Push(P(2.0, 2.0))
+}
+print($"empty: area {g.SignedArea(none.Items())} {g.WindingOf(none.Items())} length {g.Length(none.Items())} centroid {ShowPoint(g.RingCentroid(none.Items()))} box empty {g.BoxOf(none.Items()).IsEmpty()} {g.LocateInRing(P(0.0, 0.0), none.Items())} check {g.CheckRing(none.Items())}")
+print($"one point: area {g.SignedArea(one.Items())} length {g.Length(one.Items())} box {g.BoxOf(one.Items())} on it {g.LocateInRing(P(3.0, 4.0), one.Items())} beside {g.LocateInRing(P(3.0, 5.0), one.Items())}")
+print($"all equal: area {g.SignedArea(same.Items())} {g.WindingOf(same.Items())} centroid {ShowPoint(g.Centroid(g.PolygonOf(same.Copy())))} check {g.CheckRing(same.Items())} self {g.RingSelfIntersects(same.Items())}")
+g.Reverse(ref one)
+g.Reverse(ref none)
+print($"reverse of one point: {one} of none: {none}")

@@ -1,5 +1,6 @@
 module okay.log
 import okay.fs
+import okay.json
 import okay.os
 import okay.time
 
@@ -8,7 +9,12 @@ import okay.time
 // messages below its level. Each line goes out in one write call, so lines from several threads do not mix (a Logger
 // is a plain value: give each thread its own copy, or share one read-only). ToFile writes to a file instead, rotated by
 // size (design note 181). Game scripts keep the engine's `Okay.log`; this is the library's, for compiled programs.
-// Our own code.
+// Structured fields (2026-12-12): key/value pairs on a message, given to every line of a logger (With) or to one
+// message (At(level).Str(..).Int(..).Send(message)); written after the message as ` key=value` (a value with a space,
+// a quote, `=`, a backslash or a control character, or an empty one, is quoted and escaped as a JSON string), or, with
+// JsonLines, each line is one JSON object {"time":..,"level":..,"msg":..,fields..} (RFC 8259; okay.json's string
+// escaping; "time" only with WithTimes). At(level) on a level that is off gives an Entry that does nothing, so the
+// fields of a dropped message cost one test each and no text is built. Our own code.
 
 public enum Level { Debug, Info, Warning, Error }
 
@@ -40,6 +46,9 @@ public struct Logger {
     string path      // a log file ("": none; ToFile), and when it is rotated (design note 181)
     long rotateAt
     long keep
+    internal bool jsonLines   // JSON lines (JsonLines)
+    string plainFields  // the fields of With, as ` key=value` pairs
+    string jsonFields   // and as `,"key":value` members
 
     // Messages at `lowest` and above, to standard error, without times.
     public constructor(Level lowest = Level.Info) {
@@ -49,6 +58,9 @@ public struct Logger {
         path = string("")
         rotateAt = 0
         keep = 0
+        jsonLines = false
+        plainFields = string("")
+        jsonFields = string("")
     }
 
     // Change the lowest level that is written.
@@ -61,9 +73,34 @@ public struct Logger {
     // Whether a message at `level` would be written (to skip building an expensive message).
     public function Enabled(this, Level level) -> bool { return Rank(level) >= Rank(minimum) }
 
-    // The line a message gives, with its line break: what Log writes.
+    // Write each line as one JSON object (true) or as plain text (false, the default).
+    public function JsonLines(ref this, bool on = true) { jsonLines = on }
+
+    // The line a message gives, with its line break: what Log writes (with the fields of With).
     public function Line(this, Level level, string_view message) -> string {
+        return this.Compose(level, message, "")
+    }
+
+    // The line with `extra`, fields already written in this logger's form (an Entry's).
+    internal function Compose(this, Level level, string_view message, string_view extra) -> string {
         string out = string("")
+        if (jsonLines) {
+            out.PushByte(123)  // {
+            if (times) {
+                out.Append("\"time\":\"")
+                AppendTime(ref out, os.UnixTimeNs())
+                out.Append("\",")
+            }
+            out.Append("\"level\":\"")
+            out.Append(LevelName(level))
+            out.Append("\",\"msg\":")
+            json.AppendQuoted(ref out, message)
+            out.Append(jsonFields.AsStr())
+            out.Append(extra)
+            out.PushByte(125)  // }
+            out.PushByte(10)
+            return out
+        }
         if (times) {
             AppendTime(ref out, os.UnixTimeNs())
             out.PushByte(32)
@@ -71,6 +108,8 @@ public struct Logger {
         out.Append(LevelName(level))
         out.PushByte(32)
         out.Append(message)
+        out.Append(plainFields.AsStr())
+        out.Append(extra)
         out.PushByte(10)
         return out
     }
@@ -81,11 +120,64 @@ public struct Logger {
             return
         }
         string line = Line(level, message)
+        this.Emit(line.AsStr())
+    }
+
+    internal function Emit(this, string_view line) {
         if (path.Length() > 0) {
-            WriteFile(line.AsStr())
+            WriteFile(line)
             return
         }
-        os.Write(fd, line.AsStr())
+        os.Write(fd, line)
+    }
+
+    // ---- fields (2026-12-12)
+
+    // A copy of this logger whose every line carries `key` with the text `value` (after the fields it has already).
+    public function With(this, string_view key, string_view value) -> Logger {
+        Logger out = this.Copy()
+        AppendText(ref out.plainFields, ref out.jsonFields, key, value)
+        return out
+    }
+    // With a whole number.
+    public function WithInt(this, string_view key, long value) -> Logger {
+        Logger out = this.Copy()
+        AppendInt(ref out.plainFields, ref out.jsonFields, key, value)
+        return out
+    }
+    // With a number.
+    public function WithFloat(this, string_view key, double value) -> Logger {
+        Logger out = this.Copy()
+        AppendFloat(ref out.plainFields, ref out.jsonFields, key, value)
+        return out
+    }
+    // With true or false.
+    public function WithBool(this, string_view key, bool value) -> Logger {
+        Logger out = this.Copy()
+        AppendBool(ref out.plainFields, ref out.jsonFields, key, value)
+        return out
+    }
+
+    // A message at `level` to add fields to before it is sent: `lg.At(log.Level.Info).Str("user", name).Send("joined")`.
+    // When the level is off the Entry does nothing (no copy, no text).
+    public function At(this, Level level) -> Entry {
+        if (!Enabled(level)) {
+            return Entry { on = false, level = level, logger = Logger(), plain = string(""), jsonText = string("") }
+        }
+        return Entry { on = true, level = level, logger = this.Copy(), plain = string(""), jsonText = string("") }
+    }
+
+    function Copy(this) -> Logger {
+        Logger out = Logger(minimum)
+        out.times = times
+        out.fd = fd
+        out.path = string(path.AsStr())
+        out.rotateAt = rotateAt
+        out.keep = keep
+        out.jsonLines = jsonLines
+        out.plainFields = string(plainFields.AsStr())
+        out.jsonFields = string(jsonFields.AsStr())
+        return out
     }
     public function Debug(this, string_view message) { Log(Level.Debug, message) }
     public function Info(this, string_view message) { Log(Level.Info, message) }
@@ -121,6 +213,115 @@ public struct Logger {
             os.Write(2, note.AsStr())
         }
     }
+}
+
+// One message being given its fields (Logger.At); Send writes it. A field's key should be a plain word (it is written
+// as it is in the plain form; JSON escapes it).
+public struct Entry {
+    internal bool on
+    internal Level level
+    internal Logger logger
+    internal string plain
+    internal string jsonText
+
+    // Add a text field.
+    public function Str(own this, string_view key, string_view value) -> Entry {
+        if (on) {
+            AppendText(ref plain, ref jsonText, key, value)
+        }
+        return this
+    }
+    // Add a whole number.
+    public function Int(own this, string_view key, long value) -> Entry {
+        if (on) {
+            AppendInt(ref plain, ref jsonText, key, value)
+        }
+        return this
+    }
+    // Add a number (JSON: null when it is not finite).
+    public function Float(own this, string_view key, double value) -> Entry {
+        if (on) {
+            AppendFloat(ref plain, ref jsonText, key, value)
+        }
+        return this
+    }
+    // Add true or false.
+    public function Bool(own this, string_view key, bool value) -> Entry {
+        if (on) {
+            AppendBool(ref plain, ref jsonText, key, value)
+        }
+        return this
+    }
+    // Is the message's level on (will Send write it)?
+    public function Enabled(this) -> bool {
+        return on
+    }
+    // The line Send would write ("" when the level is off).
+    public function Line(this, string_view message) -> string {
+        if (!on) {
+            return string("")
+        }
+        return logger.Compose(level, message, if (logger.jsonLines) jsonText.AsStr() else plain.AsStr())
+    }
+    // Write the message with its fields (nothing when the level is off).
+    public function Send(this, string_view message) {
+        if (on) {
+            string line = this.Line(message)
+            logger.Emit(line.AsStr())
+        }
+    }
+}
+
+// The key of a field: ` key=` (plain) and `,"key":` (JSON).
+function AppendKey(ref string plain, ref string js, string_view key) {
+    plain.PushByte(32)
+    plain.Append(key)
+    plain.PushByte(61)
+    js.PushByte(44)
+    json.AppendQuoted(ref js, key)
+    js.PushByte(58)
+}
+
+function AppendText(ref string plain, ref string js, string_view key, string_view value) {
+    AppendKey(ref plain, ref js, key)
+    if (NeedsQuotes(value)) {
+        json.AppendQuoted(ref plain, value)
+    } else {
+        plain.Append(value)
+    }
+    json.AppendQuoted(ref js, value)
+}
+
+function AppendInt(ref string plain, ref string js, string_view key, long value) {
+    AppendKey(ref plain, ref js, key)
+    plain.AppendI64(value)
+    js.AppendI64(value)
+}
+
+function AppendFloat(ref string plain, ref string js, string_view key, double value) {
+    AppendKey(ref plain, ref js, key)
+    plain.AppendF64(value)
+    json.WriteValue(ref js, value)
+}
+
+function AppendBool(ref string plain, ref string js, string_view key, bool value) {
+    AppendKey(ref plain, ref js, key)
+    plain.Append(if (value) "true" else "false")
+    js.Append(if (value) "true" else "false")
+}
+
+// A plain value is quoted when it is empty or holds a space, a control character, `"`, `=` or `\`.
+function NeedsQuotes(string_view v) -> bool {
+    if (v.length == 0) {
+        return true
+    }
+    for (unsigned long i = 0; i < v.length; i++) {
+        unsigned char c = v[i]
+        if (c <= 32 || c == 34 || c == 61 || c == 92 || c == 127) {
+            return true
+        }
+    }
+    return false
 }
 
 // file.(keep) removed, file.(k) renamed to file.(k + 1) from the oldest down, file to file.1.

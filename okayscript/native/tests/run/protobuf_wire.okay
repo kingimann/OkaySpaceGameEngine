@@ -1,0 +1,138 @@
+module protobuf_wire
+import okay.protobuf
+import okay.text
+
+// okay.protobuf: writing, against the examples of the protobuf "Encoding" page (protobuf.dev/programming-guides/
+// encoding): field 1 = 150 is 08 96 01; field 2 = "testing" is 12 07 74 65 73 74 69 6e 67; an embedded message with
+// field 1 = 150 in field 3 is 1a 03 08 96 01; packed repeated int32 field 6 of 3, 270, 86942 is 32 06 03 8e 02 9e a7
+// 05. Boundary values worked by hand from the varint and ZigZag rules: 0 is 00; the largest uint64 is nine ff and 01;
+// int32 -1 is sign-extended to 64 bits (nine ff and 01) and -2 is fe, eight ff, 01; ZigZag maps 0, -1, 1, -2 to 0, 1,
+// 2, 3, the largest int32 to fffffffe and the smallest to ffffffff (and the same at 64 bits); fixed32 1 in field 5 is
+// tag 2d then 01 00 00 00; double 1.0 (bits 3ff0000000000000) in field 1 is 09 then 00 00 00 00 00 00 f0 3f; float
+// 1.0 (3f800000) is 0d then 00 00 80 3f; the largest field number 2^29 - 1 with wire type 0 is the tag ffffff f8 as a
+// varint: f8 ff ff ff 0f. BeginMessage/EndMessage give the same bytes as a separate Writer, also when the sub-message
+// is 202 bytes long (its length takes two bytes: ca 01).
+
+function Hex(string_view b) -> string {
+    return text.HexEncode(b)
+}
+
+function main() {
+    var w = protobuf.Writer()
+    w.UInt64(1, 150)
+    print(Hex(w.AsStr()))
+
+    w.Clear()
+    w.String(2, "testing")
+    print(Hex(w.AsStr()))
+
+    var sub = protobuf.Writer()
+    sub.UInt64(1, 150)
+    w.Clear()
+    w.Message(3, sub)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.BeginMessage(3)
+    w.UInt64(1, 150)
+    w.EndMessage()
+    print(Hex(w.AsStr()))
+
+    w.Clear()
+    int[3] packed = [3, 270, 86942]
+    w.PackedInt32(6, packed)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.BeginPacked(6)
+    w.RawVarint(3)
+    w.RawVarint(270)
+    w.RawVarint(86942)
+    w.EndPacked()
+    print(Hex(w.AsStr()))
+
+    // boundaries
+    w.Clear()
+    w.UInt64(1, 0)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.UInt64(1, 18446744073709551615)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.Int32(1, -1)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.Int32(1, -2)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.Int64(1, -9223372036854775807 - 1)
+    print(Hex(w.AsStr()))
+    print(protobuf.ZigZag32(0), protobuf.ZigZag32(-1), protobuf.ZigZag32(1), protobuf.ZigZag32(-2))
+    print($"{protobuf.ZigZag32(2147483647):x} {protobuf.ZigZag32(-2147483647 - 1):x}")
+    print($"{protobuf.ZigZag64(9223372036854775807):x} {protobuf.ZigZag64(-9223372036854775807 - 1):x}")
+    print(protobuf.UnZigZag32(4294967295), protobuf.UnZigZag32(4294967294), protobuf.UnZigZag64(18446744073709551615))
+    w.Clear()
+    w.SInt32(1, -1)
+    w.SInt64(2, -64)
+    w.SInt64(3, 64)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.Bool(1, true)
+    w.Bool(2, false)
+    w.Enum(3, 2)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.Fixed32(5, 1)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.Double(1, 1.0)
+    w.Float(1, 1.0)
+    w.SFixed32(2, -1)
+    w.SFixed64(3, -2)
+    print(Hex(w.AsStr()))
+    w.Clear()
+    w.UInt32(536870911, 1)
+    print(Hex(w.AsStr()))
+    print(protobuf.VarintSize(0), protobuf.VarintSize(127), protobuf.VarintSize(128), protobuf.VarintSize(18446744073709551615))
+
+    // a 200-byte sub-message: in place and from its own Writer give the same bytes
+    var big = protobuf.Writer()
+    w.Clear()
+    w.UInt64(1, 7)
+    w.BeginMessage(2)
+    for i in 0..(66 as unsigned long) {
+        big.UInt64(1, 300)  // 08 ac 02: 3 bytes each, 198 bytes
+        w.UInt64(1, 300)
+    }
+    big.Bool(4, true)  // 20 01: 200 bytes
+    w.Bool(4, true)
+    w.BeginMessage(3)  // nested and empty: 1a 00
+    w.EndMessage()
+    big.Bytes(3, "")
+    w.EndMessage()
+    var flat = protobuf.Writer()
+    flat.UInt64(1, 7)
+    flat.Message(2, big)
+    print(w.Length(), Hex(w.AsStr().ByteRange(0, 6)), w.AsStr() == flat.AsStr(), w.OpenCount())
+
+    // packed forms
+    w.Clear()
+    unsigned long[2] u64s = [1, 300]
+    unsigned int[2] u32s = [1, 300]
+    long[2] i64s = [-1, 1]
+    int[2] s32s = [-1, 1]
+    unsigned int[1] f32s = [1]
+    unsigned long[1] f64s = [2]
+    float[1] floats = [1.0]
+    double[1] doubles = [1.0]
+    w.PackedUInt64(1, u64s)
+    w.PackedUInt32(2, u32s)
+    w.PackedInt64(3, i64s)
+    w.PackedSInt32(4, s32s)
+    w.PackedSInt64(5, i64s)
+    w.PackedFixed32(6, f32s)
+    w.PackedFixed64(7, f64s)
+    w.PackedFloat(8, floats)
+    w.PackedDouble(9, doubles)
+    List<long> none = List<long>()
+    w.PackedInt64(10, none.Items())  // no values: nothing written
+    print(Hex(w.AsStr()))
+}

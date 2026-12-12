@@ -72,6 +72,9 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.pdf](#okaypdf)
 - [okay.mime](#okaymime)
 - [okay.smtp](#okaysmtp)
+- [okay.sasl](#okaysasl)
+- [okay.pop3](#okaypop3)
+- [okay.imap](#okayimap)
 - [okay.web](#okayweb)
   - [okay.web.hydrate](#okaywebhydrate)
   - [okay.web.route](#okaywebroute)
@@ -669,6 +672,7 @@ cuts at any byte (design note 101). In `okayscript script` `s.ByteRange(a, b)`, 
 | `ParseLong` | `function ParseLong(string_view s) -> long throws ParseError` | `ParseI64`'s form; `NotANumber` or `OutOfRange` |
 | `ParseDouble` | `function ParseDouble(string_view s) -> double throws ParseError` | `ParseF64`'s form, correctly rounded; `OutOfRange` when it overflows or is tiny and not exact |
 | `ParseHex` | `function ParseHex(string_view s) -> unsigned long throws ParseError` | hex digits `0-9 a-f A-F` (no `0x`); `OutOfRange` past 64 bits |
+| `ParseDigits` | `function ParseDigits(string_view s) -> unsigned long throws ParseError` | only the digits `0-9` (at least one; no sign, space or point): the numbers of network protocols (2026-12-12); `OutOfRange` past 64 bits |
 | `ParseError` | `public enum ParseError { NotANumber, OutOfRange }` | why a Parse function failed |
 | `List<T>.Join` | in [okay.collections](#okaycollections-prelude) | the items with a separator between them |
 | `CharCount` | `function CharCount(string_view s) -> unsigned long` | design note 118, **Implemented**: how many characters (what `foreach (c in s)` visits), not bytes; a broken UTF-8 piece counts as one U+FFFD |
@@ -2917,6 +2921,7 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 | `ConnectTimeout` | `function ConnectTimeout(Address to, long ms) -> TcpStream throws NetError` | the same, giving up after `ms` | `TimedOut`, ... |
 | `ConnectHost` | `function ConnectHost(string_view host, unsigned short port, long ms) -> TcpStream throws NetError` | `Lookup(host)`, then each address in turn (`ms` each; less than 0: no limit) | the last error |
 | `TcpStream` | `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadExact(ref string out, unsigned long n)`, `.Write(string_view)`, `.SetTimeout(ms)`, `.SetNoDelay(bool)`, `.SetNonBlocking(bool)`, `.ShutdownWrite()`, `.LocalAddress()`, `.PeerAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | `Read` appends up to `max` bytes and gives how many: **0 means the other end closed**. `ReadExact` reads exactly `n` (`Reset` if the stream ends first). `Write` writes all. `SetNoDelay(true)`: small writes go out at once | `Reset`, `BrokenPipe`, `TimedOut`, `WouldBlock`, `Closed` |
+| `LineBuffer` | `.ReadLine(TcpStream s, unsigned long max, ref string line) -> bool`, `.ReadBytes(TcpStream s, unsigned long n, ref string out)`, `.Buffered()`, `.Clear()` | **Implemented** (2026-12-12): the bytes read from a stream and not used yet, taken as lines (without the LF and a CR before it; `false` when no LF came within `max` bytes) and as counted runs; the reading half of okay.smtp, okay.pop3 and okay.imap. `Buffered` says whether the other end sent bytes ahead (checked before a STARTTLS handshake) | `Reset` when the stream ends first |
 | `Listen` | `function Listen(Address at) -> TcpListener throws NetError` | listens (backlog 128). Port 0: the system picks one (`LocalAddress` says which). An IPv6 address takes IPv6 only | `AddressInUse`, ... |
 | `TcpListener` | `.Accept() -> TcpStream`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | the next connection (a blocking stream even when the listener is non-blocking) | `TimedOut`, `WouldBlock` |
 | `ConnectUnix` | `function ConnectUnix(string_view name, long ms = -1) -> TcpStream throws NetError` | **Tested and functional** on linux-x64 (2026-12-12; Windows 10+ AF_UNIX written, not run; the ARM64 simulator not run): a stream to the Unix domain socket `name`, a path, or `@` and an abstract name (Linux only, no file); `ms` becomes the stream's timeout | `NotFound` (no such path), `Refused` (a socket with no listener, or a file that is no socket), `InvalidArgument` (empty, a 0 byte, longer than `kUnixPathMax` = 107 bytes), `NotSupported` (an abstract name on Windows) |
@@ -5361,8 +5366,8 @@ certificate always verified. `Login` refuses to send a password over a connectio
 | `Stuffed` | `function Stuffed(string_view data) -> string` | the DATA bytes: CRLF line ends, a `.` before each line starting with `.`, then `.` CRLF |
 | `SmtpError`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `Rejected(int code)`, `NeedsEncryption`, `NoMechanism`, `BadAddress`, `NotOpen`, `NoStartTls` | what went wrong; an address with CR, LF, `<` or `>` is refused before anything is sent |
 
-Not there: pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING; reading mail (POP3,
-IMAP).
+Not there: pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING. Reading mail: [okay.pop3](#okaypop3) and
+[okay.imap](#okayimap).
 
 ```okayscript run
 import okay.smtp
@@ -5378,6 +5383,151 @@ try {
 ```output
 ..hidden|line|.|
 not connected
+```
+
+## okay.sasl
+
+File: `okayscript/okay/sasl.okay`; `import okay.sasl`. **Implemented** (2026-12-12): the parts of SASL (RFC 4422) the
+mail clients share, so [okay.smtp](#okaysmtp), [okay.pop3](#okaypop3) and [okay.imap](#okayimap) have one copy. PLAIN
+(RFC 4616 section 2): NUL, the user, NUL, the password, as Base64 (no authorization identity).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `PlainResponse` | `function PlainResponse(string_view user, string_view password) -> string` | the Base64 text of PLAIN's message |
+| `PlainAllowed` | `function PlainAllowed(string_view user, string_view password) -> bool` | false when either has a NUL (RFC 4616 forbids it), CR or LF |
+
+```okayscript run
+import okay.sasl
+print(sasl.PlainResponse("ann", "secret"))
+print(sasl.PlainAllowed("ann", "a\0b"))
+```
+
+```output
+AGFubgBzZWNyZXQ=
+false
+```
+
+## okay.pop3
+
+File: `okayscript/okay/pop3.okay`; `import okay.pop3`. **Experimental** (2026-12-12, branch `claude/okayscript-stdlib`): reading
+mail with POP3 (RFC 1939), a client on okay.net's TCP, tested on linux-x64 and the Windows stand-ins against a scripted
+server on 127.0.0.1 (`tests/run/pop3_client`) and on Linux over real TLS (`tests/tls/pop3_tls`), not yet against a real
+mail server or on Windows itself. The greeting; replies `+OK` and `-ERR` with their text (`lastOk`, `lastText`);
+multi-line replies ended by a line of one `.`, with the dot-stuffing taken off; CAPA (RFC 2449, asked for in `Open`; a
+server without it leaves `capabilities` empty); STAT, LIST, UIDL (a unique-id is 1 to 70 characters 0x21 to 0x7E),
+RETR, TOP, DELE, RSET, NOOP, QUIT (the messages marked deleted go only at QUIT). `Login` uses AUTH PLAIN with its
+initial response (RFC 5034, through [okay.sasl](#okaysasl)) when CAPA lists `SASL PLAIN`, else USER and PASS. A
+fetched message goes to [okay.mime](#okaymime) with `RetrieveMessage`. **Limits**: a status line (and a CAPA, LIST or
+UIDL line) is at most 4096 bytes; a whole multi-line reply at most `maxResponse` bytes (64 MiB at the start; past it
+`TooLarge`, and the connection is closed). A reply that is not POP3 is `BadReply` (and closes the connection when
+what follows cannot be trusted to be in step); nothing a server sends makes the program panic. **Encryption** is in
+its own module, `okay.pop3s` (`import okay.pop3s`), as okay.smtps is, so a program that reads mail without TLS does
+not load the TLS library: `pop3s.Stls` upgrades the connection with STLS (RFC 2595 section 4: then CAPA again; bytes
+the server sends between its `+OK` and the handshake are refused), `pop3s.OpenTls` uses TLS from the first byte (port
+995, RFC 8314), both through [okay.tls](#okaytls) with the server's certificate always verified. `Login` refuses to
+send a password over a connection that is not encrypted (`NeedsEncryption`) unless the program sets `allowPlainAuth`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Client` | `struct`; `lastOk`, `lastText`, `capabilities`, `allowPlainAuth`, `maxResponse` | one connection; the last reply |
+| `Open` | `function Open(ref this, string_view host, unsigned short port, long ms) throws Pop3Error` | connect (110), read the greeting, CAPA; `ms` the timeout of each step |
+| `Start` | `function Start(ref this, own net.TcpStream s, long ms) throws Pop3Error` | the same on a connection made by the caller |
+| `Capabilities` | `function Capabilities(ref this) -> bool throws Pop3Error` | CAPA again; false when the server does not know it |
+| `HasCapability`, `OffersSasl`, `OffersStls` | `function OffersSasl(this, string_view mechanism) -> bool` | what CAPA listed (without case) |
+| `pop3s.Stls` | `function Stls(ref pop3.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws Pop3Error` | STLS, the handshake (certificate verified for `host`), CAPA again; `NoStls` when not offered or already encrypted |
+| `pop3s.OpenTls` | `function OpenTls(ref pop3.Client c, string_view host, unsigned short port, long ms, tls.ClientConfig cfg = tls.ClientConfig()) throws Pop3Error` | `Open` with TLS from the first byte (995) |
+| `IsEncrypted`, `IsOpen` | `function IsEncrypted(this) -> bool` | |
+| `Login` | `function Login(ref this, string_view user, string_view password) throws Pop3Error` | AUTH PLAIN, else USER and PASS; `NeedsEncryption` unencrypted unless `allowPlainAuth` |
+| `Stat` | `function Stat(ref this) -> (unsigned long, unsigned long) throws Pop3Error` | how many messages and their bytes |
+| `ListMessages` | `function ListMessages(ref this) -> List<Listing> throws Pop3Error` | LIST: each message's `number` and `size` |
+| `Uidl` | `function Uidl(ref this) -> List<UidListing> throws Pop3Error` | each message's `number` and `uid` |
+| `Retrieve` | `function Retrieve(ref this, unsigned long n) -> string throws Pop3Error` | RETR: the message, CRLF line ends, dot-stuffing taken off |
+| `RetrieveMessage` | `function RetrieveMessage(ref this, unsigned long n) -> mime.ParsedMessage throws Pop3Error` | RETR read by `mime.Parse`; `BadMessage` when it cannot |
+| `Top` | `function Top(ref this, unsigned long n, unsigned long bodyLines) -> string throws Pop3Error` | the header and the first lines of the body |
+| `Delete`, `Reset`, `Noop`, `Quit`, `Close` | `function Quit(ref this) throws Pop3Error` | DELE, RSET, NOOP; QUIT and close (closed even on `-ERR`); close without QUIT |
+| `Command`, `ReadData` | `function Command(ref this, string_view line) throws Pop3Error` | one command and its status line; a multi-line reply's lines, for commands this client lacks |
+| `Pop3Error`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `Rejected`, `TooLarge`, `NeedsEncryption`, `BadArgument`, `BadMessage`, `NotOpen`, `NoStls` | what went wrong; a command with CR, LF or NUL, or message number 0, is refused before anything is sent |
+
+Not there: APOP (it needs MD5, and cryptography is never our own code), SASL mechanisms other than PLAIN, pipelining
+(RFC 2449's PIPELINING), RESP-CODES read as codes (they stay in `lastText`).
+
+```okayscript run
+import okay.pop3
+pop3.Client c = pop3.Client()
+try {
+    try c.Login("ann", "secret")
+} catch (pop3.Pop3Error e) {
+    print(pop3.ErrorText(e))
+}
+```
+
+```output
+not connected
+```
+
+## okay.imap
+
+File: `okayscript/okay/imap.okay`; `import okay.imap`. **Experimental** (2026-12-12, branch `claude/okayscript-stdlib`): reading
+mail with IMAP, a client on okay.net's TCP for IMAP4rev2 (RFC 9051) and IMAP4rev1 (RFC 3501) servers, tested on
+linux-x64 and the Windows stand-ins against a scripted server on 127.0.0.1 (`tests/run/imap_client`) and on Linux over
+real TLS (`tests/tls/imap_tls`), not yet against a real mail server or on Windows itself. Tagged commands (`A1`,
+`A2`, ...) and the server's tagged, untagged and continuation responses; literals `{n}` in both directions (the client
+waits for the server's `+` before each literal it sends, unless the server offers LITERAL+, RFC 7888: then `{n+}`);
+responses read by a small tokenizer (atoms, quoted strings, literals, parenthesised lists, NIL), never by searching the
+text. CAPABILITY (from the greeting, or asked), LOGIN, AUTHENTICATE PLAIN (with SASL-IR's initial response when
+offered, RFC 4959), ENABLE UTF8=ACCEPT (RFC 6855), SELECT and EXAMINE, LIST, SEARCH and UID SEARCH (answered with SEARCH
+or ESEARCH's ALL, RFC 4731), FETCH and UID FETCH of FLAGS, RFC822.SIZE, BODY.PEEK[] and BODY.PEEK[HEADER], STORE
+(.SILENT), COPY, EXPUNGE, CLOSE, NOOP, LOGOUT. Mailbox names are sent and read in modified UTF-7 (RFC 3501 5.1.3,
+`EncodeMailboxName`, `DecodeMailboxName`) unless UTF8=ACCEPT or IMAP4rev2 is enabled, when they are UTF-8. A string
+goes as an atom, a quoted string or a literal, whichever can hold it. **Limits**: one response line is at most 65536
+bytes; everything one command gets back (lines and literals) at most `maxResponse` bytes (64 MiB at the start); a
+literal that would pass it is `TooLarge` before any of it is read, and the connection is closed; a search result has
+at most 1000000 numbers. A response that is not IMAP is `BadReply` (and closes the connection when what follows
+cannot be trusted to be in step); nothing a server sends makes the program panic. **Encryption** is in its own module,
+`okay.imaps` (`import okay.imaps`): `imaps.StartTls` (RFC 9051 6.2.1: then CAPABILITY again; bytes the server sends
+between its OK and the handshake are refused) and `imaps.OpenTls` (port 993, RFC 8314), through [okay.tls](#okaytls)
+with the server's certificate always verified. `Login` refuses to send a password over a connection that is not
+encrypted (`NeedsEncryption`) unless the program sets `allowPlainAuth`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Client` | `struct`; `lastStatus`, `lastText`, `lastCode`, `responses`, `capabilities`, `allowPlainAuth`, `preauth`, `utf8`, `exists`, `maxResponse` | one connection; the last tagged response and the untagged ones that came with it |
+| `Open` | `function Open(ref this, string_view host, unsigned short port, long ms) throws ImapError` | connect (143), read the greeting (OK or PREAUTH; BYE is `Bye`), learn the capabilities |
+| `Start` | `function Start(ref this, own net.TcpStream s, long ms) throws ImapError` | the same on a connection made by the caller |
+| `imaps.StartTls` | `function StartTls(ref imap.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws ImapError` | STARTTLS, the handshake, CAPABILITY again; `NoStartTls` when not offered or already encrypted |
+| `imaps.OpenTls` | `function OpenTls(ref imap.Client c, string_view host, unsigned short port, long ms, tls.ClientConfig cfg = tls.ClientConfig()) throws ImapError` | `Open` with TLS from the first byte (993) |
+| `HasCapability`, `Capability`, `EnableUtf8` | `function EnableUtf8(ref this) -> bool throws ImapError` | what the server offers; CAPABILITY anew; ENABLE UTF8=ACCEPT when offered (whether it is on) |
+| `Login` | `function Login(ref this, string_view user, string_view password) throws ImapError` | AUTHENTICATE PLAIN when AUTH=PLAIN is offered, else LOGIN (`NoMechanism` with LOGINDISABLED); `NeedsEncryption` unencrypted unless `allowPlainAuth`; the capabilities learnt anew |
+| `Select`, `Examine` | `function Select(ref this, string_view mailbox) -> MailboxInfo throws ImapError` | `exists`, `recent`, `uidValidity`, `uidNext`, `flags`, `permanentFlags`, `readOnly` |
+| `ListMailboxes` | `function ListMailboxes(ref this, string_view reference, string_view pattern) -> List<MailboxEntry> throws ImapError` | LIST: each mailbox's `name` (UTF-8), `delimiter` (`""` for NIL), `attributes` |
+| `Criteria` | `struct`: `.All()`, `.Unseen()`, `.From(text)`, `.Subject(text)`, `.Since(year, month, day)` | a search; every key must match |
+| `Search` | `function Search(ref this, Criteria q, bool uid = false) -> List<unsigned long> throws ImapError` | SEARCH (UID SEARCH): the numbers (UIDs); `CHARSET UTF-8` for text outside ASCII |
+| `Fetch` | `function Fetch(ref this, string_view set, int items, bool uid = false) -> List<FetchResult> throws ImapError` | FETCH (UID FETCH) of `imap.FLAGS`, `SIZE`, `BODY`, `HEADER` (or-ed) and the UID: `number`, `uid`, `flags`, `size`, `body`, `header` (with `hasFlags`, `hasBody`, `hasHeader`); items it does not ask for are skipped |
+| `FetchMessage` | `function FetchMessage(ref this, unsigned long uid) -> mime.ParsedMessage throws ImapError` | a whole message by UID, read by `mime.Parse` |
+| `Store` | `function Store(ref this, string_view set, int how, List<string> flags, bool uid = false) throws ImapError` | `imap.ADD`, `REMOVE` or `REPLACE` the flags (.SILENT) |
+| `Copy`, `Expunge`, `CloseMailbox`, `Noop`, `Logout`, `Close` | `function Expunge(ref this) -> List<unsigned long> throws ImapError` | COPY; EXPUNGE (the numbers removed); CLOSE; NOOP (`exists` kept up to date); LOGOUT and close; close without LOGOUT |
+| `EncodeMailboxName`, `DecodeMailboxName` | `function DecodeMailboxName(string_view encoded, ref string out) -> bool` | modified UTF-7 both ways; false for text that is not (a byte outside 0x20-0x7E, broken base64, a lone surrogate, a superfluous shift) |
+| `Command`, `CommandLine`, `ReadResponse`, `Response`, `Token` | `function Command(ref this, CommandLine a) throws ImapError` | one command (`CommandLine("X").Raw(words)`, `.Text(string)`) and its responses as tokens, for commands this client lacks; NO and BAD are not thrown |
+| `ImapError`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `No`, `Bad`, `Bye`, `TooLarge`, `NeedsEncryption`, `NoMechanism`, `BadArgument`, `BadMessage`, `NotOpen`, `NoStartTls` | what went wrong; a bad sequence set, flag or date is refused before anything is sent |
+
+Not there: IDLE, APPEND, MOVE, NAMESPACE, STATUS, BODYSTRUCTURE and ENVELOPE (skipped when a server sends them),
+partial fetches, CONDSTORE, COMPRESS, SASL mechanisms other than PLAIN.
+
+```okayscript run
+import okay.imap
+string e = imap.EncodeMailboxName("Entwürfe & co")
+print(e)
+string back = string("")
+print(imap.DecodeMailboxName(e.AsStr(), ref back))
+print(back)
+print(imap.DecodeMailboxName("&Jjo!", ref back))
+```
+
+```output
+Entw&APw-rfe &- co
+true
+Entwürfe & co
+false
 ```
 
 ## okay.zone

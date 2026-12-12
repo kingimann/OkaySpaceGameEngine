@@ -190,6 +190,7 @@ std::unique_ptr<TypeRef> CloneType(const TypeRef* t) {
     c->size = CloneExpr(t->size.get());
     c->args = CloneTypes(t->args);
     c->cFunc = t->cFunc;
+    c->readOnly = t->readOnly;
     c->error = CloneType(t->error.get());
     c->line = t->line;
     c->col = t->col;
@@ -854,6 +855,7 @@ private:
     const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT, *f32T, *f64T, *charT;
     std::map<const Type*, const Type*> ptrs;
     std::map<const Type*, const Type*> slices;
+    std::map<const Type*, const Type*> readOnlySlices;   // `const T[]` (design note 210)
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
     std::map<std::tuple<std::vector<const Type*>, const Type*, const Type*>, const Type*> funcTypes;
     std::map<std::tuple<std::vector<const Type*>, const Type*, const Type*>, const Type*> cFuncTypes;
@@ -1024,6 +1026,17 @@ private:
         const Type* t = Make(Type::Kind::Slice, WithDim(elem->name, "[]"), 16, 8);
         const_cast<Type*>(t)->elem = elem;
         slices[elem] = t;
+        return t;
+    }
+    // `const T[]` (design note 210): a slice whose items are only read; laid out and lowered as `T[]`. A `T[]`, an
+    // array and a constant array may be given where one is wanted; it is given on only where a read-only slice is.
+    const Type* ReadOnlySliceOf(const Type* elem) {
+        auto it = readOnlySlices.find(elem);
+        if (it != readOnlySlices.end()) return it->second;
+        const Type* t = Make(Type::Kind::Slice, "const " + WithDim(elem->name, "[]"), 16, 8);
+        const_cast<Type*>(t)->elem = elem;
+        const_cast<Type*>(t)->readOnly = true;
+        readOnlySlices[elem] = t;
         return t;
     }
     // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
@@ -1692,7 +1705,7 @@ private:
                      "a slice inside an array or another slice is not in the language yet (stage 5: borrows)");
             if (el->kind == Type::Kind::Struct) Layout(el->structId);
             if (el->kind == Type::Kind::Enum) LayoutEnum(el->enumId);
-            if (r.kind == TypeRef::Kind::Slice) return SliceOf(el);
+            if (r.kind == TypeRef::Kind::Slice) return r.readOnly ? ReadOnlySliceOf(el) : SliceOf(el);
             if (const Type* en = SizeEnum(*r.size, ms)) return EnumArrayOf(el, en);  // `T[E]` (round E3)
             i128 n = SizeConst(*r.size, ms);
             if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
@@ -5752,6 +5765,9 @@ private:
                 if (dyn || ct == strT || IsTextString(ct))
                     FailAt("OS2161", *s.expr, "`foreach (ref ..)` changes items in place: it walks a List, a Map, an array "
                                               "or a slice, found " + ct->name);
+                if (ct->readOnly)
+                    FailAt("OS2019", *s.expr, "`foreach (ref ..)` changes items in place, and the items of a `" + ct->name +
+                                                  "` are only read: leave `ref` out");
                 if (ct->kind != Type::Kind::Slice && !IsTemporary(*s.expr)) {
                     int root = Changeable(*s.expr);
                     if (root >= 0 && s.expr->kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
@@ -6325,6 +6341,9 @@ private:
         if (e.kind == ExprKind::Index && e.kids[0]->ty == strT) FailAt("OS2019", e, "a string_view cannot be changed: it is read-only");
         const Expr* root = &e;
         for (;;) {
+            if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->readOnly)
+                FailAt("OS2019", e, "the items of a `" + root->kids[0]->ty->name + "` cannot be changed: it is a read-only "
+                                    "slice (take `" + root->kids[0]->ty->elem->name + "[]` to change them)");
             if (root->kind == ExprKind::Field) {
                 if (root->isLength) FailAt("OS2019", *root, "`length` cannot be changed");
                 const Type* bt = root->kids[0]->ty;
@@ -6447,11 +6466,14 @@ private:
             return;
         }
         if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
-            if (const Expr* ca = ConstArrayRoot(e))
-                ConstArrayChanged(*ca, e, "it is not lent as a slice (a slice can change its items)");
+            if (const Expr* ca = ConstArrayRoot(e); ca && !to->readOnly)
+                ConstArrayChanged(*ca, e, "it is lent only as a read-only slice, `const " + to->name +
+                                              "` (a slice can change its items)");
             e.toSlice = true;
             return;
         }
+        // a slice where a read-only one (`const T[]`, design note 210) is wanted: the same view, now only read
+        if (to->kind == Type::Kind::Slice && to->readOnly && from->kind == Type::Kind::Slice && from->elem == to->elem) return;
         if (to == strT && IsTextString(from)) {
             // round E5 (X28, owner default 9): a string where a string_view is wanted is read as its view, `s.AsStr()`;
             // the view rule (ViewRoots) keeps that view from outliving the string or seeing it change
@@ -7434,9 +7456,8 @@ private:
             }
             if (haveLo && haveHi && lo > hi)
                 FailAt("OS2023", *e.kids[1], "the range " + Dec(lo) + ".." + Dec(hi) + " runs backwards");
-            if (bt->kind == Type::Kind::Array)
-                if (const Expr* ca = ConstArrayRoot(*e.kids[0]))
-                    ConstArrayChanged(*ca, e, "a part of it is not lent as a slice (a slice can change its items)");
+            // a part of a read-only slice or of a constant array is a read-only slice (design note 210)
+            if (bt->readOnly || (bt->kind == Type::Kind::Array && ConstArrayRoot(*e.kids[0]))) return ReadOnlySliceOf(bt->elem);
             return bt == strT ? strT : SliceOf(bt->elem);
         }
         case ExprKind::ArrayLit: {
@@ -8115,6 +8136,10 @@ private:
         }
         if (bt->kind == Type::Kind::Slice && member == "Data") {  // round E8: a slice's first item, as string_view's
             if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`Data` takes no arguments, got " + std::to_string(nargs));
+            if (bt->readOnly && unsafeDepth == 0)
+                Fail("OS2019", callee.line, callee.col, "the `Data` of a `" + bt->name + "` is taken only in `unsafe` code: "
+                                                         "a pointer could change its items, and a read-only slice's items "
+                                                         "are only read");
             e.builtin = kStrData;  // the pointer is the first word of both
             return PtrTo(bt->elem);
         }
@@ -12589,7 +12614,7 @@ private:
                 FailAt("OS2161", place, "`ref` names a place inside a variable: call this on a variable (`ref var x = items.At(i)`)");
         } else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Slice) {
             lent = RootVar(root->kids[0].get());
-            changeable = true;  // a slice's items can be changed through it
+            changeable = !root->kids[0]->ty->readOnly;  // a slice's items can be changed through it (not `const T[]`'s)
         } else if (root->kind == ExprKind::Unary && root->op == "*") {
             changeable = true;  // unsafe code's own memory
         } else if (root->kind == ExprKind::Name && root->global >= 0) {

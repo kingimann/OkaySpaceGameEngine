@@ -1,0 +1,15 @@
+module readonly_slice_to_slice
+
+// A read-only slice is not given where a plain slice (whose items may change) is wanted (OS2002).
+function Grow(long[] xs) {
+    xs[0] += 1
+}
+
+function Pass(const long[] xs) {
+    Grow(xs)
+}
+
+function main() {
+    long[2] a = [1, 2]
+    Pass(a)
+}

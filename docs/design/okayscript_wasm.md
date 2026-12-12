@@ -325,7 +325,12 @@ times: 0.72 of before; wasm against native: 2.06x before, 1.52x after.
 | text_bench | 213 | 147 | 90 | 1.64 | 68018 | 71819 |
 | vec3_bench | 37 | 24 | 23 | 1.04 | 38158 | 39732 |
 
-Still slowest: scene_bench and string_bench (about 2 to 3x native in this run), matmul (1.9x: 64-bit addresses wrapped
+Then (same day) a compare whose only reader is the branch right after it is tested by the branch directly instead of
+widened to a 64-bit 0 or 1 in a local (`fused_`, `condition` in FuncWriter): matmul's code section about 11% smaller,
+117 to 90 ms in Node (best of 7, alternating). measure.sh after both: geometric mean **1.27x native**, every
+benchmark under 2x (matmul 1.80, json_typed 1.54, string 1.52), every output the native one.
+
+Before that change, still slowest: scene_bench and string_bench (about 2 to 3x native in this run), matmul (1.9x: 64-bit addresses wrapped
 to 32 bits at each access), json_typed. Next: fewer frame-memory values (locals instead), `br_table` for dense switches
 (OkayCodegen's Switch already is one), bulk memory (`memory.copy`, `memory.fill`) for copies, and SIMD128 where the x86-64
 back end vectorises.

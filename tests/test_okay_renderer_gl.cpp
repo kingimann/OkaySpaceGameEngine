@@ -772,10 +772,17 @@ void CourtyardMirrorProbe(OkayRenderer& r, const char* where, const float clear[
     const Vec3 sailAt = c.sail->transform->localPosition;
     const Vec3 image{sailAt.x, -sailAt.y, sailAt.z};
     const long at = CourtyardPixel(vp, W, H, c.eye + (image - c.eye) * (c.eye.y / (c.eye.y - image.y)));
+    SceneRenderer::Stats first{}, last{};
+    int uploads = 0, overBudget = 0;
     auto mirror = [&](int frames) {
         std::vector<std::uint32_t> sum;
         for (int k = 0; k < frames; ++k) {
-            const std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H);   // dup-allow: temporary PR 1720 WARP bisect probe
+            const std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H);
+            const SceneRenderer::Stats& st = sc->LastStats();
+            if (k == 0) first = st;
+            last = st;
+            uploads += st.rtUploadRecords > 0 ? 1 : 0;
+            overBudget += st.rtOverBudget ? 1 : 0;   // dup-allow: temporary PR 1720 WARP bisect probe
             if (k + 8 < frames) continue;
             if (sum.empty()) sum.assign(px.size(), 0);
             for (std::size_t i = 0; i < px.size(); ++i) sum[i] += px[i];
@@ -791,6 +798,12 @@ void CourtyardMirrorProbe(OkayRenderer& r, const char* where, const float clear[
         return best;
     };
     const int traced = mirror(48);
+    std::printf("  [mirror probe] %s: first frame: traced %d, instances %u, triangles %llu, trees built %u, records sent %u,"
+                " over budget %d, GI probes %u; last frame: traced %d, instances %u, triangles %llu, reflectors %u, history %d,"
+                " SSR mask %d, GI %d; frames that sent records %d, over budget %d\n", where, (int)first.rayTraced, first.rtInstances,
+                (unsigned long long)first.rtTriangles, first.rtMeshesBuilt, first.rtUploadRecords, (int)first.rtOverBudget,
+                first.rtGIProbes, (int)last.rayTraced, last.rtInstances, (unsigned long long)last.rtTriangles, last.rtReflectors,
+                (int)last.rtHistory, (int)last.rtSsrMask, (int)last.rtGI, uploads, overBudget);
     SceneRenderer::RayTracing() = false;
     const int plain = mirror(12);
     std::printf("  [mirror probe] %s: %d traced, %d without the rays (ray tracing history %.2f, the TAA jitter undone %s)\n",
@@ -2936,7 +2949,6 @@ int main() {
         CHECK(okr[corner + 3] == 0);
     }
 
-    CourtyardMirrorProbe(*r, "first (after the box scene)", clear);
     TEST_STEP("the same scene against the old OpenGL renderer (the reference picture)");
     {
         std::unique_ptr<platform::Window> win;
@@ -3233,7 +3245,6 @@ int main() {
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_local.png", rhitest::FlipRows(on.data(), SW, SH), SW, SH);
     }
 
-    CourtyardMirrorProbe(*r, "before the area light step", clear);
     TEST_STEP("a rectangle area light and a light mask (cookie) on a spot light");
     {
         Scene s{"panels and masks"};
@@ -3662,7 +3673,6 @@ int main() {
         }
     }
 
-    CourtyardMirrorProbe(*r, "before the glow step", clear);
     TEST_STEP("glow strength and glow in nits: the emissive colour scaled, the nits on the lights' lux scale");
     {
         auto glow = [&](float strength, float nits) {
@@ -4914,7 +4924,6 @@ int main() {
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_pbr_reflection.png", rhitest::FlipRows(px.data(), PW, PH), PW, PH);
     }
 
-    CourtyardMirrorProbe(*r, "before the light probes step", clear);
     TEST_STEP("light probes on the GPU: the baked grid colours the ambient, and follows the grid");
     {
         Scene s{"probes"};
@@ -5525,7 +5534,6 @@ int main() {
         ts.GetSettings().plan.budgetBytes = budget;
     }
 
-    CourtyardMirrorProbe(*r, "before the TAA step", clear);
     TEST_STEP("temporal anti-aliasing: a still frame converges to a supersampled reference; a moving box leaves no trail");
     {
         SceneRenderer* sc = r->Scene3D();
@@ -5709,7 +5717,6 @@ int main() {
         sc->Screen() = keep;
     }
 
-    CourtyardMirrorProbe(*r, "after the TAA step", clear);
     TEST_STEP("render scale: at 50 % TAA brings the edges close to a full-size frame's; a moving box leaves no trail");
     {
         // A rotated white box and thin bars: the 16-sample reference at 64 x 64, TAA at full size, and TAA drawing a 32 x 32
@@ -5967,7 +5974,6 @@ int main() {
         sc->Screen() = keep;
     }
 
-    CourtyardMirrorProbe(*r, "after the render scale step", clear);
     TEST_STEP("TAA on a skinned arm (GPU and CPU skinning): last frame's joints / positions give the arm its own motion, no ghost");
     for (int gpuPass = 1; gpuPass >= 0; --gpuPass) {
         const bool gpu = gpuPass == 1;
@@ -7053,7 +7059,6 @@ int main() {
         SceneRenderer::OcclusionCulling() = true;
     }
 
-    CourtyardMirrorProbe(*r, "before the geometry streaming step", clear);
     TEST_STEP("geometry streaming: the mesh upload cap spreads a burst of new meshes over frames");
     {
         auto burst = [&](std::uint64_t cap, float salt, double& worstMs, int& framesToAll) {
@@ -8148,7 +8153,6 @@ int main() {
         }
     }
 
-    CourtyardMirrorProbe(*r, "before the soft traced shadows step", clear);
     TEST_STEP("ray tracing: soft shadows are hard where the caster touches and softer away from it");
     {
         // A tall thin post on the floor, the sun low from one side with wide Soft Edges, seen from straight above: across
@@ -8831,6 +8835,7 @@ int main() {
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gi_leak.png", rhitest::FlipRows(lit.data(), GW, GH), GW, GH);
     }
 
+    CourtyardMirrorProbe(*r, "after the GI leak step", clear);
     TEST_STEP("ray-traced global illumination: moving the light changes the bounce within a few frames; the light stays bounded");
     {
         Scene s{"gi update"};
@@ -8891,6 +8896,7 @@ int main() {
             }
         return n ? sum / n : 0.0;
     };
+    CourtyardMirrorProbe(*r, "after the GI moving light step", clear);
     TEST_STEP("ray tracing, round 3: the temporal denoise: the noise falls frame over frame on a still scene");
     {
         // The soft-shadow post (wide Soft Edges, so its penumbra is sampled noisily) seen from above.
@@ -8957,6 +8963,7 @@ int main() {
         ShadowsEnabled() = wasOn;
     }
 
+    CourtyardMirrorProbe(*r, "after the denoise step", clear);
     TEST_STEP("ray tracing, round 3: a moving object leaves no trail in the history");
     {
         Scene s{"rt trail"};
@@ -8991,6 +8998,7 @@ int main() {
         ShadowsEnabled() = wasOn;
     }
 
+    CourtyardMirrorProbe(*r, "after the trail step", clear);
     TEST_STEP("ray tracing, round 3: glossy reflections blur with roughness and fade only at the roughest");
     {
         // The mirror floor and the red box above the view, at three roughness levels (shininess 2000, 60, 2 -> roughness
@@ -9046,6 +9054,7 @@ int main() {
         CHECK(edge[1] >= edge[0]);
     }
 
+    CourtyardMirrorProbe(*r, "after the glossy step", clear);
     TEST_STEP("ray tracing, round 3: with SSR on, the reflection pass skips SSR's hits and traces the misses");
     if (SceneRenderer* sc = r->Scene3D()) {
         sc->Screen().ssr.on = true;
@@ -9101,6 +9110,7 @@ int main() {
         sc->Screen().ssr.on = false;
     }
 
+    CourtyardMirrorProbe(*r, "after the SSR skip step", clear);
     TEST_STEP("ray tracing, round 3: the volumetric fog takes the probes' light: a closed room's fog is dark");
     if (SceneRenderer* sc = r->Scene3D()) {
         // A closed room filled with fog, no lamp: without GI the fog scatters its colour everywhere; with the probes it
@@ -9150,6 +9160,7 @@ int main() {
         }
     }
 
+    CourtyardMirrorProbe(*r, "after the fog probes step", clear);
     TEST_STEP("render scale: the traced passes, their denoiser, SSR and the volumetric fog run at the drawn size and are upscaled");
     if (SceneRenderer* sc = r->Scene3D()) {
         // A mirror floor, a red box and a green ball on it, the sun low with traced soft shadows, fog in the air. Drawn at
@@ -9242,6 +9253,7 @@ int main() {
         sc->Screen() = keep;
     }
 
+    CourtyardMirrorProbe(*r, "after the traced render scale step", clear);
     TEST_STEP("ray tracing, round 7: water reflects a block above the view by its traced rays (no screen-space hit there)");
     if (SceneRenderer* wsc = r->Scene3D()) {
         // A flat, dark, clear water; a red block that glows (emission: its traced hit is red whatever lights it) above the
@@ -9322,6 +9334,7 @@ int main() {
         SceneRenderer::WaterSurfaces() = waterKeep;
     }
 
+    CourtyardMirrorProbe(*r, "after the water mirror step", clear);
     TEST_STEP("ray tracing: large pictures for people to look at (only with OKAY_TEST_SHOTS)");
     if (shots) {
         // Three small showcases at 960 x 540, each with ray tracing on and off, saved as okr_rt_<name>_large_on/off.png.

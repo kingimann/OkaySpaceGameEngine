@@ -1,0 +1,4 @@
+// `t.Append(t)`: t is lent to be changed by the call, so its text cannot be lent to it as well (OS2049, design note 241).
+string t = string("ab")
+t.Append(t)
+print(t.AsStr())

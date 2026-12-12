@@ -1,0 +1,166 @@
+module pop3_tls
+import okay.net as net
+import okay.tls as tls
+import okay.pop3 as pop3
+import okay.pop3s as pop3s
+import okay.fs as fs
+import okay.os as os
+import okay.thread
+
+// okay.pop3 over real TLS (RFC 2595 section 4 STLS; RFC 8314 implicit TLS), run by run_tls.sh with OKAY_TLS_DIR (a
+// test CA, a server certificate for localhost and 127.0.0.1, a CA nothing trusts). A small POP3 server thread here
+// plays each case; it counts the steps it saw as it expected, and main prints that count and what the client saw.
+// Cases: 1 STLS, then CAPA again (the capabilities change), Login without allowPlainAuth (AUTH PLAIN), STAT, RETR, QUIT;
+// 2 STLS with a CA that did not sign the server's certificate (refused); 3 a server that sends a line after its +OK
+// before the handshake (refused: it would be read as encrypted); 4 TLS from the first byte (OpenTls); 5 STLS on a
+// server that does not offer it.
+
+function Dir(string_view name) -> string {
+    string d = string("")
+    os.Env("OKAY_TLS_DIR", ref d)
+    return fs.Join(d.AsStr(), name)
+}
+
+function Trusting(string_view ca) -> tls.ClientConfig {
+    tls.ClientConfig c = tls.ClientConfig()
+    c.caFile = Dir(ca)
+    return c
+}
+
+// One line from `c` (without its CRLF); `buf` keeps what came after it.
+function Line(ref net.TcpStream c, ref string buf) -> string throws net.NetError {
+    while (buf.AsStr().Find("\r\n") < 0) {
+        if (try c.Read(ref buf, 4096) == 0) {
+            throw net.NetError.Closed
+        }
+    }
+    long at = buf.AsStr().Find("\r\n")
+    string line = string(buf.AsStr().ByteRange(0, at as unsigned long))
+    string rest = string(buf.AsStr().ByteRange((at + 2) as unsigned long, buf.Length()))
+    buf = rest
+    return line
+}
+
+// 1 when the next line is `want`, else 0.
+function Expect(ref net.TcpStream c, ref string buf, string_view want) -> long throws net.NetError {
+    string l = try Line(ref c, ref buf)
+    return if (l.AsStr() == want) 1 else 0
+}
+
+function Serve(own net.TcpListener l, own tls.Server srv, int mode) -> long {
+    long ok = 0
+    try {
+        net.TcpStream c = if (mode == 4) try tls.Accept(l, srv, 5000) else try l.Accept()
+        c.SetTimeout(5000)
+        string buf = string("")
+        try c.Write("+OK POP3 ready\r\n")
+        ok += try Expect(ref c, ref buf, "CAPA")
+        if (mode == 4) {
+            try c.Write("+OK\r\nSASL PLAIN\r\n.\r\n")
+        } else if (mode == 5) {
+            try c.Write("+OK\r\nUSER\r\n.\r\n")
+            ok += try Expect(ref c, ref buf, "QUIT")
+            try c.Write("+OK bye\r\n")
+            try c.Close()
+            return ok
+        } else {
+            try c.Write("+OK\r\nSTLS\r\nUSER\r\n.\r\n")
+            ok += try Expect(ref c, ref buf, "STLS")
+            if (mode == 3) {
+                try c.Write("+OK begin TLS\r\n+OK slipped in\r\n")
+                try c.Close()
+                return ok
+            }
+            try c.Write("+OK begin TLS\r\n")
+            try tls.StartServer(ref c, srv)
+            ok += try Expect(ref c, ref buf, "CAPA")
+            try c.Write("+OK\r\nSASL PLAIN\r\nUSER\r\n.\r\n")
+        }
+        // AUTH PLAIN of "\0me\0secret": AG1lAHNlY3JldA== (RFC 4648 by hand: 00 6d 65 00 73 65 63 72 65 74)
+        ok += try Expect(ref c, ref buf, "AUTH PLAIN AG1lAHNlY3JldA==")
+        try c.Write("+OK in\r\n")
+        ok += try Expect(ref c, ref buf, "STAT")
+        try c.Write("+OK 1 12\r\n")
+        ok += try Expect(ref c, ref buf, "RETR 1")
+        try c.Write("+OK 12 octets\r\nSubject: x\r\n\r\n..hi\r\n.\r\n")
+        ok += try Expect(ref c, ref buf, "QUIT")
+        try c.Write("+OK bye\r\n")
+        try c.Close()
+    } catch (net.NetError e) {
+        // the client hung up (cases 2 and 3): what was counted so far is the answer
+    }
+    return ok
+}
+
+function Read(ref pop3.Client c) throws pop3.Pop3Error {
+    try c.Login("me", "secret")
+    var (n, size) = try c.Stat()
+    string m = try c.Retrieve(1)
+    print($"  {n} message, {size} bytes: {m.AsStr().Replace("\r\n", "|").AsStr()}")
+    try c.Quit()
+}
+
+function Show(string_view label, pop3.Pop3Error e) {
+    match (e) {
+        Net(n) => {
+            string why = tls.LastError()
+            string_view w = why.AsStr()
+            print($"{label}: TLS refused, certificate {if (w.Find("certificate verify failed") >= 0 || w.Find("(certificate:") >= 0) "not trusted" else "?"}")
+        }
+        _ => print($"{label}: {pop3.ErrorText(e).AsStr()}")
+    }
+}
+
+function Run(int mode, string_view ca) {
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    net.Address at = l.LocalAddress() catch net.Any4(0)
+    tls.Server srv = tls.NewServer(Dir("server.pem"), Dir("server.key")) catch tls.Server()
+    var h = spawn Serve(l, srv, mode)
+    var c = pop3.Client()
+    try {
+        if (mode == 4) {
+            try pop3s.OpenTls(ref c, "localhost", at.port, 5000, Trusting(ca))
+            print($"case 4: encrypted {c.IsEncrypted()} from the start")
+        } else {
+            try c.Open("127.0.0.1", at.port, 5000)
+            print($"case {mode}: offers STLS {c.OffersStls()}, SASL PLAIN {c.OffersSasl("PLAIN")}")
+            if (mode == 5) {
+                try {
+                    try pop3s.Stls(ref c, "localhost", Trusting(ca))
+                } catch (pop3.Pop3Error e) {
+                    Show("case 5", e)
+                }
+                try c.Quit()
+                print($"case 5: server steps {h.Join()}")
+                return
+            }
+            try {
+                try c.Login("me", "secret")
+            } catch (pop3.Pop3Error e) {
+                Show($"case {mode}, login before STLS".AsStr(), e)
+            }
+            try pop3s.Stls(ref c, "localhost", Trusting(ca))
+            print($"case {mode}: encrypted {c.IsEncrypted()}, offers STLS {c.OffersStls()}, SASL PLAIN {c.OffersSasl("PLAIN")}")
+            try {
+                try pop3s.Stls(ref c, "localhost", Trusting(ca))
+            } catch (pop3.Pop3Error e) {
+                Show($"case {mode}, again".AsStr(), e)
+            }
+        }
+        try Read(ref c)
+        print($"case {mode}: read")
+    } catch (pop3.Pop3Error e) {
+        Show($"case {mode}".AsStr(), e)
+        c.Close()
+    }
+    print($"case {mode}: server steps {h.Join()}")
+    tls.Close(ref srv)
+}
+
+function main() {
+    Run(1, "ca.pem")
+    Run(2, "other_ca.pem")
+    Run(3, "ca.pem")
+    Run(4, "ca.pem")
+    Run(5, "ca.pem")
+}

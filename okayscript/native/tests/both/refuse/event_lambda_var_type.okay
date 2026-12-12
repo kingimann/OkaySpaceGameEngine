@@ -1,0 +1,9 @@
+// A local holding a typed lambda of another type than the event's: OS2002 (design note 241).
+class Door {
+    public event Opened(int n)
+}
+function Wire(Door d) {
+    var h = (string_view s) => { print(s) }
+    d.Opened += h
+}
+Wire(Door())

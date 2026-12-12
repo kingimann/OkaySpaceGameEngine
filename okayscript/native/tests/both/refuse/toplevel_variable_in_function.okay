@@ -1,0 +1,10 @@
+// A function cannot use a variable of the program's top-level code (natively a local of its `main`): OS2112 on both
+// sides (design note 237).
+long counter = 5
+
+function Bump() {
+    counter += 1
+}
+
+Bump()
+print(counter)

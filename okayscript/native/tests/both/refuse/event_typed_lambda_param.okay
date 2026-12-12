@@ -1,0 +1,4 @@
+// A lambda's typed parameter that is not the event's: OS2002 at the parameter (design note 241).
+event Tick(int n)
+Tick += (int n) => print(n)
+Tick += (string_view s) => print(s)

@@ -1,0 +1,7 @@
+// An item of a dynamic given back by a `-> dynamic` function: OS2058 (design note 241).
+function First(dynamic d) -> dynamic {
+    return d["a"]
+}
+dynamic d = DynamicMap()
+d["a"] = 1
+print(First(d))

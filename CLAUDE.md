@@ -58,6 +58,11 @@ then this file gets updated. Keep this file short and true.
     **Renderer exception** (owner, 2026-12-06: "Forget about speed. We can fix that after"): OkayRenderer's remaining
     gap to the old GL renderer (water, particles, sky_fog on llvmpipe) does not block renderer features; it is listed
     and fixed later, with any slowdown that new renderer features cause.
+2c. **OkayScript: only what is needed; OpenWar first.** (Owner, 2026-12-12: "Just add what you need, stop improving it.
+    Focus more on open war".) OkayScript work is limited to what something actually needs, above all OpenWar (its server,
+    the map loader, anything blocking an OpenWar feature), plus fixing real bugs and keeping rule 2b's speed target. No
+    general completeness, library-audit or "one language" work, and no new targets, unless the owner asks for that item.
+    Finished work already in an open PR may merge; unstarted or unfinished general work stops. Most effort goes to OpenWar.
 3. **Explain plainly.** Short, simple sentences. Say what you did, what it means and what is left. No jargon
    without a word of explanation.
 4. **Be honest.** Say exactly what was run and what was not. Say "unverified" when it is. Never call something

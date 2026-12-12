@@ -1,0 +1,59 @@
+// The browser's side of the keyed list test (wasm32): the Shelf read from the page's state block, the server's items
+// taken over by hydrate.Keyed (nothing drawn again), then each click on #step brings the list to the next one of the
+// steps below and prints what changed (hydrate.ListChanges).
+import keyed_view as view
+import okay.json
+import okay.web as web
+import okay.web.hydrate as hydrate
+
+// The items of a step, written "key label count,..." (count one digit).
+function Items(string_view spec) -> List<view.Item> {
+    List<view.Item> out = List<view.Item>()
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= spec.length; i++) {
+        if (i == spec.length || spec[i] == 44) {
+            string_view one = spec[start..i]
+            unsigned long space = 0
+            while (space < one.length && one[space] != 32) {
+                space++
+            }
+            out.Push(view.Make(one[0..space], one[space + 1..one.length - 2], (one[one.length - 1] - 48) as long))
+            start = i + 1
+        }
+    }
+    return out
+}
+
+// Which step comes next (a class: the click handler changes the one copy).
+class Counter {
+    public unsigned long next
+}
+view.Shelf shelf = hydrate.State<view.Shelf>("okay-state") catch view.Shelf { items = List<view.Item>() }
+hydrate.Keyed<view.Item> list = hydrate.Keyed<view.Item>("shelf", "item", own (view.Item it) => string(it.key.AsStr()),
+                                                        own (view.Item it) => view.Alone(it), shelf.items)
+print($"hydrated {list.Length()} items, the list is on the page: {list.Exists()}")
+
+// The steps: each a list of "key label count" items.
+List<List<view.Item>> steps = List<List<view.Item>>()
+// 1: b moves after d (one move)
+steps.Push(Items("a Apples & <pears> 1,c Cheese 3,d Dates 4,b Bread 2,e Eggs 5"))
+// 2: c goes, f comes first, d's label and count change
+steps.Push(Items("f Figs 6,a Apples & <pears> 1,d Dried dates 7,b Bread 2,e Eggs 5"))
+// 3: the same items in the opposite order
+steps.Push(Items("e Eggs 5,b Bread 2,d Dried dates 7,a Apples & <pears> 1,f Figs 6"))
+// 4: a repeated key (the second one left out) and two new items around the old ones
+steps.Push(Items("g Grapes 8,e Eggs 5,b Bread 2,d Dried dates 7,a Apples & <pears> 1,f Figs 6,b Bread 9,h Honey 9"))
+// 5: nothing left
+steps.Push(List<view.Item>())
+// 6: two new items
+steps.Push(Items("x Xmas 1,y Yams 2"))
+
+Counter at = Counter { next = 0 }
+web.ById("step").On("click", own () => {
+    if (at.next < steps.Length()) {
+        hydrate.ListChanges c = list.Set(steps[at.next])
+        at.next = at.next + 1
+        print($"step {at.next}: added {c.added}, removed {c.removed}, moved {c.moved}, set {c.set}, now {list.Length()}")
+    }
+})
+web.Run()

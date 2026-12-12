@@ -56,7 +56,7 @@
 #   OKAY_UPDATE_SIGNING_SEED  64 hex digits, the private signing key (same as the release publish). Unset = the list is published unsigned
 #                            (a warning); only launchers built without OKAY_UPDATE_TRUSTED_KEYS accept that
 #   REQUIRE_SIGNED=1         stop instead of publishing an unsigned list
-#   MAX_MB       per-file limit for every file but the installer (default 100)
+#   MAX_MB       per-file limit for every file but the installer (default 250; owner 2026-12-11: "up the limit")
 #   INSTALLER_MAX_MB  the installer's own limit (default 500)
 #   READ_RETRY_SECONDS  pause between the tries of a read that must succeed (default 2; tried 3 times)
 #   DRY_RUN=1    run every check that can be run without a key (the build, the words, the checksums, what the server says now) and upload nothing
@@ -86,7 +86,7 @@ SUPABASE_URL="${SUPABASE_URL:-${OKAY_DEFAULT_ACCOUNT_URL:-$(okay_public_account 
 SUPABASE_URL="${SUPABASE_URL%/}"
 [ -n "$SUPABASE_URL" ] || die "no SUPABASE_URL (or OKAY_DEFAULT_ACCOUNT_URL) is set and config/public-account.json has no url"
 REF="$(printf '%s' "$SUPABASE_URL" | sed -E 's#https://([a-z0-9]+)\.supabase\.co#\1#')"
-MAX_MB="${MAX_MB:-100}"
+MAX_MB="${MAX_MB:-250}"   # owner 2026-12-11 "up the limit": OkayEngine.exe passed 100 MB (103 MB)
 MAX_BYTES=$((MAX_MB * 1024 * 1024))
 INSTALLER_MAX_MB="${INSTALLER_MAX_MB:-500}"   # the installer holds every program, so it is allowed to be bigger (owner, 2026-11-30)
 INSTALLER_MAX_BYTES=$((INSTALLER_MAX_MB * 1024 * 1024))
@@ -302,6 +302,10 @@ upload() {
     okay_s3_mirror "$1" "$BUCKET/$2" "$3" "$4"   # (the move to AWS: the same file to S3 when its keys are set; storage-bucket.sh)
 }
 
+# The bucket's own file size limit is raised to the larger of the two limits before anything is uploaded (a refusal is only a warning:
+# the project-wide upload limit in Supabase > Settings > Storage must be at least as high, and only the owner can change that).
+okay_raise_bucket_limit "$SUPABASE_URL" "$BUCKET" "$(( MAX_BYTES > INSTALLER_MAX_BYTES ? MAX_BYTES : INSTALLER_MAX_BYTES ))" "$KEY" ||
+    note "WARNING: could not raise the bucket's file size limit; files over its current limit will be refused"
 # The installer goes FIRST: it is the one file that may be over the project's upload limit. When it is over MAX_MB the bucket's own limit is
 # raised first (a refusal is only a warning). If the server refuses the installer, the build goes out without it and the list is made again
 # without it, so dev/versions.json never names a file that is not in the bucket.

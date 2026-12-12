@@ -103,6 +103,27 @@ then this file gets updated. Keep this file short and true.
    a PR, so two open PRs never edit the same line.
    Keep it under 200 lines; `scripts/check_status_page.py` (precheck and branch-lint) checks it.
 
+5c. **OkayScript is a complete, standalone, general-purpose language for every kind of software, not only OkayEngine.**
+   (Owner, 2026-12-12; the full request, verbatim, with its 17 sections, is the record: `docs/design/okayscript_mandate.md`.)
+   - **Audit before implementing; reuse, never duplicate; no stubs or placeholders marked done; preserve what works; no breaking
+     syntax changes; keep specialised features in modules, not the core.** A category is done only when a working reference
+     application for it compiles, runs and does its job (section 16).
+   - **One capability tracker:** `docs/design/okayscript_capabilities.md`, every capability with one of five statuses (Not
+     implemented, Partially implemented, Implemented but untested, Tested and functional, Production-ready); the language
+     features' detail stays in `okayscript/LANGUAGE_COMPLETENESS.md`. Both and the wiki are updated in the same PR as the code.
+   - **Third-party code: cryptography only** (owner, 2026-12-12: "third party only for crpyto"): libsodium and the platform's
+     TLS may be used, with documented bindings and licences in `docs/status/THIRD_PARTY.md`; cryptographic primitives and TLS
+     are never written by us. Everything else (database protocols and files, compression, images, audio, PDF, email, model
+     formats, GPU computing...) is our own code under rule 19a; platform SDKs stay build tools and system APIs (rules 24b-24e).
+   - **Backends and game logic in OkayScript now; web frontends in TypeScript, HTML and CSS until OkayScript runs in the
+     browser**, talking to the backend only through a contract defined once in OkayScript, so the frontend can be replaced
+     without rewriting the backend (`docs/design/okayscript_web.md`).
+   - **The wiki becomes the full language documentation** (an exception to rule 5, like 5b): beginner tutorials, references,
+     per-domain tutorials, complete examples, performance and security guidelines, migration guides, platform tables; every
+     public library has documentation, working examples (compiled and run by `scripts/wiki_examples.py`) and tests.
+   - **Focus** (owner, 2026-12-12: "just focus on expanding okayscript for now", "full force on okayscript"): until the owner says
+     otherwise, OkayScript comes first; other lanes only merge what is already finished.
+
 ## Pull requests and CI
 
 6. **Merge only a PR with no problems; the checks happen before the push** (owner, 2026-11-23: "instead of doing the

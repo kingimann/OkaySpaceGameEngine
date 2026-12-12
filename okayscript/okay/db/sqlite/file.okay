@@ -437,6 +437,8 @@ public struct Pager {
     internal Map<unsigned long, string> originals  // what each page held when the transaction began
     internal bool inTransaction
     internal bool readOnly
+    internal List<Map<unsigned long, string>> marks  // per open savepoint: what each page held when it began
+    internal List<unsigned long> markCounts
 
     public constructor() {
         file = fs.File()
@@ -500,6 +502,12 @@ public struct Pager {
         if (n <= startCount && !originals.Has(n)) {
             originals.Set(n, pages[n - 1].Copy())
         }
+        for (unsigned long m = 0; m < marks.Length(); m++) {
+            if (n <= markCounts[m] && !marks[m].Has(n)) {
+                string old = pages[n - 1].Copy()
+                marks.At(m).Set(n, old)
+            }
+        }
         dirty.At(n - 1) = true
         return pages.At(n - 1)
     }
@@ -525,6 +533,44 @@ public struct Pager {
             dirty.Pop()
             count--
         }
+    }
+
+    // A savepoint inside the transaction; its level for RollbackToMark and ReleaseMark.
+    public function Mark(ref this) -> unsigned long {
+        marks.Push(Map<unsigned long, string>())
+        markCounts.Push(count)
+        return marks.Length() - 1
+    }
+    // The pages as they were when mark `level` was made (the mark stays open).
+    public function RollbackToMark(ref this, unsigned long level) {
+        for (unsigned long m = marks.Length(); m > level; m--) {
+            unsigned long i = m - 1
+            for (unsigned long s = 0; s < marks[i].Slots(); s++) {
+                if (marks[i].Filled(s)) {
+                    unsigned long n = marks[i].KeyAt(s)
+                    if (n <= count) {
+                        pages.At(n - 1) = marks.At(i).ValueAt(s).Copy()
+                    }
+                }
+            }
+        }
+        if (count > markCounts[level]) {
+            this.CutTo(markCounts[level])
+        }
+        for (unsigned long m = level; m < marks.Length(); m++) {
+            marks.At(m).Clear()
+            markCounts.At(m) = count
+        }
+    }
+    // Forgets marks `level` and above (their changes stay in the transaction).
+    public function ReleaseMark(ref this, unsigned long level) {
+        while (marks.Length() > level) {
+            marks.Pop()
+            markCounts.Pop()
+        }
+    }
+    public function Marks(this) -> unsigned long {
+        return marks.Length()
     }
 
     public function Begin(ref this) {
@@ -566,6 +612,8 @@ public struct Pager {
             dirty.At(i) = false
         }
         originals.Clear()
+        marks.Clear()
+        markCounts.Clear()
         inTransaction = false
     }
 
@@ -585,6 +633,8 @@ public struct Pager {
         }
         if (!changed && count == startCount) {
             originals.Clear()
+            marks.Clear()
+            markCounts.Clear()
             inTransaction = false
             return
         }
@@ -624,6 +674,8 @@ public struct Pager {
             dirty.At(i) = false
         }
         originals.Clear()
+        marks.Clear()
+        markCounts.Clear()
         inTransaction = false
     }
 

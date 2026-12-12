@@ -1,0 +1,78 @@
+// JavaScript interop on wasm32 (docs/design/okayscript_wasm.md): `extern "C"` functions are JavaScript functions the
+// page gives the loader, `export "C"` functions are what JavaScript can call. run_interop.js loads this module with the
+// imports below, runs main, then calls the exports and checks every answer.
+module numbers
+
+extern "C" function js_add(int a, int b) -> int
+extern "C" function js_scale(double x) -> double
+extern "C" function js_half(float x) -> float
+extern "C" function js_big(long a, unsigned long b) -> long
+extern "C" function js_note(long n)
+extern "C" function js_say(string_view text, int times) -> int
+
+export "C" function Add(int a, int b) -> int {
+    return a + b
+}
+
+export "C" function Mix(long a, double b, float c, bool d, unsigned int e) -> double {
+    double r = (a as double) + b + (c as double) + (e as double)
+    if (d) {
+        r = -r
+    }
+    return r
+}
+
+export "C" function Through(int x) -> int {
+    unsafe {
+        return js_add(x, 100) * 2
+    }
+}
+
+export "C" function Big(long a) -> long {
+    unsafe {
+        return js_big(a, 3) + 1
+    }
+}
+
+export "C" function Nothing() {
+    unsafe {
+        js_note(7)
+    }
+}
+
+function Fib(int n) -> int {
+    if (n < 2) {
+        return n
+    }
+    return Fib(n - 1) + Fib(n - 2)
+}
+
+export "C" function FibOf(int n) -> int {
+    return Fib(n)
+}
+
+// text both ways: a JavaScript string in (copied into the heap by the loader for the call), a string_view back
+export "C" function CountBytes(string_view text) -> long {
+    return text.Length() as long
+}
+
+export "C" function Greeting() -> string_view {
+    return "Hello from OkayScript, é"
+}
+
+export "C" function SayTwice(string_view text) -> int {
+    unsafe {
+        return js_say(text, 2)
+    }
+}
+
+function main() {
+    unsafe {
+        print(js_add(2, 3))
+        print(js_scale(1.5))
+        print(js_half(5.0))
+        print(js_big(-9000000000, 2))
+        js_note(42)
+        print(js_say("from main", 3))
+    }
+}

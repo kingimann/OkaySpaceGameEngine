@@ -865,7 +865,7 @@ Back to the [code index](../code_index.md). 262 headers, 763 names.
 
 ## `engine/include/okay/Components/SettingsScreen.hpp`
 
-- `SettingsScreen` class, line 40: Binds the prebuilt Settings screen (Music / Effects, Monitor, Display mode,
+- `SettingsScreen` class, line 42: Binds the prebuilt Settings screen (Music / Effects, Monitor, Display mode,
 
 ## `engine/include/okay/Components/SkinnedMesh.hpp`
 

@@ -64,6 +64,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.https](#okayhttps)
 - [okay.supabase](#okaysupabase)
 - [okay.net.dns](#okaynetdns)
+- [okay.web](#okayweb)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.window](#okaywindow)
 - [okay.window.controls](#okaywindowcontrols)
@@ -2626,7 +2627,7 @@ simple "run and wait" forms.
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
 | `kInput`, `kOutput`, `kError` | `const long` (1, 2, 4) | which of the program's standard handles come through pipes (join with `|`; 0: it shares this program's) | |
-| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait | `NotFound`, ... |
+| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait; it gets the current environment, `os.SetEnv` and `os.UnsetEnv` changes included (on Linux since 2026-12-12; before, the start environment) | `NotFound`, ... |
 | `Process` | `.Write(string_view)`, `.CloseInput()`, `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadError(...)`, `.Wait() -> long`, `.WaitTimeout(long ms, ref long code) -> bool`, `.Done() -> bool`, `.Kill()`, `.Id()`, `.IsStarted()` | `Read` gives 0 when the program closed its output. `Wait` gives the exit code (Linux: 128 + the signal when one ended it). `WaitTimeout` is false when it still runs after `ms`. `Kill` ends it (exit code 137 on every system); a program that has ended is not an error. When the Process ends the pipes close; the program is not stopped | `NotOpen` (not piped), `PipeClosed` |
 | `.WaitAsync()`, `.ReadAsync(max)`, `.ReadErrorAsync(max)`, `.WriteAsync(data)` | `-> async.TaskThrows<long / string / Nothing, os.IoError>` | the same as tasks, run on okay.async's blocking pool | as above |
 
@@ -3020,6 +3021,49 @@ compression), RFC 3596 (AAAA), RFC 4343 (case), and the man pages hosts(5) and r
 | `SameName` | `function SameName(string_view a, string_view b) -> bool` | names equal without ASCII case, a final `.` ignored |
 | `HostsLookup` | `function HostsLookup(string_view text, string_view name, ref List<string> out) -> unsigned long` | the addresses a hosts file gives a name or alias |
 | `ReadResolvConf` | `function ReadResolvConf(string_view text, ref List<string> servers, ref List<string> search)` | `nameserver` lines (at most 3) and the last `search`/`domain` line |
+
+## okay.web
+
+File: `okayscript/okay/web.okay`; `import okay.web`. **Experimental** (2026-12-12, branch `claude/okayscript-wasm`,
+**not merged yet**): only for `--target wasm32` (importing it for another target is OS2265); tested in headless
+Chromium (`okayscript/native/tests/wasm/web/`, and the to-do application `examples/okayscript_web/todo/`), not yet in
+Firefox, Safari or on a phone. The web page the program runs
+in: its elements (the DOM), events, timers, a call every frame, the page's storage and the browser's console. The
+JavaScript loader `okayscript build --target wasm32` writes does the work; text crosses as UTF-8. Not in the script VM.
+
+A handler (`On`, `After`, `EachFrame`) is a `() => void` given away with `own`; it is kept for as long as the page
+lives (its captures are never freed). `Run()` at the end of main leaves the program running for its handlers: main's
+end-of-program cleanup and a debug build's leak report do not run. Without `Run()` the program ends when main returns
+and later events do nothing. A panic in a handler ends the program (the page's `onExit` hears its exit code).
+
+```okayscript check target=wasm32
+import okay.web as web
+
+web.Element button = web.Make("button")
+button.SetText("Say hello")
+web.Body().Append(button)
+button.On("click", own () => {
+    web.Body().SetAttribute("data-said", "hello")
+    web.Log("hello")
+})
+web.Run()
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Element` | `struct Element` with `.Exists()`, `.SetText(text)`, `.Text() -> string`, `.SetAttribute(name, value)`, `.Attribute(name, ref string out) -> bool`, `.RemoveAttribute(name)`, `.SetStyle(property, value)`, `.AddClass(name)`, `.RemoveClass(name)`, `.HasClass(name) -> bool`, `.Value() -> string`, `.SetValue(text)`, `.Append(child)`, `.Remove()`, `.Focus()`, `.On(event, own () => void handler)`, `.Release()` | an element of the page; copies are the same element. `Text` is DOM `textContent`; `Value` a form field's value; `SetStyle` with an empty value removes the property; `Release` lets the loader forget it |
+| `Body` | `function Body() -> Element` | `document.body` |
+| `Find` | `function Find(string_view selector) -> Element` | the first element a CSS selector matches; one that does not exist when none does |
+| `ById` | `function ById(string_view id) -> Element` | the element with this id, or one that does not exist |
+| `Make` | `function Make(string_view tag) -> Element` | a new element, off the page until appended |
+| `Title`, `SetTitle` | `function Title() -> string`, `function SetTitle(string_view text)` | the page's title |
+| `Store`, `Stored`, `Forget` | `function Store(key, value) -> bool`, `function Stored(key, ref string out) -> bool`, `function Forget(key)` | the page's storage (`localStorage`); `Store` is false when the browser refuses, `Stored` false when nothing is kept |
+| `Now` | `function Now() -> double` | milliseconds since the page started (`performance.now`) |
+| `After` | `function After(double ms, own () => void handler)` | the handler once, after `ms` milliseconds |
+| `EachFrame` | `function EachFrame(own () => void handler)` | the handler before every frame the browser draws |
+| `EventTarget`, `EventKey`, `PreventDefault` | `function EventTarget() -> Element`, `function EventKey() -> string`, `function PreventDefault()` | inside a handler of `On`: the element the event happened on (one handler on a list hears clicks on its items), a keyboard event's key (`"Enter"`; `""` otherwise), and stopping the browser's own action; outside a handler: no element, `""`, nothing |
+| `Log` | `function Log(string_view text)` | a line on the browser's console |
+| `Run` | `function Run()` | ends main here and leaves the program running for its handlers |
 
 ## okay.os.cmdline
 

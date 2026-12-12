@@ -29,6 +29,8 @@ through the script API (`scripts/okay_api.json`, one API for OkayScript, C#, Lua
 OkayScript program cannot.
 
 **Being built by other agents now (not merged)** — rows name them in the last column:
+- **wasm**: branch `claude/okayscript-wasm` (`docs/design/okayscript_wasm.md`): the wasm32 back end, its validator and
+  JavaScript loader, JavaScript interop, `okay.web` (DOM, events, storage), server-side wasm on Deno (Edge Functions).
 - **web**: `/home/user/osweb`, branch `local/okayscript-web` (`docs/design/okayscript_web.md`): WebAssembly, JS interop,
   browser and DOM bindings, HTTP server and WebSocket libraries.
 - **systems**: `/home/user/oscrypto`, branch `local/okayscript-systems`: cryptography over libsodium, TLS, response
@@ -73,7 +75,7 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 | Script VM (`okayscript script`, the engine's game scripts) | runs game scripts, async tasks once a frame, typed numbers in `okayscript script` | 137 rows where the VM and the compiler differ (section U of the completeness file) | **one language** for scripts and programs: **unify** (work order steps 6 to 9) |
 | Standard library (`okay.*`, 33 modules, about 30k lines) | text, collections, maths, files, folders, processes, clocks, dates (UTC), threads, sync, async, networking, HTTP/1.1, JSON, CSV, INI, TOML, XML, regular expressions, Base64, checksums, logging, random numbers, tests | time zones, Unicode tables, localization, compression and archives (the engine's OkayScript ports exist, not in `okay.*`), images, audio, PDF, email, matrices, a database client; the VM has a different library surface (U-16) | none: modules are the right shape |
 | Module system | `module a.b` / `import a.b`, files found beside the importing file, beside the program, in the standard library; `engine.*` found from the repository; cycles refused (OS2028) | no project manifest, no dependencies, no versions, no library search path (D-29) | a **package system**: In progress (other session) — **workflow** |
-| Targets | linux-x64 (Complete), linux-arm64 and windows-x64 (Experimental: real runners pass a selected set), `--emit obj` on all three, `--freestanding` ELF | windows-arm64, macOS (parked, rule 14), Android, iOS, WebAssembly (**web**), 32-bit microcontrollers | a WebAssembly back end in OkayCodegen (**web**) |
+| Targets | linux-x64 (Complete), linux-arm64 and windows-x64 (Experimental: real runners pass a selected set), `--emit obj` on all three, `--freestanding` ELF | windows-arm64, macOS (parked, rule 14), Android, iOS, 32-bit microcontrollers; wasm32 is Experimental (**wasm**) | none for wasm32: OkayCodegen has its back end (**wasm**) |
 | Package management | - | everything (D-29): manifest, dependencies, lock file, server, publishing | In progress (other session) — **workflow** |
 | Tooling | `okayscript lsp` (diagnostics, hover, completion, rename, references, signature help), `fmt`, `doc`, `test`, `debug` (gdb, PDB), `profile` (Linux x86-64), `migrate`; a VS Code extension written | the extension never run in VS Code (D-15); semantic tokens and inlay hints (D-12, **diag**); no REPL, no linter beyond warnings OS3001 to OS3006, no benchmark runner, no project templates, no SDK manager | none |
 | Documentation | the wiki source `docs/wiki/okayscript/` (24 pages), every example compiled and run by `scripts/wiki_examples.py` | tutorials per kind of development are not written; the wiki has no Packages page before phase 1 | none |
@@ -82,10 +84,10 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 
 | Capability | Status | Evidence | Note |
 |---|---|---|---|
-| WebAssembly compilation | Not implemented | `src/Target.hpp` (three targets) | P-9; **web** |
-| JavaScript interoperability | Not implemented | - | **web** |
-| Browser API bindings | Not implemented | - | **web** |
-| DOM manipulation | Not implemented | - | **web** |
+| WebAssembly compilation | Tested and functional (Chromium only) | `okayscript build --target wasm32` (`tools/okaycodegen/wasm/`, our own validator `check_wasm`); `tests/wasm/run_wasm.sh`: 642 of 674 native test programs give the native output in headless Chromium; negative `tests/bad/web_on_linux.okay` | P-9; **wasm** (`docs/design/okayscript_wasm.md`); no files or processes in a page, not yet Firefox/Safari |
+| JavaScript interoperability | Tested and functional (numbers, bool, char, enums, pointers, strings) | `export "C"`/`extern "C"` as the module's exports and imports; `tests/wasm/interop/` (108 checks); negative `tests/bad/wasm_boundary_struct.okay`, `tests/bad/wasm_extern_string_result.okay` (OS2264) | **wasm**; structs and arrays across the boundary not yet |
+| Browser API bindings | Partially implemented | `okay/web.okay` (events, timers, frame calls, title, console, storage), the loader's `okay_web_*` imports; `tests/wasm/web/counter.okay` | **wasm**; no fetch, canvas or WebSockets yet |
+| DOM manipulation | Tested and functional (Chromium only) | `okay.web` `Element` (find, make, text, attributes, styles, classes, values, append, remove, focus, events); `tests/wasm/web/run_web.js` and the reference app `examples/okayscript_web/todo` (`run_todo.js`); negative `tests/bad/web_on_linux.okay` (OS2265) | **wasm** |
 | Reactive user interfaces | Not implemented | - | **web** |
 | Reusable UI components | Not implemented | - | **web** |
 | HTML and CSS generation | Not implemented | - | `engine:core/css_color.okay` reads CSS colours only |
@@ -93,7 +95,7 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 | Server-side routing | Partially implemented | `okay/http.okay` (`Serve` takes one handler) | no router: the handler reads `Request.target` itself |
 | Server-side rendering | Not implemented | - | **web** |
 | Forms and validation | Not implemented | `okay/text.okay` has percent-decoding only | **web** |
-| Browser storage | Not implemented | - | **web** |
+| Browser storage | Tested and functional (localStorage) | `web.Store`, `Stored`, `Forget`; `tests/wasm/web/run_web.js` | **wasm**; no IndexedDB |
 | HTTP clients and servers | Tested and functional (HTTP/1.1, no https) | `tests/run/http_server.okay`, `tests/run/http_messages.okay`; negative `tests/bad/http_get_without_try.okay` | https: **systems** (TLS) |
 | REST APIs | Partially implemented | `okay/http.okay` + `okay/json.okay` | no router, no JSON body binding helper |
 | WebSockets | Not implemented | - | **web** |

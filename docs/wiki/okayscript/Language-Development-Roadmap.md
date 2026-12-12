@@ -57,11 +57,10 @@ the branch: `okay.http`'s web modules ([Standard Library Reference](Standard-Lib
 query and form parsing, cookies, a router with middleware and JSON answers, rate limits, static files, Bearer and Basic
 credentials, sessions in memory, the WebSocket protocol (server side; the accept value's SHA-1 waits on the cryptography
 module), and `okay.json.typescript` (TypeScript declarations of OkayScript message types, so a TypeScript front end
-shares the back end's types); the Notes reference application (`examples/okayscript_web/notes/`). **Does OkayScript run
+shares the back end's types); the Notes reference application (`examples/okayscript_web/notes/`); responses sent in pieces (`Connection.StartStream`, `WriteChunk`, `EndStream`, chunked coding) and Server-Sent Events (`okay.http.sse`). **Does OkayScript run
 in a browser today? Partly:** game scripts run inside the engine's WebAssembly web player (the VM compiled with
 Emscripten); compiled OkayScript has no WebAssembly target and no access to the page, so front ends are TypeScript, HTML
-and CSS for now. **Planned**, in this order (stages W2 to W13 of the design record): response streaming and Server-Sent
-Events and a threaded server; the WebSocket accept value and client once SHA-1 and secure random bytes come from the
+and CSS for now. **Planned**, in this order (stages W2 to W13 of the design record): a threaded server; the WebSocket accept value and client once SHA-1 and secure random bytes come from the
 cryptography module, and https/wss from its TLS; HTML generation with escaping and server-side rendering; form validation
 rules on message structs, multipart uploads and downloads; `okayscript serve` (a dev server with reload); a WebAssembly
 target in OkayCodegen (`okayscript build --target wasm`, another session); the browser's OS layer and async on its event

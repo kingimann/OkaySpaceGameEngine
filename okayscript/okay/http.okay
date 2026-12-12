@@ -1074,6 +1074,118 @@ public struct Connection {
     public function WriteBytes(ref this, string_view data) throws HttpError {
         try WriteRaw(data)
     }
+
+    // ---- a response sent in pieces (server push: Server-Sent Events, long downloads; 2026-12-12)
+
+    // The head of `r` sent as the answer to `q`, for a body that follows in pieces (WriteChunk) until EndStream. HTTP/1.1:
+    // "Transfer-Encoding: chunked" (RFC 9112 7.1), so the connection can carry the next request afterwards; HTTP/1.0
+    // (which has no chunked coding): the body runs to the end of the connection, which EndStream closes (RFC 9112 6.3).
+    // A Content-Length or Transfer-Encoding of `r`'s own is taken out, and `r.body` is not sent. For HEAD the head is
+    // all (the stream is ended at once); a status of 1xx, 204 or 304 has no body and is refused (BadMessage), as is a
+    // field a response may not carry (see WriteResponse).
+    public function StartStream(ref this, ref Response r, Request q) -> Stream throws HttpError {
+        if (r.status < 200 || r.status > 999 || r.status == 204 || r.status == 304) {
+            throw HttpError.BadMessage("a streamed response needs a status that has a body")
+        }
+        Stream st = Stream()
+        st.chunked = q.version >= 11
+        st.ended = SameNoCase(q.method.AsStr(), "HEAD")
+        r.headers.Remove("Content-Length")
+        r.headers.Remove("Transfer-Encoding")
+        if (st.chunked) {
+            r.headers.Add("Transfer-Encoding", "chunked")
+        } else {
+            r.headers.Set("Connection", "close")
+        }
+        if (!r.headers.Has("Date")) {
+            r.headers.Add("Date", time.FromUnixNs(os.UnixTimeNs()).HttpDate().AsStr())
+        }
+        string_view reason = if (r.reason.Length() > 0) r.reason.AsStr() else ReasonFor(r.status)
+        if (!GoodValue(reason)) {
+            throw HttpError.BadMessage("a control character in the reason phrase")
+        }
+        string head = string("HTTP/1.1 ")
+        head.AppendU64(r.status as unsigned long)
+        head.Append(" ")
+        head.Append(reason)
+        head.Append("\r\n")
+        try AppendFields(ref head, ref r.headers)
+        try WriteRaw(head.AsStr())
+        st.keep = st.chunked && q.KeepAlive() && !r.headers.HasToken("Connection", "close")
+        return st
+    }
+
+    // One piece of a streamed body, sent now (an empty piece sends nothing: in the chunked coding an empty chunk would
+    // end the body). Refused (BadMessage) after EndStream.
+    public function WriteChunk(ref this, ref Stream st, string_view data) throws HttpError {
+        if (st.ended) {
+            throw HttpError.BadMessage("the streamed response has ended")
+        }
+        if (data.length == 0) {
+            return
+        }
+        st.sent = st.sent + data.length
+        if (!st.chunked) {
+            try WriteRaw(data)
+            return
+        }
+        string piece = string("")
+        AppendHexSize(ref piece, data.length)
+        piece.Append("\r\n")
+        piece.Append(data)
+        piece.Append("\r\n")
+        try WriteRaw(piece.AsStr())
+    }
+
+    // The streamed body ended: the last chunk ("0" and an empty trailer) for HTTP/1.1, the connection closed for HTTP/1.0
+    // or when the client or the response asked for "Connection: close". Whether the connection may carry another request.
+    public function EndStream(ref this, ref Stream st) -> bool throws HttpError {
+        if (!st.ended && st.chunked) {
+            st.ended = true
+            try WriteRaw("0\r\n\r\n")
+        }
+        st.ended = true
+        if (!st.keep) {
+            Close()
+        }
+        return st.keep
+    }
+}
+
+// A response being sent in pieces (Connection.StartStream, WriteChunk, EndStream).
+public struct Stream {
+    internal bool chunked   // HTTP/1.1: chunked coding; HTTP/1.0: the body runs to the end of the connection
+    internal bool ended
+    internal bool keep      // the connection may carry another request after EndStream
+    internal unsigned long sent
+    public constructor() {
+        chunked = true
+        ended = false
+        keep = false
+        sent = 0
+    }
+    // Body bytes sent so far.
+    public function Sent(this) -> unsigned long {
+        return sent
+    }
+    public function Ended(this) -> bool {
+        return ended
+    }
+}
+
+// A chunk size in hex (RFC 9112 7.1: chunk-size = 1*HEXDIG).
+function AppendHexSize(ref string out, unsigned long n) {
+    string_view digits = "0123456789abcdef"
+    int shift = 60
+    bool started = false
+    while (shift >= 0) {
+        unsigned long d = (n >> (shift as unsigned long)) & 15
+        if (d != 0 || started || shift == 0) {
+            out.PushByte(digits[d])
+            started = true
+        }
+        shift = shift - 4
+    }
 }
 
 // "Name: value\r\n" for each field, then the empty line.

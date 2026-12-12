@@ -1,0 +1,117 @@
+module okay.http.sse
+import okay.http
+
+// okay.http.sse: Server-Sent Events, a server pushing events to a browser over one long HTTP response (the browser's
+// EventSource reads them). For a server, on a connection it reads requests from (one thread per connection):
+//
+//   http.Stream s = try sse.Start(ref c, q)                       the head: text/event-stream, no caching
+//   try sse.Send(ref c, ref s, sse.Event { name = string("income"), data = string("{\"gold\":5}"), id = string("41"), retryMs = -1 })
+//   try sse.KeepAlive(ref c, ref s)                                a comment line, so proxies do not close an idle stream
+//   try c.EndStream(ref s)
+//
+// A browser that lost the stream connects again by itself and says which event it saw last; LastEventId(q) gives it,
+// so the server can send what came after. Events are sent as they are written (one chunk each, no buffering here).
+//
+// What it does: the event stream format of the WHATWG HTML standard (section 9.2, "Server-sent events": the
+// text/event-stream type, UTF-8; fields "event", "data", "id" and "retry", one per line, an event ended by an empty
+// line; lines starting with ':' are comments; a data value with line breaks is sent as one "data:" line per line, which
+// the browser joins with LF). Refused (BadMessage): an event name or id with a CR, LF or (id) NUL, which would end the
+// field early or be dropped by the browser.
+//
+// Our own code, written from the WHATWG HTML standard section 9.2 and RFC 9112 7.1 (chunked coding, through
+// okay.http's Stream). No other project's code was read or followed.
+
+// One event. `name` "" sends no "event:" line (the browser's default, "message"); `id` "" sends no "id:" line;
+// `retryMs` less than 0 sends no "retry:" line (else the browser waits that long before connecting again).
+public struct Event {
+    public string name
+    public string data
+    public string id
+    public long retryMs
+}
+
+// An event with only data.
+public function Message(string_view data) -> Event {
+    return Event { name = string(""), data = string(data), id = string(""), retryMs = -1 }
+}
+
+// The text of `e` on the wire, ending with the empty line.
+public function Text(Event e) -> string throws http.HttpError {
+    string out = string("")
+    if (!OneLine(e.name.AsStr(), false) || !OneLine(e.id.AsStr(), true)) {
+        throw http.HttpError.BadMessage("an event name or id with a line break (or an id with NUL)")
+    }
+    if (e.id.Length() > 0) {
+        out.Append("id: ")
+        out.Append(e.id.AsStr())
+        out.Append("\n")
+    }
+    if (e.name.Length() > 0) {
+        out.Append("event: ")
+        out.Append(e.name.AsStr())
+        out.Append("\n")
+    }
+    if (e.retryMs >= 0) {
+        out.Append("retry: ")
+        out.AppendI64(e.retryMs)
+        out.Append("\n")
+    }
+    // data: one line per line of the value (CRLF, CR and LF all end a line in the browser's reader)
+    string_view d = e.data.AsStr()
+    unsigned long start = 0
+    unsigned long i = 0
+    while (i <= d.length) {
+        if (i == d.length || d[i] == 10 || d[i] == 13) {
+            out.Append("data: ")
+            out.Append(d.ByteRange(start, i))
+            out.Append("\n")
+            if (i < d.length && d[i] == 13 && i + 1 < d.length && d[i + 1] == 10) {
+                i++
+            }
+            start = i + 1
+        }
+        i++
+    }
+    out.Append("\n")
+    return out
+}
+
+function OneLine(string_view s, bool noNul) -> bool {
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == 10 || s[i] == 13 || (noNul && s[i] == 0)) {
+            return false
+        }
+    }
+    return true
+}
+
+// The Last-Event-ID a reconnecting browser sends, or "" (WHATWG HTML 9.2.4).
+public function LastEventId(http.Request q) -> string_view {
+    return q.headers.Get("Last-Event-ID") ?? ""
+}
+
+// Does `q` ask for an event stream (Accept holds text/event-stream)? EventSource always sends it.
+public function Wants(http.Request q) -> bool {
+    string_view a = q.headers.Get("Accept") ?? ""
+    return a.Find("text/event-stream") >= 0
+}
+
+// The event stream's head sent on `c` as the answer to `q` (200, text/event-stream, no caching).
+public function Start(ref http.Connection c, http.Request q) -> http.Stream throws http.HttpError {
+    http.Response r = http.NewResponse(200, "")
+    r.headers.Add("Content-Type", "text/event-stream; charset=utf-8")
+    r.headers.Add("Cache-Control", "no-store")
+    return try c.StartStream(ref r, q)
+}
+
+// `e` sent now.
+public function Send(ref http.Connection c, ref http.Stream s, Event e) throws http.HttpError {
+    string t = try Text(e)
+    try c.WriteChunk(ref s, t.AsStr())
+}
+
+// A comment line (": \n\n" — the browser ignores it), sent to keep an idle stream open through proxies and to find a
+// client that has gone (the write fails).
+public function KeepAlive(ref http.Connection c, ref http.Stream s) throws http.HttpError {
+    try c.WriteChunk(ref s, ":\n\n")
+}

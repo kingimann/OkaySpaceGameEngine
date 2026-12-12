@@ -1,0 +1,52 @@
+wants true last [40]
+kept true sent 88 ended true
+HTTP/1.1 200 OK\r
+Content-Type: text/event-stream; charset=utf-8\r
+Cache-Control: no-store\r
+Transfer-Encoding: chunked\r
+\r
+33\r
+id: 41
+event: income
+retry: 2000
+data: {"gold":5}
+
+\r
+22\r
+data: two
+data: lines
+data: here
+
+\r
+3\r
+:
+
+\r
+0\r
+\r
+
+
+bad message: the streamed response has ended
+bad message: an event name or id with a line break (or an id with NUL)
+200 kept true chunked true length false [line 1
+line 2 is longer than sixteen bytes
+]
+1.0 kept false
+HTTP/1.1 200 OK\r
+Content-Type: text/event-stream; charset=utf-8\r
+Cache-Control: no-store\r
+Connection: close\r
+\r
+data: hi
+
+
+
+head ended true
+HTTP/1.1 200 OK\r
+Content-Type: text/event-stream; charset=utf-8\r
+Cache-Control: no-store\r
+Transfer-Encoding: chunked\r
+\r
+
+
+bad message: a streamed response needs a status that has a body

@@ -2521,6 +2521,8 @@ once, accept on your own and give each connection to `ServeConnection` on a thre
 | `ServeConnection` | `function ServeConnection<F: (Request) => Response>(ref Connection c, F handler) -> unsigned long` | answers requests on `c` until it ends; a request it cannot read gets `StatusFor`'s status and the connection is closed |
 | `Over` | `function Over(own net.TcpStream stream) -> Connection` | a `Connection` on a TCP stream made by hand |
 | `Connection` | `.ReadRequest() -> Request?`, `.WriteResponse(ref Response r, string_view method)`, `.WriteRequest(ref Request r)`, `.ReadResponse(string_view method) -> Response`, `.SetTimeout(ms)`, `.Close()`, `.IsOpen()`, `maxBody`, `.ReadBytes(ref string out) -> bool`, `.WriteBytes(string_view data)` (raw bytes after a 101 answer; 2026-12-12) | one TCP connection's messages, with bytes read ahead kept for the next message. `ReadRequest` gives None when the client closed before a request; `method` says whether the answer has a body (`HEAD`) |
+| `StartStream`, `WriteChunk`, `EndStream` | `.StartStream(ref Response r, Request q) -> Stream`, `.WriteChunk(ref Stream s, string_view data)`, `.EndStream(ref Stream s) -> bool` (methods of `Connection`; 2026-12-12) | a response sent in pieces as they are made (server push, long downloads): the head first, then each piece at once; HTTP/1.1 uses the chunked coding (RFC 9112 7.1) and keeps the connection (EndStream gives true unless either side said `Connection: close`), HTTP/1.0 runs the body to the end of the connection, which EndStream closes; HEAD sends the head only; 1xx, 204 and 304 are refused; an empty piece sends nothing; a piece after EndStream is BadMessage |
+| `Stream` | `struct Stream`, `.Sent()`, `.Ended()` | a streamed response's state: body bytes sent, whether it ended |
 | `Request` | `struct Request { method; target; version; headers; body }`, `.Path()`, `.Query()`, `.KeepAlive()` | `version` 10 or 11; `Path` is the target up to `?`, `Query` after it |
 | `NewRequest` | `function NewRequest(string_view method, string_view target) -> Request` | HTTP/1.1, no fields, no body |
 | `Response` | `struct Response { status; reason; version; headers; body }` | `reason` `""` is written as `ReasonFor(status)` |
@@ -2612,6 +2614,7 @@ session ids, password hashing; and https/wss wait on its TLS.
 | `okay.http.files` | `Serve(root, urlPath, request) -> Response`, `SafePath(root, urlPath, ref string) -> bool`, `TypeFor(name)`, `ETagFor(size, modifiedNs)`, `NoneMatchHas(list, etag)`, `kMaxFile` | static files under `root` only (hidden files, `..`, `\` and `:` refused), a folder's index.html, Content-Type, weak ETag, Last-Modified, 304, 405 for other methods, 413 over 64 MiB |
 | `okay.http.auth` | `Credentials(headers, scheme) -> string_view?`, `Bearer(headers) -> string_view?`, `Basic(headers, ref user, ref password) -> bool`, `Challenge(scheme, realm) -> Response throws HttpError` | RFC 9110 11, RFC 6750 2.1, RFC 7617; no password hashing (cryptography module) |
 | `okay.http.session` | `Store<T: Copying>(idleMs, maxAgeMs, maxSessions)` (`.Create(id, own data, nowMs) -> bool`, `.Get(id, nowMs) -> T?`, `.Put`, `.Remove`, `.Sweep`, `.Count`), `Cookie(name, id, maxAgeMs, secure) -> cookie.SetCookie`, `kMinIdLength` | sessions in memory with idle and absolute timeouts and a bounded table; the id comes from the program (at least 22 cookie characters) until the cryptography module gives secure random ones |
+| `okay.http.sse` | `Start(ref Connection, Request) -> http.Stream`, `Send(ref Connection, ref http.Stream, Event)`, `KeepAlive(ref Connection, ref http.Stream)`, `Event { name; data; id; retryMs }`, `Message(data) -> Event`, `Text(Event) -> string throws HttpError`, `LastEventId(Request)`, `Wants(Request)` | Server-Sent Events (WHATWG HTML 9.2): a 200 `text/event-stream` answer kept open, each event sent at once as `id:`, `event:`, `retry:` and one `data:` line per line of the data; a comment line keeps an idle stream open; a reconnecting browser's `Last-Event-ID`; an event name or id with a line break is refused |
 | `okay.http.websocket` | `CheckUpgrade(request) -> string throws WsError`, `Refusal(WsError) -> Response`, `AcceptInput(key)`, `AcceptValue(sha1Digest)`, `UpgradeResponse(accept, protocol)`, `EncodeFrame(ref out, opcode, payload, fin, masked, maskKey)`, `Decoder` (`.Feed`, `.Next(ref Frame) -> bool`), `Assembler` (`.Feed`, `.Next(ref Message) -> bool`, `.TakePending()`), `Socket` (`.Read() -> Message`, `.SendText`, `.SendBinary`, `.Ping`, `.Close(code, reason)`), `Over(own http.Connection) -> Socket`, `IsSendableCloseCode`, `WsError`, `ErrorText`, `kText` and the other opcodes | RFC 6455: the handshake checked; frames with masking, shortest lengths, no reserved bits; fragments joined with control frames between; pings answered; close codes checked and echoed; Text checked as UTF-8; protocol errors close with 1002, 1007 or 1009. **The accept value needs SHA-1**: `AcceptValue` takes the 20-byte digest from the caller until the cryptography module has it |
 | `okay.json.typescript` | `Contract` (`.Text()`, `.Count()`), `Declare<T>(ref Contract)`, `TypeOf<T>(ref string, ref Contract)` | TypeScript declarations of the JSON `okay.json` writes: `boolean`, `number`, `string`, `T[]`, `Record<string, T>`, `T \| null`, enum unions (numbers, or names with `@json(names)`), interfaces keyed as `@json` says; so a TypeScript front end uses the back end's message types |
 
@@ -2693,6 +2696,26 @@ export interface Score {
   won: boolean | null;
 }
 
+```
+
+An event as Server-Sent Events writes it (what `sse.Send` puts in one chunk of the stream that `sse.Start` began):
+
+```okayscript run
+import okay.http.sse
+
+sse.Event e = sse.Event { name = string("income"), data = string("gold 5\nwood 2"), id = string("41"), retryMs = -1 }
+print(sse.Text(e) catch string("refused"))
+print(sse.Text(sse.Event { name = string("a\nb"), data = string(""), id = string(""), retryMs = -1 }) catch string("refused"))
+```
+
+```output
+id: 41
+event: income
+data: gold 5
+data: wood 2
+
+
+refused
 ```
 
 The reference application that uses them all is `examples/okayscript_web/notes/` (an OkayScript REST server and static

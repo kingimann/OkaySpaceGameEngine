@@ -108,9 +108,9 @@ module is kept in the table below.
 |---|---|---|---|
 | `okay.protobuf` | Not implemented | — | protobuf encoding documentation (wire format) |
 | `okay.tiles` | Not implemented | — | EPSG:3857, OSM wiki "Slippy map tilenames", Bing Maps tile system (quadkeys) |
-| `okay.geometry` | Not implemented | — | Douglas & Peucker 1973; Visvalingam & Whyatt 1993; Sutherland & Hodgman 1974; Liang & Barsky 1984; shoelace formula; even-odd rule |
+| `okay.geometry` | Tested and functional | `run/geometry_area`, `geometry_simplify`, `geometry_clip`, `geometry_rings` | Douglas & Peucker 1973; Visvalingam & Whyatt 1993; Sutherland & Hodgman 1974; Liang & Barsky 1984; shoelace formula; even-odd rule; OSM wiki "Relation:multipolygon" |
 | `okay.mvt` | Not implemented | — | Mapbox Vector Tile Specification 2.1 |
-| `okay.spatial` | Not implemented | — | Guttman 1984 (R-tree); Leutenegger et al. 1997 (STR packing); geohash (public description) |
+| `okay.spatial` | Tested and functional | `run/spatial_rtree`, `spatial_geohash` | Guttman 1984 (R-tree, with Delete); Leutenegger et al. 1997 (STR packing); Hjaltason & Samet 1999 (k nearest); geohash (public description) |
 | `okay.osm` | Not implemented | — | OSM wiki "PBF Format", fileformat.proto / osmformat.proto field numbers |
 | `okay.xml` pull reader | Not implemented | — | XML 1.0 (Fifth Edition) |
 | `okay.sync` topics | Not implemented | — | our design |

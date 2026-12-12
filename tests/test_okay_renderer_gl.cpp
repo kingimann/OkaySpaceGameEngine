@@ -95,10 +95,10 @@ double MeanAbs(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_
     return n ? sum / (3.0 * n) : 255.0;
 }
 
-// A 4 x 4 box average of `big` (W * 4 square, RGBA8): the 16-samples-a-pixel reference of a W x W frame.
-std::vector<std::uint8_t> Downsample4(const std::vector<std::uint8_t>& big, int W) {
-    std::vector<std::uint8_t> ref((std::size_t)W * W * 4, 255);
-    for (int y = 0; y < W; ++y)
+// A 4 x 4 box average of `big` (W * 4 by H * 4, RGBA8): the 16-samples-a-pixel reference of a W x H frame.
+std::vector<std::uint8_t> Downsample4Rect(const std::vector<std::uint8_t>& big, int W, int H) {
+    std::vector<std::uint8_t> ref((std::size_t)W * H * 4, 255);
+    for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x)
             for (int k = 0; k < 3; ++k) {
                 int sum = 0;
@@ -107,6 +107,7 @@ std::vector<std::uint8_t> Downsample4(const std::vector<std::uint8_t>& big, int 
             }
     return ref;
 }
+std::vector<std::uint8_t> Downsample4(const std::vector<std::uint8_t>& big, int W) { return Downsample4Rect(big, W, W); }
 
 // A moving object's trail: background pixels of `moving` (W x W) more than two pixels from where it is in `still` (lit
 // where red > 10) that are brighter than 24. `worst`: the brightest such pixel.
@@ -3199,6 +3200,19 @@ void Round16(OkayRenderer& r, const char* shots) {
 
 } // namespace
 
+// The TAA steps' scene: an unlit light-grey 1 m cube turned 23 degrees, no sky, started and its (no) lights applied.
+GameObject* TaaBoxScene(Scene& s) {
+    GameObject* q = s.CreateGameObject("Box");
+    auto* mr = q->AddComponent<MeshRenderer>();
+    mr->mesh = Mesh::Cube(1.0f);
+    mr->unlit = true;
+    mr->color = Color::FromBytes(240, 240, 240);
+    q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
+    s.renderSettings.skybox = false;
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    return q;
+}
+
 int main() {
     RUN_SUITE("okay_renderer_gl");
     // This run's own temp folder: runs and agents share the system one, so a fixed name there can be removed or rewritten
@@ -5887,14 +5901,7 @@ int main() {
         const SceneRenderer::ScreenSettings keep = sc->Screen();
         const float black[4] = {0, 0, 0, 1};
         Scene s{"taa"};
-        GameObject* q = s.CreateGameObject("Box");
-        auto* mr = q->AddComponent<MeshRenderer>();
-        mr->mesh = Mesh::Cube(1.0f);
-        mr->unlit = true;
-        mr->color = Color::FromBytes(240, 240, 240);
-        q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
-        s.renderSettings.skybox = false;
-        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        GameObject* q = TaaBoxScene(s);
         const Vec3 eye{0, 0, 4};
         const int W = 64;
         auto frame = [&](int size) {
@@ -5927,6 +5934,21 @@ int main() {
         CHECK(edges > 20);
         CHECK(edgeT < edgeA * 0.6);
         CHECK(meanT < meanA);
+        {   // A still frame must also stand still: after it settled, a pixel changes little from one frame to the next. The
+            // drawn frame is read with its jitter undone, so an edge does not step back and forth by the sub-pixel offset
+            // every frame (the owner's report of 2.904.0.976: models' edges flickering in the editor with a still camera).
+            std::vector<std::uint8_t> prev = taa;
+            double change = 0; int n = 0;
+            for (int f = 0; f < 8; ++f) {
+                const std::vector<std::uint8_t> next = frame(W);
+                for (std::size_t i = 0; i < ref.size(); i += 4)
+                    if (ref[i] > 20 && ref[i] < 220) { change += std::abs((int)next[i] - (int)prev[i]); ++n; }
+                prev = next;
+            }
+            if (n) change /= n;
+            std::printf("  still box, settled: an edge pixel changes by %.2f a frame (mean over 8 frames)\n", change);
+            CHECK(n > 0 && change < 7.0);   // 4.9 here (OpenGL, llvmpipe); 10.1 before the jitter was undone
+        }
         {   // The camera moving round the still box (as the bench's camera paths): the frame stays as close to the reference
             // of its own last view as a still one (the history follows the camera through the motion vectors).
             Vec3 e2 = eye;
@@ -5970,6 +5992,56 @@ int main() {
         ghosts = TrailPixels(moving, still, W, &worst);
         std::printf("  moving box: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
         CHECK(ghosts == 0);
+        {   // A thin bright line (about a pixel thick, tilted so it crosses every sub-pixel row) on a still frame: after
+            // TAA settles it keeps its place and its brightness against the 16-sample reference. Each column's brightest
+            // pixel and its brightness-weighted row are compared. Undoing the jitter with the wrong sign (or in the wrong
+            // units) on a backend shifts every new frame by twice the jitter: the line smears over the rows around it and its
+            // peak drops; a neighbourhood box taken from filtered reads clips the line's history and dims it too.
+            Scene ls{"taa line"};
+            GameObject* line = ls.CreateGameObject("Line");
+            auto* lmr = line->AddComponent<MeshRenderer>();
+            lmr->mesh = Mesh::Cube(1.0f);
+            lmr->unlit = true;
+            lmr->color = Color::FromBytes(255, 255, 255);
+            line->transform->localScale = Vec3{2.2f, 0.05f, 0.05f};
+            line->transform->localRotation = Quat::Euler(0.0f, 0.0f, 4.0f);
+            ls.renderSettings.skybox = false;
+            ls.Start(); ls.Update(0.0f); ApplySceneLight(ls);
+            const Mat4 lvp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            sc->RestartHistory();   // the jitter cycle from its start: the same numbers whatever was drawn before
+            sc->Screen().antiAliasing = AntiAliasing::Off;
+            const std::vector<std::uint8_t> lref = Downsample4(rhitest::Bytes(r->RenderScene(ls, lvp, eye, W * 4, W * 4, black), W * 4, W * 4), W);
+            sc->Screen().antiAliasing = AntiAliasing::Temporal;
+            std::vector<std::uint8_t> ltaa;
+            for (int f = 0; f < 32; ++f) ltaa = rhitest::Bytes(r->RenderScene(ls, lvp, eye, W, W, black), W, W);
+            {   // (This scene has no light, so its frame has no light clusters and the traced results go into the rays' own
+                // buffer: it must hold them. It was sized only with clustered lighting off, so here it kept 4 records and
+                // every pixel's results were written past its end.)
+                const SceneRenderer::Stats& lst = sc->LastStats();
+                std::printf("  the thin line's frame: traced %d, clustered %d, the traced results fit their buffer %d\n",
+                            (int)lst.rayTraced, (int)lst.clustered, (int)lst.rtResultsFit);
+                if (lst.rayTraced) CHECK(!lst.clustered && lst.rtResultsFit);
+            }
+            double peakT = 0, peakR = 0, shift = 0; int cols = 0;
+            for (int x = 12; x < W - 12; ++x) {
+                int pr = 0, pt = 0; double sr = 0, sry = 0, st = 0, sty = 0;
+                for (int y = 0; y < W; ++y) {
+                    const int vr = lref[((std::size_t)y * W + x) * 4], vt = ltaa[((std::size_t)y * W + x) * 4];
+                    pr = std::max(pr, vr); pt = std::max(pt, vt);
+                    sr += vr; sry += (double)vr * y; st += vt; sty += (double)vt * y;
+                }
+                if (sr < 20.0 || st < 20.0) continue;
+                peakR += pr; peakT += pt; shift += std::fabs(sty / st - sry / sr); ++cols;
+            }
+            if (cols) { peakR /= cols; peakT /= cols; shift /= cols; }
+            std::printf("  a thin line, settled: its brightest pixel a column %.1f with TAA, %.1f in the 16-sample reference;"
+                        " its row %.3f pixels from the reference's (%d columns)\n", peakT, peakR, shift, cols);
+            CHECK(cols > 30);
+            // Here (OpenGL, llvmpipe): 201.2 against 201.5 and 0.05 of a pixel; the y jitter undone with the wrong sign
+            // 178.9 (and 0.08); the neighbourhood read where the jitter is undone 169.4; before the jitter was undone 216.5.
+            CHECK(peakT > peakR * 0.9f);
+            CHECK(shift < 0.15);
+        }
         sc->Screen() = keep;
     }
 
@@ -6018,6 +6090,10 @@ int main() {
         };
         sc->Screen().antiAliasing = AntiAliasing::Temporal;
         std::vector<std::uint8_t> native, first, half, halfPlain;
+        // The jitter cycle from its start (SceneRenderer::RestartHistory): the edge errors after 64 frames depend on where
+        // in the cycle the last frame falls, so without it they moved with the frames earlier steps drew (24.6 against
+        // 23.5 at 50 % once a step before this one drew 33 more frames).
+        sc->RestartHistory();
         for (int f = 0; f < 64; ++f) native = frame(W);
         const SceneRenderer::Stats stNative = sc->LastStats();
         sc->Screen().antiAliasing = AntiAliasing::Off;   // (one frame without TAA: its history starts again)
@@ -6286,7 +6362,17 @@ int main() {
             double armErr = 0; int armN = 0;
             for (std::size_t i = 0; i < ref.size(); i += 4) if (ref[i] > 200) { armErr += std::abs((int)taa[i] - (int)ref[i]); ++armN; }
             std::printf("  %s skinning, on the arm (%d pixels): mean difference from the frame without AA %.2f\n", gpu ? "GPU" : "CPU", armN, armN ? armErr / armN : 0.0);
-            CHECK(armN > 50 && armErr / std::max(armN, 1) < 12.0);   // GPU 9.6 with last frame's joints (13.7 without); CPU 7.1 with last frame's positions (24.1 without)
+            // Judged against a 16-sample reference (4 x 4 the size, averaged), not against that aliased frame: TAA's frame
+            // reads the drawn frame with its jitter undone (a still edge stands still), which is softer than the aliased
+            // frame but no further from the true picture. A wrong motion would blend in history from beside the arm.
+            const std::vector<std::uint8_t> big = rhitest::Bytes(r->RenderScene(s, vp, eye, SW2 * 4, SH2 * 4, blackBg), SW2 * 4, SH2 * 4);
+            const std::vector<std::uint8_t> ref16 = Downsample4Rect(big, SW2, SH2);
+            double eT = 0, eN = 0; int n16 = 0;
+            for (std::size_t i = 0; i < ref.size(); i += 4)
+                if (ref16[i] > 20) { eT += std::abs((int)taa[i] - (int)ref16[i]); eN += std::abs((int)ref[i] - (int)ref16[i]); ++n16; }
+            if (n16) { eT /= n16; eN /= n16; }
+            std::printf("  ... against the 16-sample reference (%d pixels): TAA %.2f, without AA %.2f\n", n16, eT, eN);
+            CHECK(armN > 50 && n16 > 50 && eT < eN * 0.7);   // 8.6 against 15.9 here (7.8 before the jitter was undone)
             int n = 0; *worst = 0;
             for (int y = 2; y < SH2 - 2; ++y)
                 for (int x = 2; x < SW2 - 2; ++x) {
@@ -9860,6 +9946,52 @@ int main() {
             rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_ripples.png", rhitest::FlipRows(rip.data(), W, H), W, H);
         }
         SceneRenderer::WaterSurfaces() = waterKeep;
+    }
+
+    TEST_STEP("temporal anti-aliasing: a fast turn does not make edges shake more than without anti-aliasing");
+    // (After the traced water step: run before it, this block's frames left the later traced water without its reflection
+    // on Direct3D 11 (WARP); the cause is not found yet and has an issue of its own. The check itself is about TAA.)
+    if (SceneRenderer* sc = r->Scene3D()) {
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const float black[4] = {0, 0, 0, 1};
+        Scene s{"taa fast turn"};
+        TaaBoxScene(s);
+        const int W = 64;
+        {   // A fast turn (the editor at 12 FPS: about 15 pixels a frame here) keeps little history, so the new frame shows: it
+            // must not shake by its jitter. Each frame's error against its own 16-sample reference changes from one frame to
+            // the next about as much as without anti-aliasing (68 against 71 here), not 1.5 times as much (110 before the jitter was undone).
+            auto camAt = [&](int f, Vec3& e3) {
+                const float a = 0.09f * (float)f;
+                e3 = Vec3{4.0f * std::sin(a), 0.0f, 4.0f * std::cos(a)};
+                return Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e3, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            };
+            auto run = [&](AntiAliasing mode) {
+                sc->Screen().antiAliasing = mode;
+                std::vector<int> lastErr;
+                double change = 0; int n = 0;
+                for (int f = 0; f < 16; ++f) {
+                    Vec3 e3;
+                    const Mat4 vp3 = camAt(f, e3);
+                    const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp3, e3, W, W, black), W, W);
+                    sc->Screen().antiAliasing = AntiAliasing::Off;
+                    const std::vector<std::uint8_t> rf = Downsample4(rhitest::Bytes(r->RenderScene(s, vp3, e3, W * 4, W * 4, black), W * 4, W * 4), W);
+                    sc->Screen().antiAliasing = mode;
+                    std::vector<int> err(rf.size() / 4);
+                    for (std::size_t i = 0; i < rf.size(); i += 4) err[i / 4] = (int)px[i] - (int)rf[i];
+                    if (f >= 4)
+                        for (std::size_t i = 0; i < err.size(); ++i)
+                            if (rf[i * 4] > 20 && rf[i * 4] < 220) { change += std::abs(err[i] - lastErr[i]); ++n; }
+                    lastErr = err;
+                }
+                return n ? change / n : 0.0;
+            };
+            const double flickNone = run(AntiAliasing::Off), flickTaa = run(AntiAliasing::Temporal);
+            std::printf("  fast turn (about 15 pixels a frame): an edge pixel's error changes by %.1f a frame with TAA, %.1f without\n",
+                        flickTaa, flickNone);
+            CHECK(flickTaa < flickNone * 1.15);
+            sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        }
+        sc->Screen() = keep;
     }
 
     TEST_STEP("ray tracing: large pictures for people to look at (only with OKAY_TEST_SHOTS)");

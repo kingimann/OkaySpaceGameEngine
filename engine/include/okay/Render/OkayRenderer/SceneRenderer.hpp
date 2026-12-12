@@ -271,6 +271,7 @@ public:
         bool rtHistory = false;                  ///< the temporal denoise had last frame's results to blend in
         std::uint64_t rtHistoryBytes = 0;        ///< the denoise history's two buffers (16 bytes a pixel each; 0 off)
         bool rtSsrMask = false;                  ///< the reflection pass skipped last frame's SSR hits
+        bool rtResultsFit = false;               ///< the buffer the traced results go into holds all of this frame's records
         std::uint32_t decals = 0;                ///< decals projected this frame (the ranked uniforms, or all in the clusters)
         bool decalsClustered = false;            ///< the decals went through the light clusters (lit CLUSTERED)
         std::uint32_t transmissive = 0;          ///< see-through items (MeshRenderer::transmission) drawn after the copy

@@ -1,0 +1,56 @@
+module html_page
+import okay.html
+
+// okay.html: a page built as values and written out, with text from a user escaped and the unsafe things refused.
+// Expected output worked out by hand from the WHATWG HTML standard 13.3 (serialisation) and the WHATWG URL standard.
+
+function main() {
+    html.Page p = html.Page()
+    p.Set(p.Root(), "lang", "en")
+    long head = p.Add(p.Root(), "head")
+    long meta = p.Add(head, "meta")
+    p.Set(meta, "charset", "utf-8")
+    long title = p.Add(head, "title")
+    p.Text(title, "Notes & <more>")
+    long style = p.Add(head, "style")
+    p.Text(style, "p > b { color: red }")
+    long body = p.Add(p.Root(), "body")
+    long h = p.Add(body, "h1")
+    p.Text(h, "<script>alert(1)</script> \"quoted\" a\u{00A0}b")
+    long a = p.Add(body, "a")
+    p.Set(a, "href", "/notes?a=1&b=\"2\"")
+    p.Set(a, "title", "x' onmouseover='y")
+    p.Text(a, "open")
+    long img = p.Add(body, "img")
+    p.Set(img, "src", "data:image/png;base64,AAAA")
+    p.Set(img, "alt", "")
+    long input = p.Add(body, "input")
+    p.Flag(input, "disabled")
+    long custom = p.Add(body, "my-widget")
+    p.Set(custom, "data-id", "7")
+    print(p.Render())
+    print($"refused so far {p.refused}")
+
+    // refused: each changes nothing
+    print(p.Add(img, "span"))                                  // a child of a void element
+    print(p.Text(input, "x"))
+    print(p.Add(body, "a b"))                                  // a bad tag
+    print(p.Add(body, "1a"))
+    print(p.Set(a, "onclick", "steal()"))                     // an event handler
+    print(p.Set(a, "ONload", "x"))
+    print(p.Set(a, "x\"y", "1"))                              // a bad attribute name
+    print(p.Set(a, "href", "javascript:alert(1)"))            // a script URL
+    print(p.Set(a, "href", " JaVa\tScRiPt:alert(1)"))
+    print(p.Set(a, "href", "\u{0001}vbscript:x"))
+    print(p.Set(a, "href", "data:text/html,<b>"))            // data: only for media src
+    print(p.Text(style, "</STYLE><script>"))                  // raw text holding its end tag
+    print(p.Add(style, "b"))
+    print($"refused {p.refused}")
+
+    // allowed URLs
+    print(p.Set(a, "href", "https://example.com/a:b"))
+    print(p.Set(a, "href", "notes/1:2"))
+    print(p.Set(a, "href", "mailto:ada@example.com"))
+    print(p.RenderNode(a))
+    print(html.Escape("1 < 2 && 3 > 2").AsStr())
+}

@@ -48,6 +48,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
 - [okay.http's web modules](#okayhttps-web-modules)
+- [okay.html](#okayhtml)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.os.layer (internal)](#okayoslayer-internal)
@@ -2721,6 +2722,47 @@ refused
 
 The reference application that uses them all is `examples/okayscript_web/notes/` (an OkayScript REST server and static
 page, with a front end in HTML, CSS and type-checked JavaScript using the generated declarations).
+
+## okay.html
+
+File: `okayscript/okay/html.okay`; `import okay.html`. **Implemented** (2026-12-12, branch `local/okayscript-web`, not
+merged yet; stage W4 of `docs/design/okayscript_web.md`): HTML pages built as values and written out safely, for pages
+made on the server. Text and attribute values are escaped as the WHATWG HTML standard's serialisation (13.3) does;
+element and attribute names are checked; event-handler attributes (`on...`), `javascript:` and `vbscript:` URLs (as a
+browser reads them: spaces, tabs, newlines and case do not hide them) and `data:` URLs other than a picture's, sound's or
+video's `src` are refused; void elements take no children; `script` and `style` hold raw text, refused when it holds
+their own end tag. A refused call changes nothing and adds 1 to `refused`. Tested on linux-x64, the linux-arm64
+simulator and the windows-x64 stand-ins (`tests/run/html_page`). Not in the script VM.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Page` | `struct Page`, `.Root() -> long`, `.Add(parent, tag) -> long`, `.Text(element, s) -> bool`, `.Set(element, name, value) -> bool`, `.Flag(element, name) -> bool`, `.Render() -> string`, `.RenderNode(n) -> string`, `.Count()`, `refused` | a tree whose root is `<html>` (node 0); `Add` gives the new element's number (-1 refused); `Render` writes `<!DOCTYPE html>` and the tree, `RenderNode` one element and what is under it |
+| `AppendText`, `AppendAttr`, `Escape` | `function AppendText(ref string out, string_view s)`, `function AppendAttr(ref string out, string_view s)`, `function Escape(string_view s) -> string` | text escaped for between tags (`& < >` and U+00A0) or for a double-quoted attribute value (`& "` and U+00A0) |
+| `GoodTag`, `GoodAttrName`, `IsVoid`, `IsRawText`, `SafeUrl` | | the checks `Page` makes, for code that writes HTML itself |
+
+```okayscript run
+import okay.html
+
+html.Page p = html.Page()
+long body = p.Add(p.Root(), "body")
+long h = p.Add(body, "h1")
+p.Text(h, "Tom & <Jerry>")
+long a = p.Add(body, "a")
+print(p.Set(a, "href", "/notes?id=1&sort=new"))
+print(p.Set(a, "href", " JavaScript:alert(1)"))
+print(p.Set(a, "onclick", "steal()"))
+p.Text(a, "open")
+print(p.Render())
+print(p.refused)
+```
+
+```output
+true
+false
+false
+<!DOCTYPE html><html><body><h1>Tom &amp; &lt;Jerry&gt;</h1><a href="/notes?id=1&amp;sort=new">open</a></body></html>
+2
+```
 
 ## okay.net.dns
 

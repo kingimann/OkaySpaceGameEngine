@@ -60,6 +60,7 @@ files (run on linux-x64, the linux-arm64 simulator and the windows-x64 stand-ins
 | `okay.http.websocket` | the handshake checked and answered, frames encoded and decoded (masking, lengths in their shortest form, reserved bits, control frames), fragmented messages joined, pings answered, close codes checked and echoed, UTF-8 checked, size limits, a server `Socket` over an `http.Connection` | RFC 6455 1.3, 4, 5, 7, 11.7; RFC 4648 | `http_websocket` |
 | `okay.http.sse` and `http.Connection.StartStream`, `WriteChunk`, `EndStream` | a response sent in pieces as they are made (chunked coding on HTTP/1.1, to the end of the connection on HTTP/1.0, the head only for HEAD) and Server-Sent Events on top (events with id, name, retry and multi-line data, keep-alive comments, Last-Event-ID) | RFC 9112 7.1, 6.3; WHATWG HTML 9.2 | `http_stream` |
 | `router.ServeThreads`, `router.Site`, `http.NextRequest`, `http.Answer` | a threaded server: worker threads take accepted connections from a queue, each with its own Router; the site (a `shareable class`) holds the shared state and may answer a request on the connection itself (`Direct`: SSE, WebSocket); `http.ServeConnection` is now made of `NextRequest` and `Answer` too | RFC 9112 9.3 (persistence) | `http_threads` (linux-x64 and the Windows stand-ins; not on the arm64 simulator, which runs threads in turns) |
+| `okay.html` | HTML pages as values: elements, text and attributes escaped as WHATWG HTML 13.3 serialises them, element and attribute names checked, event handlers and script URLs refused, void and raw text elements handled | WHATWG HTML 13.1.2, 13.3; WHATWG URL 4.4 | `html_page` |
 | `okay.json.typescript` | TypeScript declarations of the JSON okay.json writes for OkayScript types (the shared contract, section 3) | okay.json's own mapping; the TypeScript handbook's type syntax | `json_typescript` |
 
 Changes to existing modules: `text.PercentDecode` gained `keepBad` (WHATWG's lenient decoding), in the native library and
@@ -75,8 +76,9 @@ passwords). wss and https wait on that branch's TLS.
 **Reference application:** `examples/okayscript_web/notes/` (Notes): an OkayScript server (`server.okay`: REST API over
 JSON with create, read, update, delete, validation, a write token, a rate limit, security headers and the static page) and
 a front end in HTML, CSS and type-checked JavaScript (`site/`), whose message types come from `server contract`
-(`site/contract.d.ts`). `tests/shipped_examples.sh` builds it three ways and runs its demo (the program starts itself again
-as a client) against `server.expected.txt`. The notes are kept in memory: the database-backed version waits on the
+(`site/contract.d.ts`). `tests/shipped_examples.sh` builds it three ways, runs its demo (the program starts itself again
+as a client) against `server.expected.txt`, and checks that `site/contract.d.ts` is what `server contract` writes now. Its
+`/list` page is made on the server with `okay.html`. The notes are kept in memory: the database-backed version waits on the
 database work, and the API will not change for it.
 
 ## 3. The shared contract (TypeScript front end now, OkayScript front end later)
@@ -108,7 +110,7 @@ Stages in order; each names what it needs and what proves it. "Owner" is the ses
 | W1 | Back-end libraries (section 2), the Notes application | okay.http | tests above, Notes demo (done 2026-12-12, this branch) |
 | W2 | Server streaming: chunked responses written as they are made, Server-Sent Events (server push), a threaded server (all done 2026-12-12) (`ServeThreads`: one connection per worker thread, shared state behind `sync`) | W1; thread-safe stdlib tables (`claude/okayscript-const-array-threads`) | tests with a client reading events as they come; many clients at once |
 | W3 | WebSocket complete: SHA-1 from the crypto module in `AcceptValue`, a `websocket.Client` with masking keys from the secure random source; wss/https from the TLS branch | the crypto module, TLS | a browser (headless Chromium in CI) connects to an OkayScript WebSocket server |
-| W4 | HTML generation and server-side rendering: an `okay.html` module (escaping by context: text, attribute, URL; elements built as values, never by string joining), templates as OkayScript functions | W1 | escaping tests from the HTML standard's serialisation rules; Notes rendered on the server without JavaScript |
+| W4 | HTML generation and server-side rendering (okay.html and the Notes `/list` page done 2026-12-12; templates and components to come): an `okay.html` module (escaping by context: text, attribute, URL; elements built as values, never by string joining), templates as OkayScript functions | W1 | escaping tests from the HTML standard's serialisation rules; Notes rendered on the server without JavaScript |
 | W5 | Forms and validation on the server: rules declared on the message structs (`@check(...)` attributes read with okay.meta), one validator used by the API and (later) the wasm front end; multipart/form-data uploads (RFC 7578) and downloads with Content-Disposition (RFC 6266) | W1, W4 | tests; an upload in the Notes app |
 | W6 | Dev server: `okayscript serve <folder>` (static files, the API program rebuilt and restarted when a `.okay` file changes, the page told to reload through Server-Sent Events) | W2, W4 | a test that edits a file and sees the reload event |
 | W7 | WebAssembly back end in OkayCodegen: the module format (WebAssembly core spec 3: types, functions, memory, tables, globals, exports, data, the binary encoding of section 5), the IR's structured control flow mapped to `block`/`loop`/`br_if` (the stackifier), one linear memory with our own heap (okay.mem as it is, `memory.grow` for more), the stack pointer as a global, panics as `unreachable` after writing the message, exceptions (OkayScript's typed errors are return values, so no wasm exception proposal is needed) | OkayCodegen IR | `okayscript build --target wasm` runs the `tests/run/` programs that need no OS under a small wasm interpreter of our own and in headless Chromium, same output |
@@ -133,10 +135,10 @@ builds values, not strings, so the same code renders on the server and drives th
 | DOM manipulation | Not implemented | W11 |
 | Reactive user interfaces | Not implemented | W12 |
 | Reusable UI components | Not implemented | W12 |
-| HTML and CSS generation | Not implemented | W4 |
+| HTML and CSS generation | Partially implemented | `okay.html` (pages as values, escaping, unsafe names and URLs refused; test `html_page`); no CSS generation, no templates |
 | Client-side routing | Not implemented | W12 |
 | Server-side routing | Tested and functional | `okay.http.router` (linux-x64 tested here; arm64 simulator and Windows stand-ins by run_tests.sh) |
-| Server-side rendering | Not implemented | W4 |
+| Server-side rendering | Partially implemented | the Notes application's `/list` page is made on the server with `okay.html` (checked by its demo); no components or hydration yet |
 | Forms and validation | Partially implemented | form and query parsing tested; validation rules by hand in the Notes app; no multipart |
 | Browser storage | Not implemented | W10 |
 | HTTP client | Tested and functional | `okay.http` (http only; https and streaming are another branch's) |

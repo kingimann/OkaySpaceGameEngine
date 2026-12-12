@@ -19,6 +19,7 @@
 
 **Libraries**
 - [Standard Library Reference](Standard-Library-Reference)
+- [Databases](Databases)
 - [Native Library Interoperability](Native-Library-Interoperability)
 
 **The compiler**

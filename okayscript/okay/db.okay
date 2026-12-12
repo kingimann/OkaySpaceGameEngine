@@ -1,0 +1,1336 @@
+module okay.db
+import okay.meta
+import okay.math
+import okay.fs
+import okay.os
+
+// okay.db: one way to talk to every database (docs/design/okayscript_db.md). A Connection wraps a Driver (okay.db.sql
+// for SQLite files and in-memory databases, okay.db.postgres for PostgreSQL); the program gives SQL text and the values
+// for its `?` marks separately, so a value is never pasted into the text (no SQL injection through values). On top:
+// prepared statements, transactions (nested ones are savepoints), result rows read into structs made from their
+// fields (okay.meta), a small query builder whose names are checked and quoted, migrations, and a connection pool.
+// Our own design and names, written from the SQL language as the databases' own manuals describe it (SQL-92's
+// transactions and savepoints, quoted identifiers) and nothing else.
+
+// @db("column") reads a field from a column of another name; @db(skip) leaves a field out of rows and values.
+public attribute db(skip)
+
+// ---- values
+
+// One value of a column or a parameter. The five kinds are the ones every SQL database can send and take: NULL, a
+// whole number, a floating-point number, text (UTF-8) and bytes. A bool is the whole number 0 or 1.
+public enum Value {
+    Null,
+    Int(long v),
+    Real(double v),
+    Text(string v),
+    Blob(string v)
+}
+
+public function Null() -> Value {
+    return Value.Null
+}
+public function Int(long v) -> Value {
+    return Value.Int(v)
+}
+public function Real(double v) -> Value {
+    return Value.Real(v)
+}
+public function Text(string_view v) -> Value {
+    return Value.Text(string(v))
+}
+public function Blob(string_view bytes) -> Value {
+    return Value.Blob(string(bytes))
+}
+public function Bool(bool v) -> Value {
+    return BoolValue(v)
+}
+function BoolValue(bool v) -> Value {
+    if (v) {
+        return Value.Int(1)
+    }
+    return Value.Int(0)
+}
+
+public function IsNull(Value v) -> bool {
+    match (v) {
+        Null => return true
+        _ => return false
+    }
+}
+
+// The value as SQL would write it as a literal (NULL, 12, 1.5, 'it''s', X'00FF'): for messages, logs and tests. Never
+// build SQL with it; give values as parameters.
+public function Show(Value v) -> string {
+    string out = string("")
+    AppendShown(ref out, v)
+    return out
+}
+
+public function AppendShown(ref string out, Value v) {
+    match (v) {
+        Null => out.Append("NULL")
+        Int(n) => out.AppendI64(n)
+        Real(d) => out.AppendF64(d)
+        Text(t) => {
+            out.PushByte(39)
+            for (unsigned long i = 0; i < t.Length(); i++) {
+                unsigned char c = t.AsStr()[i]
+                if (c == 39) {
+                    out.PushByte(39)
+                }
+                out.PushByte(c)
+            }
+            out.PushByte(39)
+        }
+        Blob(b) => {
+            out.Append("X'")
+            for (unsigned long i = 0; i < b.Length(); i++) {
+                out.AppendHex(b.AsStr()[i] as unsigned long, 2, true)
+            }
+            out.PushByte(39)
+        }
+    }
+}
+
+// ---- errors
+
+// What a database call throws. Query carries the database's own code where it has one (PostgreSQL's SQLSTATE such as
+// "23505", MySQL's error number as text, okay.db.sql's SQLSTATE-like codes) so a program can tell cases apart.
+public enum DbError {
+    Connect(string message),
+    Query(string code, string message),
+    Constraint(string code, string message),
+    Type(string message),
+    Closed,
+    Protocol(string message),
+    Io(string message),
+    Unsupported(string message),
+    PoolExhausted
+}
+
+public function Describe(DbError e) -> string {
+    string out = string("")
+    match (e) {
+        Connect(m) => out.Append($"cannot connect: {m}")
+        Query(code, m) => {
+            if (code.Length() > 0) {
+                out.Append($"{code}: {m}")
+            } else {
+                out.Append(m.AsStr())
+            }
+        }
+        Constraint(code, m) => out.Append($"constraint failed ({code}): {m}")
+        Type(m) => out.Append($"wrong value: {m}")
+        Closed => out.Append("the connection is closed")
+        Protocol(m) => out.Append($"protocol error: {m}")
+        Io(m) => out.Append($"input/output error: {m}")
+        Unsupported(m) => out.Append($"not supported: {m}")
+        PoolExhausted => out.Append("every connection of the pool is in use")
+    }
+    return out
+}
+
+// Whether trying the same transaction again may work: a serialization failure or a deadlock (SQLSTATE 40001, 40P01;
+// MySQL's 1213 and 1205), or SQLite's SQLITE_BUSY.
+public function IsRetryable(DbError e) -> bool {
+    match (e) {
+        Query(code, _m) => {
+            string_view c = code.AsStr()
+            return c == "40001" || c == "40P01" || c == "1213" || c == "1205" || c == "SQLITE_BUSY"
+        }
+        _ => return false
+    }
+}
+
+// ---- parameters
+
+// The values for a statement's `?` marks, in order: db.Args().Int(5).Text("Ann").
+public struct Args {
+    public List<Value> values
+
+    public function Add(own this, own Value v) -> Args {
+        values.Push(v)
+        return this
+    }
+    public function Int(own this, long v) -> Args {
+        values.Push(Value.Int(v))
+        return this
+    }
+    public function Real(own this, double v) -> Args {
+        values.Push(Value.Real(v))
+        return this
+    }
+    public function Text(own this, string_view v) -> Args {
+        values.Push(Value.Text(string(v)))
+        return this
+    }
+    public function Blob(own this, string_view v) -> Args {
+        values.Push(Value.Blob(string(v)))
+        return this
+    }
+    public function Bool(own this, bool v) -> Args {
+        values.Push(BoolValue(v))
+        return this
+    }
+    public function Null(own this) -> Args {
+        values.Push(Value.Null)
+        return this
+    }
+    public function Push(ref this, own Value v) {
+        values.Push(v)
+    }
+    public function Length(this) -> unsigned long {
+        return values.Length()
+    }
+}
+
+// ---- results
+
+// What a statement gives: the column names and the rows (each a list of values in column order), how many rows an
+// INSERT, UPDATE or DELETE changed, and the rowid (or serial id) the last INSERT made where the database says it.
+public struct Result {
+    public List<string> columns
+    public List<List<Value>> rows
+    public long affected
+    public long lastId
+
+    public function Count(this) -> unsigned long {
+        return rows.Length()
+    }
+    // The column's position, or -1. Names compare without letter case (ASCII), as SQL's do.
+    public function Column(this, string_view name) -> long {
+        for (unsigned long i = 0; i < columns.Length(); i++) {
+            if (SameName(columns[i].AsStr(), name)) {
+                return i as long
+            }
+        }
+        return -1
+    }
+    // The value at row `row`, column `name`; DbError.Type when there is no such row or column.
+    public function Get(this, unsigned long row, string_view name) -> Value throws DbError {
+        long c = this.Column(name)
+        if (c < 0) {
+            throw DbError.Type($"no column named {name}")
+        }
+        if (row >= rows.Length()) {
+            throw DbError.Type($"no row {row}: the result has {rows.Length()}")
+        }
+        return rows[row][c as unsigned long].Copy()
+    }
+}
+
+// Whether two SQL names are the same, ignoring ASCII letter case.
+public function SameName(string_view a, string_view b) -> bool {
+    if (a.length != b.length) {
+        return false
+    }
+    for (unsigned long i = 0; i < a.length; i++) {
+        if (LowerByte(a[i]) != LowerByte(b[i])) {
+            return false
+        }
+    }
+    return true
+}
+
+public function LowerByte(unsigned char c) -> unsigned char {
+    if (c >= 65 && c <= 90) {
+        return c + 32
+    }
+    return c
+}
+
+// ---- drivers
+
+// Which SQL a driver speaks, for the few things that differ: how a name is quoted and how a savepoint is written.
+public enum Dialect { Sqlite, Postgres, MySql, SqlServer }
+
+// What a database's client implements. Every method gets the SQL text and the values apart; a driver sends the values
+// in its protocol's own parameter form (PostgreSQL's Bind message, okay.db.sql's bound values), never inside the text.
+// `?` marks the parameters in the text everywhere; a driver whose database wants another mark ($1, @p1) changes them
+// with NumberMarks.
+public interface Driver {
+    // Runs one statement, or (with no values) several separated by `;`; the result of the last one.
+    function Execute(ref this, string_view sql, List<Value> params) -> Result throws DbError
+    // A statement made ready once to run many times; its number for Run and Forget.
+    function Prepare(ref this, string_view sql) -> long throws DbError
+    function Run(ref this, long statement, List<Value> params) -> Result throws DbError
+    function Forget(ref this, long statement) throws DbError
+    function Close(ref this) throws DbError
+    function Kind(this) -> Dialect
+}
+
+// A prepared statement of a Connection.
+public struct Statement {
+    public long id
+    public long params  // how many `?` marks its text has
+    public string sql
+}
+
+// A connection to one database, over the driver D. Made by a driver module (sql.Open, sql.Memory,
+// postgres.Connect); `var c = try sql.Memory()` needs no type written. Code for any database takes a
+// `ref db.Connection<D>` with `<D: db.Driver>`. The driver is known while compiling, so its calls are direct.
+public struct Connection<D: Driver> {
+    D driver
+    bool closed
+    long depth  // open transactions: 1 is BEGIN, more are savepoints
+
+    public constructor(own D d) {
+        driver = d
+        closed = false
+        depth = 0
+    }
+
+    public function Dialect(this) -> Dialect {
+        return driver.Kind()
+    }
+    public function IsOpen(this) -> bool {
+        return !closed
+    }
+    // How many transactions are open (0: none; 2 or more: savepoints inside one).
+    public function Depth(this) -> long {
+        return depth
+    }
+
+    // A statement with its values; the result.
+    public function Query(ref this, string_view sql, Args args = Args()) -> Result throws DbError {
+        if (closed) {
+            throw DbError.Closed
+        }
+        try CheckMarks(sql, args.values.Length(), driver.Kind())
+        return try driver.Execute(sql, args.values)
+    }
+    // A statement that changes rows; how many it changed.
+    public function Execute(ref this, string_view sql, Args args = Args()) -> long throws DbError {
+        Result r = try this.Query(sql, args)
+        return r.affected
+    }
+    // Several statements separated by `;`, with no values (a schema, a migration).
+    public function Script(ref this, string_view sql) throws DbError {
+        if (closed) {
+            throw DbError.Closed
+        }
+        List<Value> none = List<Value>()
+        try driver.Execute(sql, none)
+    }
+    // The first column of the first row, or NULL when there is no row.
+    public function Scalar(ref this, string_view sql, Args args = Args()) -> Value throws DbError {
+        Result r = try this.Query(sql, args)
+        if (r.rows.Length() == 0 || r.rows[0].Length() == 0) {
+            return Value.Null
+        }
+        return r.rows[0][0].Copy()
+    }
+    // The rows as T (a struct that lists db.Row): each field takes the column of its name (@db("name") for another).
+    public function Rows<T>(ref this, string_view sql, Args args = Args()) -> List<T> throws DbError {
+        Result r = try this.Query(sql, args)
+        return try ReadRows<T>(r)
+    }
+    // The first row as T; DbError.Type when there is none.
+    public function One<T>(ref this, string_view sql, Args args = Args()) -> T throws DbError {
+        Result r = try this.Query(sql, args)
+        if (r.rows.Length() == 0) {
+            throw DbError.Type(string("the query gave no row"))
+        }
+        T value = T()
+        try value.ReadRow(r, 0)
+        return value
+    }
+    // A built query (db.From, db.InsertInto, db.Update, db.DeleteFrom).
+    public function Do(ref this, Query q) -> Result throws DbError {
+        if (closed) {
+            throw DbError.Closed
+        }
+        try CheckMarks(q.sql.AsStr(), q.args.values.Length(), driver.Kind())
+        return try driver.Execute(q.sql.AsStr(), q.args.values)
+    }
+
+    public function Prepare(ref this, string_view sql) -> Statement throws DbError {
+        if (closed) {
+            throw DbError.Closed
+        }
+        Statement s = Statement()
+        s.params = ParamCount(sql, driver.Kind()) as long
+        s.sql = string(sql)
+        s.id = try driver.Prepare(sql)
+        return s
+    }
+    public function Run(ref this, Statement s, Args args = Args()) -> Result throws DbError {
+        if (closed) {
+            throw DbError.Closed
+        }
+        if (args.values.Length() as long != s.params) {
+            throw DbError.Type($"the statement has {s.params} parameters, {args.values.Length()} values were given")
+        }
+        return try driver.Run(s.id, args.values)
+    }
+    public function Forget(ref this, Statement s) throws DbError {
+        if (closed) {
+            return
+        }
+        try driver.Forget(s.id)
+    }
+
+    // Starts a transaction; inside one, a savepoint (so an inner Rollback undoes only the inner part).
+    public function Begin(ref this) throws DbError {
+        if (depth == 0) {
+            if (driver.Kind() == Dialect.SqlServer) {
+                try this.Script("BEGIN TRANSACTION")
+            } else {
+                try this.Script("BEGIN")
+            }
+        } else {
+            if (driver.Kind() == Dialect.SqlServer) {
+                try this.Script($"SAVE TRANSACTION okay_sp{depth}")
+            } else {
+                try this.Script($"SAVEPOINT okay_sp{depth}")
+            }
+        }
+        depth++
+    }
+    public function Commit(ref this) throws DbError {
+        if (depth == 0) {
+            throw DbError.Type(string("Commit without Begin"))
+        }
+        depth--
+        if (depth == 0) {
+            if (driver.Kind() == Dialect.SqlServer) {
+                try this.Script("COMMIT TRANSACTION")
+            } else {
+                try this.Script("COMMIT")
+            }
+        } else if (driver.Kind() != Dialect.SqlServer) {
+            try this.Script($"RELEASE SAVEPOINT okay_sp{depth}")
+        }
+    }
+    public function Rollback(ref this) throws DbError {
+        if (depth == 0) {
+            throw DbError.Type(string("Rollback without Begin"))
+        }
+        depth--
+        if (depth == 0) {
+            if (driver.Kind() == Dialect.SqlServer) {
+                try this.Script("ROLLBACK TRANSACTION")
+            } else {
+                try this.Script("ROLLBACK")
+            }
+        } else if (driver.Kind() == Dialect.SqlServer) {
+            try this.Script($"ROLLBACK TRANSACTION okay_sp{depth}")
+        } else {
+            try this.Script($"ROLLBACK TO SAVEPOINT okay_sp{depth}")
+            try this.Script($"RELEASE SAVEPOINT okay_sp{depth}")
+        }
+    }
+
+    public function Close(ref this) throws DbError {
+        if (closed) {
+            return
+        }
+        closed = true
+        try driver.Close()
+    }
+}
+
+// A Connection over a driver a driver module made (`var c = db.Open(try postgres.Connect(o))`): the same as
+// Connection<D>(d), for code that cannot name D.
+public function Open<D: Driver>(own D d) -> Connection<D> {
+    return Connection<D>(d)
+}
+
+// ---- the `?` marks
+
+// How many `?` marks the text has outside quotes ('text', "name", `name`, [name]) and comments (-- and /* */).
+public function CountMarks(string_view sql) -> unsigned long {
+    unsigned long n = 0
+    unsigned long i = 0
+    while (i < sql.length) {
+        unsigned long skip = SkipQuoted(sql, i)
+        if (skip > i) {
+            i = skip
+            continue
+        }
+        if (sql[i] == 63) {
+            n++
+        }
+        i++
+    }
+    return n
+}
+
+// Past a quoted part or a comment that starts at `i` (or `i` itself when none does).
+public function SkipQuoted(string_view sql, unsigned long i) -> unsigned long {
+    unsigned char c = sql[i]
+    if (c == 39 || c == 34 || c == 96) {
+        unsigned long j = i + 1
+        while (j < sql.length) {
+            if (sql[j] == c) {
+                if (j + 1 < sql.length && sql[j + 1] == c) {
+                    j = j + 2
+                    continue
+                }
+                return j + 1
+            }
+            j++
+        }
+        return sql.length
+    }
+    if (c == 45 && i + 1 < sql.length && sql[i + 1] == 45) {
+        unsigned long j = i + 2
+        while (j < sql.length && sql[j] != 10) {
+            j++
+        }
+        return j
+    }
+    if (c == 47 && i + 1 < sql.length && sql[i + 1] == 42) {
+        unsigned long j = i + 2
+        while (j + 1 < sql.length && !(sql[j] == 42 && sql[j + 1] == 47)) {
+            j++
+        }
+        if (j + 1 < sql.length) {
+            return j + 2
+        }
+        return sql.length
+    }
+    return i
+}
+
+// The text with every `?` mark (outside quotes and comments) written as `prefix` and its number from 1: "$" gives
+// PostgreSQL's $1, $2; "@p" gives SQL Server's @p1, @p2.
+public function NumberMarks(string_view sql, string_view prefix) -> string {
+    string out = string("")
+    unsigned long n = 0
+    unsigned long i = 0
+    while (i < sql.length) {
+        unsigned long skip = SkipQuoted(sql, i)
+        if (skip > i) {
+            out.Append(sql[i..skip])
+            i = skip
+            continue
+        }
+        if (sql[i] == 63) {
+            n++
+            out.Append(prefix)
+            out.AppendI64(n as long)
+        } else {
+            out.PushByte(sql[i])
+        }
+        i++
+    }
+    return out
+}
+
+// How many parameters a statement takes: its `?` marks; for PostgreSQL, a statement written with its own `$1` marks
+// instead takes as many as its highest `$n` (okay.db.postgres sends such a statement as written).
+public function ParamCount(string_view sql, Dialect d) -> unsigned long {
+    if (d == Dialect.Postgres) {
+        unsigned long dollar = DollarMarks(sql)
+        if (dollar > 0) {
+            return dollar
+        }
+    }
+    return CountMarks(sql)
+}
+
+// The highest `$n` mark outside quotes and comments (a `$` and digits, not right after a letter, digit, `_` or `$`,
+// which would make it part of a name or a dollar quote); 0 when there is none.
+public function DollarMarks(string_view sql) -> unsigned long {
+    unsigned long highest = 0
+    unsigned long i = 0
+    while (i < sql.length) {
+        unsigned long skip = SkipQuoted(sql, i)
+        if (skip > i) {
+            i = skip
+            continue
+        }
+        if (sql[i] == 36 && i + 1 < sql.length && IsDigitByte(sql[i + 1]) && (i == 0 || !IsNameByte(sql[i - 1]))) {
+            unsigned long j = i + 1
+            unsigned long n = 0
+            while (j < sql.length && IsDigitByte(sql[j])) {
+                if (n < 100000) {
+                    n = n * 10 + (sql[j] - 48) as unsigned long
+                }
+                j++
+            }
+            if (n > highest) {
+                highest = n
+            }
+            i = j
+            continue
+        }
+        i++
+    }
+    return highest
+}
+
+function IsDigitByte(unsigned char c) -> bool {
+    return c >= 48 && c <= 57
+}
+
+function IsNameByte(unsigned char c) -> bool {
+    return IsDigitByte(c) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || c == 36 || c >= 128
+}
+
+function CheckMarks(string_view sql, unsigned long given, Dialect d) throws DbError {
+    unsigned long want = ParamCount(sql, d)
+    if (want != given) {
+        throw DbError.Type($"the statement has {want} parameters, {given} values were given")
+    }
+}
+
+// ---- rows into structs, structs into values
+
+// A struct whose fields are read from a row by column name (@db("column") for another name, @db(skip) for a field no
+// column fills), and written as values in field order. Fields may be whole numbers, bool, float, double, string,
+// db.Value and T? of those (NULL is the missing value).
+public interface Row {
+    function ReadRow(ref this, Result r, unsigned long row) throws DbError {
+        when foreach (f in meta.Fields<Self>()) {
+            if (!f.Has(@db(skip))) {
+                long c = r.Column(f.TextArgument(@db, f.name))
+                if (c >= 0) {
+                    try FromValue(r.rows[row][c as unsigned long], ref f.Get(this), f.name)
+                }
+            }
+        }
+    }
+    function WriteArgs(this, ref Args out) {
+        when foreach (f in meta.Fields<Self>()) {
+            if (!f.Has(@db(skip))) {
+                out.values.Push(ToValue(f.Get(this)))
+            }
+        }
+    }
+}
+
+// Every row of the result as a T.
+public function ReadRows<T>(Result r) -> List<T> throws DbError {
+    List<T> out = List<T>()
+    for (unsigned long i = 0; i < r.rows.Length(); i++) {
+        T value = T()
+        try value.ReadRow(r, i)
+        out.Push(value)
+    }
+    return out
+}
+
+// The column names a struct's fields read (the names after @db, else the field names), in field order.
+public function ColumnsOf<T>() -> List<string> {
+    List<string> out = List<string>()
+    when foreach (f in meta.Fields<T>()) {
+        if (!f.Has(@db(skip))) {
+            out.Push(string(f.TextArgument(@db, f.name)))
+        }
+    }
+    return out
+}
+
+// One value into a field of the type T; DbError.Type when it does not fit (text into a number, NULL into a field that
+// is not T?, a number too large for the field).
+public function FromValue<T>(Value v, ref T out, string_view field) throws DbError {
+    when T == bool {
+        match (v) {
+            Int(n) => out = n != 0
+            _ => throw DbError.Type($"{field}: expected a whole number for a bool")
+        }
+    } else when T : math.Integer {
+        match (v) {
+            Int(n) => {
+                if ((n as T) as long != n) {
+                    throw DbError.Type($"{field}: {n} does not fit the field")
+                }
+                out = n as T
+            }
+            _ => throw DbError.Type($"{field}: expected a whole number, got {Show(v)}")
+        }
+    } else when T == double {
+        match (v) {
+            Int(n) => out = n as double
+            Real(d) => out = d
+            _ => throw DbError.Type($"{field}: expected a number, got {Show(v)}")
+        }
+    } else when T == float {
+        match (v) {
+            Int(n) => out = n as float
+            Real(d) => out = d as float
+            _ => throw DbError.Type($"{field}: expected a number, got {Show(v)}")
+        }
+    } else when T == string {
+        match (v) {
+            Text(t) => out = t.Copy()
+            Blob(b) => out = b.Copy()
+            Int(n) => out = $"{n}"
+            Real(d) => out = $"{d}"
+            Null => throw DbError.Type($"{field}: NULL in a field that cannot be missing (make it string?)")
+        }
+    } else when T == Value {
+        out = v.Copy()
+    } else when T == Optional {
+        try FromValueOptional(v, ref out, field)
+    } else {
+        meta.Refuse("db: a row field must be a whole number, bool, float, double, string, db.Value or an optional of one")
+    }
+}
+
+// An optional field: missing for NULL, else the value as E.
+public function FromValueOptional<E>(Value v, ref E? out, string_view field) throws DbError {
+    if (IsNull(v)) {
+        out = Optional<E>.None
+        return
+    }
+    E inner = E()
+    try FromValue(v, ref inner, field)
+    out = Optional<E>.Has(inner)
+}
+
+// A field's value as a Value.
+public function ToValue<T>(T v) -> Value {
+    when T == bool {
+        return BoolValue(v)
+    } else when T : math.Integer {
+        return Value.Int(v as long)
+    } else when T == double {
+        return Value.Real(v)
+    } else when T == float {
+        return Value.Real(v as double)
+    } else when T == string {
+        return Value.Text(v.Copy())
+    } else when T == string_view {
+        return Value.Text(string(v))
+    } else when T == Value {
+        return v.Copy()
+    } else when T == Optional {
+        return OptionalToValue(v)
+    } else {
+        meta.Refuse("db: a field written as a value must be a whole number, bool, float, double, string, db.Value or an optional of one")
+    }
+}
+
+public function OptionalToValue<E>(E? v) -> Value {
+    match (v) {
+        Has(x) => return ToValue(x)
+        None => return Value.Null
+    }
+}
+
+// The values of a struct's fields in field order, for an INSERT.
+public function ArgsOf<T>(T value) -> Args {
+    Args a = Args()
+    value.WriteArgs(ref a)
+    return a
+}
+
+// ---- the query builder
+
+// A statement and its values, made by the builder.
+public struct Query {
+    public string sql
+    public Args args
+}
+
+// Whether a name may be written as a SQL name: a letter or `_`, then letters, digits and `_` (ASCII), at most 128
+// bytes. The builder takes no other names, so no name a program passes can change the statement's meaning.
+public function IsName(string_view name) -> bool {
+    if (name.length == 0 || name.length > 128) {
+        return false
+    }
+    for (unsigned long i = 0; i < name.length; i++) {
+        unsigned char c = name[i]
+        bool letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+        bool digit = c >= 48 && c <= 57
+        if (!letter && !(digit && i > 0)) {
+            return false
+        }
+    }
+    return true
+}
+
+// The name quoted for the dialect ("name", or `name` for MySQL); a dotted name (table.column) is quoted part by part.
+// Panics on a name IsName refuses (a mistake in the program: names are not data).
+public function QuoteName(string_view name, Dialect d) -> string {
+    string out = string("")
+    AppendName(ref out, name, d)
+    return out
+}
+
+public function AppendName(ref string out, string_view name, Dialect d) {
+    unsigned char q = 34
+    if (d == Dialect.MySql) {
+        q = 96
+    }
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= name.length; i++) {
+        if (i == name.length || name[i] == 46) {
+            string_view part = name[start..i]
+            if (part == "*" && i == name.length && start > 0) {
+                out.Append("*")
+            } else {
+                if (!IsName(part)) {
+                    panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+                }
+                out.PushByte(q)
+                out.Append(part)
+                out.PushByte(q)
+            }
+            if (i < name.length) {
+                out.Append(".")
+            }
+            start = i + 1
+        }
+    }
+}
+
+// The comparison words the builder takes in Where.
+function IsOperator(string_view op) -> bool {
+    return op == "=" || op == "<>" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "LIKE" || op == "NOT LIKE"
+}
+
+struct Condition {
+    public string column
+    public string op  // "=" ... ; "IS NULL", "IS NOT NULL", "IN"
+    public bool or
+    public List<Value> values
+}
+
+function AppendConditions(ref string sql, ref Args args, List<Condition> where, Dialect d) {
+    for (unsigned long i = 0; i < where.Length(); i++) {
+        if (i == 0) {
+            sql.Append(" WHERE ")
+        } else if (where[i].or) {
+            sql.Append(" OR ")
+        } else {
+            sql.Append(" AND ")
+        }
+        AppendName(ref sql, where[i].column.AsStr(), d)
+        string_view op = where[i].op.AsStr()
+        if (op == "IS NULL" || op == "IS NOT NULL") {
+            sql.Append($" {op}")
+        } else if (op == "IN") {
+            sql.Append(" IN (")
+            for (unsigned long k = 0; k < where[i].values.Length(); k++) {
+                if (k > 0) {
+                    sql.Append(", ")
+                }
+                sql.Append("?")
+                args.values.Push(where[i].values[k].Copy())
+            }
+            sql.Append(")")
+        } else {
+            sql.Append($" {op} ?")
+            args.values.Push(where[i].values[0].Copy())
+        }
+    }
+}
+
+function NewCondition(string_view column, string_view op, bool or) -> Condition {
+    if (!IsName(column) && !IsDotted(column)) {
+        panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+    }
+    Condition c = Condition()
+    c.column = string(column)
+    c.op = string(op)
+    c.or = or
+    return c
+}
+
+function IsDotted(string_view name) -> bool {
+    long dot = name.Find(".")
+    if (dot <= 0) {
+        return false
+    }
+    return IsName(name[0..dot as unsigned long]) && IsName(name[(dot + 1) as unsigned long..])
+}
+
+function CheckOperator(string_view op) {
+    if (!IsOperator(op)) {
+        panic("db: the query builder takes only the comparisons = <> != < <= > >= LIKE NOT LIKE")
+    }
+}
+
+// SELECT ... FROM table: db.From("users").Pick("name").Where("age", ">=", db.Int(18)).OrderBy("name").Limit(10).
+public struct SelectQuery {
+    internal string table
+    List<string> picks
+    List<Condition> where
+    List<string> order
+    List<bool> descending
+    long limit = -1
+    long offset = -1
+
+    public function Pick(own this, string_view column) -> SelectQuery {
+        if (!IsName(column) && !IsDotted(column)) {
+            panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+        }
+        picks.Push(string(column))
+        return this
+    }
+    public function Where(own this, string_view column, string_view op, own Value v) -> SelectQuery {
+        CheckOperator(op)
+        Condition c = NewCondition(column, op, false)
+        c.values.Push(v)
+        where.Push(c)
+        return this
+    }
+    public function OrWhere(own this, string_view column, string_view op, own Value v) -> SelectQuery {
+        CheckOperator(op)
+        Condition c = NewCondition(column, op, true)
+        c.values.Push(v)
+        where.Push(c)
+        return this
+    }
+    public function WhereNull(own this, string_view column) -> SelectQuery {
+        where.Push(NewCondition(column, "IS NULL", false))
+        return this
+    }
+    public function WhereNotNull(own this, string_view column) -> SelectQuery {
+        where.Push(NewCondition(column, "IS NOT NULL", false))
+        return this
+    }
+    public function WhereIn(own this, string_view column, own List<Value> values) -> SelectQuery {
+        if (values.Length() == 0) {
+            panic("db: WhereIn needs at least one value")
+        }
+        Condition c = NewCondition(column, "IN", false)
+        c.values = values
+        where.Push(c)
+        return this
+    }
+    public function OrderBy(own this, string_view column, bool desc = false) -> SelectQuery {
+        if (!IsName(column) && !IsDotted(column)) {
+            panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+        }
+        order.Push(string(column))
+        descending.Push(desc)
+        return this
+    }
+    public function Limit(own this, long n) -> SelectQuery {
+        limit = n
+        return this
+    }
+    public function Offset(own this, long n) -> SelectQuery {
+        offset = n
+        return this
+    }
+    public function Build(this, Dialect d) -> Query {
+        Query q = Query()
+        q.sql.Append("SELECT ")
+        if (picks.Length() == 0) {
+            q.sql.Append("*")
+        }
+        for (unsigned long i = 0; i < picks.Length(); i++) {
+            if (i > 0) {
+                q.sql.Append(", ")
+            }
+            AppendName(ref q.sql, picks[i].AsStr(), d)
+        }
+        q.sql.Append(" FROM ")
+        AppendName(ref q.sql, table.AsStr(), d)
+        AppendConditions(ref q.sql, ref q.args, where, d)
+        for (unsigned long i = 0; i < order.Length(); i++) {
+            if (i == 0) {
+                q.sql.Append(" ORDER BY ")
+            } else {
+                q.sql.Append(", ")
+            }
+            AppendName(ref q.sql, order[i].AsStr(), d)
+            if (descending[i]) {
+                q.sql.Append(" DESC")
+            }
+        }
+        if (d == Dialect.SqlServer) {
+            if (limit >= 0 || offset >= 0) {
+                if (order.Length() == 0) {
+                    q.sql.Append(" ORDER BY (SELECT NULL)")
+                }
+                long skip = offset
+                if (skip < 0) {
+                    skip = 0
+                }
+                q.sql.Append($" OFFSET {skip} ROWS")
+                if (limit >= 0) {
+                    q.sql.Append($" FETCH NEXT {limit} ROWS ONLY")
+                }
+            }
+        } else {
+            if (limit >= 0) {
+                q.sql.Append($" LIMIT {limit}")
+            } else if (offset >= 0 && d != Dialect.Postgres) {
+                q.sql.Append(" LIMIT -1")
+                if (d == Dialect.MySql) {
+                    q.sql.Clear()
+                    panic("db: MySQL needs a Limit with an Offset")
+                }
+            }
+            if (offset >= 0) {
+                q.sql.Append($" OFFSET {offset}")
+            }
+        }
+        return q
+    }
+}
+
+public function From(string_view table) -> SelectQuery {
+    if (!IsName(table) && !IsDotted(table)) {
+        panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+    }
+    SelectQuery s = SelectQuery()
+    s.table = string(table)
+    return s
+}
+
+// INSERT INTO table (columns) VALUES (?, ...): db.InsertInto("users").Set("name", db.Text("Ann")).
+public struct InsertQuery {
+    internal string table
+    List<string> columns
+    Args args
+
+    public function Set(own this, string_view column, own Value v) -> InsertQuery {
+        if (!IsName(column)) {
+            panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+        }
+        columns.Push(string(column))
+        args.values.Push(v)
+        return this
+    }
+    // Every field of a struct that lists db.Row, by its column name.
+    public function Fields<T>(own this, T value) -> InsertQuery {
+        List<string> names = ColumnsOf<T>()
+        Args values = ArgsOf(value)
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (!IsName(names[i].AsStr())) {
+                panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+            }
+            columns.Push(names[i].Copy())
+            args.values.Push(values.values[i].Copy())
+        }
+        return this
+    }
+    public function Build(this, Dialect d) -> Query {
+        Query q = Query()
+        q.sql.Append("INSERT INTO ")
+        AppendName(ref q.sql, table.AsStr(), d)
+        q.sql.Append(" (")
+        for (unsigned long i = 0; i < columns.Length(); i++) {
+            if (i > 0) {
+                q.sql.Append(", ")
+            }
+            AppendName(ref q.sql, columns[i].AsStr(), d)
+        }
+        q.sql.Append(") VALUES (")
+        for (unsigned long i = 0; i < columns.Length(); i++) {
+            if (i > 0) {
+                q.sql.Append(", ")
+            }
+            q.sql.Append("?")
+            q.args.values.Push(args.values[i].Copy())
+        }
+        q.sql.Append(")")
+        return q
+    }
+}
+
+public function InsertInto(string_view table) -> InsertQuery {
+    if (!IsName(table) && !IsDotted(table)) {
+        panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+    }
+    InsertQuery s = InsertQuery()
+    s.table = string(table)
+    return s
+}
+
+// UPDATE table SET column = ?, ... WHERE ...
+public struct UpdateQuery {
+    internal string table
+    List<string> columns
+    Args args
+    List<Condition> where
+    bool everyRow
+
+    public function Set(own this, string_view column, own Value v) -> UpdateQuery {
+        if (!IsName(column)) {
+            panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+        }
+        columns.Push(string(column))
+        args.values.Push(v)
+        return this
+    }
+    public function Where(own this, string_view column, string_view op, own Value v) -> UpdateQuery {
+        CheckOperator(op)
+        Condition c = NewCondition(column, op, false)
+        c.values.Push(v)
+        where.Push(c)
+        return this
+    }
+    // Says that an UPDATE with no Where is meant (else Build panics: a forgotten Where would change every row).
+    public function EveryRow(own this) -> UpdateQuery {
+        everyRow = true
+        return this
+    }
+    public function Build(this, Dialect d) -> Query {
+        if (where.Length() == 0 && !everyRow) {
+            panic("db: an Update with no Where changes every row; say EveryRow() if that is meant")
+        }
+        Query q = Query()
+        q.sql.Append("UPDATE ")
+        AppendName(ref q.sql, table.AsStr(), d)
+        q.sql.Append(" SET ")
+        for (unsigned long i = 0; i < columns.Length(); i++) {
+            if (i > 0) {
+                q.sql.Append(", ")
+            }
+            AppendName(ref q.sql, columns[i].AsStr(), d)
+            q.sql.Append(" = ?")
+            q.args.values.Push(args.values[i].Copy())
+        }
+        AppendConditions(ref q.sql, ref q.args, where, d)
+        return q
+    }
+}
+
+public function Update(string_view table) -> UpdateQuery {
+    if (!IsName(table) && !IsDotted(table)) {
+        panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+    }
+    UpdateQuery s = UpdateQuery()
+    s.table = string(table)
+    return s
+}
+
+// DELETE FROM table WHERE ...
+public struct DeleteQuery {
+    internal string table
+    List<Condition> where
+    bool everyRow
+
+    public function Where(own this, string_view column, string_view op, own Value v) -> DeleteQuery {
+        CheckOperator(op)
+        Condition c = NewCondition(column, op, false)
+        c.values.Push(v)
+        where.Push(c)
+        return this
+    }
+    public function EveryRow(own this) -> DeleteQuery {
+        everyRow = true
+        return this
+    }
+    public function Build(this, Dialect d) -> Query {
+        if (where.Length() == 0 && !everyRow) {
+            panic("db: a Delete with no Where removes every row; say EveryRow() if that is meant")
+        }
+        Query q = Query()
+        q.sql.Append("DELETE FROM ")
+        AppendName(ref q.sql, table.AsStr(), d)
+        AppendConditions(ref q.sql, ref q.args, where, d)
+        return q
+    }
+}
+
+public function DeleteFrom(string_view table) -> DeleteQuery {
+    if (!IsName(table) && !IsDotted(table)) {
+        panic("db: the query builder takes only names of letters, digits and _ (a letter or _ first), or table.column")
+    }
+    DeleteQuery s = DeleteQuery()
+    s.table = string(table)
+    return s
+}
+
+// ---- migrations
+
+// One step of a schema's history: its number (steps run in increasing order, each once) and its SQL (one or more
+// statements separated by `;`).
+public struct Migration {
+    public long version
+    public string name
+    public string sql
+}
+
+public function Step(long version, string_view name, string_view sql) -> Migration {
+    Migration m = Migration()
+    m.version = version
+    m.name = string(name)
+    m.sql = string(sql)
+    return m
+}
+
+// Runs the steps the database has not had yet, each in a transaction of its own with its row in the table
+// okay_migrations (version, name), so a step that fails leaves the database as it was before that step. Gives how
+// many steps ran. Steps must be given in increasing version order.
+public function Migrate<D: Driver>(ref Connection<D> c, List<Migration> steps) -> long throws DbError {
+    for (unsigned long i = 1; i < steps.Length(); i++) {
+        if (steps[i].version <= steps[i - 1].version) {
+            throw DbError.Type($"migration {steps[i].version} is not after {steps[i - 1].version}")
+        }
+    }
+    try c.Script("CREATE TABLE IF NOT EXISTS okay_migrations (version BIGINT PRIMARY KEY, name VARCHAR(200) NOT NULL)")
+    Result done = try c.Query("SELECT version FROM okay_migrations ORDER BY version")
+    long last = 0
+    if (done.rows.Length() > 0) {
+        Value top = done.rows[done.rows.Length() - 1][0].Copy()
+        long v = 0
+        try FromValue(top, ref v, "version")
+        last = v
+    }
+    long ran = 0
+    for (unsigned long i = 0; i < steps.Length(); i++) {
+        if (steps[i].version <= last) {
+            continue
+        }
+        try c.Begin()
+        try {
+            try c.Script(steps[i].sql.AsStr())
+            try c.Execute("INSERT INTO okay_migrations (version, name) VALUES (?, ?)", Args().Int(steps[i].version).Text(steps[i].name.AsStr()))
+        } catch (DbError e) {
+            try c.Rollback()
+            throw e
+        }
+        try c.Commit()
+        ran++
+    }
+    return ran
+}
+
+// The highest migration version the database has had (0: none).
+public function SchemaVersion<D: Driver>(ref Connection<D> c) -> long throws DbError {
+    try c.Script("CREATE TABLE IF NOT EXISTS okay_migrations (version BIGINT PRIMARY KEY, name VARCHAR(200) NOT NULL)")
+    Value v = try c.Scalar("SELECT MAX(version) FROM okay_migrations")
+    if (IsNull(v)) {
+        return 0
+    }
+    long n = 0
+    try FromValue(v, ref n, "version")
+    return n
+}
+
+// SQL files from a folder, as OpenWar's server keeps its schema (moved here from OpenWar's server/lib/migrate.okay,
+// written by the OpenWar session, so the program can use this one and delete its copy): every `.sql` file of `folder`
+// not applied yet runs once, in name order (001_x.sql, 002_y.sql ...), each in a transaction of its own with its row in
+// schema_migrations (name, applied_at), the same table lib.migrate keeps, so a program switching to this needs nothing
+// moved. On PostgreSQL a session advisory lock (key 7340021, lib.migrate's) keeps two servers that start at once from
+// applying the same file twice. Gives the names applied now; a file that fails is rolled back and thrown.
+public function ApplyFolder<D: Driver>(ref Connection<D> c, string_view folder) -> List<string> throws DbError {
+    List<string> files = List<string>()
+    try {
+        List<string> all = try fs.ListDir(folder)
+        for (unsigned long i = 0; i < all.Length(); i++) {
+            if (all[i].AsStr().EndsWith(".sql")) {
+                files.Push(all[i].Copy())
+            }
+        }
+    } catch (os.IoError e) {
+        throw DbError.Io($"cannot list {folder}: {e.Name()}")
+    }
+    files.Sort()
+    bool pg = c.Dialect() == Dialect.Postgres
+    if (pg) {
+        try c.Script("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
+        try c.Script("SELECT pg_advisory_lock(7340021)")
+    } else {
+        try c.Script("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+    }
+    List<string> done = List<string>()
+    try {
+        for (unsigned long i = 0; i < files.Length(); i++) {
+            string_view name = files[i].AsStr()
+            Result have = try c.Query("SELECT 1 FROM schema_migrations WHERE name = ?", Args().Text(name))
+            if (have.rows.Length() > 0) {
+                continue
+            }
+            string sql = string("")
+            try {
+                sql = try fs.ReadAll((fs.Join(folder, name)).AsStr())
+            } catch (os.IoError e) {
+                throw DbError.Io($"cannot read {name}: {e.Name()}")
+            }
+            try c.Begin()
+            try {
+                try c.Script(sql.AsStr())
+                try c.Execute("INSERT INTO schema_migrations (name) VALUES (?)", Args().Text(name))
+            } catch (DbError e) {
+                try c.Rollback()
+                throw e
+            }
+            try c.Commit()
+            done.Push(string(name))
+        }
+    } catch (DbError e) {
+        if (pg) {
+            try {
+                try c.Script("SELECT pg_advisory_unlock(7340021)")
+            } catch (DbError _u) {
+            }
+        }
+        throw e
+    }
+    if (pg) {
+        try c.Script("SELECT pg_advisory_unlock(7340021)")
+    }
+    return done
+}
+
+// ---- the connection pool
+
+// What a Pool calls to make a new connection.
+public interface Opener<D> {
+    function Open(this) -> Connection<D> throws DbError
+}
+
+// Connections kept open to be used again: Take gives an idle one or opens a new one (at most `max` at once), Give puts
+// one back. One thread uses a Pool; for several threads keep it in a sync.Mutex.
+public struct Pool<D: Driver, O: Opener<D>> {
+    O opener
+    List<Connection<D>> idle
+    long max
+    long out  // taken and not given back
+
+    public constructor(own O o, long maxOpen) {
+        opener = o
+        max = maxOpen
+        out = 0
+    }
+    public function Take(ref this) -> Connection<D> throws DbError {
+        if (idle.Length() > 0) {
+            out++
+            return idle.Pop()
+        }
+        if (out >= max) {
+            throw DbError.PoolExhausted
+        }
+        Connection<D> c = try opener.Open()
+        out++
+        return c
+    }
+    // A connection back to the pool. One left inside a transaction is rolled back first; a closed one is dropped.
+    public function Give(ref this, own Connection<D> c) {
+        out--
+        if (!c.IsOpen()) {
+            return
+        }
+        bool good = true
+        while (c.Depth() > 0) {
+            try {
+                try c.Rollback()
+            } catch (DbError _e) {
+                good = false
+                break
+            }
+        }
+        if (good) {
+            idle.Push(c)
+        }
+    }
+    public function Idle(this) -> unsigned long {
+        return idle.Length()
+    }
+    public function InUse(this) -> long {
+        return out
+    }
+    // Closes every idle connection.
+    public function CloseIdle(ref this) {
+        while (idle.Length() > 0) {
+            Connection<D> c = idle.Pop()
+            try {
+                try c.Close()
+            } catch (DbError _e) {
+            }
+        }
+    }
+}

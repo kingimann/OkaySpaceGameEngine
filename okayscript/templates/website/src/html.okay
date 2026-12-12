@@ -1,0 +1,46 @@
+/// HTML for the site's pages: text made safe to put in a page, and the layout every page shares.
+module html
+
+/// `s` with the characters HTML gives a meaning (& < > " ') written as character references, so text shows as typed.
+public function Escape(string_view s) -> string {
+    string out = string()
+    unsigned long start = 0  // the first byte not copied yet
+    for i in 0..s.length {
+        unsigned char c = s[i]
+        string_view swap = ""
+        if (c == 38) {
+            swap = "&amp;"
+        } else if (c == 60) {
+            swap = "&lt;"
+        } else if (c == 62) {
+            swap = "&gt;"
+        } else if (c == 34) {
+            swap = "&quot;"
+        } else if (c == 39) {
+            swap = "&#39;"
+        }
+        if (swap.length > 0) {
+            out.Append(s[start..i])
+            out.Append(swap)
+            start = i + 1
+        }
+    }
+    out.Append(s[start..])
+    return out
+}
+
+/// A whole page: the site's name and links at the top, `title` as its heading, then `body` (HTML, used as given).
+public function Page(string_view site, string_view title, string_view body) -> string {
+    string out = string("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
+    out.Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    out.Append($"<title>{Escape(title)} - {Escape(site)}</title>\n")
+    out.Append("<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n")
+    out.Append($"<header><a href=\"index.html\">{Escape(site)}</a> <a href=\"about.html\">About</a></header>\n")
+    out.Append($"<main>\n<h1>{Escape(title)}</h1>\n{body}</main>\n</body>\n</html>\n")
+    return out
+}
+
+/// A paragraph of plain text.
+public function Paragraph(string_view s) -> string {
+    return $"<p>{Escape(s)}</p>\n"
+}

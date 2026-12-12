@@ -13,7 +13,13 @@
      "args": {
       "template": "building",
       "name": "BenchCottage",
-      "start": "cottage"
+      "start": "cottage",
+      "values": {
+       "width": 9,
+       "depth": 7,
+       "roofPitch": 40,
+       "overhang": 0.3
+      }
      }
     },
     {
@@ -227,7 +233,23 @@
      "args": {
       "template": "building",
       "name": "BenchShed",
-      "start": "shed"
+      "start": "shed",
+      "values": {
+       "width": 2.4,
+       "depth": 1.8,
+       "floorHeight": 2.2,
+       "foundation": 0.1,
+       "doorWidth": 0.8,
+       "doorHeight": 1.8,
+       "windowsFront": 0,
+       "windowsSide": 1,
+       "roofPitch": 25,
+       "overhang": 0.15,
+       "ridgeAlong": 1
+      },
+      "designs": {
+       "roof": "gable"
+      }
      }
     },
     {

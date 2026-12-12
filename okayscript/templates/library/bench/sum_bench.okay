@@ -1,0 +1,12 @@
+module sum_bench
+import okay.bench
+import template_project.stats
+
+@bench
+function SumOfAThousand() {
+    List<double> values = []
+    for i in 0..1000 {
+        values.Push(i as double)
+    }
+    bench.KeepDouble(stats.Sum(values))
+}

@@ -81,6 +81,11 @@ const std::vector<OsCall>& OsCalls() {
         {"RT_SIGACTION", 13, 134, nullptr, 4, nullptr},
         {"SIGALTSTACK", 131, 132, nullptr, 2, nullptr},
         {"KILL", 62, 129, nullptr, 2, nullptr},
+        // okay.os signal watching (2026-12-12; Linux only, the Windows file says it is not supported there):
+        // rt_sigprocmask(how, set, old, 8) blocks the watched signals, signalfd4(-1, set, 8, flags) reads them as data
+        // (rt_sigprocmask(2), signalfd(2); x86-64 14 and 289, arm64 135 and 74)
+        {"RT_SIGPROCMASK", 14, 135, nullptr, 4, nullptr},
+        {"SIGNALFD4", 289, 74, nullptr, 4, nullptr},
         // okay.process (design note 73.7): a descriptor that is readable when a child has ended, and a signal through it
         // (Linux 5.3 and 5.1; both numbers are the same on x86-64 and arm64, the generic table's newer calls)
         {"PIDFD_OPEN", 434, 434, nullptr, 2, nullptr},

@@ -32,6 +32,12 @@ std::string DirectoryOf(const std::string& path) {
 }
 
 namespace {
+PackagePaths g_packagePaths;
+}  // namespace
+
+void SetPackagePaths(const PackagePaths& paths) { g_packagePaths = paths; }
+
+namespace {
 
 std::string RelativePath(std::string module) {
     for (char& c : module)
@@ -75,6 +81,18 @@ bool FindModule(const std::string& module, const std::string& importer, const st
     for (const std::string& dir : {DirectoryOf(importer), rootDir}) {
         path = dir + rel;
         if (read(path, text)) return true;
+    }
+    for (const std::string& dir : g_packagePaths.dirs) {
+        path = dir + rel;
+        if (read(path, text)) return true;
+    }
+    if (!g_packagePaths.packages.empty()) {
+        const std::size_t dot = module.find('.');
+        auto it = g_packagePaths.packages.find(module.substr(0, dot));
+        if (it != g_packagePaths.packages.end()) {
+            path = it->second + (dot == std::string::npos ? rel : RelativePath(module.substr(dot + 1)));
+            if (read(path, text)) return true;
+        }
     }
     if (module.compare(0, 7, "engine.") == 0) {
         std::string dir = DirectoryOf(importer);

@@ -1,0 +1,47 @@
+line 1, column 1: no root element | same
+line 1, column 3: text before the root element | same
+line 1, column 4: an element is not closed (no end tag) | same
+line 1, column 6: the end tag's name is not the start tag's | same
+line 1, column 9: the end tag's name is not the start tag's | same
+line 1, column 10: the attribute is given twice | same
+line 1, column 6: an attribute's value is in quotes | same
+line 1, column 9: expected a space, '>' or '/>' after the name or attribute | same
+line 1, column 7: '<' in an attribute's value (write &lt;) | same
+line 1, column 9: an entity no DTD declared (without one only &lt; &gt; &amp; &apos; &quot;) | same
+line 1, column 7: a character reference to a character XML does not allow | same
+line 1, column 11: a character reference to a character XML does not allow | same
+line 1, column 8: a character reference is digits and ';' (&#65; or &#x41;) | same
+line 1, column 4: ']]>' in text (write ]]&gt;) | same
+line 1, column 11: '--' inside a comment | same
+line 1, column 5: a second root element (a document has one) | same
+line 1, column 5: text after the root element | same
+line 1, column 1: a DOCTYPE is not read (no DTD: write the document without one) | same
+line 1, column 6: a processing instruction named xml (the XML declaration comes first, once) | same
+line 1, column 7: the version is 1. and digits (1.0) | same
+line 1, column 21: only UTF-8 documents are read | same
+line 1, column 4: a processing instruction named xml (the XML declaration comes first, once) | same
+line 1, column 2: expected a name | same
+line 2, column 1: a character XML does not allow | same
+line 2, column 18: a CDATA section is not closed | same
+line 1, column 4: a declaration inside an element (only comments and CDATA sections start with <!) | same
+line 3, column 3: the attribute is given twice | same
+line 1, column 10: a start tag is not closed | same
+line 1, column 8: an attribute's value is not closed | same
+line 1, column 5: expected '=' after the attribute's name | same
+line 1, column 7: a comment is not closed | same
+line 1, column 7: a processing instruction is not closed | same
+line 1, column 5: expected a space or '?>' after the target | same
+line 1, column 8: expected ';' after the entity's name | same
+line 1, column 6: a character reference is digits and ';' (&#65; or &#x41;) | same
+line 1, column 8: expected '>' to end the end tag | same
+line 1, column 21: standalone is yes or no | same
+line 1, column 20: expected '?>' to end the XML declaration | same
+line 1, column 7: expected version, encoding or standalone in the XML declaration, in that order | same
+line 1, column 37: a value of the XML declaration is not closed | same
+line 2, column 1: the line is not UTF-8 | same
+line 2, column 1: the line is not UTF-8 | pull: line 2, column 1: the line is not UTF-8 | pieces: line 1, column 6: the end tag's name is not the start tag's
+line 1, column 1: the line is not UTF-8 | same
+line 3, column 1: the line is not UTF-8 | same
+line 2, column 1: the line is not UTF-8 | same
+line 1, column 1537: elements are nested more than 512 deep | same
+ok | same

@@ -1,0 +1,91 @@
+/// The game's state and rules, kept apart from the network so tests can drive it: players join, move on a grid and
+/// leave; every tick the server sends each player the whole state.
+module world
+import okay.text
+
+public struct Player {
+    public string address  // where the player's datagrams come from ("127.0.0.1:50000")
+    public string name
+    public long x
+    public long y
+}
+
+public struct World {
+    public List<Player> players
+    public long tick
+
+    public constructor() {
+        players = []
+        tick = 0
+    }
+
+    // The player at `address`, or -1.
+    public function Find(this, string_view address) -> long {
+        long i = 0
+        for p in players {
+            if (p.address.AsStr() == address) {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    /// Applies one message from `address`: `join <name>`, `move <dx> <dy>` (each -1, 0 or 1) or `leave`. False when
+    /// the message is not one of those (it changes nothing).
+    public function Apply(ref this, string_view address, string_view message) -> bool {
+        string_view line = text.Trim(message)
+        long at = Find(address)
+        if (text.StartsWith(line, "join ") && line.Length() > 5) {
+            if (at < 0) {
+                players.Push(Player { address = string(address), name = string(line[5..]), x = 0, y = 0 })
+            }
+            return true
+        }
+        if (line == "leave") {
+            if (at >= 0) {
+                players.RemoveAt(at as unsigned long)
+            }
+            return true
+        }
+        if (text.StartsWith(line, "move ") && at >= 0) {
+            long dx = 0
+            long dy = 0
+            long k = 0
+            for part in text.Split(line[5..], " ") {
+                long v = 0
+                if (!text.ParseI64(part, ref v) || v < -1 || v > 1) {
+                    return false
+                }
+                if (k == 0) {
+                    dx = v
+                } else if (k == 1) {
+                    dy = v
+                }
+                k += 1
+            }
+            if (k != 2) {
+                return false
+            }
+            players[at as unsigned long].x += dx
+            players[at as unsigned long].y += dy
+            return true
+        }
+        return false
+    }
+
+    /// Advances the game one tick.
+    public function Step(ref this) {
+        tick += 1
+    }
+
+    /// The state as one line: `tick <n> <name>@<x>,<y> ...`.
+    public function Snapshot(this) -> string {
+        string out = $"tick {tick}"
+        for p in players {
+            out.Append($" {p.name}@{p.x},{p.y}")
+        }
+        out.Append("\n")
+        return out
+    }
+}

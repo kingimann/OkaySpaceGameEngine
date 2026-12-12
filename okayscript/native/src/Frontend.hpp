@@ -28,6 +28,16 @@ struct SourceFile {
 using ReadSource = std::function<bool(const std::string& path, std::string& text)>;
 bool ReadFileFromDisk(const std::string& path, std::string& out);
 
+// Where a project's code and its packages are found (`okayscript.toml`, Project.hpp), set once by the command before
+// it compiles. An import `a.b` is looked for beside the importing file, then beside the program, then in each of
+// `dirs` (the project's own src folder), then, when `a` names a package (or the project itself), in that package's
+// source folder: `a` is <src>/a.okay and `a.b.c` is <src>/b/c.okay; then in the standard library. Folders end with '/'.
+struct PackagePaths {
+    std::vector<std::string> dirs;
+    std::map<std::string, std::string> packages;  // package name -> its source folder
+};
+void SetPackagePaths(const PackagePaths& paths);
+
 struct FrontendResult {
     std::vector<SourceFile> files;     // the files read, in Program order (trees moved into `program`)
     std::unique_ptr<Program> program;  // the checked program; null when there was a mistake

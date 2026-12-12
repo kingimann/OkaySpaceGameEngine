@@ -147,13 +147,14 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 92 | the opaque scene's full-size distances for the water when view 70 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
 | 93 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
 | 94-98 | round 15: in a frame with water and glass mixed in any order, the frame copied again after the far side's sums, so the water refracts the see-through things under it (`kWaterCopyView`) | `post` copy surfaces |
-| 99 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 99 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`); round 16: without "See-through in any order", the near side of the alpha-blended items (their far side is drawn at the end of view 76) | `lit` (+ `WATER`) |
 | 100 | round 15: the water surfaces' distances, for the particles drawn over the water (their soft edge; `kWaterSoftView`) | `lineardepth` |
 | 101-108 | round 15: the near side of the water's level: the frame copied once more for the glass there (101-105, `kOverCopyView`), then its weighted sums and their composite (106-108, `kOitOverAccumView` .. `kOitOverCompositeView`; without the sums, the particles over the water in 108) | `post` copy surfaces, `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
 | 109+ | round 13's subsurface blur (the widths picture, two passes) and bounced light (the diffuse colour, the gather, round 14's history, the apply), the SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
 | 109+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs and motion blur did not draw it already | `motion` (`DEFORMED`) |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
+| the device's last views - 4 | round 16: the opaque scene's distances at 128 texels across for particles that collide with what the camera sees (`SeenDepthForParticles`, `PassOfView` "seen depth"; read back without waiting) | `lineardepth` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
 | last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
@@ -1936,7 +1937,7 @@ tinted discs) resembles what photographs and many games show; nothing was taken 
 | Skin (light spreading under the surface) | **done (round 13)** | `subsurface`: wrapped diffuse and light through thin parts; round 13 spreads the diffuse light across the surface in screen space by Light Spread ("Round 13" (c)) |
 | Hair | **done (round 13)** | the Hair shader: Kajiya-Kay with two shifted highlights ("Round 13" (f)); round 14 strands and light through them; round 15 a strand picture's ends and light inside the hair |
 | Cloth sheen, clear coat, brushed metal | **has** | "Decals and richer material models" above |
-| Glowing surfaces lighting the scene without ray tracing | **partly** | `Light.hpp` `ApplySceneLight`: an object with `glowLightRange` becomes a small lamp of its colour (no shape, no shadow); with ray tracing the probes' rays see emission |
+| Glowing surfaces lighting the scene without ray tracing | **partly** | `Light.hpp` `ApplySceneLight`: an object with `glowLightRange` becomes a small lamp of its colour (no shadow); with ray tracing the probes' rays see emission. Round 16: the lamp has the object's size and shape (a ball or a tube) |
 | Bounced light without ray tracing | **done (round 13)** | baked first-order probes; round 13's screen-space bounce ("Round 13" (d)), on screen only |
 | Reflection probes with parallax correction | **has** | lit: the box projection of `ReflectionProbe` (`ReflectionProbes.cpp`) |
 | Terrain: layers blended by a painted map, by height | **done (round 13)** | a Terrain's painted layers blended per pixel with Height Blend ("Round 13" (b)); `terrain.okayshader` (by slope and height) unchanged; no blending of objects into the ground |
@@ -2765,8 +2766,8 @@ added-light particles after them. One plane a frame: the level of the water the 
 the nearest visible water's; waves move the surface around it by their height. With "See-through in any order" off, the
 particles are split the same way (the panes are not: they stay in the colour pass, under the water). `ScreenSettings::waterSplit`
 (on; no player switch: part of see-through in any order being right, off only for comparisons), `Stats::waterSplit`.
-**Not in:** several waters at different levels in one view (one level), the waves' own height at a pixel (a flat level), the
-panes with "See-through in any order" off; the water itself is not in the weighted sums (it stays a surface that refracts).
+**Not in:** several waters at different levels in one view (one level; done in round 16 (d)), the waves' own height at a pixel (a flat level), the
+panes with "See-through in any order" off (done in round 16 (d)); the water itself is not in the weighted sums (it stays a surface that refracts).
 
 ### (b) Particles: soft everywhere, the sun's shadow across a puff, flipbooks
 
@@ -2788,7 +2789,8 @@ panes with "See-through in any order" off; the water itself is not in the weight
   frames (`u_pExtra.y`).
 - **Not in:** the lamps' shadow tiles and the clouds' shadow on particles, light per pixel inside a large puff (still at the
   quad's corners, the frame's first 16 lights), particles colliding with the depth picture (the simulation is on the CPU and
-  has no depth picture: its plane and Terrain collisions stay), flipbook motion vectors between frames.
+  has no depth picture: its plane and Terrain collisions stay), flipbook motion vectors between frames. (Round 16 (b): the
+  lamps' and the clouds' shadows, light per pixel and collisions with what the camera sees done.)
 
 ### (c) Hair: a strand picture, light inside the hair
 
@@ -2803,7 +2805,7 @@ panes with "See-through in any order" off; the water itself is not in the weight
   receiver moved 1..4 steps of a quarter of the material's Thickness (0.1 m by default: 2.5 cm steps) toward the sun, weighted
   0.4, 0.3, 0.2, 0.1: a strand just under the hair's lit outside keeps most of the light, one a whole Thickness inside none
   (a deep-opacity approximation from the one depth map); never darker than the shadow itself.
-- **Not in:** the lamps' shadows inside the hair (the sun's cascades only; a frame whose sun shadow the rays trace has no
+- **Not in:** the lamps' shadows inside the hair (done in round 16 (c), with the traced sun; the sun's cascades only; a frame whose sun shadow the rays trace has no
   light inside the hair), alpha-to-coverage with MSAA (TAA does the smoothing), Marschner's exact lobes. The picture's strands
   in the highlights were not measured on their own (no check).
 
@@ -2814,7 +2816,7 @@ repeats, its bend mixed by the normal's shares and added in world space (u along
 its share only). Two picture-tile reads more per layer on cliffs, none on flat ground. **Not done: the ray-traced hits and
 the GI probes still see the baked ground picture** (`raytrace.okayshader` reads one 64 x 64 atlas tile per instance and has no
 sampler or record room for a weights picture and four layer pictures; the bake follows the same blend rule, so the hits' colours
-match at the bake's resolution).
+match at the bake's resolution). Done in round 16 (a).
 
 ### (e) The bounced light's history knows whether it was drawn last frame
 
@@ -2876,6 +2878,134 @@ E. Veach, SIGGRAPH 2000; T.-Y. Kim, U. Neumann, "Opacity Shadow Maps", 2001), ap
 weights); (d) triplanar normal blending (the idea of R. Geiss, GPU Gems 3, chapter 1, as round 14's colours), the bends added in
 world space as a "whiteout"-style blend (our own form); (e) the history rule (our own). Our own code; no other project's code
 read. Possible IP conflicts: none found (published methods; no data tables; no names taken).
+
+## Round 16: terrain layers in the rays, particles lit per pixel and colliding, hair in traced frames, several waters, glowing objects with a size (branch `claude/okayrenderer-r16`, 2026-12-10)
+
+Round 15's gaps and the owner's list after it. Searched first (`rg` over `engine/`, `assets/shaders/okr/`, `editor/` and the
+feature map for each item's words: atlas / tile / weights, particle light / shadow tile / cloud shadow / collision, hair /
+deep opacity, water level / split, glow light; `find_existing.py` not run, as in rounds 10 to 15: it is very slow here). Each
+item extends what existed.
+
+### (a) The ray-traced hits and the GI probes see the painted terrain layers
+
+**What existed:** the rays' atlas (`SceneRenderer::RayAtlasTile`: 256 tiles of 64 x 64 in one 1024 x 1024 picture, a box
+filter of each base-colour picture), one tile per instance (its baked ground picture for a terrain), eight records per
+instance with two free floats.
+**What changed (an atlas and a packed record):** the weights picture and each layer's picture get atlas tiles like any
+other picture (the weights box-filtered to 64 x 64: a lower resolution than lit's, which reads the full weights; at most one
+texel per 2 m on a 128 m terrain); an instance with layers points (record 4's w) at a block of ten records after the
+instances (layers, Height Blend, the weights' size; the weights tile; then each layer's tile and its tint and repeats).
+`raytrace.okayshader` blends them at the hit by lit's rule (`Terrain::BlendLayers`, Height Blend included), in MODE 1
+(reflections) and MODE 4 (the probes' rays). A picture made in memory (`@` names: the bake and the weights) gets its tile made
+again when its serial moves, so a brush stroke reaches the rays (before, a tile was made once, also for the bake).
+`ScreenSettings::rayTerrainLayers` (on; off only for comparisons: the baked tile, as round 15), `Stats::rtTerrainLayers`.
+**Not in:** the cliffs' side projections and the layers' normal pictures in the rays (the flat map's colours only); the
+weights at their full resolution; more than four layers.
+
+### (b) Particles: lit per pixel, the lamps' and the clouds' shadows, colliding with what the camera sees
+
+- **Light per pixel:** the light loop moved from the quad's corners into the fragment (moved, not copied); the corners keep
+  the ambient light and the made-up facing, blended across the quad and normalised per pixel. A lamp near a large puff now
+  lights a spot on it. (Round 10's check of the corner formula now checks the per-pixel one: the middle of a sunlit puff
+  takes 0.25 of the sun where the corners' blend gave their mean.)
+  Every lit puff pays for it, not only large ones (one loop for both, no second copy); the cost is below.
+- **The lamps' shadows:** a spot's or point light's shadow tile (lit's `u_localShadow` / `u_localMatrix`, the first 16
+  tiles) at four points of the puff around the pixel, as the sun's; only for systems that receive shadows.
+  `Stats::particlesLampShadowed`.
+- **The clouds' shadow** on the sun: the data picture's clouds region (lit's), at the pixel's ground point.
+  `Stats::particlesCloudShadowed`.
+- **Collisions with the depth picture, on the CPU (chosen):** the simulation runs on the CPU (`ParticleSystem::Update`, with
+  its plane and Terrain collisions; nothing simulates particles on the GPU), so the renderer draws the opaque scene's distances
+  128 texels across (a 16:9 view 128 x 72) and reads them back without waiting (`SeenDepthForParticles`, one or two frames
+  late, only for a scene with such a live system), into `ParticleSeenDepth`. A system with **Collide with What the Camera
+  Sees** (`ParticleSystem::collideSeen`, with Collision on; saved as `particlesseen 1` only when on; in the Inspector through
+  the property registry) puts a particle that went behind a seen surface (by at most a quarter of its distance plus 0.3 m)
+  back on it, with the normal from the neighbouring texels and the Terrain collision's response (one shared code path).
+  `Stats::particleSeenDepth`. Why not on the GPU: it would need the whole simulation there (positions, life, emission,
+  the CPU's other collisions); the read-back is 37 KB a frame and a draw of the opaque scene at 128 x 72.
+- **Not in:** lamps whose tiles are past the first 16, and lamps the rays trace (they have no tile; in a frame whose lamp
+  shadows are traced, particles take no lamp shadow); particles off the screen or behind something else (they pass
+  through); the water's surface as a collider; the old renderers.
+
+### (c) Light inside hair for lamps and in ray-traced frames
+
+lit: a lamp's shadow tile on a Hair material takes round 15's ladder (the receiver moved 1..4 steps of a quarter of
+Thickness toward the lamp, along its ray so the same texel, compared with the tile's depth; weights 0.4, 0.3, 0.2, 0.1;
+never darker than the shadow). `raytrace.okayshader` MODE 0 and 3: a Hair item's shadow rays (`u_rtHair`, its step) find
+the nearest blocker instead of any, and keep 0.4 + 0.3 + 0.2 + 0.1 of the light for a blocker within 1, 2, 3, 4 steps; the
+trace passes group copies by the step too. **Not in:** a lamp's soft-shadow filter for hair (the ladder is on top of it).
+
+### (d) Several waters in one frame; the panes split without "See-through in any order"
+
+Round 15 split at one level. Now lit and the particles test the line from the eye to the point against up to four water
+squares (`u_waterCut`: centre, level, the square's axis and half sizes; the ones the camera is over or under first, then the
+nearest): a point behind a water from the eye is drawn before the water, the rest after it. With "See-through in any order"
+off, in a frame with water the alpha-blended items keep their back-to-front order and are drawn twice: the far side at the
+end of the colour pass, the near side over the water (view 99). `Stats::waterSplitWaters`, `waterSplitPanes`.
+**Not in:** more than four waters (the four nearest), tilted waters, the waves' height at a pixel (the flat level), glass with
+transmission without the sums (still after the water).
+
+### (e) Picked: a glowing object's light has its size and shape
+
+Of the audit's rows still open (glowing surfaces lighting the scene "partly", displacement of the mesh, objects blended
+into the ground), the glow light is what a game maker sees in most scenes (neon signs, screens, lava, strip lights): a glow
+lamp shone from the object's pivot as a pinpoint, so a 3 m neon tube lit a round spot under its middle. Now
+`ApplySceneLight` puts the lamp at the middle of the shown mesh's box and gives it the object's size through round 10's lamps
+with a size: a tube along the longest side when that is over twice the others, else a ball as big as the object on average.
+No switch (no cost: the same light, a size). **Not in:** shadows from glow lamps (the lamp is inside its own object), the
+panel's one-sided light.
+
+### Measured (`okay_renderer_gl`, OpenGL on Mesa llvmpipe; round 16's parts with `OKAY_TEST_ROUND16_ONLY`)
+
+- *(a)* a 32 m terrain (a 64-texel bake: 50 cm a texel) painted with a 16 x 16 checker at 128 repeats (12.5 cm blocks), seen
+  in a mirror turned 45 degrees down with ray-traced reflections (200 x 120): the luma's spread in the mirror 51.8 with the
+  layers per hit, 0.0 with the baked tile (round 15's way, `rayTerrainLayers` off); the whole terrain painted blue
+  (`FillLayer`, a new serial): the mirror's red / blue 43.9 / 180.7 (129.2 / 129.2 before the stroke). Round 15's shaders: 0.5
+  and the stroke not seen (199.5 / 199.5).
+- *(b)* a 3 m lit puff with a lamp 0.4 m in front of its middle (reach 1 m, every corner out of it): luma 255.0 in the middle,
+  65.1 0.6 m aside (round 15's shaders: 32.6 / 32.6, the corners' blend). A 3 m puff under a spot light 2.2 m above, a board over
+  its left half: luma 59.2 left, 130.8 right (round 15's shaders 48.0 / 48.0). A 2 m puff under a full cloud cover: 77.5 without
+  the clouds' shadow, 21.4 to 39.3 with it (the clouds' history moves from run to run; round 15's shaders 97.6 / 97.6). 40 sparks
+  falling onto a 3 m slab (no Terrain, the plane 5 m below): 0 of 40 on it without Collide with What the Camera Sees, 40 of 40
+  with it (192 put back over 45 frames; 44 distance pictures arrived in the 45 frames, so one frame late).
+- *(c)* round 15's two hair sheets (Thickness 1.2 m), the lower one in the upper's shadow, luma with a 45 cm / 1.8 m gap, open:
+  a spot light's tile 47.2 / 13.8 / 69.4 (round 15's shaders 13.8 / 13.8); the traced sun 35.5 / 15.7 / 80.4 (15.6 / 14.7); a
+  traced spot light 31.6 / 14.8 / 69.4 (14.8 / 14.5). A Standard sheet takes the shadow whole in all three (13.8 to 14.7).
+- *(d)* a low pond (level 0) with a red pane 0.5 m above it, a high pond (level 1.5) with a red pane 0.5 m under its surface,
+  the camera nearer the high one (round 15's single level would have been the high pond's): red minus green on the upper pane
+  202.1 split, 100.3 without the split (under the water); the lower pane 99.6 (seen through its water) both ways. With "See-through
+  in any order" off: 203.0 split, 100.3 not (round 15 drew the panes in the colour pass, under every water); 2 waters in the
+  split, 2 panes split.
+- *(e)* a 3 m glowing tube 0.4 m over a floor: the floor under its middle / 1 m along it 54.3 / 44.2 as a tube, 108.2 / 31.9 as
+  round 15's pinpoint at the pivot.
+- *Cost* (the test's 640 x 400 pictures, 6 frames each read back, mean ms a frame on llvmpipe; round 15's shaders through
+  `OKAY_SHADER_DIR` for the before; the machine was shared with other builds): the lit puff by a lamp 7.5 against 5.7, the puff
+  under a spot light with its shadow 12.4 against 9.0 (the lights per pixel and the lamp's four tile reads: about a third more
+  for a puff filling much of the view); the mirrored terrain 161.3 with the layers in the rays, 178.3 with the baked tile (the
+  same within the noise: four atlas reads more per reflected hit); the two ponds, panes sorted, 34.4 split against 30.8 not split
+  (the panes' second draw and the near side's views). The particles' collision costs a 128 x 72 draw of the opaque scene and a
+  37 KB read-back a frame, only while such a system is alive: not timed on its own. Not run: `okay-render-bench` (not built
+  this round: the disk and the shared machine), so the `particles` scene's cost of the per-pixel light is not measured.
+
+**Checked:** `okay_renderer_gl` round 16 alone 28 checks, 0 failures; the whole program 865 checks, 0 failures (837 in round 15); `okay_renderer` (Noop) 5109 checks, 0 failures
+(the layer block's records). **Fail before:** against round 15's shaders (`OKAY_SHADER_DIR`) 8 of the 28 fail ((a) the spread
+and the stroke, (b) the light per pixel, the lamp's shadow and the clouds' shadow, (c) all three hair cases); (b)'s collision and
+(e) are C++ only and are compared inside the test (without the setting / as a pinpoint); (d) is compared with the split off.
+Not built or run: the editor (no editor file changed: the new particle setting is in the Inspector through the property
+registry), `property_registry`, `display_names`, `save_coverage`, `particles_serialize`, `okr_shaders*` (the shaders were built
+by the renderer at run time on OpenGL only). Pictures (outside the repository, 640 x 400): the mirrored terrain with the baked tile and with the layers; a puff by a lamp and a puff in a spot light's shadow, round
+15's shaders and round 16's; two ponds with panes, not split and split (sorted); a neon tube as a pinpoint and as a tube.
+
+**Not done / unverified:** what "Not in" above lists; Direct3D, Vulkan, Metal: unverified; not measured on a graphics card.
+
+Written from: (a) texture atlases and record packing (our own layout), Terrain::BlendLayers (round 13's rule); (b) the
+same light formulas as round 10, per pixel; shadow-map lookups (L. Williams, SIGGRAPH 1978) at four points as round 15;
+collision against a depth picture (the common real-time idea of colliding particles with what the camera's depth buffer holds;
+the idea only: our CPU form, thickness rule and normal from neighbouring texels);
+(c) deep shadow maps / opacity maps (Lokovic and Veach 2000; Kim and Neumann 2001) as round 15, along the shadow ray;
+(d) a segment-against-rectangle test (plain geometry); (e) sphere and tube lights (round 10's; B. Karis, SIGGRAPH 2013
+course, the idea). Our own code; no other project's code read. Possible IP conflicts: none found (published methods; no
+data tables; no names taken).
 
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 

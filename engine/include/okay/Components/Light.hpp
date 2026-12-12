@@ -6,6 +6,7 @@
 #include "okay/Render/Color.hpp"
 #include "okay/Render/Lighting.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -214,6 +215,31 @@ inline void ApplySceneLight(const Scene& scene) {
         g.color = Vec3{e.r, e.g, e.b} * 0.6f;
         g.range = mr->glowLightRange; g.castShadows = false;
         g.cosOuter = g.cosInner = 1.0f;
+        // Round 16 (docs/rendering/okay_renderer.md "Round 16" (e)): the lamp has the object's own size and shines from its
+        // middle: a tube along its longest side when that is over twice the others (a neon tube, a strip light), else a ball
+        // as big as it on average (OkayRenderer's lamps with a size: a highlight and soft light of the object's size, not a
+        // pinpoint at its pivot). From the shown mesh's box, the object's scale and turn.
+        const Mesh& gm = mr->DisplayMesh();
+        if (!gm.vertices.empty()) {
+            Vec3 lo, hi;
+            gm.Bounds(lo, hi);
+            const Vec3 sc = go->transform->LossyScale();
+            const float h[3] = {0.5f * (hi.x - lo.x) * std::fabs(sc.x), 0.5f * (hi.y - lo.y) * std::fabs(sc.y), 0.5f * (hi.z - lo.z) * std::fabs(sc.z)};
+            const Vec3 axis[3] = {go->transform->Right(), go->transform->Up(), go->transform->Forward()};
+            g.pos = go->transform->TransformPoint((lo + hi) * 0.5f);
+            int a = 0;
+            for (int k = 1; k < 3; ++k) if (h[k] > h[a]) a = k;
+            const float rest = std::max(h[(a + 1) % 3], h[(a + 2) % 3]);
+            auto held = [](float v, float top) { return !(v > 0.0f) ? 0.0f : (v > top ? top : v); };   // a NaN gives 0
+            if (h[a] > 2.0f * rest) {   // a tube along its longest side
+                g.right = axis[a];
+                g.up = axis[(a + 1) % 3];
+                g.sourceHalfLength = held(h[a], 500.0f);
+                g.sourceRadius = held(rest, 100.0f);
+            } else {
+                g.sourceRadius = held((h[0] + h[1] + h[2]) / 3.0f, 100.0f);
+            }
+        }
         any = true;
         SceneLights::Add(g);
     }

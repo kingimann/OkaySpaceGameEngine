@@ -382,6 +382,10 @@ int main() {
     CHECK_EQ(Typed("function F(List<long> xs) -> long {\n    return xs[0] + xs[1]\n}\nvar ys = [2147483647, 1]\n"
                    "print(F(ys))\nys.Add(2)\nprint(ys[2])"),
              std::string("2147483648\n2\n"));   // the caller's own list keeps no new type (the parameter has a copy)
+    TEST("typed numbers: `catch (E e)` takes E's errors only; an error of the VM itself goes on as it was (design note 234)");
+    CHECK_EQ(Typed("enum E {\n  A,\n}\nfunction F() -> long throws E {\n  nope(1)\n  return 1\n}\n"
+                   "try {\n  print(try F())\n} catch (E e) {\n  print(\"caught\")\n}"),
+             std::string("ERROR runtime 5: call to undefined function 'nope'"));
     TEST("typed numbers are off by default: the engine's rules are unchanged");
     CHECK_EQ(Run("print(7 / 2)\nint z = 0\nprint(1 / z)\nprint(1e3)"), std::string("3.5\n0\n1000\n"));
     CHECK_EQ(Run("print('a')\nprint(16777217)"), std::string("a\n16777216\n"));

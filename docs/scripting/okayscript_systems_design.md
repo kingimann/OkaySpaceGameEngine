@@ -14016,3 +14016,32 @@ tasks, an import before an enum); `both/refuse/async_delay_arguments`.
 
 **Written from, and IP.** Our own okay/async.okay and the native checker's async rules. **Possible IP conflicts:**
 none found.
+
+## 234. Typed errors in scripts: `from` cases, one clause takes its own errors only (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-101 (work order step 9). The 21 native `run/err_*` programs (all but `err_thread`) were run
+under `okayscript script` with their `module` line taken out: 7 already gave the native output.
+
+**What changed.**
+- A case that takes another error, `Low(from Small s)`, had the type "from Small" in the script VM, so `throw
+  Wrapped.Low(e)` stopped with "expected from Small, found Small". The reader now takes the word after `from` as the
+  type (`err_several_catches` now agrees).
+- `catch (E e)` with one clause took every error in the script VM, the VM's own too (a call too deep, an unknown
+  function), and a `match` over E then failed with "no arm takes the value". In the typed model one clause of an enum of
+  the file now goes the way several do (design note 211): it takes E's errors only, and anything else goes on; an
+  error of the VM itself goes on as it was, with its own message and line (`__rethrow_error`).
+- `try F(x)` where F throws E, in code that throws W with a case `Case(from E e)`, passed E on unchanged in the
+  script VM (the wiki said "not in the script VM"). The reader now marks that call (CatchExpr with fromEnum and
+  fromCase), and the compiler wraps it: an E becomes W.Case(e) and is thrown on (`__error_from`); any other error
+  goes on as it was.
+
+**Not done (listed on L-101).** Recursion past the VM's 200 calls (`err_recursion` recurses 2,000 deep), `Box`, `ref`
+results, `okay.mem`, errors through generic functions and interfaces (`err_generic`, `err_interface`), the order of
+`defer` cleanups when an error passes (`err_cleanup`), OS2094 ("nothing in this `try` can fail with E"), `throw` as a
+value (`err_from`), a function type with `throws` (`err_func_value`), and `c < '0'` of an unsigned char
+(`err_catch_return`).
+
+**Tests.** `both/agree/err_from_clauses` (also `try F()` turned into the `from` case); `both/refuse/err_try_block_other_type` (OS2092 on both sides, already in
+the VM); a VM test in `test_errors.cpp` (a VM error passes a typed `catch`).
+
+**Written from, and IP.** The native checker's typed-error rules. **Possible IP conflicts:** none found.

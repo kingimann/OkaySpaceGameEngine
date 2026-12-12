@@ -898,6 +898,35 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
     b["__lend"] = [](std::vector<V>& a) -> V { return a.empty() ? V{} : a[0]; };
     // __error_of(e, "E"): whether a caught error is a case of the enum E ("" matches any): which `catch (E e)` clause of
     // several takes it (design note 211)
+    // __error_from(e, "E", "W", "Case", n): the error e of a `try` call made W's case `Case(from E e)` (number n), which
+    // the code then throws (design note 234); an error of another type is given back as it was (and thrown again), and
+    // an error of the VM itself goes on as it was
+    b["__error_from"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 5) return a.empty() ? V{} : a[0];
+        auto m = a[0].AsMap();
+        auto en = m ? m->find("__enum") : decltype(m->end()){};
+        if (!m || en == m->end() || en->second.AsString() != a[1].AsString()) {
+            if (m && !m->count("__enum") && m->count("message") && m->count("line"))
+                throw RuntimeError((*m)["message"].AsString(), (int)NumOf((*m)["line"]));
+            return a[0];
+        }
+        V c = V::MakeMap();
+        auto& cm = *c.AsMap();
+        cm["__enum"] = a[2];
+        cm["name"] = a[3];
+        cm["value"] = MakeInt<V>((std::int64_t)SafeInt64(NumOf(a[4])));
+        cm["items"] = ListOf<V>({a[0]});
+        return c;
+    };
+    // __rethrow_error(e): a caught error of the VM itself (the record {line, message, value} a `catch` gets for it, not
+    // a thrown value) raised again as it was, when no typed clause took it (design note 234)
+    b["__rethrow_error"] = [](std::vector<V>& a) -> V {
+        auto m = a.empty() ? nullptr : a[0].AsMap();
+        if (!m || m->count("__enum") || !m->count("message") || !m->count("line")) return V{};
+        const auto value = m->find("value");
+        if (value != m->end() && !(value->second.IsString() && value->second.AsString() == (*m)["message"].AsString())) return V{};
+        throw RuntimeError((*m)["message"].AsString(), (int)NumOf((*m)["line"]));
+    };
     b["__error_of"] = [](std::vector<V>& a) -> V {
         if (a.size() < 2) return V{false};
         const std::string want = a[1].AsString();

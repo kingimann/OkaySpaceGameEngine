@@ -85,7 +85,8 @@ public:
                 ForEachBodyToken(i + 2, [&](std::size_t q) {
                     if (m_toks[q].type == Tok::Ident && m_toks[q].text == "from" && m_toks[q + 1].type == Tok::Ident &&
                         m_toks[q - 1].type == Tok::LParen)
-                        m_enumFrom[m_toks[i + 1].text].insert(m_toks[q + 1].text);
+                        m_enumFrom[m_toks[i + 1].text].insert(m_toks[q + 1].text),
+                        m_fromCase[m_toks[i + 1].text][m_toks[q + 1].text] = m_toks[q - 2].text;
                 });
             }
             if (t.type == Tok::Ident && (t.text == "class" || t.text == "struct") && m_toks[i + 1].type == Tok::Ident &&
@@ -544,7 +545,11 @@ public:
                                 m_aliasError = std::make_unique<ScriptError>(
                                     "error OS1002: expected a name for the case's value, found '" + std::string(t == Tok::Comma ? "," : ")") + "'",
                                     m_toks[k].line, m_toks[k].column);
-                            if (k > from) c.types.push_back(Spell(from, k - from >= 2 ? k - 1 : k));
+                            // `Low(from Small s)`: the value's type is Small (`from` says an error converts to the
+                            // case; design note 234)
+                            std::size_t typeAt = from;
+                            if (k - from >= 3 && m_toks[from].type == Tok::Ident && m_toks[from].text == "from") ++typeAt;
+                            if (k > from) c.types.push_back(Spell(typeAt, k - from >= 2 ? k - 1 : k));
                             from = k + 1;
                             if (t == Tok::RParen) break;
                         }
@@ -2043,7 +2048,7 @@ private:
         auto call = std::make_unique<CallExpr>("__await");
         call->line = w.line;
         ExprPtr task = ParseUnary();
-        if (auto* c = dynamic_cast<CatchExpr*>(task.get())) {   // `await F(x) catch v`: v when the awaited task fails
+        if (auto* c = dynamic_cast<CatchExpr*>(task.get()); c && c->orElse) {   // `await F(x) catch v`: v when the awaited task fails
             call->args.push_back(std::move(c->e));               // (as natively; design note 233)
             call->argNames.push_back("");
             return std::make_unique<CatchExpr>(std::move(call), std::move(c->orElse));
@@ -3034,7 +3039,10 @@ private:
                 // `catch (A a) { .. } catch (B b) { .. }` (design note 211, as natively): one clause per error type. The
                 // try keeps one typed catch of a hidden name; its block picks the clause by the error's enum
                 // (__error_of), and an error no clause takes goes on (`throw`)
-                if (st->typedCatch && Check(Tok::Ident) && Peek().text == "catch" && m_toks[m_pos + 1].type == Tok::LParen) {
+                // One clause of an enum of the file goes the same way (design note 234): it takes that enum's errors
+                // only, as natively, not every error of the VM.
+                if (st->typedCatch && ((Check(Tok::Ident) && Peek().text == "catch" && m_toks[m_pos + 1].type == Tok::LParen) ||
+                                       (m_scoped && m_enums.count(firstType)))) {
                     struct Clause { std::string type, name; StmtList body; int line; };
                     std::vector<Clause> clauses;
                     clauses.push_back({firstType, st->catchVar, std::move(st->catchB), firstAt.line});
@@ -3056,7 +3064,14 @@ private:
                     static std::atomic<int> caughtIds{0};
                     const std::string hidden = "__caught" + std::to_string(caughtIds.fetch_add(1));
                     StmtList chain;
-                    {
+                    {   // an error of the VM itself (not a thrown value) goes on as it was (__rethrow_error)
+                        auto again = std::make_unique<CallExpr>("__rethrow_error");
+                        again->line = clauses.back().line;
+                        again->args.push_back(std::make_unique<VarExpr>(hidden));
+                        again->argNames.push_back(std::string());
+                        auto st2 = std::make_unique<ExprStmt>(std::move(again));
+                        st2->line = clauses.back().line;
+                        chain.push_back(std::move(st2));
                         auto rethrow = std::make_unique<ThrowStmt>(std::make_unique<VarExpr>(hidden));
                         rethrow->line = clauses.back().line;
                         chain.push_back(std::move(rethrow));
@@ -4440,7 +4455,16 @@ private:
                     throw ScriptError("error OS2094: this call cannot fail (its function does not throw): remove `try`",
                                       tw.line, tw.column);
                 m_handledCalls.insert(InnerCall(x.get()));
-                PassError(c.err, tw.line, tw.column, "`" + c.display + "`");
+                const std::string into = PassError(c.err, tw.line, tw.column, "`" + c.display + "`");
+                if (!into.empty() && m_scoped) {   // the error becomes `into`'s `Case(from E e)` (design note 234)
+                    auto conv = std::make_unique<CatchExpr>(std::move(x), nullptr);
+                    conv->line = tw.line;
+                    conv->fromErr = c.err;
+                    conv->fromEnum = into;
+                    conv->fromCase = m_fromCase[into][c.err];
+                    if (const EnumCase* ec = FindCase(into + "." + conv->fromCase)) conv->fromValue = ec->value;
+                    return conv;
+                }
             }
             return x;
         }
@@ -5939,6 +5963,7 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> m_throwTypes;   // owner -> function -> E
     std::unordered_map<std::string, std::set<std::string>> m_fileFns, m_voidFns;   // owner -> the file's functions
     std::unordered_map<std::string, std::set<std::string>> m_enumFrom;   // W -> each E a case `Case(from E e)` takes
+    std::unordered_map<std::string, std::map<std::string, std::string>> m_fromCase;   // W -> E -> that case's name
     struct ErrCtx { std::string display, throws; bool lambda = false; };
     std::vector<ErrCtx> m_errCtx;                      // the function bodies being read, innermost last (none: the top level)
     std::vector<std::vector<std::string>> m_tryBlocks; // each `try` block's catch types around ("*": any)
@@ -6047,12 +6072,14 @@ private:
         return f != m_enumFrom.end() && f->second.count(err);
     }
     /// An error of type `err` from `what` goes to the innermost `try` block, or out of the function (native PassError).
-    void PassError(const std::string& err, int line, int column, const std::string& what) {
+    /// The enum it becomes on the way, when that is a `Case(from err e)` of another (design note 234); else "".
+    std::string PassError(const std::string& err, int line, int column, const std::string& what) {
         if (!m_tryBlocks.empty()) {
             const std::vector<std::string>& types = m_tryBlocks.back();
             std::string list;
+            for (const std::string& t : types) if (t == "*" || t == err) return std::string();
             for (const std::string& t : types) {
-                if (t == "*" || t == err || FromCase(t, err)) return;
+                if (FromCase(t, err)) return t;
                 list += (list.empty() ? "" : ", ") + t;
             }
             throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but this `try` block catches " + list +
@@ -6060,8 +6087,9 @@ private:
                               " e) { throw .. }`, or a case of " + types[0] + " written `Case(from " + err + " e)`)", line, column);
         }
         if (m_errCtx.empty()) {   // the top level takes the type of the first error that leaves it
-            if (m_topError.empty()) { m_topError = err; return; }
-            if (m_topError == err || FromCase(m_topError, err)) return;
+            if (m_topError.empty()) { m_topError = err; return std::string(); }
+            if (m_topError == err) return std::string();
+            if (FromCase(m_topError, err)) return m_topError;
             throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but the top-level code throws " +
                               m_topError + ": an error changes type only where the code says how (`try { .. } catch (" + err +
                               " e) { throw .. }`, or a case of " + m_topError + " written `Case(from " + err + " e)`)", line, column);
@@ -6078,6 +6106,7 @@ private:
             throw ScriptError("error OS2092: " + what + " gives an error " + err + ", but `" + f.display + "` throws " + f.throws +
                               ": an error changes type only where the code says how (`try { .. } catch (" + err +
                               " e) { throw .. }`, or a case of " + f.throws + " written `Case(from " + err + " e)`)", line, column);
+        return f.throws != err ? f.throws : std::string();
     }
     /// A call just read: one that can fail waits for its statement's end, where it must have been marked (OS2090).
     void NoteFailingCall(const Expr* e, int line, int column) {

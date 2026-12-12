@@ -621,6 +621,27 @@ private:
                 // `F(x) catch v` (design note 182): an error the call throws is dropped and v is the value instead;
                 // a panic is never caught (the machine's handlers pass it on)
                 auto& e = static_cast<const CatchExpr&>(ex);
+                if (!e.fromEnum.empty()) {   // `try F(x)` passing E on as `Case(from E e)` (design note 234)
+                    const std::size_t begin = Emit(Op::TryBegin);
+                    c.code[begin].b = 2;   // the error: an enum case, or the VM's {message, line, value}
+                    ++tryDepth;
+                    Expression(*e.e);
+                    --tryDepth;
+                    Emit(Op::TryEnd);
+                    const std::size_t je = Emit(Op::Jump);
+                    PatchTo(begin, Here());   // the error is on the stack where the value would be
+                    for (const std::string* t : {&e.fromErr, &e.fromEnum, &e.fromCase}) { Emit(Op::PushStr, 0, Str(*t)); Push(); }
+                    c.code[Emit(Op::PushNum)].f = (float)e.fromValue;
+                    Push();
+                    const std::size_t at = Emit(Op::Call, 5, Str("__error_from"));
+                    c.code[at].d = e.line;
+                    c.code[at].b = NewCall();
+                    Drop(5);
+                    Push();
+                    c.code[Emit(Op::Throw, e.line)].b = 1;   // the case (or the other error) thrown on
+                    PatchTo(je, Here());
+                    return;
+                }
                 const std::size_t begin = Emit(Op::TryBegin);
                 c.code[begin].b = 0;
                 ++tryDepth;

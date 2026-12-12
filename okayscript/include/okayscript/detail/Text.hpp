@@ -290,7 +290,7 @@ inline std::string Utf8Encode(std::uint32_t cp) {
 /// well-formed sequences (Table 3-7: after E0 the second byte is A0..BF, after ED 80..9F, after F0 90..BF, after F4
 /// 80..8F); a broken sequence is one U+FFFD over its longest valid start (1 to 3 bytes), as okay.core's Utf8Decode
 /// reads it natively (`foreach` over text, text.Chars; design note 222).
-inline std::size_t Utf8Step(const std::string& s, std::size_t i, std::uint32_t& cp) {
+inline std::size_t ReadUtf8Char(const std::string& s, std::size_t i, std::uint32_t& cp) {
     if (i >= s.size()) { cp = 0; return 0; }
     const std::uint32_t b0 = (unsigned char)s[i];
     if (b0 < 0x80) { cp = b0; return 1; }
@@ -314,18 +314,18 @@ inline std::size_t Utf8Step(const std::string& s, std::size_t i, std::uint32_t& 
     return 4;
 }
 /// Whether the text is UTF-8: every character reads whole (a U+FFFD only where it is written, EF BF BD).
-inline bool IsUtf8(const std::string& s) {
+inline bool ValidUtf8Text(const std::string& s) {
     std::uint32_t cp = 0;
-    for (std::size_t i = 0, n = 0; (n = Utf8Step(s, i, cp)) != 0; i += n)
+    for (std::size_t i = 0, n = 0; (n = ReadUtf8Char(s, i, cp)) != 0; i += n)
         if (cp == 0xFFFD && !(n == 3 && (unsigned char)s[i] == 0xEF)) return false;
     return true;
 }
-/// The characters of UTF-8 text as `char` values of the typed number model, read by Utf8Step.
+/// The characters of UTF-8 text as `char` values of the typed number model, read by ReadUtf8Char.
 template <class V> V Utf8Chars(const std::string& s) {
     V out = V::MakeArray();
     if constexpr (HasInt<V>::value) {
         std::uint32_t cp = 0;
-        for (std::size_t i = 0, n = 0; (n = Utf8Step(s, i, cp)) != 0; i += n) out.AsArray()->push_back(V::Int(cp, IntKind::Char));
+        for (std::size_t i = 0, n = 0; (n = ReadUtf8Char(s, i, cp)) != 0; i += n) out.AsArray()->push_back(V::Int(cp, IntKind::Char));
     }
     return out;
 }

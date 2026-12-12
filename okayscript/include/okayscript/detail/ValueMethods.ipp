@@ -131,7 +131,7 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             if constexpr (HasInt<V>::value) out = V::Int((std::int64_t)x, IntKind::U64);
             return true;
         }
-        if (m == "IsValidUtf8" && a.empty()) { out = V{IsUtf8(str)}; return true; }   // as natively (design note 222)
+        if (m == "IsValidUtf8" && a.empty()) { out = V{ValidUtf8Text(str)}; return true; }   // as natively (design note 222)
         if (m == "StartsWith") { out = V{str.rfind(arg(0).AsString(), 0) == 0}; return true; }
         if (m == "EndsWith")   { std::string e = arg(0).AsString(); out = V{str.size() >= e.size() && str.compare(str.size() - e.size(), e.size(), e) == 0}; return true; }
         if (m == "IndexOf")    { auto p = str.find(arg(0).AsString()); out = V{p == std::string::npos ? -1.0f : (float)p}; return true; }

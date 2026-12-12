@@ -13744,7 +13744,7 @@ ERANGE), `ReadF64Prefix` and `ReadF32Prefix` (strtod and strtof on the start of 
 checked against the C library by interop/strtod_prefix), `ReadI64Prefix` and `ReadU64Prefix` (our own reader, the
 native one's rules: white space, a sign, `0x` and `0b` where the base allows them, base 0 picks the base, status 2 when
 the number does not fit and status 1 for a bad base), `ByteRange`, `IsValidUtf8`, `Chars`, `AppendUtf16`, the ten ASCII
-character classes, `UpperChar`, `LowerChar`, `DigitOf` and `HexDigitOf`. `detail::Utf8Step` (Text.hpp) reads one
+character classes, `UpperChar`, `LowerChar`, `DigitOf` and `HexDigitOf`. `detail::ReadUtf8Char` (Text.hpp) reads one
 character as okay.core's Utf8Decode does (Unicode's Table 3-7; a broken sequence is one U+FFFD over its longest valid
 start, 1 to 3 bytes), and the VM's `foreach` over text in the typed number model walks the characters it gives
 (`char` values). The engine's VM is unchanged.

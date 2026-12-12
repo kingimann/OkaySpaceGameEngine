@@ -174,6 +174,27 @@ int main() {
         okayscript::ReadBytecode(Compile(src), q, &info);
         for (const okayscript::Instr& i : q.topCode->code) CHECK(i.op != okayscript::Op::CopyValue);
     }
+    TEST("a generic struct's method marks its `T x` and `-> T` with its struct's type parameter (design note 213)");
+    {
+        const char* src = "struct Box<T> {\n    public T v\n    public function Set(ref this, T x) {\n        v = x\n    }\n"
+                          "    public function Plus(this, T d) -> T {\n        return v + d\n    }\n}\n"
+                          "var c = Box<double> { v = 1.5 }\nc.Set(2)\nprint(c.v)\nprint(c.Plus(1) / 2)\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "boxes.okay");
+        }
+        okayscript::Program p;
+        okayscript::BytecodeInfo info;
+        okayscript::ReadBytecode(typedBytes, p, &info);   // a mark of the struct's type parameter is read (it was refused)
+        CHECK_EQ(p.classes.at("Box").methods.at("Plus").decl.resultTypeParam, (signed char)0);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("2.0\n1.5\n"));
+    }
     TEST("a parameter's and a field's list item type survive a bytecode file (format 1.3, design note 131)");
     {
         const char* src = "class Bag {\n    public List<long> items\n}\n"

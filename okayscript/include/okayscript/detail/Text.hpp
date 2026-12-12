@@ -286,6 +286,50 @@ inline std::string Utf8Encode(std::uint32_t cp) {
     s[0] = (char)((0xF00u >> n) | cp);   // 2: 0xC0, 3: 0xE0, 4: 0xF0
     return s;
 }
+/// One character of UTF-8 text from byte i: its code point in `cp` and the bytes it takes (0 at the end). Unicode's
+/// well-formed sequences (Table 3-7: after E0 the second byte is A0..BF, after ED 80..9F, after F0 90..BF, after F4
+/// 80..8F); a broken sequence is one U+FFFD over its longest valid start (1 to 3 bytes), as okay.core's Utf8Decode
+/// reads it natively (`foreach` over text, text.Chars; design note 222).
+inline std::size_t Utf8Step(const std::string& s, std::size_t i, std::uint32_t& cp) {
+    if (i >= s.size()) { cp = 0; return 0; }
+    const std::uint32_t b0 = (unsigned char)s[i];
+    if (b0 < 0x80) { cp = b0; return 1; }
+    cp = 0xFFFD;
+    if (b0 < 0xC2 || b0 > 0xF4) return 1;
+    const std::size_t left = s.size() - i;
+    if (left < 2) return 1;
+    const std::uint32_t b1 = (unsigned char)s[i + 1];
+    const std::uint32_t lo = b0 == 0xE0 ? 0xA0 : b0 == 0xF0 ? 0x90 : 0x80;
+    const std::uint32_t hi = b0 == 0xED ? 0x9F : b0 == 0xF4 ? 0x8F : 0xBF;
+    if (b1 < lo || b1 > hi) return 1;
+    if (b0 < 0xE0) { cp = ((b0 & 31) << 6) | (b1 & 63); return 2; }
+    if (left < 3) return 2;
+    const std::uint32_t b2 = (unsigned char)s[i + 2];
+    if ((b2 & 0xC0) != 0x80) return 2;
+    if (b0 < 0xF0) { cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63); return 3; }
+    if (left < 4) return 3;
+    const std::uint32_t b3 = (unsigned char)s[i + 3];
+    if ((b3 & 0xC0) != 0x80) return 3;
+    cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
+    return 4;
+}
+/// Whether the text is UTF-8: every character reads whole (a U+FFFD only where it is written, EF BF BD).
+inline bool IsUtf8(const std::string& s) {
+    std::uint32_t cp = 0;
+    for (std::size_t i = 0, n = 0; (n = Utf8Step(s, i, cp)) != 0; i += n)
+        if (cp == 0xFFFD && !(n == 3 && (unsigned char)s[i] == 0xEF)) return false;
+    return true;
+}
+/// The characters of UTF-8 text as `char` values of the typed number model, read by Utf8Step.
+template <class V> V Utf8Chars(const std::string& s) {
+    V out = V::MakeArray();
+    if constexpr (HasInt<V>::value) {
+        std::uint32_t cp = 0;
+        for (std::size_t i = 0, n = 0; (n = Utf8Step(s, i, cp)) != 0; i += n) out.AsArray()->push_back(V::Int(cp, IntKind::Char));
+    }
+    return out;
+}
+
 /// The code points of UTF-8 text; a byte that does not start a valid sequence reads as U+FFFD.
 inline std::vector<std::uint32_t> Utf8Decode(const std::string& s) {
     std::vector<std::uint32_t> out;

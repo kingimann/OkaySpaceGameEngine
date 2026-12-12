@@ -13731,3 +13731,28 @@ append copies the text (`s += x` does the same), so a long build is slower than 
 Slice); `both/panic/text_slice_boundary`, `text_slice_range`; `both/refuse/text_append_negative`, `text_append_double`.
 
 **Written from, and IP.** Our own okay/text.okay. **Possible IP conflicts:** none found.
+
+## 222. One library surface, seventh step: okay.text's parsing, prefix readers and UTF-8 in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-39, L-40, L-29 (work order step 9). Every public function of okay.text was looked up in
+the script VM's okay.text: 24 of them were "not in okay.text (in the script VM)", and `foreach (c in s)` over text ran
+its body no times in a script (natively it walks the characters).
+
+**What changed.** `src/StdlibModules.cpp` adds `ParseF64Status`, `ParseF32Status`, `ParseF32` (the grammar ParseF64
+reads, then the C library's strtod or strtof, which round correctly as okay.text does: status 2 where they set
+ERANGE), `ReadF64Prefix` and `ReadF32Prefix` (strtod and strtof on the start of the text; the native readers were
+checked against the C library by interop/strtod_prefix), `ReadI64Prefix` and `ReadU64Prefix` (our own reader, the
+native one's rules: white space, a sign, `0x` and `0b` where the base allows them, base 0 picks the base, status 2 when
+the number does not fit and status 1 for a bad base), `ByteRange`, `IsValidUtf8`, `Chars`, `AppendUtf16`, the ten ASCII
+character classes, `UpperChar`, `LowerChar`, `DigitOf` and `HexDigitOf`. `detail::Utf8Step` (Text.hpp) reads one
+character as okay.core's Utf8Decode does (Unicode's Table 3-7; a broken sequence is one U+FFFD over its longest valid
+start, 1 to 3 bytes), and the VM's `foreach` over text in the typed number model walks the characters it gives
+(`char` values). The engine's VM is unchanged.
+
+**Tests.** `both/agree/lib_text_parse_utf8`: each function on ordinary, broken, out-of-range and empty text (overflow,
+underflow, a float's subnormal, `inf`, `nan(..)`, hex floats, `0x` and `0b` in bases 0, 10 and 16, a bad base, cut and
+overlong UTF-8, surrogates), and `foreach` over text.
+
+**Written from, and IP.** Our own okay/text.okay and okay/core.okay, the C standard's strtod, strtof and strtol, and
+Unicode's Table 3-7 (the well-formed UTF-8 byte sequences; a specification, not code). **Possible IP conflicts:** none
+found.

@@ -14288,3 +14288,140 @@ natively and computed as int in a script (`SaturatingAdd(9223372036854775807, 5)
 
 **Written from, and IP.** Our own okay/math.okay and the native checker's MathIntrinsic. **Possible IP conflicts:**
 none found.
+
+## 241. What PR #1788 left open in scripts: a dynamic's owner, text before a dynamic, `List<dynamic>`, two-word type arguments, generic calls typed by their context, typed lambdas as handlers, text appends in place (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-88, L-65, T-13, M-22 (design notes 236, 237, 239 and 240 listed these as not done).
+
+**What changed (okayscript/src/Parser.cpp unless named; only in the typed number model, `okayscript script`).**
+- *A walked collection is frozen.* A `foreach` over a variable that holds a List, a Map or a dynamic (declared
+  `List<..>`, `Map<..>`, `dynamic`, a `dynamic` parameter, or a `var` given `DynamicList()`, `DynamicMap()` or
+  `ParseJson(..)`) marks it while its body is read (WalkedScope, the native checker's `frozenAt`): an assignment to it
+  or to an item of it, and a changing method on it (`d.Push`, `xs.Add`, `m.Set` ...: the List and Map methods that take
+  `ref this`, detail::ChangesCollection), are OS2006; the variable itself moved (a declaration's or an assignment's
+  value, a `return`, an `own` item) is OS2057, with the native words and the `foreach`'s line.
+- *A dynamic stays with its owner.* A dynamic named through an item (`d["a"]`, `xs[0]` of a `List<dynamic>`) or a field
+  (`b.payload`, or a field by its name in a method) moved by a declaration of a `dynamic` or a `var`, an assignment to a
+  dynamic, a `return` of a `-> dynamic` function, or as the item of `Push`, `Add`, `Set`, `Insert`, `Enqueue` on a
+  dynamic or a List of dynamics, is OS2058 (CheckMoveOut). The reader knows a dynamic through KnownTy::dyn: a name's
+  NameFlag kDynamicName, an item of a dynamic, a `dynamic` field, a `-> dynamic` result, okay.dynamic's makers.
+- *Text before a dynamic.* `"a" < d` (a string_view or a text literal on the left of an order comparison, a dynamic on
+  the right) is OS2012 at the operator; a `string` there is OS2002 at the dynamic (CheckOperands), as natively. `"x" + d`
+  is okay.dynamic's `+` (a dynamic string): the VM's Binary joined the text with the dynamic's JSON text (`x"a"`); it
+  now leaves a dynamic on the right to dyn::Binary (Vm.ipp, DynamicOperand).
+- *`List<dynamic>` and `Map<K, dynamic>`.* A new item kind, kDynamicItems (0xD0; its item byte 0xD0, or 0xF0 for a map;
+  Environment.hpp): every item put in (`Push`, `Add`, `xs[i] = v`, a literal, an argument) becomes a dynamic through
+  dyn::From, as an item of `List<int>` is converted to int (detail::AsItem, TypedCollection). Bytecode format 1.10
+  reads the byte.
+- *Two-word type arguments.* `Name<unsigned char>(..)`: the generic call's type may be two to three words, passed with
+  one space between them (`math.MaxValue<unsigned char>()`, `sync.Atomic<unsigned char>(250)`).
+- *A generic call typed by its context.* For a generic function of the file with one type parameter and a `-> T` (or
+  `-> T?`) result, and okay.math's generic functions (Abs .. Cbrt, Min, Max, Clamp, the Checked and Saturating
+  functions; a table in ShapeOf from our own okay/math.okay), a call whose T-parameters' arguments are all literals
+  takes the type its value goes to, as the native checker: a typed declaration (or a `T?` one), an assignment to a name
+  of known type, a `return` of a function with a known result. Each literal is converted with `as` (LiteralsTakeType),
+  so `long x = math.SaturatingAdd(2147483647, 5)` adds longs and `float f = math.Sin(0.7)` computes in float (the
+  native bits, 0.64421767). A whole literal that does not fit that type is OS2003; with nowhere to go a whole literal
+  past int is OS2003 once the file is read (CheckPendingFits), as natively.
+- *Typed lambdas as handlers.* Each lambda's parameters are kept as written (their type's words and place). At
+  `E += (string_view s) => ..` each written type is checked against the event's (OS2002 "expected int for `s`" at the
+  parameter) and the count (OS2002 "found a lambda with 1 parameter" at the lambda). A local that holds a lambda
+  (`var h = (int n) => ..`) and is then subscribed is checked the same way: OS2064 when its lambda borrows names (it
+  moves into the event, which keeps it longer), OS2002 when its typed parameters are not the event's.
+- *`t.Append(t)`.* An argument of Append that names its receiver (`t`, `t.AsStr()`, `t.Copy().AsStr()`) is OS2049 at
+  that use, as natively (the text is lent to be changed and read at once); the number appends (`t.AppendI64(t.Length()
+  as long)`) are fine on both sides.
+
+**Text appends in place.** `s.Append(x)` (and the other okay.text appends) on a local is `s = s + __text_piece(..)`
+(design note 221): the VM copied the whole text into the stack (LoadSlot), appended to that copy and stored it back, so
+n appends cost O(n²) bytes. The compiler now writes the piece first and then AppendSlot (a new op, Bytecode.hpp; format
+1.10), which appends to the slot's own string, whose room grows by a factor (std::string): amortised O(1) per byte. Its
+long form (a slot that does not hold text) is LoadSlot, `+` and StoreSlot as before, in a function of its own
+(BasicRuntime::AppendSum) so the machine's loop is not larger. The piece cannot change the slot before it is added: a
+local a lambda uses is boxed, not a slot, and a piece that assigns the name keeps the long form (AssignsName, Ast.cpp).
+
+**Speed** (best of five runs, the commit before this note's against this branch's last build, `okayscript script`):
+200,000 appends (`text.Append("abcdefgh")`, `text.AppendI64(i)`; 20,000 rounds) 1.007 s before, 0.019 s after;
+`run/dynamic_json_big` 29.7 s before, 0.38 s after (the same output). The other paths: a million class method calls
+1.016 / 1.028 s (medians over nine runs 1.043 / 1.046 s after the long form moved out of the loop), 2 million `long`
+additions 0.634 / 0.648 s (medians 0.648 / 0.647 s), a million list reads 0.358 / 0.354 s, a million Map reads
+0.338 / 0.323 s, 300,000 short appends 0.305 / 0.292 s, 300,000 dynamic reads 0.149 / 0.144 s, 300,000 `"n" + 5`
+0.108 / 0.109 s, a million six-case switches 0.626 / 0.588 s (design note 242's exact compare). The native compiler is
+not changed, so the benchmark check does not move.
+
+**Tests.** `both/agree/text_append_in_place`, `dynamic_list_items`, `dynamic_text_plus`, `generic_literals_from_context`,
+`type_args_two_words`, `event_typed_lambdas`; `both/refuse/dynamic_foreach_change`, `dynamic_foreach_assign`,
+`dynamic_foreach_move`, `dynamic_foreach_assign_away`, `list_foreach_change`, `map_foreach_change`, `dynamic_move_out`,
+`dynamic_move_out_assign`, `dynamic_move_out_return`, `dynamic_move_out_field`, `dynamic_list_item_move`,
+`dynamic_push_item_move`, `dynamic_text_order`, `dynamic_owned_text_order`, `generic_literal_past_int`,
+`generic_literal_not_fit_target`, `event_typed_lambda_param`, `event_lambda_count`, `event_borrowing_lambda_var`,
+`event_lambda_var_type`, `text_append_itself`, `text_append_view_of_itself`.
+
+**Not done.** A dotted root (`w.items` walked: natively `w` is frozen) and a changing method called on an item
+(`d[0].Push(1)`) are not checked in scripts; a generic call whose T no argument shows (`long v = Make()`) still needs
+`Make<long>()` in a script (natively the context gives it); an `own` argument of a function of the file is checked for
+OS2057/OS2058 only through the List and dynamic methods above.
+
+**Written from, and IP.** The native checker (okayscript/native/src/Check.cpp: frozenAt, ReadOnlyCheck, Consume,
+Require, the generic call's inference) and our own okay/dynamic.okay, okay/math.okay and okay/collections.okay.
+**Possible IP conflicts:** none found.
+
+## 242. The native `run/` programs under `okayscript script`: module files, OS2110, and the silent differences they showed (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` U-9, U-19 (new), S-63, L-29. Every native test program `okayscript/native/tests/run/*.okay` (475
+without a `.flags` file) was run unchanged under `okayscript script` and its output and exit code compared with its
+`.out` and `.code`. Before this note 23 agreed: each starts `module name`, and the script runner refused module files
+(with the `module` line taken out, 105 agreed). After it, 131 agree.
+
+**What changed.**
+- *Module files.* `okayscript script` runs a `module name` file as `okayscript run` does (Parser.cpp RefuseModuleFile,
+  typed number model only): its variables are module variables its functions see (as a file `import "file.okay"` loads,
+  design note 237), its top level holds declarations only (a function, a type, an event, an import, a constant, a
+  variable, `when`; else OS2111 with the native words), and a program's needs `function main()` (OS2014 at its first
+  line). The engine's rules still refuse module files.
+- *OS2110.* A program file (no `module` line) with `function main()` and a statement at its top level (anything but a
+  function, a type, an import or a constant, as natively: a variable and an event are statements) is OS2110 at the first
+  statement. `tests/okayscript_cli` `main_args` and `runtime_error` had both; their top-level lines moved into `main`.
+  `async_events` subscribed borrowing lambdas held in variables (OS2064 natively, design note 241): its handlers are
+  `own` lambdas that keep a `Bus` object now, with the same output under `okayscript script`; under the engine's rules,
+  which have no `own`, the recorded run (`okayscript/tests/vm_expected.txt`) stops at the first `emit`. `module_file`
+  runs and prints 5000000001, the native answer.
+- *`import okay.collections`* (as `c`): a library module in scripts with nothing of its own; `c.List<T>`, `c.Deque<T>()`
+  and okay.collections' other names are read as the prelude's (ExpandCollectionsAlias).
+- *Compare on numbers and chars* (`(3).Compare(8)`, a NaN gives 0, unsigned compares as unsigned) and a List's `Get(i)`
+  (ValueMethods.ipp).
+- *`function main() -> int`*: its result is the exit code under `okayscript script` too (okayscript/cli/main.cpp;
+  `run/exit_code`: 42).
+
+**Silent differences found and fixed** (rule 2b: wrong answers first).
+- `switch` compared a case with the subject as 32-bit floats (Vm.ipp SwitchCase): `-9223372036854775807` took the case
+  of `-9223372036854775808` (`run/switch_search`, `switch_table`). In the typed number model two whole numbers compare
+  by their bits and anything else as `==` does (ValuesEqual); the engine's rules keep their compare. A million six-case
+  switches: 0.626 s before, 0.588 s after.
+- Two UTF-8 decoders gave two answers for a broken sequence: `foreach` and `text.Chars` read U+FFFD over its longest
+  valid start, as natively; `text.CharCount`, `s.CharCount()` and the older character lists gave one U+FFFD per byte
+  (`run/text_chars`: 3, not 1). Utf8Decode now reads with ReadUtf8Char; the second decoder is gone.
+- `function Bigger<T>(own T a, own T b)`: `own` before T hid the type parameter, so T was not worked out (OS2053), and
+  `Bigger(a, b) catch Num { v = 0 }` turned that error into the catch's value (`run/err_generic` printed 0, not 9).
+  ParamTypeParamAt skips `own` and `ref`; and in the typed number model an error that is a check the native compiler
+  makes while compiling ("error OS....") is never caught by `catch` or `try` (Vm.ipp), as a panic is not.
+
+**Found, not fixed** (counts of the 344 programs that still differ): 89 import a library module the VM does not have
+(okay.thread and okay.mem 16 each, okay.net 10, then okay.xml, okay.http, okay.image and 24 more; design note 236's
+rule: a script should use the module's own OkayScript code, not a second copy in C++, which needs the VM to run those
+modules' code); 29 use `unsafe` blocks or pointers; about 30 write a library struct's literal (`time.DateTime { .. }`,
+`geo.LatLon { .. }`); 15 change a place through a `ref` result (`l.At(1) += 5`); 14 use attributes (`@packed`); 9
+slice an array or a List; 9 print `LiveBlocks()`; silent ones left: destructors run at a block's end in reverse order
+natively and later in the VM (`run/with_copy`, `defer_basic`, `make_from_fields`, `toplevel_cleanup`,
+`toplevel_return`), a deterministic-destruction step of its own, and okay.fs's `File` handles (`fs_seek`,
+`fs_paths_temp`, `fs_truncate_sync`: the script prints its error lines).
+
+**Speed.** Reading only for the module and OS2110 checks; the switch compare is faster (above); Utf8Decode does the same
+work with the other decoder's steps.
+
+**Tests.** `both/agree/module_file_program`, `collections_import_alias`, `number_compare`, `switch_whole_numbers`,
+`utf8_broken_count`, `generic_own_params`; `both/refuse/module_file_statement`, `module_file_no_main`,
+`main_and_top_level`, `catch_does_not_hide_check`; the CLI cases above.
+
+**Written from, and IP.** The native checker's OS2014, OS2110, OS2111 rules and generic inference, okay.core's
+Utf8Decode, RFC 3629 (UTF-8). **Possible IP conflicts:** none found.

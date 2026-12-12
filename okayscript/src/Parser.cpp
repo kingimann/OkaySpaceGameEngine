@@ -6404,7 +6404,7 @@ private:
         const Token& t = Peek();
         if (t.type == Tok::Function || t.type == Tok::Semicolon || t.type == Tok::At) return true;
         static const std::set<std::string> kWords = {"class", "struct", "enum", "interface", "import", "const", "type",
-            "async", "export", "extern", "extend", "test"};
+            "async", "export", "extern", "extend", "test", "when"};
         if (t.type != Tok::Ident) return false;
         if (kWords.count(t.text)) return true;
         // `public function`, `public class`: a modifier before one of them
@@ -6418,7 +6418,7 @@ private:
         if (t.type == Tok::Function || t.type == Tok::Var || t.type == Tok::Semicolon || t.type == Tok::At) return true;
         static const std::set<std::string> kWords = {"class", "struct", "enum", "interface", "event", "import", "const",
             "type", "public", "private", "internal", "async", "static", "export", "extern", "unsafe", "shareable",
-            "threadlocal", "extend", "test"};
+            "threadlocal", "extend", "test", "when"};
         if (t.type == Tok::Ident && kWords.count(t.text)) return true;
         if (t.type == Tok::Ident && m_toks[m_pos + 1].type == Tok::LBracket) {   // `int[SIZE] primes = ..` (design note 154)
             std::size_t j = m_pos + 2;

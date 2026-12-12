@@ -52,6 +52,27 @@ template <class V> V Arith(Tok op, const V& a, const V& b);
 
 } // namespace detail
 
+template <class V>
+V BasicRuntime<V>::AppendSum(bool declared, const V& cur, const V& add, const std::string& name, NameCache* cache, int column) {
+    V sum;
+    if (declared) detail::CopyValue(sum, cur);
+    else LoadNameAt(name, cache, sum, column, false);
+    const bool dynamicAdd = [&] {
+        if constexpr (detail::HasInt<V>::value) return detail::TypedNumbersOn() && dyn::IsDynamic(add);
+        else return false;
+    }();
+    if (std::string* s = sum.StringPtr(); s && !dynamicAdd) {
+        const std::string t = Text(add);
+        detail::CheckTextLength(s->size() + t.size());
+        s->append(t);
+        return sum;
+    }
+    const auto* x = sum.NumberPtr();
+    const auto* y = add.NumberPtr();
+    if (!(x && y && detail::NumberArith<V>(Tok::Plus, *x, *y, sum))) sum = BinarySlow(Tok::Plus, sum, add);
+    return sum;
+}
+
 template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots, unsigned char* const state, GenRun<V>* const gen) {
     // Without an instruction budget (nearly always) the machine runs with no counting at all.
     if (Budgets().instructions < 0) return RunChunkLoop<false>(c, slots, state, gen);
@@ -200,19 +221,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                             }
                         }
                         // anything else: the long form, LoadSlot, Binary +, StoreSlotPop
-                        V sum;
-                        if (state[in.a] & kDeclared) detail::CopyValue(sum, slots[in.a]);
-                        else LoadNameAt(strs[in.k], &caches[in.b], sum, in.d, false);
-                        if (std::string* s = sum.StringPtr(); s && !DynamicOperand(v)) {
-                            const std::string t = Text(v);
-                            detail::CheckTextLength(s->size() + t.size());
-                            s->append(t);
-                        } else {
-                            const auto* x = sum.NumberPtr();
-                            const auto* y = v.NumberPtr();
-                            if (!(x && y && detail::NumberArith<V>(Tok::Plus, *x, *y, sum))) sum = BinarySlow(Tok::Plus, sum, v);
-                        }
-                        v = std::move(sum);
+                        v = AppendSum((state[in.a] & kDeclared) != 0, slots[in.a], v, strs[in.k], &caches[in.b], in.d);
                     }
                         [[fallthrough]];
                     case Op::StoreSlot:
@@ -541,7 +550,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         const V& v = bp[sp - 1];
                         // the typed number model compares as `==` does (whole numbers exactly, design note 242); the
                         // engine's rules keep their float compare
-                        const bool eq = settle ? ValuesEqual(v, m)
+                        const std::int64_t* x = settle ? detail::IntOf(v) : nullptr;
+                        const std::int64_t* y = x ? detail::IntOf(m) : nullptr;
+                        const bool eq = y ? *x == *y   // two whole numbers: their bits (the case has the subject's type)
+                                        : settle ? ValuesEqual(v, m)
                                         : (v.IsString() || m.IsString()) ? v.AsString() == m.AsString() : v.AsFloat() == m.AsFloat();
                         if (eq) { --sp; pc = in.a; }
                         break;

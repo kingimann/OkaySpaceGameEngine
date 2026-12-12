@@ -2034,8 +2034,10 @@ native form: `event Died(string_view who, int lastHit)` at the top level and in 
 handlers that keep copies of the values they use, `Count()`, `Clear()`, `Subscribe(f)` with its number, `Cancel(n)` and
 `Unsubscribe(f)`, and OS2221, OS2222 and OS2223 as natively. Since design note 237 it also refuses, while reading, a
 function of another type as a handler (OS2002), a lambda that borrows a variable as one (OS2064), an event named through
-a call or an item (OS2224), and a top-level event used in a function (OS2112). Not yet in scripts: a typed lambda's
-parameter types against the event's, and a borrowing lambda kept in a variable before it is subscribed.
+a call or an item (OS2224), and a top-level event used in a function (OS2112). Since design note 241 it also checks a
+typed lambda against the event (each written parameter type, OS2002 at the parameter; the number of parameters, OS2002
+at the lambda) and a local that holds a lambda when it is subscribed: one that borrows names is OS2064, one of another
+type OS2002, as natively.
 
 ```okayscript vm
 class Enemy {

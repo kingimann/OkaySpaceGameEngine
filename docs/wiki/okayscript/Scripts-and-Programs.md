@@ -94,6 +94,8 @@ and changing that is the owner's decision. Where the two ways still differ:
 | `print(0.1 + 0.2)` | `0.30000000000000004` | `0.30000000000000004` | `0.3` |
 | mixing types (`int` with `unsigned int`, an `int` variable with a `double`) | refused while compiling (OS2012) | not checked yet: the wider type or a double | floats |
 | a top-level variable | a local variable of the program; functions cannot see it (OS2112) | the same since 2026-12-12 (OS2112 while reading, design note 237); a file `import "file.okay"` loads keeps its variables for its functions | a global; every function sees it |
+| a `module name` file | its variables are module variables its functions see; declarations only (OS2111); a program's runs its `main` (OS2014 without one) | the same since design note 242 | refused at the `module` line |
+| `function main()` beside top-level statements | refused (OS2110) | the same since design note 242 | `main` runs after the top level |
 | a name nobody declared | refused while compiling (OS2001) | an error with its line and column | reads as `0` (null) |
 | `a[99]` outside a list | a panic: index out of range | reads as `0` | reads as `0` |
 | `"HP " + 3` | refused: `+` does not join text; write `$"HP {3}"` | `"HP 3"` | `"HP 3"` |
@@ -169,7 +171,7 @@ explains it.
 | Queries (`Keep`, `Convert`, `Total` ...) | yes | lists have `map`, `filter`, `reduce`, `find` | |
 | Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.base64` (the whole-text functions, since 2026-12-12), `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, `okay.sync` (`Atomic`, since 2026-12-12), `okay.csv`, `okay.ini`, `okay.toml`, and on the command line `okay.fs`, `okay.os`, `okay.os.cmdline`; the prelude's `Set<T>()`; the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
 | `okay.json`, `okay.binary` from a type's fields | yes | `json.Write` of numbers, text, lists and maps only | [Standard Library Reference](Standard-Library-Reference#okayjson) |
-| `dynamic`, `ParseJson`, `JsonError` | yes | `okayscript script` since 2026-12-12 (design note 236): the same kinds, operators, methods, JSON text and `ParseJson` mistakes (line, column, words); no ownership checks on a dynamic | [Data Types and Variables](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) |
+| `dynamic`, `ParseJson`, `JsonError` | yes | `okayscript script` since 2026-12-12 (design note 236): the same kinds, operators, methods, JSON text and `ParseJson` mistakes (line, column, words); the ownership checks (OS2006, OS2057, OS2058) and `List<dynamic>` since design note 241 | [Data Types and Variables](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) |
 | Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only (`import okay.fs`, `okay.os` since 2026-12-10, without File handles or processes); never in the engine | |
 | Network | yes (`okay.net`) | no | [Standard Library Reference](Standard-Library-Reference#okaynet) |
 | C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
@@ -253,6 +255,7 @@ each function):
 | `okay.random` | `random.Rng(seed, stream)` and its methods: `Seed`, `NextUInt32`, `NextUInt64`, `Value`, `ValueDouble`, `RangeF32`, `RangeF64`, `RangeI32`, `RangeI64`, `Between`, `Below`, `Below64`, `Bool`, `Chance`, `Gaussian`, `Pick`, `Shuffle`, `ShuffleList`, `WeightedIndex`, `Fork`, `ForkNamed`, `Equals`, `GetState`, `SetState` (on a list of bytes: `buf.Items()`): the same numbers for the same seed |
 | `okay.time` | `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `FromDays`, `FromUnix`, `FromUnixNs`, `DateTime()`, the fields (`t.year` ...) and `UnixSeconds`, `UnixNs`, `Weekday`, `DayOfYear`, `Valid`, `Iso`, `HttpDate`, `Format(pattern)`; `ParseIso(s, ref t)` |
 | `okay.json` | `Write` of `bool`, numbers, text, lists and `Map<string, T>` (a script's map writes its keys in text order) |
+| `okay.collections` | `import okay.collections` (with `as c`: `c.List<T>`, `c.Deque<T>()`) gives the prelude's collections below (since design note 242) |
 | `okay.sync` | `Order`, `Fence`, `Atomic<T>(v)` and its `Load`, `Store`, `Exchange`, `CompareExchange`, `Add`, `Sub`, `And`, `Or`, `Xor` (since 2026-12-12, design note 239); not the kinds that need threads (`Mutex`, `Channel` ...) |
 | `okay.log` | `log.Level`, `LevelName`, `log.Logger(level)` and `SetLevel`, `WithTimes`, `ToStdout`, `Enabled`, `Line`, `Log`, `Debug`, `Info`, `Warning`, `Error`; on the command line `ToFile(file, rotateAtBytes, keepFiles)` |
 | `okay.csv`, `okay.ini`, `okay.toml` | csv `Read`, `Write`, `AppendField`, `AppendRow`; ini `Read`, `ini.Ini()` and `Set`, `Has`, `Get`, `Remove`, `Sections`, `Keys`, `Write`; toml `Read` (the document as maps and lists: `cfg["window"]["size"][0] as long`) and `Write` (keys in sorted order); each `Describe(e)` of its `ReadError`, with the same line, column and reason |
@@ -275,6 +278,11 @@ Where they still differ:
 - A TOML document's maps give their keys sorted in a script; okay.dynamic keeps the order they were written in.
 - okay.fs's `File` handles, `CreateTemp`, `os.Run` and the processes are not in scripts. Any other module (`okay.hash`,
   `okay.net` ...) stops the script at its `import`, naming the ones it has.
+- A struct with a destructor ends at its block's end natively, in reverse order of the declarations and between the
+  `defer`s; in a script it ends later, so the lines a destructor prints can come in another order (design note 242).
+- Of the native compiler's own test programs, 131 of 475 give the same output under `okayscript script` (design note
+  242); the others stop at a library module, `unsafe` code, a library struct's literal (`time.DateTime { .. }`), a
+  `ref` result, an attribute or an array slice, which scripts do not have yet.
 
 ## Side by side: the same job both ways
 

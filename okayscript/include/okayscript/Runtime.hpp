@@ -377,6 +377,9 @@ public:
     bool NegateObject(V& v);
     /// A binary operator off the number fast path: class operators, then the language's rules (detail::Arith).
     V BinarySlow(Tok op, const V& a, const V& b);
+    /// AppendSlot's long form (design note 241): `cur + add` as LoadSlot and Binary + work it out (`cur` is the slot's
+    /// value when `declared`, else the name `name` is read). Kept out of the machine's loop.
+    V AppendSum(bool declared, const V& cur, const V& add, const std::string& name, NameCache* cache, int column);
     /// `v is type`: a class v's class is or extends, or a kind of value (number, int, string, bool, list, map,
     /// function, event, vector, generator, null, object).
     bool IsType(const V& v, const std::string& type);

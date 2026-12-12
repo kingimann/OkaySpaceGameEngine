@@ -419,9 +419,12 @@ inline long CharCode(const std::string& s) {
 
 /// RFC 4648 Base64 of the bytes: section 4's alphabet with '=' padding by default, section 5's URL-safe alphabet with
 /// `url`, and section 3.2's text without '=' when `pad` is false (okay.base64's EncodeText, design note 228).
+/// The 64 characters of the standard or (`url`) URL-safe alphabet, in value order (okay.base64's Chars).
+inline const char* Base64Chars(bool url) {
+    return url ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";   // dup-allow: okayscript_lang may not depend on the engine (okayscript_no_engine), so it cannot use the engine's copy
+}
 inline std::string Base64Encode(const std::string& in, bool url = false, bool pad = true) {
-    const char* t = url ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-                        : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";   // dup-allow: okayscript_lang may not depend on the engine (okayscript_no_engine), so it cannot use the engine's copy
+    const char* t = Base64Chars(url);
     std::string out;
     std::size_t i = 0;
     for (; i + 2 < in.size(); i += 3) {
@@ -441,7 +444,7 @@ inline std::string Base64Encode(const std::string& in, bool url = false, bool pa
 }
 /// The value 0..63 of a character in the standard or (`url`) URL-safe alphabet, or -1 (okay.base64's Value).
 inline int Base64Value(unsigned char c, bool url) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'A' && c <= 'Z') return c - 'A';   // dup-allow: okayscript_lang may not depend on the engine (okayscript_no_engine), so it cannot use the engine's copy
     if (c >= 'a' && c <= 'z') return c - 'a' + 26;
     if (c >= '0' && c <= '9') return c - '0' + 52;
     if (c == (url ? '-' : '+')) return 62;
@@ -484,13 +487,9 @@ inline bool Base64DecodeStrict(const std::string& in, std::string& out, bool url
 }
 /// False when `in` is not base64 (spaces and line breaks are skipped).
 inline bool Base64Decode(const std::string& in, std::string& out) {
-    auto val = [](char c) -> int {
-        if (c >= 'A' && c <= 'Z') return c - 'A';   // dup-allow: okayscript_lang may not depend on the engine (okayscript_no_engine), so it cannot use the engine's copy
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        if (c == '+' || c == '-') return 62;   // '-' and '_': the URL-safe alphabet (RFC 4648 section 5)
-        if (c == '/' || c == '_') return 63;
-        return -1;
+    auto val = [](char c) -> int {   // either alphabet (RFC 4648 sections 4 and 5)
+        const int v = Base64Value((unsigned char)c, false);
+        return v >= 0 ? v : Base64Value((unsigned char)c, true);
     };
     out.clear();
     std::uint32_t acc = 0;

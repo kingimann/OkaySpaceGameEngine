@@ -1398,10 +1398,7 @@ void InstallBase64(Interpreter& in) {
     m.Const("STANDARD", Int(0));
     m.Const("URL", Int(1));
     m.Fn("Value", [](Args& a) { return Int(detail::Base64Value((unsigned char)IntArg(a, 0), IntArg(a, 1) == 1)); }, Arity::Exactly(2));
-    m.Fn("Chars", [](Args& a) {
-        return V{std::string(IntArg(a, 0) == 1 ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-                                               : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")};   // dup-allow: the alphabet as text, okay.base64's Chars
-    }, Arity::Exactly(1));
+    m.Fn("Chars", [](Args& a) { return V{std::string(detail::Base64Chars(IntArg(a, 0) == 1))}; }, Arity::Exactly(1));
     m.Fn("EncodedLength", [](Args& a) {
         const U64 n = (U64)IntArg(a, 0);
         return ULong(a.Bool(1) ? (n + 2) / 3 * 4 : n / 3 * 4 + (n % 3 * 4 + 2) / 3);

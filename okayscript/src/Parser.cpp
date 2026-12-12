@@ -79,15 +79,11 @@ public:
             }
             if (t.type == Tok::Ident && t.text == "enum" && m_toks[i + 1].type == Tok::Ident) {
                 // `Case(from E e)`: an error E passed on as this enum's case (typed errors, S-99)
-                std::size_t q = i + 2;
-                while (m_toks[q].type != Tok::LBrace && m_toks[q].type != Tok::End) ++q;
-                for (int d = 0; m_toks[q].type != Tok::End; ++q) {
-                    if (m_toks[q].type == Tok::LBrace) ++d;
-                    else if (m_toks[q].type == Tok::RBrace && --d == 0) break;
-                    else if (m_toks[q].type == Tok::Ident && m_toks[q].text == "from" && m_toks[q + 1].type == Tok::Ident &&
-                             m_toks[q - 1].type == Tok::LParen)
+                ForEachBodyToken(i + 2, [&](std::size_t q) {
+                    if (m_toks[q].type == Tok::Ident && m_toks[q].text == "from" && m_toks[q + 1].type == Tok::Ident &&
+                        m_toks[q - 1].type == Tok::LParen)
                         m_enumFrom[m_toks[i + 1].text].insert(m_toks[q + 1].text);
-                }
+                });
             }
             if (t.type == Tok::Ident && (t.text == "class" || t.text == "struct") && m_toks[i + 1].type == Tok::Ident &&
                 m_userClasses.count(m_toks[i + 1].text)) {
@@ -979,16 +975,22 @@ public:
                     if (n) m_genericIfaces[m_toks[i + 1].text] = {n, list};
                 }
                 // one whose methods take or give `Self` is a constraint only (OS2122, T-45; design note 213)
-                std::size_t q = i + 2;
-                while (m_toks[q].type != Tok::LBrace && m_toks[q].type != Tok::End) ++q;
-                for (int d = 0; m_toks[q].type != Tok::End; ++q) {
-                    if (m_toks[q].type == Tok::LBrace) ++d;
-                    else if (m_toks[q].type == Tok::RBrace && --d == 0) break;
-                    else if (m_toks[q].type == Tok::Ident && m_toks[q].text == "Self") m_selfIfaces.insert(m_toks[i + 1].text);
-                }
+                ForEachBodyToken(i + 2, [&](std::size_t q) {
+                    if (m_toks[q].type == Tok::Ident && m_toks[q].text == "Self") m_selfIfaces.insert(m_toks[i + 1].text);
+                });
             }
     }
     std::set<std::string> m_selfIfaces;
+    /// Each token inside the braces of the body that starts at the first `{` from `from` (nested braces included).
+    template <class F> void ForEachBodyToken(std::size_t from, F f) const {
+        std::size_t q = from;
+        while (m_toks[q].type != Tok::LBrace && m_toks[q].type != Tok::End) ++q;
+        for (int d = 0; m_toks[q].type != Tok::End; ++q) {
+            if (m_toks[q].type == Tok::LBrace) ++d;
+            else if (m_toks[q].type == Tok::RBrace && --d == 0) break;
+            else f(q);
+        }
+    }
     std::map<std::string, std::pair<int, std::string>> m_genericIfaces;   // interface -> its type parameters (count, list)
     bool m_inInterface = false;
     /// `Self` written outside an interface and a struct's or class's methods (OS2121), and an interface whose methods

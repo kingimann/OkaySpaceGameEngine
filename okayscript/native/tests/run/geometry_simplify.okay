@@ -1,0 +1,118 @@
+// okay.geometry, part 2: line, ring and polygon simplification by Douglas & Peucker (1973) and Visvalingam & Whyatt
+// (1993). Expected output worked out by hand:
+//
+// Douglas-Peucker on the zig-zag P0 (0,0) P1 (1,2) P2 (2,0) P3 (3,2) P4 (4,0) P5 (5,0.5) P6 (6,0):
+//   P0-P6 lies on y = 0: distances P1 2, P2 0, P3 2, P4 0, P5 0.5; the farthest is P1 (the first of the two at 2).
+//   P1-P6, direction (5,-2), length sqrt(29) = 5.385: cross (5,-2) x (q - P1) = 2qx + 5qy - 12, so P2 8/5.385 = 1.486,
+//     P3 4/5.385 = 0.743, P4 0.743, P5 0.5/5.385 = 0.093 (all project inside the segment); farthest P2.
+//   P2-P6 on y = 0: P3 2, P4 0, P5 0.5; farthest P3.
+//   P3-P6, direction (3,-2), length sqrt(13) = 3.606: 2qx + 3qy - 12 gives P4 4/3.606 = 1.109, P5 0.5/3.606 = 0.139.
+//   P4-P6 on y = 0: P5 0.5.
+//   tolerance 1.0: keeps P1, P2, P3, P4 and drops P5            -> P0 P1 P2 P3 P4 P6
+//   tolerance 1.2: P4 (1.109) is dropped with P5                 -> P0 P1 P2 P3 P6
+//   tolerance 2.0: P1 at exactly 2 is dropped (only farther kept) -> P0 P6
+//   tolerance 0.0: every point not on its segment: P5 (0.5) too   -> all 7
+//
+// Visvalingam-Whyatt on Q0 (0,0) Q1 (1,1) Q2 (2,0) Q3 (4,4) Q4 (6,0) Q5 (7,0.5) Q6 (8,0), effective area = |cross| / 2:
+//   Q1: (1,1) x (2,0) = -2 -> 1;  Q2: (1,-1) x (3,3) = 6 -> 3;  Q3: (2,4) x (4,0) = -16 -> 8;
+//   Q4: (2,-4) x (3,-3.5) = 5 -> 2.5;  Q5: (1,0.5) x (2,0) = -1 -> 0.5.
+//   min area 2: drop Q5 (0.5); Q4 again with Q3, Q6: (2,-4) x (4,-4) = 8 -> 4. Drop Q1 (1); Q2 again with Q0, Q3:
+//     (2,0) x (4,4) = 8 -> 4. Smallest now 4 (Q2) >= 2: stop                -> Q0 Q2 Q3 Q4 Q6
+//   min area 4.5: go on: drop Q2 (4); Q3 with Q0, Q4: (4,4) x (6,0) = -24 -> 12. Drop Q4 (4); Q3 with Q0, Q6:
+//     (4,4) x (8,0) = -32 -> 16 >= 4.5: stop                               -> Q0 Q3 Q6
+// The paper's rule (a recomputed area below the dropped point's takes the dropped point's area), on
+//   R0 (-3,0) R1 (1,0) R2 (2,1) R3 (3,0) R4 (4,5): areas R1 (4,0) x (5,1) = 4 -> 2, R2 (1,1) x (2,0) = -2 -> 1,
+//   R3 (1,-1) x (2,4) = 6 -> 3. Min area 1.5: drop R2 (1); R1 with R0, R3 is (4,0) x (6,0) = 0, raised to 1; R3 with
+//   R1, R4: (2,0) x (3,5) = 10 -> 5. Drop R1 (1 < 1.5); R3 with R0, R4: (6,0) x (7,5) = 30 -> 15: stop -> R0 R3 R4.
+//
+// Rings: (0,0) (2,0) (4,0.1) (6,0) (6,6) (0,6) closed, Douglas-Peucker 0.5: the point farthest from (0,0) is (6,6)
+//   (index 4). First half (0,0)..(6,6): distances to that diagonal (2,0) 1.414, (4,0.1) 2.758, (6,0) 4.243 -> keep (6,0);
+//   (0,0)..(6,0): (4,0.1) is 0.1 away, dropped with (2,0). Second half (6,6) (0,6) (0,0): (0,6) is 4.243 away, kept.
+//   -> (0,0) (6,0) (6,6) (0,6) (0,0).
+//   The thin triangle (0,0) (10,0) (5,0.1): farthest from (0,0) is (10,0); (5,0.1) is 0.1 from (10,0)-(0,0): dropped,
+//   leaving 2 distinct corners: collapsed (empty). Visvalingam with min area 1 runs on it as a line from
+//   (0,0) round to (0,0): (10,0) with (0,0),(5,0.1): |(10,0) x (5,0.1)|/2 = 0.5, (5,0.1) with (10,0),(0,0):
+//   |(-5,0.1) x (-10,0)|/2 = 0.5; both below 1, so both go: collapsed.
+import okay.geometry as g
+
+function Pts(double[] xy) -> List<g.Point> {
+    List<g.Point> r = List<g.Point>()
+    unsigned long i = 0
+    while (i + 1 < xy.length) {
+        r.Push(g.Point(xy[i], xy[i + 1]))
+        i += 2
+    }
+    return r
+}
+
+double[14] zig = [0.0, 0.0, 1.0, 2.0, 2.0, 0.0, 3.0, 2.0, 4.0, 0.0, 5.0, 0.5, 6.0, 0.0]
+var z = Pts(zig)
+print($"DP 1.0: {g.SimplifyDouglasPeucker(z.Items(), 1.0)}")
+print($"DP 1.2: {g.SimplifyDouglasPeucker(z.Items(), 1.2)}")
+print($"DP 2.0: {g.SimplifyDouglasPeucker(z.Items(), 2.0)}")
+print($"DP 2.5: {g.SimplifyDouglasPeucker(z.Items(), 2.5)}")
+print($"DP 0: {g.SimplifyDouglasPeucker(z.Items(), 0.0).Length()} points")
+print($"DP -1: {g.SimplifyDouglasPeucker(z.Items(), -1.0).Length()} points")
+print($"line, DP: {g.SimplifyLine(z.Items(), g.Simplifier.DouglasPeucker, 1.2)}")
+
+double[14] vw = [0.0, 0.0, 1.0, 1.0, 2.0, 0.0, 4.0, 4.0, 6.0, 0.0, 7.0, 0.5, 8.0, 0.0]
+var v = Pts(vw)
+print($"VW 2: {g.SimplifyVisvalingam(v.Items(), 2.0)}")
+print($"VW 4.5: {g.SimplifyVisvalingam(v.Items(), 4.5)}")
+print($"VW 0.5 (nothing below it): {g.SimplifyVisvalingam(v.Items(), 0.5).Length()} points")
+print($"VW 100: {g.SimplifyVisvalingam(v.Items(), 100.0)}")
+double[10] rr = [-3.0, 0.0, 1.0, 0.0, 2.0, 1.0, 3.0, 0.0, 4.0, 5.0]
+print($"VW raised area: {g.SimplifyLine(Pts(rr).Items(), g.Simplifier.Visvalingam, 1.5)}")
+
+// degenerate lines
+List<g.Point> none = List<g.Point>()
+List<g.Point> one = List<g.Point>()
+one.Push(g.Point(1.0, 1.0))
+List<g.Point> same = List<g.Point>()
+for i in 0..5 {
+    same.Push(g.Point(2.0, 2.0))
+}
+print($"empty: {g.SimplifyDouglasPeucker(none.Items(), 1.0)} {g.SimplifyVisvalingam(none.Items(), 1.0)}")
+print($"one: {g.SimplifyDouglasPeucker(one.Items(), 1.0)} {g.SimplifyVisvalingam(one.Items(), 1.0)}")
+print($"all equal: {g.SimplifyDouglasPeucker(same.Items(), 1.0)} {g.SimplifyVisvalingam(same.Items(), 1.0)}")
+print($"all equal as a ring: {g.SimplifyRing(same.Items(), g.Simplifier.DouglasPeucker, 1.0)}")
+
+// rings
+double[12] bump = [0.0, 0.0, 2.0, 0.0, 4.0, 0.1, 6.0, 0.0, 6.0, 6.0, 0.0, 6.0]
+var ring = Pts(bump)
+print($"ring DP 0.5, open input: {g.SimplifyRing(ring.Items(), g.Simplifier.DouglasPeucker, 0.5)}")
+ring.Push(g.Point(0.0, 0.0))
+print($"ring DP 0.5, closed input: {g.SimplifyRing(ring.Items(), g.Simplifier.DouglasPeucker, 0.5)}")
+// Visvalingam on the same ring, min area 1: (2,0) with (0,0),(4,0.1): |(2,0) x (4,0.1)|/2 = 0.1; (4,0.1) with (2,0),(6,0):
+// |(2,0.1) x (4,0)|/2 = 0.2; (6,0) with (4,0.1),(6,6): |(2,-0.1) x (2,5.9)|/2 = (11.8 + 0.2)/2 = 6; the corners (6,6),
+// (0,6) have 18. Drop (2,0) (0.1); (4,0.1) with (0,0),(6,0): |(4,0.1) x (6,0)|/2 = 0.3. Drop (4,0.1) (0.3); (6,0) with
+// (0,0),(6,6): 18. Stop.
+print($"ring VW 1: {g.SimplifyRing(ring.Items(), g.Simplifier.Visvalingam, 1.0)}")
+double[6] thin = [0.0, 0.0, 10.0, 0.0, 5.0, 0.1]
+print($"thin DP 1: {g.SimplifyRing(Pts(thin).Items(), g.Simplifier.DouglasPeucker, 1.0)}")
+print($"thin VW 1: {g.SimplifyRing(Pts(thin).Items(), g.Simplifier.Visvalingam, 1.0)}")
+print($"thin DP 0.01: {g.SimplifyRing(Pts(thin).Items(), g.Simplifier.DouglasPeucker, 0.01)}")
+
+// polygons: the tiny hole (2,2) (2,2.05) (2.05,2) collapses at 0.5 (the farthest point from (2,2) is (2,2.05), and
+// (2.05,2) is 0.05 from (2,2.05)-(2,2)), the exterior keeps its four corners.
+var poly = g.PolygonOf(ring.Copy())
+double[6] tinyHole = [2.0, 2.0, 2.0, 2.05, 2.05, 2.0]
+double[8] bigHole = [1.0, 1.0, 1.0, 4.0, 4.0, 4.0, 4.0, 1.0]
+var th = Pts(tinyHole)
+th.Push(g.Point(2.0, 2.0))
+poly.holes.Push(th)
+poly.holes.Push(Pts(bigHole))
+var sp = g.SimplifyPolygon(poly, g.Simplifier.DouglasPeucker, 0.5)
+if (sp is Has(s)) {
+    print($"polygon: exterior {s.exterior} holes {s.holes.Length()}: {s.holes}")
+}
+var gone = g.SimplifyPolygon(g.PolygonOf(Pts(thin)), g.Simplifier.DouglasPeucker, 1.0)
+print($"collapsed exterior: {gone is None}")
+
+// a long zig-zag (i, i % 2): every point is kept at 0.3 (a skipped point is at least about 0.316 from any chord), and
+// the explicit stack takes the 10000 levels the paper's recursion would need
+List<g.Point> longZig = List<g.Point>()
+for i in 0..10000 {
+    longZig.Push(g.Point(i as double, (i % 2) as double))
+}
+print($"long zig-zag DP 0.3: {g.SimplifyDouglasPeucker(longZig.Items(), 0.3).Length()} DP 1.1: {g.SimplifyDouglasPeucker(longZig.Items(), 1.1).Length()} VW 0.6: {g.SimplifyVisvalingam(longZig.Items(), 0.6).Length()}")

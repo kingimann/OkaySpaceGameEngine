@@ -4,6 +4,7 @@ usage: okayscript [script] [limits] <file.okay|file.okbc> [args...]
        okayscript --compile <file.okay> [-o <file.okbc>]
        okayscript --verify <file.okbc>
        okayscript --disasm <file.okay|file.okbc>
+       okayscript --repl [limits]   an interactive prompt (:help lists its commands)
        okayscript migrate <project folder> [--apply] [--check] [--diff]   (okayscript migrate --help)
        okayscript --version
 Runs the program's top level, then main() if it is defined.

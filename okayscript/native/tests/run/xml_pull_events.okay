@@ -1,0 +1,74 @@
+module xml_pull_events
+import okay.xml
+
+// okay.xml's pull reader (2026-12-12): the events of small documents, one line each: the event's line:column (from 1,
+// columns in bytes), its depth, its kind and what it gives. Worked out by hand from XML 1.0 (Fifth Edition): the
+// prolog's comment and processing instruction (data after the spaces that follow the target), an element's attributes
+// (references put in, CR LF and tab normalized to spaces, section 3.3.3), text with references and line ends (CR LF and
+// a lone CR are LF, section 2.11), a CDATA section as its own event, an empty element giving a start and an end at the
+// same place, a byte order mark (columns count from after it), and the settings that leave events out.
+
+function Shown(string_view s) -> string {
+    return Replace(s, "\n", "\\n")
+}
+
+function Dump(ref xml.Pull r) {
+    try {
+        while (true) {
+            xml.Event e = try r.Next()
+            string line = string()
+            line.Append($"{r.Line()}:{r.Column()} d{r.Depth()} {e}")
+            if (e == xml.Event.StartElement) {
+                line.Append($" {r.Name()}")
+                for k in 0..r.AttributeCount() {
+                    line.Append($" {r.AttributeName(k)}=[{Shown(r.AttributeValue(k))}]")
+                }
+            } else if (e == xml.Event.EndElement) {
+                line.Append($" {r.Name()}")
+            } else if (e == xml.Event.ProcessingInstruction) {
+                line.Append($" {r.Name()} [{Shown(r.Text())}]")
+            } else if (e != xml.Event.EndDocument) {
+                line.Append($" [{Shown(r.Text())}]")
+            }
+            print(line)
+            if (e == xml.Event.EndDocument) {
+                break
+            }
+        }
+    } catch (xml.ReadError e) {
+        print(xml.Describe(e))
+    }
+}
+
+function main() {
+    string d1 = string("<?xml version=\"1.0\"?>\n<!-- c1 -->\n<?pi  some data ?>\n<root a=\"1\" b='x &amp; y'>\n  <e/>\n  t&lt;&#65;<![CDATA[<raw>]]>more<!--in--><?p?></root>\n<!--after-->")
+    var r = xml.PullOf(d1)
+    Dump(ref r)
+    print("-- without space-only text, comments and processing instructions")
+    var q = xml.PullOf(d1)
+    q.SkipSpaceText(true)
+    q.SkipComments(true)
+    q.SkipInstructions(true)
+    Dump(ref q)
+    print("--")
+    var r2 = xml.PullOf("<a>\r\n<b x=\"1\r\n2\t3\"><c/></b>x\ry</a>")
+    Dump(ref r2)
+    print("--")
+    var r3 = xml.PullOf("<r/>")
+    Dump(ref r3)
+    print("--")
+    var r4 = xml.PullOf("\u{FEFF}<r>&#x10000;</r>")
+    Dump(ref r4)
+    print("-- attributes by name, and EndDocument again")
+    var r5 = xml.PullOf("<n id=\"7\" k='v'/>")
+    try {
+        xml.Event e = try r5.Next()
+        print($"{e} {r5.Attribute("id")} {r5.Attribute("k")} [{r5.Attribute("zz", "none")}] {r5.HasAttribute("k")} {r5.HasAttribute("K")}")
+        e = try r5.Next()
+        print($"{e} {r5.Name()} {r5.AttributeCount()}")
+        print(try r5.Next())
+        print(try r5.Next())
+    } catch (xml.ReadError e) {
+        print(xml.Describe(e))
+    }
+}

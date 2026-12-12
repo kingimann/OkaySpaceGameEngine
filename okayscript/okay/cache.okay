@@ -1,0 +1,228 @@
+module okay.cache
+import okay.os
+
+// An in-memory cache with a size bound and optional expiry (2026-12-12): Cache<K, V> keeps at most `capacity` entries
+// and, when full, drops the one used longest ago (least recently used, LRU); an entry may also expire a time after it
+// was put. For tiles, sessions, query results: anything that can be fetched again.
+// How: okay.collections' Map from each key to its slot, and the slots in one List, linked in the order of use (most
+// recent first) by their indices, so a get, a put and an eviction each take constant time apart from the Map's
+// hashing. Expired entries are dropped when they are looked at (and by PurgeExpired). Times are nanoseconds on one
+// clock: the plain calls read os.MonotonicNs(); the ...At calls take the time from the caller (for tests, or a clock
+// of its own). K needs Hash, `==` and Copy(), V needs Copy() (Get gives a copy). A Cache is a plain value for one
+// thread; share one between threads inside a sync.Mutex. Our own code and design.
+
+struct Slot<K, V> {
+    internal K key
+    internal V value
+    internal long expires  // on the cache's clock; 0: never
+    internal long prev     // the slot used just before this one (-1: this is the most recent)
+    internal long next     // the slot used just after (-1: this is the least recent)
+}
+
+public struct Cache<K, V> {
+    Map<K, unsigned long> index
+    List<Slot<K, V>> slots
+    List<unsigned long> free  // slots not in use
+    long head                 // the most recently used slot (-1: empty)
+    long tail                 // the least recently used
+    unsigned long capacity
+    long ttl                  // the default time to live in nanoseconds (0: none)
+    unsigned long hits
+    unsigned long misses
+    unsigned long evictions
+    unsigned long expirations
+
+    // A cache of at most `maxEntries` entries (a panic for 0), whose entries live `ttlNs` nanoseconds after they are put
+    // (0, the default: until they are evicted or removed).
+    public constructor(unsigned long maxEntries, long ttlNs = 0) {
+        if (maxEntries == 0) {
+            panic("a Cache needs room for at least 1 entry")
+        }
+        index = Map<K, unsigned long>()
+        slots = List<Slot<K, V>>()
+        free = List<unsigned long>()
+        head = -1
+        tail = -1
+        capacity = maxEntries
+        ttl = if (ttlNs > 0) ttlNs else 0
+    }
+
+    // A copy of the value of `key`, now the most recently used, or None when it is missing or has expired (a miss).
+    public function Get(ref this, K key) -> V? {
+        return this.GetAt(key, os.MonotonicNs())
+    }
+    public function GetAt(ref this, K key, long nowNs) -> V? {
+        long s = this.Live(key, nowNs)
+        if (s < 0) {
+            misses++
+            return None
+        }
+        hits++
+        this.ToFront(s as unsigned long)
+        return slots[s as unsigned long].value.Copy()
+    }
+    // Is `key` there and not expired? (Not counted as a hit or a miss; its place in the order is kept.)
+    public function Contains(ref this, K key) -> bool {
+        return this.Live(key, os.MonotonicNs()) >= 0
+    }
+    public function ContainsAt(ref this, K key, long nowNs) -> bool {
+        return this.Live(key, nowNs) >= 0
+    }
+
+    // Put `value` for `key` with the cache's time to live; the entry becomes the most recently used. When the cache is
+    // full and the key is new, the least recently used entry is dropped first. True when an entry was dropped for it.
+    public function Put(ref this, K key, own V value) -> bool {
+        return this.PutAt(key, value, os.MonotonicNs(), ttl)
+    }
+    // Put with its own time to live (`ttlNs` nanoseconds; 0: none) on the cache's clock.
+    public function PutFor(ref this, K key, own V value, long ttlNs) -> bool {
+        return this.PutAt(key, value, os.MonotonicNs(), ttlNs)
+    }
+    // Put at `nowNs`, living `ttlNs` nanoseconds (0: none).
+    public function PutAt(ref this, K key, own V value, long nowNs, long ttlNs) -> bool {
+        long expires = if (ttlNs > 0) nowNs + ttlNs else 0
+        if (index.Has(key)) {
+            unsigned long s = index.Get(key)
+            slots.At(s).value = value
+            slots.At(s).expires = expires
+            this.ToFront(s)
+            return false
+        }
+        bool dropped = false
+        if (index.Length() >= capacity) {
+            this.Drop(tail as unsigned long)
+            evictions++
+            dropped = true
+        }
+        unsigned long s = 0
+        if (free.Length() > 0) {
+            s = free.Pop()
+            slots.At(s) = Slot<K, V> { key = key.Copy(), value = value, expires = expires, prev = -1, next = -1 }
+        } else {
+            s = slots.Length()
+            slots.Push(Slot<K, V> { key = key.Copy(), value = value, expires = expires, prev = -1, next = -1 })
+        }
+        index.Set(key.Copy(), s)
+        this.LinkFront(s)
+        return dropped
+    }
+
+    // Remove `key`: false when it was not there.
+    public function Remove(ref this, K key) -> bool {
+        if (!index.Has(key)) {
+            return false
+        }
+        this.Drop(index.Get(key))
+        return true
+    }
+    // Remove every entry (the counts stay).
+    public function Clear(ref this) {
+        index = Map<K, unsigned long>()
+        slots = List<Slot<K, V>>()
+        free = List<unsigned long>()
+        head = -1
+        tail = -1
+    }
+    // Drop every entry that has expired at `nowNs`: how many.
+    public function PurgeExpired(ref this, long nowNs) -> unsigned long {
+        unsigned long n = 0
+        long s = head
+        while (s >= 0) {
+            long after = slots[s as unsigned long].next
+            long e = slots[s as unsigned long].expires
+            if (e != 0 && e <= nowNs) {
+                this.Drop(s as unsigned long)
+                expirations++
+                n++
+            }
+            s = after
+        }
+        return n
+    }
+    // The keys, most recently used first (expired ones too, until they are looked at).
+    public function Keys(this) -> List<K> {
+        List<K> out = List<K>()
+        long s = head
+        while (s >= 0) {
+            out.Push(slots[s as unsigned long].key.Copy())
+            s = slots[s as unsigned long].next
+        }
+        return out
+    }
+    public function Length(this) -> unsigned long {
+        return index.Length()
+    }
+    public function Capacity(this) -> unsigned long {
+        return capacity
+    }
+    // Gets that found a live entry; gets that did not; entries dropped to make room; entries dropped because they
+    // expired.
+    public function Hits(this) -> unsigned long {
+        return hits
+    }
+    public function Misses(this) -> unsigned long {
+        return misses
+    }
+    public function Evictions(this) -> unsigned long {
+        return evictions
+    }
+    public function Expirations(this) -> unsigned long {
+        return expirations
+    }
+
+    // The slot of `key` when it is there and not expired at `nowNs`, else -1 (an expired one is dropped here).
+    function Live(ref this, K key, long nowNs) -> long {
+        if (!index.Has(key)) {
+            return -1
+        }
+        unsigned long s = index.Get(key)
+        long e = slots[s].expires
+        if (e != 0 && e <= nowNs) {
+            this.Drop(s)
+            expirations++
+            return -1
+        }
+        return s as long
+    }
+    // Take slot `s` out of the order and the index, and keep it for reuse (its key and value are cleaned up when it
+    // is used again).
+    function Drop(ref this, unsigned long s) {
+        this.Unlink(s)
+        index.Remove(slots[s].key)
+        free.Push(s)
+    }
+    function Unlink(ref this, unsigned long s) {
+        long p = slots[s].prev
+        long n = slots[s].next
+        if (p >= 0) {
+            slots.At(p as unsigned long).next = n
+        } else {
+            head = n
+        }
+        if (n >= 0) {
+            slots.At(n as unsigned long).prev = p
+        } else {
+            tail = p
+        }
+        slots.At(s).prev = -1
+        slots.At(s).next = -1
+    }
+    function LinkFront(ref this, unsigned long s) {
+        slots.At(s).prev = -1
+        slots.At(s).next = head
+        if (head >= 0) {
+            slots.At(head as unsigned long).prev = s as long
+        }
+        head = s as long
+        if (tail < 0) {
+            tail = s as long
+        }
+    }
+    function ToFront(ref this, unsigned long s) {
+        if (head == s as long) {
+            return
+        }
+        this.Unlink(s)
+        this.LinkFront(s)
+    }
+}

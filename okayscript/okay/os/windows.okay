@@ -849,3 +849,19 @@ public function TempFolder(ref string out) {
     }
     out = string("C:\\Windows")
 }
+
+// ---- signals (okay.os.WatchSignals, 2026-12-12): not supported on Windows yet. Windows has no signals to block and
+// read; its console events (Ctrl+C, closing the window, log-off, shut-down) come to a handler that
+// SetConsoleCtrlHandler registers, which Windows calls on a new thread of its own, and the language cannot give
+// kernel32 such a callback yet. So every call gives -95 (EOPNOTSUPP: okay.os's IoError.NotSupported).
+public function SignalWatchOpen(unsigned long set) -> long {
+    return -95
+}
+public function SignalWatchWait(long handle, long ms) -> long {
+    return -95
+}
+public function SignalWatchClose(long handle) {
+}
+public function SendSignal(long pid, long number) -> long {
+    return -95
+}

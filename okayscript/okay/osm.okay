@@ -1,0 +1,1258 @@
+module okay.osm
+import okay.protobuf
+import okay.io
+import okay.fs as fs
+import okay.os as os
+import okay.text
+
+// okay.osm: OpenStreetMap data in the PBF format (".osm.pbf"), written from the OpenStreetMap wiki page "PBF Format"
+// (its message definitions fileformat.proto and osmformat.proto as the page shows them, and its text on framing, limits,
+// features, coordinates and the string table). The wire format is okay.protobuf's.
+//
+// A file is a run of blocks, each: 4 bytes, big-endian, the length of a BlobHeader; the BlobHeader (type = 1 string,
+// indexdata = 2 bytes, datasize = 3 int32); then a Blob of datasize bytes (raw = 1 bytes, raw_size = 2 int32, zlib_data
+// = 3, lzma_data = 4, OBSOLETE_bzip2_data = 5, lz4_data = 6, zstd_data = 7; one of the data fields). A BlobHeader must
+// be less than 64 KiB and a Blob's uncompressed data less than 32 MiB. The first block is "OSMHeader" (a HeaderBlock:
+// bbox = 1 (HeaderBBox left = 1, right = 2, top = 3, bottom = 4, sint64 nanodegrees), required_features = 4,
+// optional_features = 5, writingprogram = 16, source = 17, osmosis_replication_timestamp = 32, ..._sequence_number = 33,
+// ..._base_url = 34); the others are "OSMData" (a PrimitiveBlock: stringtable = 1 (StringTable s = 1, repeated bytes;
+// index 0 is the empty string, never a real one), primitivegroup = 2, granularity = 17 (default 100), date_granularity
+// = 18 (default 1000), lat_offset = 19, lon_offset = 20 (default 0)). A block type the reader does not know is skipped.
+// A required feature the reader does not know is refused: this one knows "OsmSchema-V0.6", "DenseNodes" and
+// "HistoricalInformation" (it gives the `visible` flag).
+//
+// A PrimitiveGroup has nodes = 1, dense = 2, ways = 3, relations = 4 or changesets = 5 (skipped). Node: id = 1 sint64,
+// keys = 2 and vals = 3 (packed uint32 string indexes), info = 4, lat = 8 and lon = 9 sint64. DenseNodes: id = 1, lat =
+// 8, lon = 9 (packed sint64, each the difference from the one before), denseinfo = 5, keys_vals = 10 (packed uint32:
+// per node key, value, key, value ... and a 0). Way: id = 1, keys = 2, vals = 3, info = 4, refs = 8 (packed sint64
+// differences), lat = 9 and lon = 10 (the same, with "LocationsOnWays"). Relation: id = 1, keys = 2, vals = 3, info =
+// 4, roles_sid = 8 (packed int32 string indexes), memids = 9 (packed sint64 differences), types = 10 (packed MemberType:
+// NODE 0, WAY 1, RELATION 2). Info: version = 1 int32 (default -1), timestamp = 2 int64, changeset = 3 int64, uid = 4
+// int32, user_sid = 5 uint32, visible = 6 bool; DenseInfo: the same numbers, packed, with timestamp, changeset, uid and
+// user_sid as differences (sint64, sint64, sint32, sint32). A coordinate in degrees is 1e-9 * (offset + granularity *
+// value); a time in milliseconds is timestamp * date_granularity.
+//
+//   osm.Reader r = try osm.Open("map.osm.pbf")      r.header.required ...
+//   while (try r.Next()) { match (r.element.kind) { Node => r.element.lat ... Way => r.element.refs ... } }
+//   var w = osm.Writer()   w.WriteHeader("me")   w.AddNode(1, lat, lon, tags)  ...  w.Flush()   w.AsStr() -> the file
+//
+// The reader reads one block at a time (memory: one block, raw and decompressed, and its lists), and gives one element
+// at a time in `r.element`, whose lists are reused. Its tags, member roles and user names are views into the block's
+// string table: they stay good until the next call of Next (copy them with string(..) to keep them). Compressed blocks
+// need a Decompressor given to the reader (okay.compress, not yet in the library, will give one for zlib); without one a
+// zlib block is the error NoDecompressor. Input is untrusted: every length, index and count is checked, and no input
+// makes the reader panic or read outside its bytes. Our own code.
+
+// The limits the PBF Format page sets ("must be less than").
+public const unsigned long MAX_BLOB_HEADER = 65536
+public const unsigned long MAX_BLOB = 33554432
+
+// What is wrong with a file.
+public enum ErrorKind {
+    Truncated,          // the file ends inside a length, a BlobHeader or a Blob
+    HeaderTooBig,       // a BlobHeader of 64 KiB or more
+    BlobTooBig,         // a Blob, or its uncompressed data, of 32 MiB or more
+    BadBlob,            // a BlobHeader without type or size, a Blob with no data or two kinds of data
+    OutOfOrder,         // no OSMHeader block first, or a second one
+    UnknownFeature,     // a required feature this reader does not know
+    NoDecompressor,     // a zlib block and no Decompressor
+    Unsupported,        // lzma, bzip2, lz4 or zstd data
+    DecompressFailed,   // the Decompressor refused the data or gave another size than raw_size
+    BadStringIndex,     // a string index past the block's string table
+    KeysValsMismatch,   // keys and vals of different lengths
+    BadDenseTags,       // DenseNodes keys_vals without its 0 after a node, or with a key and no value
+    LengthMismatch,     // lists that go together (ids and coordinates, members' ids, roles and types) of different lengths
+    BadMemberType,      // a member type other than 0, 1, 2
+    MissingField        // a node without lat or lon, an element without id
+}
+
+public function KindText(ErrorKind k) -> string_view {
+    return match (k) {
+        Truncated => "the file ends inside a block"
+        HeaderTooBig => "a BlobHeader of 64 KiB or more"
+        BlobTooBig => "a Blob of 32 MiB or more"
+        BadBlob => "a malformed BlobHeader or Blob"
+        OutOfOrder => "blocks out of order"
+        UnknownFeature => "a required feature this reader does not know"
+        NoDecompressor => "zlib blobs need okay.compress (not yet in the library)"
+        Unsupported => "a compression this reader does not take"
+        DecompressFailed => "the decompressed data is wrong"
+        BadStringIndex => "a string index past the string table"
+        KeysValsMismatch => "keys and vals have different lengths"
+        BadDenseTags => "bad DenseNodes keys_vals"
+        LengthMismatch => "lists that go together have different lengths"
+        BadMemberType => "a member type other than node, way, relation"
+        MissingField => "a required field is missing"
+    }
+}
+
+// What the reader throws: a file error, a wire-format error in a block (its offset counts from the start of the block's
+// decompressed bytes; Reader.BlobOffset says which block), or a mistake of the format with the file offset of its block
+// (where the block's 4-byte length is) and what it was.
+public enum Error {
+    Io(from os.IoError e),
+    Wire(from protobuf.ReadError e),
+    Invalid(ErrorKind kind, unsigned long blob, string detail)
+}
+
+// One line of text for an error.
+public function Describe(Error e) -> string {
+    string out = string()
+    match (e) {
+        Io(io) => out.Append($"osm: file error {io}")
+        Wire(w) => {
+            out.Append("osm: protobuf: ")
+            out.Append(protobuf.Describe(w).AsStr())
+        }
+        Invalid(kind, blob, detail) => {
+            out.Append($"osm: block at byte {blob}: {KindText(kind)}")
+            if (detail.Length() > 0) {
+                out.Append(": ")
+                out.Append(detail.AsStr())
+            }
+        }
+    }
+    return out
+}
+
+// Turns compressed block data into its raw bytes. Zlib gets a zlib stream (RFC 1950) and the size the Blob says the
+// result has; it appends the bytes to `out` and gives false when the data is bad.
+public interface Decompressor {
+    function Zlib(this, string_view data, unsigned long rawSize, ref string out) -> bool
+}
+
+public enum Kind {
+    Node,
+    Way,
+    Relation
+}
+
+public enum MemberType {
+    Node = 0,
+    Way = 1,
+    Relation = 2
+}
+
+// A tag. Read: views into the block's string table (good until the next Next).
+public struct Tag {
+    public string_view key
+    public string_view value
+}
+
+// A relation member: what it is, its id, its role (a view, as for Tag).
+public struct Member {
+    public MemberType type
+    public long id
+    public string_view role
+}
+
+// Metadata of an element, when the file has it (`present`). timestamp is in milliseconds since 1970 (timestamp *
+// date_granularity); version is -1 when not given; visible is true when not given.
+public struct Info {
+    public bool present
+    public int version
+    public long timestamp
+    public long changeset
+    public int uid
+    public string_view user
+    public bool visible
+}
+
+// The element Next has read. Nodes: id, latNano and lonNano (exact, in nanodegrees: offset + granularity * value), lat
+// and lon (degrees), tags. Ways: id, refs (node ids), refLatNano and refLonNano (the nodes' places, only with
+// "LocationsOnWays", else empty), tags. Relations: id, members, tags.
+public struct Element {
+    public Kind kind
+    public long id
+    public long latNano
+    public long lonNano
+    public double lat
+    public double lon
+    public List<Tag> tags
+    public List<long> refs
+    public List<long> refLatNano
+    public List<long> refLonNano
+    public List<Member> members
+    public Info info
+
+    public constructor() {
+        kind = Kind.Node
+        tags = List<Tag>()
+        refs = List<long>()
+        refLatNano = List<long>()
+        refLonNano = List<long>()
+        members = List<Member>()
+    }
+    // The value of tag `key`, if the element has it.
+    public function Get(this, string_view key) -> string_view? {
+        foreach (t in tags) {
+            if (t.key == key) {
+                return t.value
+            }
+        }
+        return None
+    }
+}
+
+// What the OSMHeader block says. Bounding box in nanodegrees (when hasBBox). Replication fields are 0 or empty when
+// not given.
+public struct Header {
+    public bool hasBBox
+    public long left
+    public long right
+    public long top
+    public long bottom
+    public List<string> required
+    public List<string> optional
+    public string writingProgram
+    public string source
+    public long replicationTimestamp
+    public long replicationSequence
+    public string replicationBaseUrl
+
+    public constructor() {
+        required = List<string>()
+        optional = List<string>()
+        writingProgram = string()
+        source = string()
+        replicationBaseUrl = string()
+    }
+}
+
+// Whether a required feature is one this reader knows.
+public function KnowsFeature(string_view f) -> bool {
+    return f == "OsmSchema-V0.6" || f == "DenseNodes" || f == "HistoricalInformation"
+}
+
+// The bytes of the file: where they come from, and the current block as read and decompressed.
+struct Source {
+    internal io.Reader file
+    internal bool fromFile
+    internal string_view memory
+    internal unsigned long memoryAt
+    internal unsigned long fileAt        // the offset of the next block
+    internal unsigned long blobAt        // the offset of the current block
+    internal bool hasDecompressor
+    internal Decompressor? decompressor
+    internal string blob                 // the current block's BlobHeader and Blob as read
+    internal string raw                  // its decompressed data (compressed blocks)
+    internal string_view block           // the block's raw bytes (in blob or raw)
+    internal string type                 // the block's type
+
+    internal constructor() {
+        file = io.Reader(fs.File())
+        decompressor = None
+        blob = string()
+        raw = string()
+        type = string()
+    }
+
+    // Up to n more bytes from the file into `blob`: how many.
+    internal function Take(ref this, unsigned long n) -> unsigned long throws os.IoError {
+        if (fromFile) {
+            return try file.ReadBytes(ref blob, n)
+        }
+        unsigned long left = memory.length - memoryAt
+        unsigned long k = if (n < left) n else left
+        blob.Append(text.ByteRange(memory, memoryAt, memoryAt + k))
+        memoryAt += k
+        return k
+    }
+
+    internal function Fail(this, ErrorKind kind, string_view detail) -> Error {
+        return Error.Invalid(kind, blobAt, string(detail))
+    }
+
+    // Reads the next block (type and raw bytes in `type` and `block`): false at the end of the file.
+    internal function NextBlock(ref this) -> bool throws Error {
+        blobAt = fileAt
+        blob.Clear()
+        unsigned long got = try Take(4)
+        if (got == 0) {
+            return false
+        }
+        if (got < 4) {
+            throw Fail(ErrorKind.Truncated, "inside the 4-byte length")
+        }
+        string_view b4 = blob.AsStr()
+        unsigned long hlen = ((b4[0] as unsigned long) << 24) | ((b4[1] as unsigned long) << 16) |
+            ((b4[2] as unsigned long) << 8) | (b4[3] as unsigned long)
+        if (hlen >= MAX_BLOB_HEADER) {
+            throw Error.Invalid(ErrorKind.HeaderTooBig, blobAt, $"{hlen} bytes")
+        }
+        blob.Clear()
+        if ((try Take(hlen)) < hlen) {
+            throw Fail(ErrorKind.Truncated, "inside a BlobHeader")
+        }
+        string t = string()
+        bool hasType = false
+        bool hasSize = false
+        long size = 0
+        protobuf.Reader h = protobuf.Reader(blob.AsStr())
+        while (try h.Next()) {
+            match (h.Number()) {
+                1 => {
+                    t.Append(try h.ReadBytes())
+                    hasType = true
+                }
+                3 => {
+                    size = (try h.ReadInt32()) as long
+                    hasSize = true
+                }
+                _ => {}
+            }
+        }
+        if (!hasType || !hasSize || size < 0) {
+            throw Fail(ErrorKind.BadBlob, "a BlobHeader needs a type and a datasize of 0 or more")
+        }
+        if ((size as unsigned long) >= MAX_BLOB) {
+            throw Error.Invalid(ErrorKind.BlobTooBig, blobAt, $"datasize {size}")
+        }
+        type = t
+        unsigned long need = size as unsigned long
+        if ((try Take(need)) < need) {
+            throw Fail(ErrorKind.Truncated, "the Blob goes past the end of the file")
+        }
+        fileAt = blobAt + 4 + hlen + need
+        try OpenBlob(hlen)
+        return true
+    }
+
+    // The Blob at blob[start..]: sets `block` to its raw bytes. A block of a type the reader does not read is not
+    // decompressed (it is only skipped).
+    internal function OpenBlob(ref this, unsigned long start) throws Error {
+        block = ""
+        if (type.AsStr() != "OSMHeader" && type.AsStr() != "OSMData") {
+            return
+        }
+        string_view b = text.ByteRange(blob.AsStr(), start, blob.Length())
+        protobuf.Reader r = protobuf.Reader(b)
+        unsigned long kinds = 0
+        unsigned int which = 0
+        bool hasRawSize = false
+        long rawSize = 0
+        string_view data = ""
+        while (try r.Next()) {
+            unsigned int n = r.Number()
+            if (n == 2) {
+                rawSize = (try r.ReadInt32()) as long
+                hasRawSize = true
+            } else if (n == 1 || (n >= 3 && n <= 7)) {
+                data = try r.ReadBytes()
+                kinds++
+                which = n
+            }
+        }
+        if (kinds != 1) {
+            throw Fail(ErrorKind.BadBlob, "a Blob needs exactly one data field")
+        }
+        if (which >= 4) {
+            string name = match (which) {
+                4 => string("lzma_data")
+                5 => string("OBSOLETE_bzip2_data")
+                6 => string("lz4_data")
+                _ => string("zstd_data")
+            }
+            throw Error.Invalid(ErrorKind.Unsupported, blobAt, name)
+        }
+        if (which == 1) {
+            if (data.length >= MAX_BLOB) {
+                throw Error.Invalid(ErrorKind.BlobTooBig, blobAt, $"raw data of {data.length} bytes")
+            }
+            block = data
+            return
+        }
+        if (!hasRawSize || rawSize < 0) {
+            throw Fail(ErrorKind.BadBlob, "a zlib Blob needs its raw_size")
+        }
+        if ((rawSize as unsigned long) >= MAX_BLOB) {
+            throw Error.Invalid(ErrorKind.BlobTooBig, blobAt, $"raw_size {rawSize}")
+        }
+        if (!hasDecompressor) {
+            throw Fail(ErrorKind.NoDecompressor, "give the reader a Decompressor")
+        }
+        string out = string()
+        out.Reserve(rawSize as unsigned long)
+        bool ok = false
+        match (decompressor) {
+            Has(d) => ok = d.Zlib(data, rawSize as unsigned long, ref out)
+            None => {}
+        }
+        if (!ok) {
+            throw Fail(ErrorKind.DecompressFailed, "the Decompressor refused the zlib data")
+        }
+        if (out.Length() != (rawSize as unsigned long)) {
+            throw Error.Invalid(ErrorKind.DecompressFailed, blobAt, $"{out.Length()} bytes, raw_size says {rawSize}")
+        }
+        raw = out
+        block = raw.AsStr()
+    }
+}
+
+// A packed sint64 field of differences, added up onto the end of `out` (scratch: room to decode into).
+function Deltas(protobuf.Reader r, ref List<unsigned long> scratch, ref List<long> out) throws Error {
+    scratch.Clear()
+    try r.ReadPackedVarints(ref scratch)
+    long acc = if (out.Length() > 0) out[out.Length() - 1] else 0
+    foreach (u in scratch) {
+        acc = acc +% protobuf.UnZigZag64(u)
+        out.Push(acc)
+    }
+}
+
+// What is known about the current OSMData block, and the decoding of its elements.
+struct Block {
+    internal List<string_view> strings
+    internal unsigned long blobAt
+    internal long granularity
+    internal long dateGranularity
+    internal long latOffset
+    internal long lonOffset
+    // a DenseNodes being read, node by node
+    internal bool inDense
+    internal unsigned long denseAt
+    internal unsigned long denseKV
+    internal List<long> dIds
+    internal List<long> dLats
+    internal List<long> dLons
+    internal List<unsigned int> dKV
+    internal bool dInfo
+    internal List<long> dVersion
+    internal List<long> dTime
+    internal List<long> dChangeset
+    internal List<long> dUid
+    internal List<long> dUser
+    internal List<long> dVisible
+    // reused while reading one element
+    internal List<unsigned long> scratch
+    internal List<unsigned int> keys
+    internal List<unsigned int> vals
+    internal List<unsigned int> roles
+    internal List<unsigned int> types
+    internal List<long> ids
+
+    internal constructor() {
+        strings = List<string_view>()
+        granularity = 100
+        dateGranularity = 1000
+        dIds = List<long>()
+        dLats = List<long>()
+        dLons = List<long>()
+        dKV = List<unsigned int>()
+        dVersion = List<long>()
+        dTime = List<long>()
+        dChangeset = List<long>()
+        dUid = List<long>()
+        dUser = List<long>()
+        dVisible = List<long>()
+        scratch = List<unsigned long>()
+        keys = List<unsigned int>()
+        vals = List<unsigned int>()
+        roles = List<unsigned int>()
+        types = List<unsigned int>()
+        ids = List<long>()
+    }
+
+    internal function String(this, unsigned long i) -> string_view throws Error {
+        if (i >= strings.Length()) {
+            throw Error.Invalid(ErrorKind.BadStringIndex, blobAt, $"index {i}, the table has {strings.Length()}")
+        }
+        return strings[i]
+    }
+
+    internal function Fail(this, ErrorKind kind, string_view detail) -> Error {
+        return Error.Invalid(kind, blobAt, string(detail))
+    }
+
+    // keys and vals into e.tags.
+    internal function Tags(this, ref Element e) throws Error {
+        if (keys.Length() != vals.Length()) {
+            throw Error.Invalid(ErrorKind.KeysValsMismatch, blobAt, $"{keys.Length()} keys, {vals.Length()} vals")
+        }
+        for i in 0..keys.Length() {
+            string_view k = try String(keys[i] as unsigned long)
+            string_view v = try String(vals[i] as unsigned long)
+            e.tags.Push(Tag { key = k, value = v })
+        }
+    }
+
+    internal function Start(ref this, ref Element e, Kind kind) {
+        e.kind = kind
+        e.id = 0
+        e.latNano = 0
+        e.lonNano = 0
+        e.lat = 0.0
+        e.lon = 0.0
+        e.tags.Clear()
+        e.refs.Clear()
+        e.refLatNano.Clear()
+        e.refLonNano.Clear()
+        e.members.Clear()
+        e.info = Info { present = false, version = -1, timestamp = 0, changeset = 0, uid = 0, user = "", visible = true }
+        keys.Clear()
+        vals.Clear()
+    }
+
+    internal function SetPlace(this, ref Element e, long la, long lo) {
+        e.latNano = latOffset +% granularity *% la
+        e.lonNano = lonOffset +% granularity *% lo
+        e.lat = (e.latNano as double) * 0.000000001
+        e.lon = (e.lonNano as double) * 0.000000001
+    }
+
+    internal function ReadInfo(this, protobuf.Reader m, ref Element e) throws Error {
+        protobuf.Reader r = m
+        e.info.present = true
+        while (try r.Next()) {
+            match (r.Number()) {
+                1 => e.info.version = try r.ReadInt32()
+                2 => e.info.timestamp = (try r.ReadInt64()) *% dateGranularity
+                3 => e.info.changeset = try r.ReadInt64()
+                4 => e.info.uid = try r.ReadInt32()
+                5 => e.info.user = try String((try r.ReadUInt32()) as unsigned long)
+                6 => e.info.visible = try r.ReadBool()
+                _ => {}
+            }
+        }
+    }
+
+    internal function ReadNode(ref this, protobuf.Reader m, ref Element e) throws Error {
+        Start(ref e, Kind.Node)
+        protobuf.Reader r = m
+        bool hasId = false
+        bool hasLat = false
+        bool hasLon = false
+        long la = 0
+        long lo = 0
+        while (try r.Next()) {
+            match (r.Number()) {
+                1 => {
+                    e.id = try r.ReadSInt64()
+                    hasId = true
+                }
+                2 => try r.ReadPackedUInt32(ref keys)
+                3 => try r.ReadPackedUInt32(ref vals)
+                4 => try ReadInfo(try r.ReadMessage(), ref e)
+                8 => {
+                    la = try r.ReadSInt64()
+                    hasLat = true
+                }
+                9 => {
+                    lo = try r.ReadSInt64()
+                    hasLon = true
+                }
+                _ => {}
+            }
+        }
+        if (!hasId || !hasLat || !hasLon) {
+            throw Fail(ErrorKind.MissingField, "a Node needs id, lat and lon")
+        }
+        try Tags(ref e)
+        SetPlace(ref e, la, lo)
+    }
+
+    internal function ReadWay(ref this, protobuf.Reader m, ref Element e) throws Error {
+        Start(ref e, Kind.Way)
+        protobuf.Reader r = m
+        bool hasId = false
+        while (try r.Next()) {
+            match (r.Number()) {
+                1 => {
+                    e.id = try r.ReadInt64()
+                    hasId = true
+                }
+                2 => try r.ReadPackedUInt32(ref keys)
+                3 => try r.ReadPackedUInt32(ref vals)
+                4 => try ReadInfo(try r.ReadMessage(), ref e)
+                8 => try Deltas(r, ref scratch, ref e.refs)
+                9 => try Deltas(r, ref scratch, ref e.refLatNano)
+                10 => try Deltas(r, ref scratch, ref e.refLonNano)
+                _ => {}
+            }
+        }
+        if (!hasId) {
+            throw Fail(ErrorKind.MissingField, "a Way needs an id")
+        }
+        try Tags(ref e)
+        unsigned long n = e.refs.Length()
+        unsigned long nLat = e.refLatNano.Length()
+        unsigned long nLon = e.refLonNano.Length()
+        if (nLat != nLon || (nLat != 0 && nLat != n)) {
+            throw Error.Invalid(ErrorKind.LengthMismatch, blobAt, $"way {e.id}: {n} refs, {nLat} lat, {nLon} lon")
+        }
+        for i in 0..nLat {
+            e.refLatNano.At(i) = latOffset +% granularity *% e.refLatNano[i]
+            e.refLonNano.At(i) = lonOffset +% granularity *% e.refLonNano[i]
+        }
+    }
+
+    internal function ReadRelation(ref this, protobuf.Reader m, ref Element e) throws Error {
+        Start(ref e, Kind.Relation)
+        protobuf.Reader r = m
+        bool hasId = false
+        ids.Clear()
+        roles.Clear()
+        types.Clear()
+        while (try r.Next()) {
+            match (r.Number()) {
+                1 => {
+                    e.id = try r.ReadInt64()
+                    hasId = true
+                }
+                2 => try r.ReadPackedUInt32(ref keys)
+                3 => try r.ReadPackedUInt32(ref vals)
+                4 => try ReadInfo(try r.ReadMessage(), ref e)
+                8 => try r.ReadPackedUInt32(ref roles)
+                9 => try Deltas(r, ref scratch, ref ids)
+                10 => try r.ReadPackedUInt32(ref types)
+                _ => {}
+            }
+        }
+        if (!hasId) {
+            throw Fail(ErrorKind.MissingField, "a Relation needs an id")
+        }
+        try Tags(ref e)
+        if (ids.Length() != roles.Length() || ids.Length() != types.Length()) {
+            throw Error.Invalid(ErrorKind.LengthMismatch, blobAt,
+                $"relation {e.id}: {ids.Length()} memids, {roles.Length()} roles_sid, {types.Length()} types")
+        }
+        for i in 0..ids.Length() {
+            unsigned int tn = types[i]
+            if (tn > 2) {
+                throw Error.Invalid(ErrorKind.BadMemberType, blobAt, $"relation {e.id}: type {tn}")
+            }
+            MemberType t = if (tn == 0) MemberType.Node else if (tn == 1) MemberType.Way else MemberType.Relation
+            string_view role = try String(roles[i] as unsigned long)
+            e.members.Push(Member { type = t, id = ids[i], role = role })
+        }
+    }
+
+    internal function StartDense(ref this, protobuf.Reader m) throws Error {
+        protobuf.Reader r = m
+        dIds.Clear()
+        dLats.Clear()
+        dLons.Clear()
+        dKV.Clear()
+        dVersion.Clear()
+        dTime.Clear()
+        dChangeset.Clear()
+        dUid.Clear()
+        dUser.Clear()
+        dVisible.Clear()
+        dInfo = false
+        while (try r.Next()) {
+            match (r.Number()) {
+                1 => try Deltas(r, ref scratch, ref dIds)
+                5 => {
+                    dInfo = true
+                    protobuf.Reader d = try r.ReadMessage()
+                    while (try d.Next()) {
+                        match (d.Number()) {
+                            1 => {
+                                scratch.Clear()
+                                try d.ReadPackedVarints(ref scratch)
+                                for k in 0..scratch.Length() {
+                                    dVersion.Push(((scratch[k] as unsigned int) as int) as long)
+                                }
+                            }
+                            2 => try Deltas(d, ref scratch, ref dTime)
+                            3 => try Deltas(d, ref scratch, ref dChangeset)
+                            4 => try Deltas(d, ref scratch, ref dUid)
+                            5 => try Deltas(d, ref scratch, ref dUser)
+                            6 => {
+                                scratch.Clear()
+                                try d.ReadPackedVarints(ref scratch)
+                                for k in 0..scratch.Length() {
+                                    dVisible.Push(if (scratch[k] != 0) 1 else 0)
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                8 => try Deltas(r, ref scratch, ref dLats)
+                9 => try Deltas(r, ref scratch, ref dLons)
+                10 => try r.ReadPackedUInt32(ref dKV)
+                _ => {}
+            }
+        }
+        unsigned long n = dIds.Length()
+        if (dLats.Length() != n || dLons.Length() != n) {
+            throw Error.Invalid(ErrorKind.LengthMismatch, blobAt,
+                $"DenseNodes: {n} ids, {dLats.Length()} lat, {dLons.Length()} lon")
+        }
+        if (dInfo) {
+            if (!SameOrNone(dVersion.Length(), n) || !SameOrNone(dTime.Length(), n) ||
+                !SameOrNone(dChangeset.Length(), n) || !SameOrNone(dUid.Length(), n) ||
+                !SameOrNone(dUser.Length(), n) || !SameOrNone(dVisible.Length(), n)) {
+                throw Error.Invalid(ErrorKind.LengthMismatch, blobAt, $"DenseInfo lists do not match {n} ids")
+            }
+        }
+        denseAt = 0
+        denseKV = 0
+        inDense = true
+    }
+
+    // The next node of the DenseNodes into e: false when they are all read.
+    internal function DenseNode(ref this, ref Element e) -> bool throws Error {
+        if (denseAt >= dIds.Length()) {
+            if (denseKV < dKV.Length()) {
+                throw Fail(ErrorKind.BadDenseTags, "keys_vals goes on after the last node")
+            }
+            inDense = false
+            return false
+        }
+        Start(ref e, Kind.Node)
+        unsigned long i = denseAt
+        denseAt++
+        e.id = dIds[i]
+        SetPlace(ref e, dLats[i], dLons[i])
+        if (dKV.Length() > 0) {
+            // key, value ... then 0
+            while (true) {
+                if (denseKV >= dKV.Length()) {
+                    throw Error.Invalid(ErrorKind.BadDenseTags, blobAt, $"node {e.id}: no 0 after its tags")
+                }
+                unsigned int k = dKV[denseKV]
+                denseKV++
+                if (k == 0) {
+                    break
+                }
+                if (denseKV >= dKV.Length()) {
+                    throw Error.Invalid(ErrorKind.BadDenseTags, blobAt, $"node {e.id}: a key with no value")
+                }
+                unsigned int v = dKV[denseKV]
+                denseKV++
+                string_view ks = try String(k as unsigned long)
+                string_view vs = try String(v as unsigned long)
+                e.tags.Push(Tag { key = ks, value = vs })
+            }
+        }
+        if (dInfo) {
+            e.info.present = true
+            if (dVersion.Length() > 0) {
+                e.info.version = dVersion[i] as int
+            }
+            if (dTime.Length() > 0) {
+                e.info.timestamp = dTime[i] *% dateGranularity
+            }
+            if (dChangeset.Length() > 0) {
+                e.info.changeset = dChangeset[i]
+            }
+            if (dUid.Length() > 0) {
+                e.info.uid = dUid[i] as int
+            }
+            if (dUser.Length() > 0) {
+                long u = dUser[i]
+                if (u < 0) {
+                    throw Error.Invalid(ErrorKind.BadStringIndex, blobAt, $"user_sid {u}")
+                }
+                e.info.user = try String(u as unsigned long)
+            }
+            if (dVisible.Length() > 0) {
+                e.info.visible = dVisible[i] != 0
+            }
+        }
+        return true
+    }
+}
+
+// Reads a .osm.pbf file block by block (see the top of the module). Made by Open (a file) or FromBytes (bytes in
+// memory, which must stay, unchanged, while the reader is used). `header` is read by then; Next gives the elements.
+public struct Reader {
+    public Header header
+    public Element element
+    internal Source src
+    internal Block st
+    internal bool inBlock
+    internal protobuf.Reader blockReader
+    internal bool inGroup
+    internal protobuf.Reader group
+    internal bool done
+
+    internal constructor() {
+        header = Header()
+        element = Element()
+        src = Source()
+        st = Block()
+    }
+
+    // The decompressor for compressed blocks. Open and FromBytes read the header block at once, so a file whose
+    // header block is compressed needs OpenWith or FromBytesWith.
+    public function SetDecompressor(ref this, own Decompressor d) {
+        src.decompressor = d
+        src.hasDecompressor = true
+    }
+    // The file offset of the block being read (where its 4-byte length is).
+    public function BlobOffset(this) -> unsigned long {
+        return src.blobAt
+    }
+
+    // Reads blocks until the OSMHeader (blocks of other types before it are skipped) and checks its features.
+    internal function ReadHeader(ref this) throws Error {
+        while (true) {
+            if (!(try src.NextBlock())) {
+                throw src.Fail(ErrorKind.OutOfOrder, "the file has no OSMHeader block")
+            }
+            if (src.type.AsStr() == "OSMData") {
+                throw src.Fail(ErrorKind.OutOfOrder, "an OSMData block before the OSMHeader")
+            }
+            if (src.type.AsStr() == "OSMHeader") {
+                break
+            }
+        }
+        protobuf.Reader r = protobuf.Reader(src.block)
+        while (try r.Next()) {
+            match (r.Number()) {
+                1 => {
+                    protobuf.Reader b = try r.ReadMessage()
+                    header.hasBBox = true
+                    while (try b.Next()) {
+                        match (b.Number()) {
+                            1 => header.left = try b.ReadSInt64()
+                            2 => header.right = try b.ReadSInt64()
+                            3 => header.top = try b.ReadSInt64()
+                            4 => header.bottom = try b.ReadSInt64()
+                            _ => {}
+                        }
+                    }
+                }
+                4 => header.required.Push(string(try r.ReadBytes()))
+                5 => header.optional.Push(string(try r.ReadBytes()))
+                16 => {
+                    header.writingProgram.Clear()
+                    header.writingProgram.Append(try r.ReadBytes())
+                }
+                17 => {
+                    header.source.Clear()
+                    header.source.Append(try r.ReadBytes())
+                }
+                32 => header.replicationTimestamp = try r.ReadInt64()
+                33 => header.replicationSequence = try r.ReadInt64()
+                34 => {
+                    header.replicationBaseUrl.Clear()
+                    header.replicationBaseUrl.Append(try r.ReadBytes())
+                }
+                _ => {}
+            }
+        }
+        foreach (f in header.required) {
+            if (!KnowsFeature(f.AsStr())) {
+                throw Error.Invalid(ErrorKind.UnknownFeature, src.blobAt, f.Copy())
+            }
+        }
+    }
+
+    // Reads blocks until an OSMData one and makes it the current block: false at the end of the file.
+    function NextData(ref this) -> bool throws Error {
+        while (true) {
+            if (!(try src.NextBlock())) {
+                return false
+            }
+            if (src.type.AsStr() == "OSMHeader") {
+                throw src.Fail(ErrorKind.OutOfOrder, "a second OSMHeader block")
+            }
+            if (src.type.AsStr() == "OSMData") {
+                break
+            }
+        }
+        // first the string table and the block's numbers, wherever they are in the block
+        st.blobAt = src.blobAt
+        st.strings.Clear()
+        st.granularity = 100
+        st.dateGranularity = 1000
+        st.latOffset = 0
+        st.lonOffset = 0
+        st.inDense = false
+        protobuf.Reader r = protobuf.Reader(src.block)
+        while (try r.Next()) {
+            match (r.Number()) {
+                1 => {
+                    protobuf.Reader t = try r.ReadMessage()
+                    while (try t.Next()) {
+                        if (t.Number() == 1) {
+                            st.strings.Push(try t.ReadBytes())
+                        }
+                    }
+                }
+                17 => st.granularity = (try r.ReadInt32()) as long
+                18 => st.dateGranularity = (try r.ReadInt32()) as long
+                19 => st.latOffset = try r.ReadInt64()
+                20 => st.lonOffset = try r.ReadInt64()
+                _ => {}
+            }
+        }
+        blockReader = protobuf.Reader(src.block)
+        inBlock = true
+        inGroup = false
+        return true
+    }
+
+    // The next element into `element`: false at the end of the file (and on every call after it).
+    public function Next(ref this) -> bool throws Error {
+        while (true) {
+            if (st.inDense) {
+                if (try st.DenseNode(ref element)) {
+                    return true
+                }
+            }
+            if (inGroup) {
+                if (try group.Next()) {
+                    unsigned int n = group.Number()
+                    if (n >= 1 && n <= 4) {
+                        protobuf.Reader m = try group.ReadMessage()
+                        if (n == 1) {
+                            try st.ReadNode(m, ref element)
+                            return true
+                        } else if (n == 2) {
+                            try st.StartDense(m)
+                        } else if (n == 3) {
+                            try st.ReadWay(m, ref element)
+                            return true
+                        } else {
+                            try st.ReadRelation(m, ref element)
+                            return true
+                        }
+                    }
+                    continue
+                }
+                inGroup = false
+            }
+            if (inBlock) {
+                if (try blockReader.Next()) {
+                    if (blockReader.Number() == 2) {
+                        group = try blockReader.ReadMessage()
+                        inGroup = true
+                    }
+                    continue
+                }
+                inBlock = false
+            }
+            if (done) {
+                return false
+            }
+            if (!(try NextData())) {
+                done = true
+                return false
+            }
+        }
+        return false
+    }
+}
+
+function SameOrNone(unsigned long got, unsigned long n) -> bool {
+    return got == 0 || got == n
+}
+
+// A reader of the file at `path`; its header is read (and checked) before it is given back.
+public function Open(string_view path) -> Reader throws Error {
+    Reader r = Reader()
+    fs.File f = try fs.Open(path)
+    r.src.file = io.Reader(f)
+    r.src.fromFile = true
+    try r.ReadHeader()
+    return r
+}
+
+// The same with a Decompressor, for files whose blocks (the header's too) are compressed.
+public function OpenWith(string_view path, own Decompressor d) -> Reader throws Error {
+    Reader r = Reader()
+    r.SetDecompressor(d)
+    fs.File f = try fs.Open(path)
+    r.src.file = io.Reader(f)
+    r.src.fromFile = true
+    try r.ReadHeader()
+    return r
+}
+
+// A reader of a file's bytes in memory (they must stay, unchanged, while the reader is used).
+public function FromBytes(string_view bytes) -> Reader throws Error {
+    Reader r = Reader()
+    r.src.memory = bytes
+    try r.ReadHeader()
+    return r
+}
+
+public function FromBytesWith(string_view bytes, own Decompressor d) -> Reader throws Error {
+    Reader r = Reader()
+    r.SetDecompressor(d)
+    r.src.memory = bytes
+    try r.ReadHeader()
+    return r
+}
+
+// ---- writing
+
+// values as a packed sint64 field of differences (each from the one before, the first from 0).
+function PutDeltas(ref protobuf.Writer w, ref List<long> deltas, unsigned int field, long[] values) {
+    deltas.Clear()
+    long last = 0
+    foreach (v in values) {
+        deltas.Push(v -% last)
+        last = v
+    }
+    w.PackedSInt64(field, deltas.Items())
+}
+
+// One block framed for a file: the 4-byte length, a BlobHeader of `type` and a Blob of raw data.
+public function AppendBlob(ref string out, string_view type, string_view block) {
+    protobuf.Writer blob = protobuf.Writer()
+    blob.Bytes(1, block)
+    AppendFramed(ref out, type, blob.AsStr())
+}
+
+// The same for zlib data (made by a compressor elsewhere) whose uncompressed size is rawSize.
+public function AppendZlibBlob(ref string out, string_view type, string_view zlib, unsigned long rawSize) {
+    protobuf.Writer blob = protobuf.Writer()
+    blob.Int32(2, rawSize as int)
+    blob.Bytes(3, zlib)
+    AppendFramed(ref out, type, blob.AsStr())
+}
+
+function AppendFramed(ref string out, string_view type, string_view blob) {
+    protobuf.Writer h = protobuf.Writer()
+    h.String(1, type)
+    h.Int32(3, blob.length as int)
+    unsigned long n = h.Length()
+    out.PushByte(((n >> 24) & 255) as unsigned char)
+    out.PushByte(((n >> 16) & 255) as unsigned char)
+    out.PushByte(((n >> 8) & 255) as unsigned char)
+    out.PushByte((n & 255) as unsigned char)
+    out.Append(h.AsStr())
+    out.Append(blob)
+}
+
+// Writes a .osm.pbf file with raw (uncompressed) blocks: WriteHeader first, then elements; nodes go in DenseNodes.
+// A block is written when it holds `perBlock` elements, or at Flush (call it last). In each block the nodes come
+// first, then the ways, then the relations, each in the order they were added. Coordinates are in nanodegrees, rounded
+// to the nearest step of the granularity from the offsets (half away from zero). No metadata (Info) is written.
+// `bytes` is the file so far: write it out and Clear it as you go for a large file.
+public struct Writer {
+    public string bytes
+    internal long grain
+    internal long latBase
+    internal long lonBase
+    internal unsigned long limit
+    internal unsigned long count
+    internal List<string> strings
+    internal Map<string, unsigned int> index
+    internal unsigned int emptyAt
+    internal List<long> nIds
+    internal List<long> nLats
+    internal List<long> nLons
+    internal List<unsigned int> nKV
+    internal bool nTags
+    internal protobuf.Writer ways
+    internal protobuf.Writer relations
+    internal protobuf.Writer block
+    internal List<long> deltas
+    internal List<unsigned int> nums
+    internal List<string> optional
+
+    // A writer; granularity must be 1 or more (a program error panics).
+    public constructor(long granularity = 100, long latOffset = 0, long lonOffset = 0, unsigned long perBlock = 8000) {
+        if (granularity < 1 || perBlock < 1) {
+            panic("osm: a Writer needs a granularity and a block size of 1 or more")
+        }
+        grain = granularity
+        latBase = latOffset
+        lonBase = lonOffset
+        limit = perBlock
+        bytes = string()
+        strings = List<string>()
+        index = Map<string, unsigned int>()
+        nIds = List<long>()
+        nLats = List<long>()
+        nLons = List<long>()
+        nKV = List<unsigned int>()
+        ways = protobuf.Writer()
+        relations = protobuf.Writer()
+        block = protobuf.Writer()
+        deltas = List<long>()
+        nums = List<unsigned int>()
+        optional = List<string>()
+        Reset()
+    }
+    public function AsStr(this) -> string_view {
+        return bytes.AsStr()
+    }
+    // Drops what was written so far (after it has been saved).
+    public function Clear(ref this) {
+        bytes.Clear()
+    }
+
+    function Reset(ref this) {
+        strings.Clear()
+        index = Map<string, unsigned int>()
+        strings.Push(string())
+        emptyAt = 0
+        nIds.Clear()
+        nLats.Clear()
+        nLons.Clear()
+        nKV.Clear()
+        nTags = false
+        ways.Clear()
+        relations.Clear()
+        count = 0
+    }
+
+    // An optional feature for the header ("Sort.Type_then_ID" ...): before WriteHeader.
+    public function AddOptionalFeature(ref this, string_view feature) {
+        optional.Push(string(feature))
+    }
+    // The OSMHeader block: required features "OsmSchema-V0.6" and "DenseNodes", the optional features added, and the
+    // writing program. Write it first.
+    public function WriteHeader(ref this, string_view program) {
+        protobuf.Writer h = protobuf.Writer()
+        h.String(4, "OsmSchema-V0.6")
+        h.String(4, "DenseNodes")
+        foreach (f in optional) {
+            h.String(5, f.AsStr())
+        }
+        h.String(16, program)
+        AppendBlob(ref bytes, "OSMHeader", h.AsStr())
+    }
+
+    function StringIndex(ref this, string_view s) -> unsigned int {
+        if (s.length == 0) {
+            // index 0 is only a separator (it ends a node's tags in DenseNodes): an empty text gets an entry of its own
+            if (emptyAt == 0) {
+                emptyAt = strings.Length() as unsigned int
+                strings.Push(string())
+            }
+            return emptyAt
+        }
+        string key = string(s)
+        if (index.Has(key)) {
+            return index.Get(key)
+        }
+        unsigned int at = strings.Length() as unsigned int
+        strings.Push(string(s))
+        index.Set(key, at)
+        return at
+    }
+
+    function Grid(this, long nano, long offset) -> long {
+        long d = nano - offset
+        long half = grain / 2
+        if (d >= 0) {
+            return (d + half) / grain
+        }
+        return -((-d + half) / grain)
+    }
+
+    function Counted(ref this) {
+        count++
+        if (count >= limit) {
+            Flush()
+        }
+    }
+
+    public function AddNode(ref this, long id, long latNano, long lonNano, Tag[] tags) {
+        nIds.Push(id)
+        nLats.Push(Grid(latNano, latBase))
+        nLons.Push(Grid(lonNano, lonBase))
+        foreach (t in tags) {
+            unsigned int k = StringIndex(t.key)
+            unsigned int v = StringIndex(t.value)
+            nKV.Push(k)
+            nKV.Push(v)
+            nTags = true
+        }
+        nKV.Push(0)
+        Counted()
+    }
+
+    function TagFields(ref this, ref protobuf.Writer w, Tag[] tags) {
+        if (tags.length == 0) {
+            return
+        }
+        nums.Clear()
+        foreach (t in tags) {
+            nums.Push(StringIndex(t.key))
+        }
+        w.PackedUInt32(2, nums.Items())
+        nums.Clear()
+        foreach (t in tags) {
+            nums.Push(StringIndex(t.value))
+        }
+        w.PackedUInt32(3, nums.Items())
+    }
+
+
+    public function AddWay(ref this, long id, long[] refs, Tag[] tags) {
+        protobuf.Writer w = protobuf.Writer()
+        w.Int64(1, id)
+        TagFields(ref w, tags)
+        PutDeltas(ref w, ref deltas, 8, refs)
+        ways.Message(3, w)
+        Counted()
+    }
+
+    public function AddRelation(ref this, long id, Member[] members, Tag[] tags) {
+        protobuf.Writer w = protobuf.Writer()
+        w.Int64(1, id)
+        TagFields(ref w, tags)
+        if (members.length > 0) {
+            nums.Clear()
+            foreach (m in members) {
+                nums.Push(StringIndex(m.role))
+            }
+            w.PackedUInt32(8, nums.Items())
+            List<long> ids = List<long>()
+            foreach (m in members) {
+                ids.Push(m.id)
+            }
+            PutDeltas(ref w, ref deltas, 9, ids.Items())
+            nums.Clear()
+            foreach (m in members) {
+                nums.Push((m.type as int) as unsigned int)
+            }
+            w.PackedUInt32(10, nums.Items())
+        }
+        relations.Message(4, w)
+        Counted()
+    }
+
+    // Writes what was added since the last block as an OSMData block (nothing when nothing was added).
+    public function Flush(ref this) {
+        if (count == 0) {
+            return
+        }
+        block.Clear()
+        block.BeginMessage(1)
+        for i in 0..strings.Length() {
+            block.Bytes(1, strings[i].AsStr())
+        }
+        block.EndMessage()
+        if (nIds.Length() > 0) {
+            block.BeginMessage(2)
+            block.BeginMessage(2)
+            PutDeltas(ref block, ref deltas, 1, nIds.Items())
+            PutDeltas(ref block, ref deltas, 8, nLats.Items())
+            PutDeltas(ref block, ref deltas, 9, nLons.Items())
+            if (nTags) {
+                block.PackedUInt32(10, nKV.Items())
+            }
+            block.EndMessage()
+            block.EndMessage()
+        }
+        if (ways.Length() > 0) {
+            block.Message(2, ways)
+        }
+        if (relations.Length() > 0) {
+            block.Message(2, relations)
+        }
+        if (grain != 100) {
+            block.Int32(17, grain as int)
+        }
+        if (latBase != 0) {
+            block.Int64(19, latBase)
+        }
+        if (lonBase != 0) {
+            block.Int64(20, lonBase)
+        }
+        AppendBlob(ref bytes, "OSMData", block.AsStr())
+        Reset()
+    }
+}

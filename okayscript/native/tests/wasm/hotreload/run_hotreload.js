@@ -7,14 +7,9 @@
 // Our own code.
 const { spawn } = require("child_process");
 const fs = require("fs");
-const net = require("net");
 const path = require("path");
 const { chromium } = require("playwright");
-
-const freePort = () => new Promise((done) => {
-  const s = net.createServer();
-  s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => done(p)); });
-});
+const { freePort } = require("../browser_page.js");
 
 async function main() {
   const [okayscript, work] = process.argv.slice(2);

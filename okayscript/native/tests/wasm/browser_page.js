@@ -110,4 +110,15 @@ function listChanges(selector) {
   return { into: into.sort().join(","), out: out.sort().join(","), other };
 }
 
-module.exports = { openPage, programPage, startProgram, startAndCheck, verdict, listChanges, ORIGIN, ISOLATED };
+// A TCP port of 127.0.0.1 that is free now (listened on and let go), for a server a test starts.
+function freePort() {
+  return new Promise((done) => {
+    const s = require("net").createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const port = s.address().port;
+      s.close(() => done(port));
+    });
+  });
+}
+
+module.exports = { freePort, openPage, programPage, startProgram, startAndCheck, verdict, listChanges, ORIGIN, ISOLATED };

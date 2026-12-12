@@ -1,0 +1,30 @@
+// A development server for a web front end (okay.http.dev): the folder's files on http://127.0.0.1:PORT, and every
+// open page reloads by itself when a file in the folder changes.
+//   okayscript run devserver.okay notes/site           port 8000
+//   okayscript run devserver.okay notes/site 9000
+// Our own code (docs/design/okayscript_web.md, stage W6).
+import okay.http.dev
+import okay.http.router
+import okay.net
+import okay.os
+import okay.text
+
+List<string> args = os.Args()
+if (args.Length() < 2) {
+    print("usage: devserver <folder> [port]")
+    os.Exit(64)
+}
+long port = 8000
+if (args.Length() >= 3 && !text.ParseI64(args[2].AsStr(), ref port)) {
+    print("the port must be a number")
+    os.Exit(64)
+}
+dev.Server site = dev.Server(args[1].AsStr(), 300)
+net.TcpListener l = net.Listen(net.Loopback4(port as unsigned short)) catch net.TcpListener()
+if (!l.IsOpen()) {
+    print($"cannot listen on 127.0.0.1:{port}")
+    os.Exit(1)
+}
+print($"serving {args[1].AsStr()} on http://127.0.0.1:{port} (pages reload when a file changes; Ctrl+C stops it)")
+unsigned long served = router.ServeThreads(l, site, 16, 0, 30000) catch 0
+print($"stopped after {served} requests")

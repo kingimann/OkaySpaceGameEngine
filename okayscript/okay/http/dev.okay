@@ -1,0 +1,129 @@
+module okay.http.dev
+import okay.fs
+import okay.http
+import okay.http.files
+import okay.http.router
+import okay.http.sse
+import okay.os
+import okay.text
+
+// okay.http.dev: a development server for a web front end: a folder's files served (okay.http.files), and the page
+// reloaded in the browser whenever a file in the folder changes (hot reload), with no step by hand. For a program:
+//
+//   dev.Server site = dev.Server("site", 300)              the folder, and how often (ms) to look for changes
+//   try router.ServeThreads(listener, site, 8, 0)          8 workers: each open page holds one for its reload stream
+//
+// How it works: every HTML file it serves gets a small script before "</body>" (or at the end) that opens an
+// EventSource on /__reload; that request is answered with Server-Sent Events (okay.http.sse) and the stream sends the
+// event "reload" as soon as a file under the folder was added, removed or changed (its size or change time differs from
+// when the stream began), then ends; the script reloads the page. A comment line every 15 seconds keeps an idle stream
+// open and finds a page that was closed. The script is ours and is only added by this server (never in a build).
+//
+// Not here yet: restarting an OkayScript back end when its .okay files change, and forwarding /api to it (stage W6 of
+// docs/design/okayscript_web.md); hot reload of WebAssembly front ends (W13).
+//
+// Our own code, written from the WHATWG HTML standard (9.2, Server-sent events and EventSource; 13.3 for where the
+// script goes) and our okay.http modules. No other project's code was read or followed.
+
+public const string_view kReloadPath = "/__reload"
+
+// The script added to served pages.
+public const string_view kReloadScript = "<script>new EventSource(\"/__reload\").addEventListener(\"reload\", () => location.reload());</script>"
+
+// `page` with the reload script before its last "</body>" (any case), or at its end when it has none.
+public function WithReload(string_view page) -> string {
+    string low = text.ToLower(page)
+    long at = low.AsStr().FindLast("</body>")
+    string out = string("")
+    if (at < 0) {
+        out.Append(page)
+        out.Append(kReloadScript)
+        return out
+    }
+    unsigned long cut = at as unsigned long
+    out.Append(page.ByteRange(0, cut))
+    out.Append(kReloadScript)
+    out.Append(page.ByteRange(cut, page.length))
+    return out
+}
+
+// What a folder holds, to compare: every file's path, size and change time, in Walk's order.
+public function Snapshot(string_view folder) -> string {
+    string out = string("")
+    List<fs.WalkEntry> all = fs.Walk(folder) catch List<fs.WalkEntry>()
+    foreach (e in all) {
+        out.Append(e.path.AsStr())
+        if (!e.isDir) {
+            fs.Info i = fs.Stat(e.path.AsStr()) catch fs.Info { size = -1, isDir = false, modifiedNs = 0 }
+            out.Append($" {i.size} {i.modifiedNs}".AsStr())
+        }
+        out.Append("\n")
+    }
+    return out
+}
+
+// The development server: a router.Site for router.ServeThreads.
+public shareable class Server : router.Site {
+    internal string root
+    internal long everyMs
+
+    // Serve `folder`, looking for changes every `pollMs` milliseconds (at least 50).
+    public constructor(string_view folder, long pollMs) {
+        root = string(folder)
+        everyMs = if (pollMs < 50) 50 else pollMs
+    }
+
+    public function Routes(this, ref router.Router out) {
+        out = MakeRoutes(string(root.AsStr()))
+    }
+
+    // /__reload: an event stream that sends "reload" once the folder changed.
+    public function Direct(this, http.Request q, ref http.Connection c) -> bool {
+        if (q.Path() != kReloadPath) {
+            return false
+        }
+        string before = Snapshot(root.AsStr())
+        try {
+            http.Stream s = try sse.Start(ref c, q)
+            try sse.Send(ref c, ref s, sse.Event { name = string("ready"), data = string("watching"), id = string(""), retryMs = 1000 })
+            long waited = 0
+            while (true) {
+                os.SleepMs(everyMs)
+                waited = waited + everyMs
+                if (Snapshot(root.AsStr()) != before.AsStr()) {
+                    try sse.Send(ref c, ref s, sse.Event { name = string("reload"), data = string("changed"), id = string(""), retryMs = -1 })
+                    break
+                }
+                if (waited >= 15000) {
+                    try sse.KeepAlive(ref c, ref s)
+                    waited = 0
+                }
+            }
+            bool _kept = try c.EndStream(ref s)
+        } catch (http.HttpError e) {
+            c.Close()   // the page was closed (the write failed)
+        }
+        return true
+    }
+}
+
+function MakeRoutes(own string root) -> router.Router {
+    router.Router r = router.Router()
+    r.Add("GET", "/*rest", own (http.Request q, router.Params p) => Serve(root.AsStr(), q, p))
+    return r
+}
+
+// A file of the folder; an HTML page with the reload script added, and no caching (a reload must see the new file).
+function Serve(string_view root, http.Request q, router.Params p) -> http.Response {
+    string path = string("/")
+    path.Append(p.Get("rest") ?? "")
+    http.Request plain = http.NewRequest(q.method.AsStr(), q.target.AsStr())   // no If-None-Match: never a 304 here
+    http.Response r = files.Serve(root, path.AsStr(), plain)
+    r.headers.Set("Cache-Control", "no-store")
+    r.headers.Remove("ETag")
+    if (r.status == 200 && (r.headers.Get("Content-Type") ?? "").StartsWith("text/html")) {
+        string with = WithReload(r.body.AsStr())
+        r.body = with
+    }
+    return r
+}

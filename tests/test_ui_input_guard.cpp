@@ -328,14 +328,85 @@ int main() {
         UIToggle* lights = part("GraphicsManyLightsToggle", (UIToggle*)nullptr);
         UIDropdown* q = part("QualityDropdown", (UIDropdown*)nullptr);
         CHECK(aa && shadows && refl && fog && lights && q && s.Find("GraphicsCaption"));
-        // The render scale and motion blur are not on this screen: a third row made it 754 pixels high (over 720); they are
-        // in the editor's Graphics features window and follow the level.
-        CHECK(!s.Find("GraphicsRenderScaleDropdown") && !s.Find("GraphicsMotionBlurToggle"));
+        // Every renderer switch has a row here, from the table the editor's window reads (DisplaySettings::SwitchRow):
+        // a label with its name and a list or a switch. One group shows at a time (the first at the start); picking a
+        // group in the list beside the caption shows that group's rows and hides the rest.
+        UIDropdown* groupList = part("GraphicsGroupDropdown", (UIDropdown*)nullptr);
+        CHECK(groupList && (int)groupList->options.size() == kRendererSwitchGroups && groupList->options[1] == "Light and shadow");
+        auto rowParts = [&](int i, TextRenderer*& label, GameObject*& control) {
+            const RendererSwitchRow& row = DisplaySettings::SwitchRow(i);
+            const std::string n = SettingsScreen::GraphicsName(row.s);
+            label = txt((n + "Label").c_str());
+            control = s.Find(n + (SettingsScreen::GraphicsIsList(row.s) ? "Dropdown" : "Toggle"));
+        };
+        int rows = 0, withLabel = 0, fitting = 0, perGroup[kRendererSwitchGroups] = {};
+        float lastBottom = 0.0f;
+        for (int i = 0; i < kRendererSwitches; ++i) {
+            TextRenderer* label = nullptr;
+            GameObject* control = nullptr;
+            rowParts(i, label, control);
+            const RendererSwitchRow& row = DisplaySettings::SwitchRow(i);
+            ++perGroup[row.group];
+            const bool list = SettingsScreen::GraphicsIsList(row.s);
+            if (!control || !(list ? control->GetComponent<UIDropdown>() != nullptr : control->GetComponent<UIToggle>() != nullptr)) {
+                std::printf("  no Settings row for the switch \"%s\"\n", DisplaySettings::SwitchInfo(row.s).key);
+                continue;
+            }
+            ++rows;
+            if (label && label->text == SettingsScreen::GraphicsLabel(row.s) && !label->text.empty()) ++withLabel;
+            // The name fits its place even in the built-in 8 x 8 font, the widest (Best fit shrinks a long one, to 0.8 at most).
+            if (label && (float)label->PixelWidth() * label->EffectivePixelSize() <= label->size.x + 0.5f && label->EffectivePixelSize() >= 0.8f)
+                ++fitting;
+            else if (label) std::printf("  the label \"%s\" does not fit (%.0f of %.0f)\n", label->text.c_str(),
+                                        (float)label->PixelWidth() * label->EffectivePixelSize(), label->size.x);
+            UIRect r = GetUIRect(control);
+            if (r.valid && r.position && r.sizePtr) lastBottom = std::max(lastBottom, r.position->y + r.sizePtr->y);
+        }
+        CHECK(rows == kRendererSwitches && withLabel == kRendererSwitches && fitting == kRendererSwitches);
+        for (int g = 0; g < kRendererSwitchGroups; ++g) CHECK(perGroup[g] >= 1 && perGroup[g] <= SettingsScreen::kGraphicsSlots);
+        auto shownRows = [&](int group, int& others) {
+            int shown = 0;
+            others = 0;
+            for (int i = 0; i < kRendererSwitches; ++i) {
+                TextRenderer* label = nullptr;
+                GameObject* control = nullptr;
+                rowParts(i, label, control);
+                const bool on = control && control->active && label && label->gameObject->active;
+                if (DisplaySettings::SwitchRow(i).group == group) shown += on; else others += on || (control && control->active);
+            }
+            return shown;
+        };
+        int others = 0;
+        CHECK(shownRows(0, others) == perGroup[0] && others == 0);
+        if (groupList && screen) {
+            for (int g = kRendererSwitchGroups - 1; g >= 0; --g) {
+                groupList->value = g;
+                screen->Update(0.016f);
+                CHECK(shownRows(g, others) == perGroup[g] && others == 0);
+            }
+        }
+        // The detail of far objects, the smooth detail changes and the mesh memory are rows like the others.
+        {
+            UIDropdown* detail = part("GraphicsObjectDetailDropdown", (UIDropdown*)nullptr);
+            UIToggle* fade = part("GraphicsLodCrossFadeToggle", (UIToggle*)nullptr);
+            UIDropdown* meshMem = part("GraphicsMeshMemoryDropdown", (UIDropdown*)nullptr);
+            CHECK(detail && fade && meshMem && detail->options.size() == 4 && detail->value == 2 && fade->on &&
+                  meshMem->options.size() == 4 && meshMem->options[1] == "512 MB" && meshMem->value == 1);
+            if (detail && fade && meshMem && screen) {
+                detail->value = 0; fade->on = false; meshMem->value = 3;
+                screen->Update(0.016f);
+                CHECK(DisplaySettings::RendererSwitchValue(RS::ObjectDetail) == 0 && DisplaySettings::RendererSwitchValue(RS::LodCrossFade) == 0 &&
+                      DisplaySettings::RendererSwitchValue(RS::MeshMemory) == 3 && Prefs::GetInt("video.r.object_detail", -1) == 0);
+                DisplaySettings::ClearRendererChoices();
+                screen->Update(0.016f);
+                CHECK(detail->value == 2 && fade->on && meshMem->value == 1);
+            }
+        }
         if (auto* panel = settings->GetComponent<UIPanel>()) {   // the screen still fits a 720-pixel-high window, Done below the rows
             GameObject* done = s.Find("BackButton");
             auto* b = done ? done->GetComponent<UIButton>() : nullptr;
-            if (b && lights) std::printf("  settings panel %.0f high; Done at %.0f, the last row ends at %.0f\n", panel->size.y, b->position.y, lights->position.y + lights->size.y);
-            CHECK(panel->size.y <= 720.0f && b && lights && b->position.y >= lights->position.y + lights->size.y);
+            if (b) std::printf("  settings panel %.0f high; Done at %.0f, the last row ends at %.0f\n", panel->size.y, b->position.y, lastBottom);
+            CHECK(panel->size.y <= 720.0f && b && lastBottom > 0.0f && b->position.y >= lastBottom);
         }
         if (aa && shadows && refl && fog && lights && q && screen) {
             // The rows show the values in force (no level chosen: every feature as it ships, ray tracing Full).

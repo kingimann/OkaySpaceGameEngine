@@ -133,6 +133,13 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
 }
 
+// Where the world point `p` lands in a picture of W x H drawn with `vp` (rows from the top): the byte offset of its pixel.
+std::size_t ScenePixel(const Mat4& vp, int W, int H, Vec3 p) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    const int x = (int)((c.x / c.w * 0.5f + 0.5f) * W), y = (int)((0.5f - c.y / c.w * 0.5f) * H);
+    return ((std::size_t)std::min(std::max(y, 0), H - 1) * W + (std::size_t)std::min(std::max(x, 0), W - 1)) * 4;
+}
+
 // A sea of still waves (wave speed 0: a fixed pattern of foam and glints) under a sun, no sky and no tone mapping: the scene
 // of the water's TAA and motion-blur steps, which carry it sideways or set its waves running. Gives the sea's object.
 GameObject* StillSea(Scene& sc) {
@@ -7335,6 +7342,305 @@ int main() {
         CHECK(framesNoCap == 1 && framesCap > 1 && framesCap < 40);
     }
 
+    TEST_STEP("LOD: a far object drawn with a coarse level looks like its full mesh");
+    {
+        // A bumpy rock with the levels the import makes (chosen by screen size), far enough that a coarse level is
+        // chosen. Its picture against the same view with the full mesh forced.
+        const int LW = 480, LH = 360;
+        Scene s{"far rock"};
+        AddLightFloor(s, 60.0f);
+        GameObject* rock = s.CreateGameObject("Rock");
+        auto* mr = rock->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Sphere(1.0f, 90);
+        for (Vec3& v : mr->mesh.vertices) {
+            const float k = 1.0f + 0.07f * std::sin(v.x * 5.0f) * std::cos(v.y * 4.0f) + 0.05f * std::sin(v.z * 7.0f + v.x * 3.0f);
+            v = v * k;
+        }
+        mr->mesh.normals.clear();
+        mr->color = Color::FromBytes(170, 140, 110);
+        rock->transform->localPosition = Vec3{0, 1.0f, 0};
+        auto* g = rock->AddComponent<LODGroup>();
+        g->Generate(mr->mesh);
+        g->useScreenSize = true; g->cullScreen = 0.0f; g->cullDistance = 0.0f;
+        GameObject* sun = s.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(50.0f, 35.0f, 0);
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const float bias0 = visibility::LodBias();
+        visibility::LodBias() = 1.0f;
+        auto shot = [&](const Vec3& eye, int force, int& level) {
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 1, 0}, Vec3{0, 1, 0});
+            g->forceLevel = force; g->ForgetLevels();
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            level = g->activeLevel;
+            return px;
+        };
+        const Vec3 farEye{0, 5, 26}, nearEye{0, 2.2f, 4.2f};
+        int lvFull = 0, lvAuto = 0, lvNear = 0, lvNearForced = 0;
+        const std::vector<std::uint8_t> full = shot(farEye, 0, lvFull);
+        const std::vector<std::uint8_t> coarse = shot(farEye, -1, lvAuto);
+        int big = 0;
+        const double mean = MeanAbs(full, coarse, &big);
+        // The same level up close (forced there) against the full mesh: what that level looks like when it matters.
+        const std::vector<std::uint8_t> nearFull = shot(nearEye, 0, lvNear);
+        const std::vector<std::uint8_t> nearCoarse = shot(nearEye, lvAuto, lvNearForced);
+        int bigNear = 0;
+        const double meanNear = MeanAbs(nearFull, nearCoarse, &bigNear);
+        g->forceLevel = -1;
+        const int trisFull = mr->mesh.TriangleCount();
+        const int trisAuto = lvAuto >= 1 && lvAuto <= (int)g->lodMeshes.size() ? g->lodMeshes[(std::size_t)lvAuto - 1].TriangleCount() : trisFull;
+        std::printf("  far: level %d chosen, %d triangles against %d of the full mesh; pictures: mean difference %.3f,"
+                    " %d of %d pixels off by more than 40\n  near, the same level forced against the full mesh: mean difference %.3f,"
+                    " %d pixels off by more than 40\n", lvAuto, trisAuto, trisFull, mean, big, LW * LH, meanNear, bigNear);
+        CHECK(lvAuto >= 1);
+        CHECK(trisAuto < trisFull / 2);
+        // Measured on OpenGL / llvmpipe: mean 0.058, 29 pixels (the rock's outline and its shadow's edge). The limits leave
+        // room for Direct3D 11 on WARP, whose edges and shadow filter land a little differently (unverified there).
+        CHECK(mean < 0.5);
+        CHECK(big < LW * LH / 400);                  // under a quarter of a per cent of the picture
+        CHECK(meanNear > 4.0 * mean);                // the same level up close is a visible change: the choice matters
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_lod_far_full.png", rhitest::FlipRows(full.data(), LW, LH), LW, LH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_lod_far_coarse.png", rhitest::FlipRows(coarse.data(), LW, LH), LW, LH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_lod_near_full.png", rhitest::FlipRows(nearFull.data(), LW, LH), LW, LH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_lod_near_coarse.png", rhitest::FlipRows(nearCoarse.data(), LW, LH), LW, LH);
+        }
+
+        // The cross-fade. The camera stands close and still; the detail setting's bias takes the rock from its full
+        // mesh to a coarse level, where the change shows. For 8 frames both levels draw, each the pixels the other
+        // leaves out (a fixed 4 x 4 dither, no blending). Checked without anti-aliasing and with TAA (whose history
+        // must not keep a trace of the pattern): the picture moves from the old level's to the new one's, no pixel
+        // shows what is behind the rock (a hole: unlike both levels' pictures), and when it is over the picture is the
+        // one a hard switch gives.
+        SceneRenderer* fsc = r->Scene3D();
+        const int fadeFrames0 = visibility::LodFadeFrames();
+        visibility::LodFadeFrames() = visibility::kLodFadeFrames;
+        g->forceLevel = -1;
+        for (int pass = 0; pass < 2 && fsc; ++pass) {
+            const AntiAliasing aa0 = fsc->Screen().antiAliasing;
+            fsc->Screen().antiAliasing = pass == 0 ? AntiAliasing::Off : AntiAliasing::Temporal;
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(nearEye, Vec3{0, 1, 0}, Vec3{0, 1, 0});
+            auto frame = [&]() { return rhitest::Bytes(r->RenderScene(s, vp, nearEye, LW, LH, clear), LW, LH); };
+            auto settle = [&](float bias, int& level) {
+                visibility::LodBias() = bias;
+                std::vector<std::uint8_t> px;
+                // TAA: two turns of its eight-frame jitter, so every settled picture is drawn at the same sub-pixel place.
+                for (int f = 0; f < (pass == 0 ? 3 : 16); ++f) px = frame();
+                level = g->activeLevel;
+                return px;
+            };
+            g->ForgetLevels();
+            int levelA = -1, levelB = -1, levelFresh = -1;
+            const std::vector<std::uint8_t> a = settle(20.0f, levelA);
+            visibility::LodBias() = 0.05f;
+            std::vector<std::vector<std::uint8_t>> fade;
+            int fading = 0;
+            for (int f = 0; f < visibility::kLodFadeFrames; ++f) { fade.push_back(frame()); fading += fsc->LastStats().lodFades == 1; }
+            const std::vector<std::uint8_t> b = settle(0.05f, levelB);
+            const bool over = fsc->LastStats().lodFades == 0;
+            g->ForgetLevels();   // a hard switch: no memory, so no fade
+            const std::vector<std::uint8_t> fresh = settle(0.05f, levelFresh);
+            int bigAB = 0, bigFresh = 0, worstHoles = 0;
+            const double dAB = MeanAbs(a, b, &bigAB), dFresh = MeanAbs(b, fresh, &bigFresh);
+            double toA[visibility::kLodFadeFrames] = {}, toB[visibility::kLodFadeFrames] = {};
+            for (int f = 0; f < (int)fade.size(); ++f) {
+                toA[f] = MeanAbs(fade[(std::size_t)f], a, nullptr);
+                toB[f] = MeanAbs(fade[(std::size_t)f], b, nullptr);
+                int holes = 0;
+                for (std::size_t i = 0; i + 3 < a.size(); i += 4) {
+                    int da = 0, db = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        da = std::max(da, std::abs((int)fade[(std::size_t)f][i + k] - (int)a[i + k]));
+                        db = std::max(db, std::abs((int)fade[(std::size_t)f][i + k] - (int)b[i + k]));
+                    }
+                    holes += da > 40 && db > 40;
+                }
+                worstHoles = std::max(worstHoles, holes);
+            }
+            const int last = visibility::kLodFadeFrames - 1;
+            std::printf("  cross-fade, %s: level %d to %d (pictures %.3f apart, %d pixels by more than 40); frames 1, 4, 8 of the fade are"
+                        " %.3f, %.3f, %.3f from the old level and %.3f, %.3f, %.3f from the new; at most %d pixels unlike both;"
+                        " afterwards %.3f from a hard switch (%d pixels)\n", pass == 0 ? "no anti-aliasing" : "TAA", levelA, levelB,
+                        dAB, bigAB, toA[0], toA[3], toA[last], toB[0], toB[3], toB[last], worstHoles, dFresh, bigFresh);
+            CHECK(levelA == 0 && levelB >= 1 && levelFresh == levelB);
+            CHECK(fading == visibility::kLodFadeFrames && over);        // both levels for 8 frames, then one
+            CHECK(dAB > 0.3);                                           // the two levels differ enough here to tell
+            CHECK(toA[0] < toA[last] && toB[last] < toB[0]);            // from the old picture toward the new one
+            CHECK(toB[last] < 0.6 * dAB && toA[0] < 0.6 * dAB);
+            CHECK(worstHoles <= bigAB / 2 + 40);                        // nothing shows through between the two levels
+            CHECK(dFresh < 0.1 && bigFresh <= 20);                      // no trace of the fade left (TAA's history too)
+            if (shots) {
+                const std::string tag = pass == 0 ? "" : "_taa";
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_0_old.png", rhitest::FlipRows(a.data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_1_mid.png", rhitest::FlipRows(fade[3].data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_2_new.png", rhitest::FlipRows(b.data(), LW, LH), LW, LH);
+            }
+            fsc->Screen().antiAliasing = aa0;
+        }
+        visibility::LodFadeFrames() = fadeFrames0;
+        visibility::LodBias() = bias0;
+        ShadowsEnabled() = wasOn;
+    }
+
+    TEST_STEP("geometry streaming: while the upload cap delays meshes nothing flickers");
+    {
+        // 60 different meshes appear at once; the cap lets about two balls through a frame. Meanwhile an object with no LOD
+        // Group is not drawn until its mesh arrives; one with an LOD Group ("rock") is drawn with the coarsest level it has
+        // on the device, then finer ones. Every frame is compared with the settled picture: a pixel that has reached its
+        // final colour must keep it (an object once drawn stays drawn), and the count of unfinished pixels must only fall.
+        // Run twice: balls only (exact: nothing may go back), then every fifth a rock (a few pixels at a rock's outline
+        // and its shadow's edge change again as its levels refine).
+        const int LW = 480, LH = 270;
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes();
+        struct CapRun { int settled = -1, first = 0, mid = 0, went = 0, rose = 0, worstRise = 0, bigFresh = 0; double meanFresh = 0;
+                        int pairs = 0, pairsApart = 0, latest = 0;   // balls whose own pixel and shadow pixel were watched
+                        std::uint32_t drawnFirst = 0, drawnLast = 0, maxCoarser = 0; bool neverFewer = true; };
+        auto capRun = [&](bool rocks, float salt, const char* shotName) {
+            CapRun out;
+            Scene s{"cap"};
+            AddLightFloor(s, 40.0f);
+            for (int i = 0; i < 60; ++i) {
+                const bool isRock = rocks && (i % 5) == 2;
+                Mesh m = Mesh::Sphere(isRock ? 0.6f : 0.42f, isRock ? 40 : 24);
+                for (Vec3& v : m.vertices) v.y += 0.0002f * (float)i + salt;   // each its own content, new to the device
+                GameObject* go = s.CreateGameObject(isRock ? "Rock" : "Ball");
+                auto* mr = go->AddComponent<MeshRenderer>();
+                mr->mesh = m;
+                mr->color = isRock ? Color::FromBytes(150, 130, 110) : Color::FromBytes(90, 150, 210);
+                go->transform->localPosition = Vec3{(float)(i % 10) * 1.6f - 7.2f, 0.6f, (float)(i / 10) * 1.6f - 4.0f};
+                if (isRock) {
+                    auto* g = go->AddComponent<LODGroup>();
+                    g->Generate(mr->mesh);
+                    g->useScreenSize = true; g->cullScreen = 0.0f; g->cullDistance = 0.0f;
+                }
+            }
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>();
+            sun->transform->localRotation = Quat::Euler(55.0f, 30.0f, 0);
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+            const Vec3 eye{0, 7, 12};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0.5f}, Vec3{0, 1, 0});
+            SceneRenderer::MeshUploadCapBytes() = (std::uint64_t)Mesh::Sphere(0.42f, 24).triangles.size() * 64u * 2u;
+            std::vector<std::vector<std::uint8_t>> frames;
+            std::vector<std::uint32_t> drawn;
+            for (int f = 0; f < 80; ++f) {
+                frames.push_back(rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH));
+                const SceneRenderer::Stats st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+                drawn.push_back(st.items);
+                out.maxCoarser = std::max(out.maxCoarser, st.lodFallbacks);
+                if (out.settled < 0 && st.meshDeferred == 0) out.settled = f;
+                if (out.settled >= 0 && f >= out.settled + 3) break;
+            }
+            SceneRenderer::MeshUploadCapBytes() = cap0;
+            const std::vector<std::uint8_t>& last = frames.back();
+            std::vector<char> prev((std::size_t)LW * LH, 1), now((std::size_t)LW * LH, 0);
+            int before = 0;
+            for (std::size_t f = 0; f < frames.size(); ++f) {
+                int count = 0;
+                for (std::size_t i = 0; i + 3 < last.size(); i += 4) {
+                    int m = 0;
+                    for (int k = 0; k < 3; ++k) m = std::max(m, std::abs((int)frames[f][i + k] - (int)last[i + k]));
+                    now[i / 4] = m > 24;
+                    count += m > 24;
+                }
+                if (f == 0) out.first = count;
+                if (f == frames.size() / 2) out.mid = count;
+                if (f > 0) {
+                    for (std::size_t p = 0; p < now.size(); ++p) out.went += now[p] && !prev[p];   // finished, then off again
+                    if (count > before) { ++out.rose; out.worstRise = std::max(out.worstRise, count - before); }
+                    if (drawn[f] < drawn[f - 1]) out.neverFewer = false;   // something that was drawn stopped being drawn
+                }
+                before = count;
+                prev = now;
+            }
+            out.drawnFirst = drawn.front(); out.drawnLast = drawn.back();
+            // An object with no LOD Group and its shadow arrive in the same frame: for every ball, a pixel on the ball
+            // and a pixel in its shadow (beside the ball, on the side the camera sees). Balls whose two pixels both start
+            // unlike the settled picture are watched; each pixel's first settled frame must be the same frame.
+            {
+                const Vec3 travel = sun->transform->Forward();   // the way the light goes
+                const Vec3 onGround = Vec3{travel.x, 0.0f, travel.z}.Normalized();
+                const Vec3 side{onGround.z, 0.0f, -onGround.x};
+                auto settledAt = [&](std::size_t at) {
+                    int f = (int)frames.size() - 1;
+                    for (; f > 0; --f) {
+                        int m = 0;
+                        for (int k = 0; k < 3; ++k) m = std::max(m, std::abs((int)frames[(std::size_t)f - 1][at + k] - (int)last[at + k]));
+                        if (m > 24) break;
+                    }
+                    return f;   // the first frame from which the pixel keeps its settled colour
+                };
+                for (const auto& up : s.Objects()) {
+                    if (!up || up->name != "Ball") continue;
+                    const Vec3 c = up->transform->Position();
+                    const float reach = c.y / std::max(-travel.y, 0.05f) * std::sqrt(travel.x * travel.x + travel.z * travel.z);
+                    const Vec3 shadowAt = Vec3{c.x, 0.0f, c.z} + onGround * reach + side * 0.3f;   // in the shadow, clear of the ball
+                    const std::size_t shadowPx = ScenePixel(vp, LW, LH, shadowAt);
+                    const int ballFrame = settledAt(ScenePixel(vp, LW, LH, c + Vec3{0, 0.25f, 0.3f}));
+                    const int shadowFrame = settledAt(shadowPx);
+                    if (ballFrame == 0 || shadowFrame == 0) continue;   // settled from the first frame: nothing to watch
+                    // The shadow's pixel must end as shaded floor: grey and darker than the lit floor it started as (from
+                    // this camera a ball of the next row stands in front of some of these places).
+                    const bool grey = std::abs((int)last[shadowPx] - (int)last[shadowPx + 2]) < 16;
+                    if (!grey || Luma(last, shadowPx) > Luma(frames[0], shadowPx) - 24.0f) continue;
+                    ++out.pairs;
+                    out.pairsApart += ballFrame != shadowFrame;
+                    out.latest = std::max(out.latest, ballFrame);
+                }
+            }
+            // The settled picture is the picture without the cap's history: the same view with the shadow cache off (a
+            // cascade kept from a frame in which a caster was still waiting would show here as a missing shadow).
+            const bool cacheWas = r->Scene3D() ? r->Scene3D()->Screen().shadowCache : false;
+            if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = false;
+            std::vector<std::uint8_t> fresh;
+            for (int f = 0; f < 2; ++f) fresh = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = cacheWas;
+            out.meanFresh = MeanAbs(last, fresh, &out.bigFresh);
+            if (shots && shotName) {
+                const std::string base = std::string(shots) + "/" + shotName;
+                rhitest::SaveUpright(base + "_frame01.png", rhitest::FlipRows(frames[0].data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(base + "_half.png", rhitest::FlipRows(frames[(std::size_t)std::max(1, out.settled / 2)].data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(base + "_settled.png", rhitest::FlipRows(last.data(), LW, LH), LW, LH);
+            }
+            return out;
+        };
+        const CapRun balls = capRun(false, 0.05f, nullptr);
+        const CapRun mixed = capRun(true, 0.09f, "okr_stream_cap");
+        ShadowsEnabled() = wasOn;
+        for (const CapRun* c : {&balls, &mixed})
+            std::printf("  %s: frame 1 draws %u items, settled after %d frames (%u items); unfinished pixels %d, %d half way, 0 at the"
+                        " end; pixels that finished and changed again: %d; frames whose unfinished count rose: %d (worst by %d);"
+                        " objects drawn with a coarser level at most %u a frame; settled picture against a fresh one: mean %.3f,"
+                        " %d off by more than 40\n", c == &balls ? "60 balls" : "48 balls and 12 rocks", c->drawnFirst, c->settled + 1,
+                        c->drawnLast, c->first, c->mid, c->went, c->rose, c->worstRise, c->maxCoarser, c->meanFresh, c->bigFresh);
+        for (const CapRun* c : {&balls, &mixed}) {
+            CHECK(c->settled > 3 && c->settled < 70);          // the cap really spread the uploads
+            CHECK(c->drawnFirst < c->drawnLast && c->drawnLast == 61);
+            CHECK(c->neverFewer);                              // nothing that was drawn stops being drawn
+            CHECK(c->first > 2000);
+            CHECK(c->rose == 0);                               // the picture only ever gets nearer the settled one
+            // The shadows are the settled ones: a cascade drawn while a caster waited is not kept by the shadow cache.
+            CHECK(c->meanFresh < 0.1 && c->bigFresh <= LW * LH / 2000);
+            // A ball (no LOD Group) arrives late under the spent cap, but never without its shadow or after it.
+            std::printf("  %s: %d balls watched with their shadows, the last arriving in frame %d; ball and shadow in different frames: %d\n",
+                        c == &balls ? "60 balls" : "48 balls and 12 rocks", c->pairs, c->latest + 1, c->pairsApart);
+            CHECK(c->pairs >= 15 && c->latest > 3);
+            CHECK(c->pairsApart == 0);
+        }
+        // Measured on OpenGL / llvmpipe: 0 pixels with balls only, 45 with rocks. A few are allowed for Direct3D 11 on
+        // WARP (a shadow edge filtered differently as casters arrive; unverified there).
+        CHECK(balls.went <= LW * LH / 4000);
+        CHECK(mixed.went <= LW * LH / 500);
+        CHECK(balls.maxCoarser == 0 && mixed.maxCoarser >= 1);   // rocks drew with a coarse level while their full mesh waited
+    }
+
     TEST_STEP("clustered lighting: the lights sorted into clusters on the GPU; past 16 lights, every one shows");
     {
         // A floor under a grid of coloured point lights. `lamps` lights; the fixed-list renderer (a second SceneRenderer on
@@ -7603,11 +7909,7 @@ int main() {
     std::printf("  ray tracing on by default: %s; programs built: %s\n", rtDefault ? "yes" : "no", rtReady ? "yes" : "no");
     CHECK(rtDefault);
     // A top-down view of a floor and what stands on it, for the shadow steps.
-    auto rtScenePixel = [](const Mat4& vp, int W, int H, Vec3 p) {
-        const Vec4 c = vp * Vec4{p, 1.0f};
-        const int x = (int)((c.x / c.w * 0.5f + 0.5f) * W), y = (int)((0.5f - c.y / c.w * 0.5f) * H);
-        return ((std::size_t)std::min(std::max(y, 0), H - 1) * W + (std::size_t)std::min(std::max(x, 0), W - 1)) * 4;
-    };
+    const auto rtScenePixel = &ScenePixel;
     auto rtSun = [](Scene& s, float pitch, float yaw, float soft) {
         GameObject* sun = s.CreateGameObject("Sun");
         Light* l = sun->AddComponent<Light>();

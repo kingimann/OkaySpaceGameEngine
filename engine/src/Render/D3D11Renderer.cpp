@@ -1356,7 +1356,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
         }
     }
 
-    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
+    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore, visibility::RenderViewId());
 
     // ---- Shadow-map depth pre-passes -------------------------------------------
     // Sun: one ortho cascade per tile of the sun atlas. Local lights: one

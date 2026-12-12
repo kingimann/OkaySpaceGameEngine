@@ -189,8 +189,6 @@ TextureHandle CreateUploadTexture(Device& dev, const TextureUpload& up, const Sa
 
 // ---- TextureStreamer ----------------------------------------------------------------------------------------------------
 
-namespace {
-
 float EnvMegabytes(const char* name, float fallback) {
     const char* v = std::getenv(name);
     if (!v || !*v) return fallback;
@@ -198,6 +196,8 @@ float EnvMegabytes(const char* name, float fallback) {
     const double mb = std::strtod(v, &end);
     return end != v && mb >= 0.0 ? (float)(mb * 1024.0 * 1024.0) : fallback;
 }
+
+namespace {
 
 SamplerDesc SamplerOf(const TextureSampling& ts, bool pixel) {
     SamplerDesc s;

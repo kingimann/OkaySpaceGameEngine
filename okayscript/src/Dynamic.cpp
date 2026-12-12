@@ -21,6 +21,8 @@
 
 namespace okayscript {
 namespace dyn {
+
+bool HoldsDynamic(const Value& v) { return IsDynamic(v); }
 namespace {
 
 using V = Value;

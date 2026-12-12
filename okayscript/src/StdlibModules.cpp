@@ -1712,6 +1712,7 @@ void InstallLibraryModules(Interpreter& in) {
     InstallListMethods(in);
     InstallStringConstructor(in);
     InstallMoreCollections(in);
+    { ModuleBuilder collections{in, "collections"}; }   // `import okay.collections`: the prelude's names (design note 242)
     InstallDataModules(in);
     InstallDynamic(in);
 }

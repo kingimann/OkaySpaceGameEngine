@@ -61,6 +61,18 @@ SnapHit SnapToGeometry(const Mesh& m, const Vec3& p, SnapTarget target, float ra
 Vec3 ClosestOnSegment(const Vec3& p, const Vec3& a, const Vec3& b);
 Vec3 ClosestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c);
 
+/// How far apart two surfaces are (Cignoni, Rocchini and Scopigno, "Metro", 1998: points spread over each surface by
+/// area, each one's distance to the nearest point of the other surface). Both ways; in the meshes' own units.
+struct SurfaceDistance {
+    float meanAB = 0, maxAB = 0;   ///< points of `a` to the surface of `b`
+    float meanBA = 0, maxBA = 0;   ///< points of `b` to the surface of `a`
+    float Mean() const { return 0.5f * (meanAB + meanBA); }
+    float Max() const { return maxAB > maxBA ? maxAB : maxBA; }   ///< the two-way largest distance (Hausdorff)
+    bool  ok = false;              ///< false when either mesh has no triangle with area
+};
+/// About `samples` points on each surface (at least one per triangle centre up to that count; held to 64..20000).
+SurfaceDistance MeasureSurfaceDistance(const Mesh& a, const Mesh& b, int samples = 2000);
+
 /// Where a ray (origin + direction, in the mesh's own space) first hits the mesh, for dropping new objects onto a surface.
 struct RayHit { bool found = false; float t = 0; Vec3 point{0, 0, 0}; Vec3 normal{0, 1, 0}; int tri = -1; };
 RayHit RayMeshHit(const Mesh& m, const Vec3& origin, const Vec3& dir);

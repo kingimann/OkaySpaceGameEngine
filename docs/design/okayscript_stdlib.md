@@ -52,7 +52,7 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 | JSON | Tested and functional | `okay.json` typed, `okay.dynamic` (L-87..L-89) | VM's dynamic JSON is lenient |
 | XML | Tested and functional (without a DTD) | `okay.xml` reads XML 1.0 without a DTD (L-92); writes and builds documents (2026-12-12, `run/xml_write`: read back the same, escapes, refusals) | DTD, namespaces, other encodings |
 | CSV, INI, TOML | Tested and functional | `okay.csv` (RFC 4180), `okay.ini`, `okay.toml` (1.0.0) read and write (L-92) | - |
-| Other common formats | Partially implemented | `okay.base64`, `okay.binary` (own format), `okay.checksum` | YAML, MessagePack/CBOR (not started) |
+| Other common formats | Tested and functional | `okay.base64`, `okay.binary` (own format), `okay.checksum`, `okay.cbor` (RFC 8949), `okay.msgpack` (L-119) | YAML; MessagePack ext; a bytes kind in `dynamic` |
 | Compression | Tested and functional | `okay.compress`: DEFLATE, zlib, gzip both ways with an output limit; the engine's inflate and deflate moved in (one copy; interop tests vs the C++ pass) (L-96) | streaming; Brotli is still an engine port; LZMA, Zstandard |
 | Archives | Tested and functional | `okay.zip` (read, extract, write, ZIP64), `okay.tar` (ustar, pax, `.tar.gz`), safe extraction (`fs.JoinInside`) (L-116) | ZIP encryption; GNU tar long-name records |
 | Cryptography | Not implemented in the library | libsodium in the engine (rule 18) | owned by `claude/okayscript-systems` (vetted third-party code allowed for cryptography only, owner 2026-12-12) |
@@ -68,8 +68,8 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 | PDF and document generation | Tested and functional | `okay.pdf`: a PDF 1.7 writer (standard fonts, text, paths, images, info, exact xref, FlateDecode streams; L-114) | proportional font widths (Adobe AFM data: owner) |
 | Email protocols | Partially implemented | `okay.mime` (build and parse RFC 5322/MIME messages) and `okay.smtp` (RFC 5321 client, tested against a scripted server) (L-115) | STARTTLS/SMTPS wait on TLS; POP3, IMAP; never run against a real mail server |
 | Geographical calculations | Tested and functional | `okay.geo`: haversine, bearings, Vincenty on WGS 84, DMS, geohash, Web Mercator, boxes (L-111) | UTM |
-| Concurrency | Tested and functional (native) | threads, atomics, Mutex, Channel, RwLock, Condition, Once, WaitGroup, pool, async/await (L-70..L-78) | Semaphore, Barrier; async cancellation and select; the VM is single-threaded |
-| Process management | Partially implemented | `os.Run`, `RunCapture`, `okay.process` with pipes, wait, time limits, Kill (L-16, L-17) | signals (L-18); environment and working folder for a child |
+| Concurrency | Tested and functional (native) | threads, atomics, Mutex, Channel, RwLock, Condition, Once, WaitGroup, Semaphore, Barrier, pool, async/await (L-70..L-78) | async cancellation and select; the VM is single-threaded |
+| Process management | Partially implemented | `os.Run`, `RunCapture`, `okay.process` with pipes, wait, time limits, a working folder and environment for the child, `Stop` and `Kill` (L-16, L-17) | receiving signals (L-18); nothing run on real Windows since the 2026-12-12 changes |
 
 ## Order of work (dependency order)
 

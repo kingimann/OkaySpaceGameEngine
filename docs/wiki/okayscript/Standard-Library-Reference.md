@@ -3519,7 +3519,7 @@ function main() {
 https needs TLS, which okay.http does not have yet (only http:// URLs work for now)
 ```
 
-## okay.bigint
+## okay.bigint Products of two numbers of 48 limbs (32-bit digits) or more use Karatsuba's split (2026-12-12; `run/bigint_extras`), smaller ones the schoolbook method.
 
 File: `okayscript/okay/bigint.okay`; `import okay.bigint`. **Implemented** on all three targets (linux-x64 run here;
 windows-x64 run with the kernel32 stand-ins; linux-arm64 compiled, its run is unverified). Whole numbers of any size:
@@ -3549,6 +3549,10 @@ its limbs, so assigning one moves it), `print(x)` and `$"{x}"` (decimal) all wor
 | `And`, `Or`, `Xor`, `Not`, `Bit` | `function And(this, BigInt other) -> BigInt` | on the two's complement form, where a negative number has endless 1 bits on the left (as `&`, `\|`, `^`, `~` on `long`: -12 & 10 is 0, `Not` is -x - 1); `Bit(k)` is bit k of that form | |
 | `ToLong`, `ToULong` | `function ToLong(this) -> long?` | the value, or `None` when it does not fit (also for a negative value in `ToULong`) | |
 | `ToText`, `ToHex`, `AppendText` | `function ToHex(this) -> string` | decimal digits; lower-case hex digits of the magnitude with `-` before a negative value and no `0x` | |
+| `PowMod` | `function PowMod(this, BigInt exponent, BigInt modulus) -> BigInt` | this^exponent modulo a positive modulus, from 0 to modulus - 1 (2026-12-12; not constant time: not for secrets) | panic: modulus not positive, exponent negative |
+| `Sqrt` | `function Sqrt(this) -> BigInt` | the largest whole number whose square is at most the value (Newton's iteration; 2026-12-12) | panic: a negative value |
+| `ToDouble` | `function ToDouble(this) -> double` | the value as a double (rounded toward zero beyond 53 bits; infinity past the largest double; 2026-12-12) | |
+| `ToTextInBase`, `ParseInBase` | `function ToTextInBase(this, int base) -> string`; `function ParseInBase(string_view text, int base) -> BigInt throws ParseError` | digits in base 2 to 36 (letters a-z above 9, either case when read), `-` for a negative value (2026-12-12) | panic (`ToTextInBase`) or `ParseError` for another base; `ParseError` for a character that is not a digit of the base |
 
 ```okayscript run
 import okay.bigint

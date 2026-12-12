@@ -1,0 +1,10 @@
+// `catch value` needs a value to give instead: a function with no result needs a `try` block (OS2090, S-99).
+enum E {
+    Fail,
+}
+
+function Save() throws E {
+    throw E.Fail
+}
+
+Save() catch 0

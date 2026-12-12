@@ -503,7 +503,7 @@ public function NumberMarks(string_view sql, string_view prefix) -> string {
     while (i < sql.length) {
         unsigned long skip = SkipQuoted(sql, i)
         if (skip > i) {
-            out.Append(sql[i..skip])
+            out.Append(sql.ByteRange(i, skip))
             i = skip
             continue
         }
@@ -760,7 +760,7 @@ public function AppendName(ref string out, string_view name, Dialect d) {
     unsigned long start = 0
     for (unsigned long i = 0; i <= name.length; i++) {
         if (i == name.length || name[i] == 46) {
-            string_view part = name[start..i]
+            string_view part = name.ByteRange(start, i)
             if (part == "*" && i == name.length && start > 0) {
                 out.Append("*")
             } else {
@@ -837,7 +837,7 @@ function IsDotted(string_view name) -> bool {
     if (dot <= 0) {
         return false
     }
-    return IsName(name[0..dot as unsigned long]) && IsName(name[(dot + 1) as unsigned long..])
+    return IsName(name.ByteRange(0, dot as unsigned long)) && IsName(name.ByteRange((dot + 1) as unsigned long, name.length))
 }
 
 function CheckOperator(string_view op) {

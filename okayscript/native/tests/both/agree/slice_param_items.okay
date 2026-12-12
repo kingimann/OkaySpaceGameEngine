@@ -1,0 +1,22 @@
+// A plain slice parameter `T[] xs` may change its items, which are the caller's (design note 212), on both sides; the
+// name itself is read only, and a fixed array parameter is a copy that is read only.
+function Fill(long[] xs, long v) {
+    for (long i = 0; i < xs.length as long; i++) {
+        xs[i] = v + i
+    }
+    xs[0] += 100
+}
+
+function Sum(long[] xs) -> long {
+    long s = 0
+    foreach (x in xs) {
+        s += x
+    }
+    return s
+}
+
+long[4] a = [0, 0, 0, 0]
+Fill(a, 10)
+print(a[0])
+print(a[3])
+print(Sum(a))

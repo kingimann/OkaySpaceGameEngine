@@ -1,0 +1,1 @@
+bad/err_catch_none_takes.okay:26:45: error OS2092: `GetC` gives an error C, but this `try` block catches A, B: an error changes type only where the code says how (`try { .. } catch (C e) { throw .. }`, or a case of A written `Case(from C e)`)

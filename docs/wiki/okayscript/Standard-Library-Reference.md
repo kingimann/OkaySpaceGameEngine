@@ -106,7 +106,7 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 | Function | What it does | Errors and panics |
 |---|---|---|
 | `print(x)` | writes `x` and a newline to standard output. `x` is a whole number, a float (the shortest text that reads back as the same value), a `char`, a `bool` (`true`/`false`) or a `string_view`; since round E3 also anything with text: a `string`, an enum (its case's name, then its values), an array, a `List`, a `Map`, a `T?`, and a struct or class with `AppendText` (okay.core's Text), through okay.core's `PrintText`. `print()` writes only a newline. | anything else is OS2002 |
-| `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes a `string_view` literal only (OS2002). A function may end with it instead of `return`. | always panics |
+| `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes any text: a literal, a `string_view`, a `string` or `$".."` (since 2026-12-12, design note 211; a number is OS2002). A function may end with it instead of `return`. | always panics |
 | `SizeOf<T>()` | the size of `T` in bytes (an `unsigned long` constant) | |
 | `NeedsCleanup<T>()` | `true` when `T` needs cleanup (a `bool` constant) | |
 | `Hash(x)` | an `unsigned long` hash of a whole number, `bool`, `char`, plain enum or `string_view` (okay.collections' `HashU64` / `HashStr`), a float (`HashF32` / `HashF64`, round E3), or `x.Hash()` for a struct, an array or an enum with values | OS2002 for other types |
@@ -2801,6 +2801,10 @@ script VM. **https** is [okay.https](#okayhttps) (the same messages over [okay.t
 `https://` URL is refused with `Unsupported`, which says so. **Streamed bodies** (2026-12-12, **Tested and functional**
 on linux-x64; Windows through the stand-ins): `Open`/`OpenGet`/`Stream` give a `BodyReader` that hands out a response's
 body a part at a time, and `WriteRequestHead`/`WriteChunk`/`EndChunks` send a request body in chunks.
+
+Network bytes need not be UTF-8: every cut of a read buffer, a line or a field is a byte range (`ByteRange`), so a read
+that ends inside a character, or a field value with stray bytes, does not panic (since 2026-12-12, design note 211;
+before, `s[a..b]`'s character check stopped the program: `run/http_split_utf8`).
 
 **What it reads.** Bodies framed by `Content-Length`, by the chunked transfer coding (extensions skipped, trailer
 fields read and dropped) or, for a response only, by the end of the connection. No body for a response to `HEAD` or

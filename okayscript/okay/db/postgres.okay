@@ -524,12 +524,12 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
         }
         try ReadUrlOptions(ByteRange(url, q, qend), ref o)
     }
-    string_view rest = url[at..end]
+    string_view rest = url.ByteRange(at, end)
     long slash = Find(rest, "/")
     string_view authority = rest
     if (slash >= 0) {
-        authority = rest[0..slash as unsigned long]
-        if (!PercentDecode(rest[(slash as unsigned long) + 1..rest.length], ref o.database)) {
+        authority = rest.ByteRange(0, slash as unsigned long)
+        if (!PercentDecode(rest.ByteRange((slash as unsigned long) + 1, rest.length), ref o.database)) {
             throw db.DbError.Connect(string("the database name in the address has a bad % escape"))
         }
     }
@@ -541,13 +541,13 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
     }
     string_view hostPart = authority
     if (atSign >= 0) {
-        string_view who = authority[0..atSign as unsigned long]
-        hostPart = authority[(atSign as unsigned long) + 1..authority.length]
+        string_view who = authority.ByteRange(0, atSign as unsigned long)
+        hostPart = authority.ByteRange((atSign as unsigned long) + 1, authority.length)
         long colon = Find(who, ":")
         string_view userText = who
         if (colon >= 0) {
-            userText = who[0..colon as unsigned long]
-            if (!PercentDecode(who[(colon as unsigned long) + 1..who.length], ref o.password)) {
+            userText = who.ByteRange(0, colon as unsigned long)
+            if (!PercentDecode(who.ByteRange((colon as unsigned long) + 1, who.length), ref o.password)) {
                 throw db.DbError.Connect(string("the password in the address has a bad % escape"))
             }
         }
@@ -562,7 +562,7 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
         if (close < 0) {
             throw db.DbError.Connect(string("the address has a [ with no ]"))
         }
-        o.host = string(hostPart[1..close as unsigned long])
+        o.host = string(hostPart.ByteRange(1, close as unsigned long))
         if ((close as unsigned long) + 1 < hostPart.length) {
             if (hostPart[(close as unsigned long) + 1] != ':') {
                 throw db.DbError.Connect(string("the address has text after ]"))
@@ -572,7 +572,7 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
     } else {
         long colon = Find(hostPart, ":")
         if (colon >= 0) {
-            o.host = string(hostPart[0..colon as unsigned long])
+            o.host = string(hostPart.ByteRange(0, colon as unsigned long))
             portAt = colon + 1
         } else if (hostPart.length > 0) {
             o.host = string(hostPart)
@@ -580,7 +580,7 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
     }
     if (portAt >= 0) {
         long p = 0
-        if (!ParseI64(hostPart[portAt as unsigned long..hostPart.length], ref p) || p < 1 || p > 65535) {
+        if (!ParseI64(hostPart.ByteRange(portAt as unsigned long, hostPart.length), ref p) || p < 1 || p > 65535) {
             throw db.DbError.Connect(string("the port in the address is not a number from 1 to 65535"))
         }
         o.port = p as unsigned short

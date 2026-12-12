@@ -118,6 +118,10 @@ struct FunctionDecl {
     /// The call gives back the parameters' last values, which the caller's code writes into its places.
     std::vector<unsigned char> paramRef;
     bool IsRefParam(std::size_t i) const { return i < paramRef.size() && paramRef[i]; }
+    /// A parameter written as a plain slice, `long[] xs` (design note 212): as natively, its items may be changed (the
+    /// caller's array changes); the name itself is still read only. A `const T[]` is not one. Empty when none.
+    std::vector<unsigned char> paramSlice;
+    bool IsSliceParam(std::size_t i) const { return i < paramSlice.size() && paramSlice[i]; }
     /// A method of a `struct` written without `ref this` (design note 134): with the typed number model on, its body
     /// may not change the struct, as natively (OS2006). `selfFields` are the struct's field names and
     /// `selfRefMethods` its `ref this` methods, which such a body may not call on itself. Empty otherwise.

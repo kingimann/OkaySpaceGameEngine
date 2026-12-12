@@ -1,0 +1,61 @@
+distance 343556.535
+bearings 330.021093 328.115617
+midpoint 50.188595 1.146618
+destination 51.507400 -0.127800
+quarter 0.000000 90.000000
+same point 0.000 0.000
+radians 3.141592654 degrees 57.295779513
+longitudes -170.0 -180.0 170.0 -180.0 5.0
+line a: true 14110526.170 m, off by 0 mm, 0 and -1 x 0.00001"
+line b: true 4085966.703 m, off by 0 mm, 0 and 0 x 0.00001"
+line c: true 8084823.838 m, off by -1 mm, 0 and 0 x 0.00001"
+line e: true 19780006.559 m, off by 1 mm, 0 and -1 x 0.00001"
+antipodal: false -1.0
+same point: true 0.0
+equator: true 111319.491 90.000000 90.000000
+direct d: true 0°59′53.83076″S 179°17′48.02998″E 91°00′06.11733″E
+direct b: true 26°07′42.83945″N 41°28′35.50730″E 118°05′58.96161″E
+51°28′40″N
+0°05′03.5″W
+33°30′00″S
+11°00′00″E
+0°00′00″E
+[51°28′40″N] -> 51.47777778
+[51°28'40"N] -> 51.47777778
+[51 28 40 N] -> 51.47777778
+[N 51 28 40] -> 51.47777778
+[0°05′03.5″W] -> -0.08430556
+[-33.5] -> -33.50000000
+[33°30.5′ S] -> -33.50833333
+[179°59′59.999″ E] -> 179.99999972
+[12°34''] -> refused
+[12°34′56''] -> 12.58222222
+[12d34] -> refused
+[51°60′00″N] -> refused
+[51°28′60″N] -> refused
+[91°N] -> refused
+[181] -> refused
+[51.5°28′] -> refused
+[-51°N] -> refused
+[51°28′40″X] -> refused
+[N] -> refused
+[] -> refused
+[51°28′40″N N] -> refused
+[5.] -> refused
+ezs42: true 42.5830078125 42.626953125 -5.625 -5.5810546875
+center 42.60498046875 -5.60302734375
+encode ezs42 e []
+EZS42: true bad: false false false
+s: true 0.0 45.0 0.0 45.0
+sydney 12 r 22
+holds it true
+mercator 20037508.343 5621521.486
+clamped -20037508.343 20037508.343 max 85.0511287798
+back 45.000000000 8.983152841
+box 50.608080 52.406720 -1.572786 1.317186
+in box false true
+polar 87.701359 90.000000 -180.0 180.0
+wraps true true false center 179.900000
+square true false false
+u false true true
+two corners false

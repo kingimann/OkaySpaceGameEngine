@@ -50,7 +50,7 @@ function Options(unsigned short port, string_view user, string_view password) ->
     return o
 }
 
-function Main(unsigned short port) throws db.DbError {
+function Main(unsigned short port, string_view ca, string_view socketFolder) throws db.DbError {
     var c = db.Open(try pg.Connect(Options(port, "postgres", "")))
     print($"connected: {c.IsOpen()}, dialect postgres: {c.Dialect() == db.Dialect.Postgres}")
 
@@ -164,7 +164,7 @@ function Main(unsigned short port) throws db.DbError {
     print($"usable after copy: {db.Show(try c.Scalar("SELECT 7"))}")
 
     // users for the sign-in tests
-    try c.Script("DROP ROLE IF EXISTS okay_pw; DROP ROLE IF EXISTS okay_scram; CREATE ROLE okay_pw LOGIN PASSWORD 'pw secret'; CREATE ROLE okay_scram LOGIN PASSWORD 'pw'")
+    try c.Script("DROP ROLE IF EXISTS okay_pw; DROP ROLE IF EXISTS okay_scram; CREATE ROLE okay_pw LOGIN PASSWORD 'pw secret'; CREATE ROLE okay_scram LOGIN PASSWORD 'pw'; DROP ROLE IF EXISTS okay_tls; CREATE ROLE okay_tls LOGIN PASSWORD 'tls pw'; DROP ROLE IF EXISTS root; CREATE ROLE root LOGIN")
     try c.Close()
     try {
         try c.Query("SELECT 1")
@@ -185,10 +185,13 @@ function Main(unsigned short port) throws db.DbError {
     } catch (db.DbError e) {
         print($"no password: {db.Describe(e)}")
     }
+    var scram = db.Open(try pg.Connect(Options(port, "okay_scram", "pw")))
+    print($"scram: {db.Show(try scram.Scalar("SELECT current_user"))}")
+    try scram.Close()
     try {
-        var scram = db.Open(try pg.Connect(Options(port, "okay_scram", "pw")))
+        var badScram = db.Open(try pg.Connect(Options(port, "okay_scram", "wrong")))
     } catch (db.DbError e) {
-        print($"scram: {db.Describe(e)}")
+        print($"scram, wrong password: {db.Describe(e)}")
     }
     var u = db.Open(try pg.ConnectUrl($"postgres://okay_pw:pw%20secret@127.0.0.1:{port}/postgres"))
     print($"by address: {db.Show(try u.Scalar("SELECT current_database()"))}")
@@ -203,17 +206,39 @@ function Main(unsigned short port) throws db.DbError {
     print($"typed row: {db.Show(try ty.Scalar("SELECT i::text || ' ' || d::text FROM typed WHERE i = ?", db.Args().Int(7)))}")
     try ty.Close()
 
-    // TLS asked for: this test server has none, so "prefer" goes on without it and "require" is refused
+    // TLS (the server has ssl=on with the test CA's certificate): SCRAM over TLS for okay_tls, which may only sign in
+    // over TLS; "prefer" uses it too; a client that does not trust the CA refuses the server; okay_tls without TLS is
+    // turned away by the server
+    string url = $"postgres://okay_tls:tls%20pw@127.0.0.1:{port}/postgres?sslmode=require&sslrootcert={ca}"
+    var t1 = db.Open(try pg.ConnectUrl(url.AsStr()))
+    print($"tls + scram: {db.Show(try t1.Scalar("SELECT current_user || ' ' || ssl::text FROM pg_stat_ssl WHERE pid = pg_backend_pid()"))}")
+    try t1.Close()
     pg.Options pref = Options(port, "postgres", "")
     pref.sslmode = string("prefer")
+    pref.sslrootcert = string(ca)
     var p1 = db.Open(try pg.Connect(pref))
-    print($"sslmode=prefer: {db.Show(try p1.Scalar("SELECT 1"))}")
+    print($"sslmode=prefer: {db.Show(try p1.Scalar("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"))}")
     try p1.Close()
     try {
-        var p2 = db.Open(try pg.ConnectUrl($"postgres://postgres@127.0.0.1:{port}/postgres?sslmode=require"))
+        pg.Options untrusted = Options(port, "okay_tls", "tls pw")
+        untrusted.sslmode = string("require")
+        var p2 = db.Open(try pg.Connect(untrusted))
+        print("untrusted CA: accepted (wrong)")
     } catch (db.DbError e) {
-        print($"sslmode=require: {db.Describe(e)}")
+        string d = db.Describe(e)
+        print($"untrusted CA refused: {d.AsStr().StartsWith("cannot connect: TLS with 127.0.0.1")}")
     }
+    try {
+        var p3 = db.Open(try pg.Connect(Options(port, "okay_tls", "tls pw")))
+    } catch (db.DbError e) {
+        print($"okay_tls without TLS: {db.Describe(e)}")
+    }
+    // the Unix socket: peer sign-in (the program runs as root; the server checks it is root)
+    pg.Options sock = Options(port, "root", "")
+    sock.host = string(socketFolder)
+    var p4 = db.Open(try pg.Connect(sock))
+    print($"unix socket, peer: {db.Show(try p4.Scalar("SELECT current_user || ' ' || coalesce(inet_client_addr()::text, 'local')"))}")
+    try p4.Close()
     // pooled (transaction-pooler) mode from DATABASE_URL: statements kept on the client, run as unnamed ones
     try SetVar("DATABASE_URL", $"postgres://postgres@127.0.0.1:{port}/postgres?pooled=true")
     var pooled = db.Open(try pg.ConnectEnv())
@@ -271,12 +296,12 @@ function RemoveFolder(string_view path) throws db.DbError {
 function main() -> int {
     List<string> args = os.Args()
     long port = 0
-    if (args.Length() < 2 || !ParseI64(args[1].AsStr(), ref port)) {
-        print("usage: live_postgres <port>")
+    if (args.Length() < 4 || !ParseI64(args[1].AsStr(), ref port)) {
+        print("usage: live_postgres <port> <ca.pem> <socket folder>")
         return 2
     }
     try {
-        try Main(port as unsigned short)
+        try Main(port as unsigned short, args[2].AsStr(), args[3].AsStr())
     } catch (db.DbError e) {
         print($"unexpected: {db.Describe(e)}")
         return 1

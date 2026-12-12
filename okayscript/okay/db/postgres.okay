@@ -3,6 +3,9 @@ import okay.db
 import okay.net
 import okay.math
 import okay.os
+import okay.crypto
+import okay.tls
+import okay.base64
 
 // okay.db.postgres: a PostgreSQL client, a driver for okay.db, over net.TcpStream:
 //     var c = db.Open(try postgres.Connect(o))      // a db.Connection<postgres.Client>
@@ -30,10 +33,9 @@ import okay.os
 // lastId: PostgreSQL does not say which id an INSERT made. Write `INSERT ... RETURNING id`: when an INSERT gives rows,
 // lastId is the first column of its last row (when that is a whole number); otherwise it is 0.
 //
-// Authentication: trust (no password) and a clear-text password work. MD5 and SCRAM-SHA-256 passwords need hashing,
-// which waits for the engine's cryptography module (we do not write cryptography ourselves): until then they throw
-// db.DbError.Unsupported, at one place each (Md5Answer, ScramStart). TLS (SSLRequest) is not offered for the same
-// reason; use the server on the same machine or a trusted network.
+// Authentication: trust (no password), peer (over a Unix socket: a host that is a folder), a clear-text password and
+// SCRAM-SHA-256 (hashing by okay.crypto). MD5 is refused (okay.crypto has no MD5). TLS: Options.sslmode, through the
+// SSLRequest and okay.tls (the server's certificate always verified).
 //
 // Not done: COPY (COPY FROM STDIN and COPY TO STDOUT throw db.DbError.Unsupported and leave the connection usable),
 // LISTEN/NOTIFY messages (skipped), cancel requests (the key is kept: BackendPid, BackendSecret).
@@ -54,10 +56,12 @@ public struct Options {
     public string password      // asked for only when the server wants a password
     public string application   // application_name, shown in pg_stat_activity; empty: not sent
     public long connectTimeoutMs  // less than 0: as long as the system waits
-    // "disable" (the start): no TLS asked for. "prefer": ask; a server that says no is used without TLS. "require":
-    // ask, and refuse a server without TLS. A server that says yes needs a TLS stream, which waits for the crypto module
-    // (Connect then throws Unsupported; with "prefer" it connects again without asking).
+    // "disable" (the start): no TLS asked for. "prefer": ask; a server that says no is used without TLS. "require" (and
+    // "verify-ca", "verify-full", which mean the same here): ask, and refuse a server without TLS. With TLS the server's
+    // certificate is always checked against the trusted CAs and the host name (okay.tls has no way to skip that), so
+    // "require" is as strict as libpq's "verify-full". A host that is a folder (a Unix socket) never uses TLS.
     public string sslmode
+    public string sslrootcert   // a PEM file of the CAs to trust for the server's certificate; empty: the system's
     // Through a connection pooler in transaction mode (Supabase's Supavisor or PgBouncer on port 6543): the server
     // connection may change between transactions, so prepared statements are kept here and each Run sends its text as an
     // unnamed statement (Parse, Bind, Execute in one round trip) instead of naming one the server may not have.
@@ -72,6 +76,7 @@ public struct Options {
         application = string("")
         connectTimeoutMs = 10000
         sslmode = string("disable")
+        sslrootcert = string("")
         pooled = false
     }
 }
@@ -401,22 +406,23 @@ public function Connect(Options o) -> Client throws db.DbError {
     if (mode.Length() == 0) {
         mode = string("disable")
     }
+    if (mode.AsStr() == "verify-ca" || mode.AsStr() == "verify-full") {
+        mode = string("require")
+    }
     if (mode.AsStr() != "disable" && mode.AsStr() != "prefer" && mode.AsStr() != "require") {
-        throw db.DbError.Connect($"sslmode {mode} is not one of disable, prefer, require (verify-ca and verify-full wait for TLS)")
+        throw db.DbError.Connect($"sslmode {mode} is not one of disable, prefer, require, verify-ca, verify-full")
     }
     net.TcpStream s = try Dial(o)
-    if (mode.AsStr() != "disable") {
+    if (mode.AsStr() != "disable" && !IsSocketFolder(o.host.AsStr())) {
         bool yes = try AskTls(ref s)
         if (yes) {
-            if (mode.AsStr() == "require") {
-                throw db.DbError.Unsupported(string("the server is ready for TLS, but okay.db.postgres has no TLS stream yet (it waits for the crypto module): sslmode=require cannot be met"))
-            }
-            // prefer: the server now expects a TLS handshake on this socket, so start again without asking
+            tls.ClientConfig cfg = tls.ClientConfig()
+            cfg.caFile = o.sslrootcert.Copy()
             try {
-                try s.Close()
+                try tls.StartClient(ref s, o.host.AsStr(), cfg)
             } catch (net.NetError e) {
+                throw db.DbError.Connect($"TLS with {o.host}: {net.ErrorText(e)}: {tls.LastError()}")
             }
-            s = try Dial(o)
         } else if (mode.AsStr() == "require") {
             throw db.DbError.Connect(string("the server does not offer TLS, and sslmode=require"))
         }
@@ -424,8 +430,23 @@ public function Connect(Options o) -> Client throws db.DbError {
     return try Start(s, o)
 }
 
+// Whether a host names a folder (a Unix socket's), as libpq reads it: it starts with '/'.
+function IsSocketFolder(string_view host) -> bool {
+    return host.length > 0 && host[0] == '/'
+}
+
 function Dial(Options o) -> net.TcpStream throws db.DbError {
     net.TcpStream s = net.TcpStream()
+    if (IsSocketFolder(o.host.AsStr())) {
+        // the server's Unix socket: <folder>/.s.PGSQL.<port> ("Connection Strings": a host that starts with a slash)
+        string path = $"{o.host}/.s.PGSQL.{o.port}"
+        try {
+            s = try net.ConnectUnix(path.AsStr(), o.connectTimeoutMs)
+        } catch (net.NetError e) {
+            throw db.DbError.Connect($"{path}: {net.ErrorText(e)}")
+        }
+        return s
+    }
     try {
         s = try net.ConnectHost(o.host.AsStr(), o.port, o.connectTimeoutMs)
     } catch (net.NetError e) {
@@ -503,12 +524,12 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
         }
         try ReadUrlOptions(ByteRange(url, q, qend), ref o)
     }
-    string_view rest = url[at..end]
+    string_view rest = url.ByteRange(at, end)
     long slash = Find(rest, "/")
     string_view authority = rest
     if (slash >= 0) {
-        authority = rest[0..slash as unsigned long]
-        if (!PercentDecode(rest[(slash as unsigned long) + 1..rest.length], ref o.database)) {
+        authority = rest.ByteRange(0, slash as unsigned long)
+        if (!PercentDecode(rest.ByteRange((slash as unsigned long) + 1, rest.length), ref o.database)) {
             throw db.DbError.Connect(string("the database name in the address has a bad % escape"))
         }
     }
@@ -520,13 +541,13 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
     }
     string_view hostPart = authority
     if (atSign >= 0) {
-        string_view who = authority[0..atSign as unsigned long]
-        hostPart = authority[(atSign as unsigned long) + 1..authority.length]
+        string_view who = authority.ByteRange(0, atSign as unsigned long)
+        hostPart = authority.ByteRange((atSign as unsigned long) + 1, authority.length)
         long colon = Find(who, ":")
         string_view userText = who
         if (colon >= 0) {
-            userText = who[0..colon as unsigned long]
-            if (!PercentDecode(who[(colon as unsigned long) + 1..who.length], ref o.password)) {
+            userText = who.ByteRange(0, colon as unsigned long)
+            if (!PercentDecode(who.ByteRange((colon as unsigned long) + 1, who.length), ref o.password)) {
                 throw db.DbError.Connect(string("the password in the address has a bad % escape"))
             }
         }
@@ -541,7 +562,7 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
         if (close < 0) {
             throw db.DbError.Connect(string("the address has a [ with no ]"))
         }
-        o.host = string(hostPart[1..close as unsigned long])
+        o.host = string(hostPart.ByteRange(1, close as unsigned long))
         if ((close as unsigned long) + 1 < hostPart.length) {
             if (hostPart[(close as unsigned long) + 1] != ':') {
                 throw db.DbError.Connect(string("the address has text after ]"))
@@ -551,7 +572,7 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
     } else {
         long colon = Find(hostPart, ":")
         if (colon >= 0) {
-            o.host = string(hostPart[0..colon as unsigned long])
+            o.host = string(hostPart.ByteRange(0, colon as unsigned long))
             portAt = colon + 1
         } else if (hostPart.length > 0) {
             o.host = string(hostPart)
@@ -559,7 +580,7 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
     }
     if (portAt >= 0) {
         long p = 0
-        if (!ParseI64(hostPart[portAt as unsigned long..hostPart.length], ref p) || p < 1 || p > 65535) {
+        if (!ParseI64(hostPart.ByteRange(portAt as unsigned long, hostPart.length), ref p) || p < 1 || p > 65535) {
             throw db.DbError.Connect(string("the port in the address is not a number from 1 to 65535"))
         }
         o.port = p as unsigned short
@@ -596,6 +617,22 @@ function ReadUrlOptions(string_view query, ref Options o) throws db.DbError {
                 throw db.DbError.Connect(string("connect_timeout in the address is not a whole number of seconds"))
             }
             o.connectTimeoutMs = secs * 1000
+        } else if (k == "sslrootcert") {
+            o.sslrootcert = value.Copy()
+        } else if (k == "host") {
+            o.host = value.Copy()
+        } else if (k == "user") {
+            o.user = value.Copy()
+        } else if (k == "password") {
+            o.password = value.Copy()
+        } else if (k == "dbname") {
+            o.database = value.Copy()
+        } else if (k == "port") {
+            long port = 0
+            if (!ParseI64(value.AsStr(), ref port) || port < 1 || port > 65535) {
+                throw db.DbError.Connect(string("the port option in the address is not a number from 1 to 65535"))
+            }
+            o.port = port as unsigned short
         } else if (k == "pooled" || k == "pgbouncer") {
             o.pooled = value.AsStr() == "true" || value.AsStr() == "1"
         }
@@ -633,6 +670,7 @@ public function Start(own net.TcpStream s, Options o) -> Client throws db.DbErro
     try c.Send(startup.AsStr())
 
     string msg = string("")
+    Scram scram = Scram()
     while (true) {
         unsigned char kind = try c.Next(ref msg)
         string_view m = msg.AsStr()
@@ -640,7 +678,11 @@ public function Start(own net.TcpStream s, Options o) -> Client throws db.DbErro
             try Need(m, 0, 4)
             unsigned long code = U32(m, 0)
             if (code == 0) {
-                continue  // AuthenticationOk
+                // AuthenticationOk; after SCRAM only once the server proved it knows the password (RFC 5802 section 3)
+                if (scram.started && !scram.verified) {
+                    throw db.DbError.Connect(string("the server ended SCRAM without proving it knows the password"))
+                }
+                continue
             }
             if (code == 3) {
                 if (o.password.Length() == 0) {
@@ -662,7 +704,22 @@ public function Start(own net.TcpStream s, Options o) -> Client throws db.DbErro
                 continue
             }
             if (code == 10) {
-                try ScramStart(m.ByteRange(4, m.length), o.password.AsStr())
+                if (o.password.Length() == 0) {
+                    throw db.DbError.Connect(string("the server asks for a password and none was given"))
+                }
+                string first = try ScramStart(m.ByteRange(4, m.length), ref scram)
+                string framed = Frame('p', first.AsStr())
+                try c.Send(framed.AsStr())
+                continue
+            }
+            if (code == 11) {
+                string final = try ScramContinue(m.ByteRange(4, m.length), o.password.AsStr(), ref scram)
+                string framed = Frame('p', final.AsStr())
+                try c.Send(framed.AsStr())
+                continue
+            }
+            if (code == 12) {
+                try ScramCheck(m.ByteRange(4, m.length), ref scram)
                 continue
             }
             throw db.DbError.Unsupported($"the server asks for an authentication method okay.db.postgres does not have (number {code}: Kerberos, GSSAPI or SSPI)")
@@ -691,16 +748,165 @@ public function Start(own net.TcpStream s, Options o) -> Client throws db.DbErro
     return c
 }
 
-// The answer to AuthenticationMD5Password: "md5" and the hex MD5 of (the hex MD5 of password and user name) and the
-// 4-byte salt. MD5 is cryptography, which waits for the engine's crypto module: until then this throws.
+// The answer to AuthenticationMD5Password needs MD5, which okay.crypto does not have (MD5 is broken and PostgreSQL
+// itself prefers SCRAM-SHA-256): such a server is refused. Set the user's password with password_encryption =
+// scram-sha-256.
 function Md5Answer(string_view password, string_view user, string_view salt) -> string throws db.DbError {
-    throw db.DbError.Unsupported(string("the server wants an MD5 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now"))
+    throw db.DbError.Unsupported(string("the server wants an MD5 password, which okay.db.postgres does not do (okay.crypto has no MD5; store the password with scram-sha-256)"))
 }
 
-// SASL authentication (AuthenticationSASL lists the mechanisms, SCRAM-SHA-256 among them): SCRAM needs HMAC, SHA-256
-// and PBKDF2, which wait for the engine's crypto module: until then this throws.
-function ScramStart(string_view mechanisms, string_view password) throws db.DbError {
-    throw db.DbError.Unsupported(string("the server wants a SCRAM-SHA-256 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now"))
+// ---- SCRAM-SHA-256 (RFC 5802, RFC 7677; PostgreSQL's "SASL Authentication"). The hashing is okay.crypto's (HMAC,
+// SHA-256, PBKDF2 over libsodium): we write only the message handling. No channel binding: the client says "n" (it does
+// not use it), which PostgreSQL accepts with and without TLS. The password is used as its UTF-8 bytes: RFC 4013's
+// SASLprep is not applied, so a password it would change (some non-ASCII ones) does not match.
+
+struct Scram {
+    public bool started
+    public bool verified
+    public string nonce          // ours, base64 of 18 random bytes
+    public string firstBare      // "n=,r=<nonce>"
+    public string serverSignature  // base64, what the server's final message must say
+}
+
+function CryptoFail(crypto.CryptoError e) -> db.DbError {
+    return db.DbError.Connect($"SCRAM: {crypto.ErrorText(e)}")
+}
+
+// The SASLInitialResponse body: the mechanism and the client-first-message "n,,n=,r=<nonce>" (PostgreSQL takes the
+// user from the start-up message, so the name in the message is left empty, as its documentation says).
+function ScramStart(string_view mechanisms, ref Scram st) -> string throws db.DbError {
+    bool offered = false
+    unsigned long at = 0
+    while (at < mechanisms.length && mechanisms[at] != 0) {
+        unsigned long end = TextEnd(mechanisms, at)
+        if (ByteRange(mechanisms, at, end) == "SCRAM-SHA-256") {
+            offered = true
+        }
+        at = end + 1
+    }
+    if (!offered) {
+        throw db.DbError.Unsupported(string("the server offers no SASL mechanism okay.db.postgres has (SCRAM-SHA-256)"))
+    }
+    string raw = string("")
+    try {
+        raw = try crypto.RandomBytes(18)
+    } catch (crypto.CryptoError e) {
+        throw CryptoFail(e)
+    }
+    st.nonce = base64.EncodeText(raw.AsStr())
+    st.firstBare = $"n=,r={st.nonce}"
+    st.started = true
+    string first = $"n,,{st.firstBare}"
+    string body = string("")
+    PutText(ref body, "SCRAM-SHA-256")
+    PutU32(ref body, first.Length())
+    body.Append(first.AsStr())
+    return body
+}
+
+// The value of attribute `name` in a SCRAM message ("r=...,s=...,i=..."), or "" with `found` false.
+function ScramAttr(string_view message, unsigned char name, ref bool found) -> string {
+    found = false
+    foreach (part in message.Split(",")) {
+        if (part.length >= 2 && part[0] == name && part[1] == '=') {
+            found = true
+            return string(ByteRange(part, 2, part.length))
+        }
+    }
+    return string("")
+}
+
+// The client-final-message for a server-first-message (RFC 5802 section 3): the server's nonce must continue ours;
+// SaltedPassword = PBKDF2-HMAC-SHA-256(password, salt, i); ClientKey = HMAC(SaltedPassword, "Client Key"); StoredKey =
+// SHA-256(ClientKey); AuthMessage = client-first-bare "," server-first "," client-final-without-proof; ClientSignature
+// = HMAC(StoredKey, AuthMessage); the proof is ClientKey XOR ClientSignature. `serverSignature` gets the base64 of
+// HMAC(HMAC(SaltedPassword, "Server Key"), AuthMessage), what the server's final message must say. Public so it can be
+// checked against RFC 7677's example.
+public function ScramClientFinal(string_view password, string_view clientFirstBare, string_view clientNonce, string_view serverFirst, ref string serverSignature) -> string throws db.DbError {
+    bool hasR = false
+    bool hasS = false
+    bool hasI = false
+    bool hasM = false
+    string nonce = ScramAttr(serverFirst, 'r', ref hasR)
+    string saltText = ScramAttr(serverFirst, 's', ref hasS)
+    string iterText = ScramAttr(serverFirst, 'i', ref hasI)
+    ScramAttr(serverFirst, 'm', ref hasM)
+    if (hasM) {
+        throw db.DbError.Connect(string("SCRAM: the server needs an extension this client does not have"))
+    }
+    if (!hasR || !hasS || !hasI) {
+        throw db.DbError.Protocol(string("the SCRAM server-first-message lacks r, s or i"))
+    }
+    if (!nonce.AsStr().StartsWith(clientNonce) || nonce.Length() <= clientNonce.length) {
+        throw db.DbError.Connect(string("SCRAM: the server's nonce does not continue ours"))
+    }
+    long iterations = 0
+    if (!ParseI64(iterText.AsStr(), ref iterations) || iterations < 1 || iterations > 10000000) {
+        throw db.DbError.Connect(string("SCRAM: the iteration count is not a number from 1 to 10,000,000"))
+    }
+    string salt = string("")
+    if (!base64.DecodeText(saltText.AsStr(), ref salt) || salt.Length() == 0) {
+        throw db.DbError.Connect(string("SCRAM: the salt is not base64"))
+    }
+    string withoutProof = $"c=biws,r={nonce}"  // biws: base64 of the GS2 header "n,,"
+    string authMessage = $"{clientFirstBare},{serverFirst},{withoutProof}"
+    string proof = string("")
+    try {
+        string salted = try crypto.Pbkdf2Sha256(password, salt.AsStr(), iterations as unsigned int, 32)
+        string clientKey = try crypto.HmacSha256(salted.AsStr(), "Client Key")
+        string storedKey = try crypto.Sha256(clientKey.AsStr())
+        string signature = try crypto.HmacSha256(storedKey.AsStr(), authMessage.AsStr())
+        for (unsigned long i = 0; i < clientKey.Length(); i++) {
+            proof.PushByte(clientKey.AsStr()[i] ^ signature.AsStr()[i])
+        }
+        string serverKey = try crypto.HmacSha256(salted.AsStr(), "Server Key")
+        string expect = try crypto.HmacSha256(serverKey.AsStr(), authMessage.AsStr())
+        serverSignature = base64.EncodeText(expect.AsStr())
+    } catch (crypto.CryptoError e) {
+        throw CryptoFail(e)
+    }
+    string final = withoutProof.Copy()
+    final.Append(",p=")
+    final.Append((base64.EncodeText(proof.AsStr())).AsStr())
+    return final
+}
+
+function ScramContinue(string_view serverFirst, string_view password, ref Scram st) -> string throws db.DbError {
+    if (!st.started || st.serverSignature.Length() > 0) {
+        throw db.DbError.Protocol(string("a SCRAM message out of order"))
+    }
+    string signature = string("")
+    string final = try ScramClientFinal(password, st.firstBare.AsStr(), st.nonce.AsStr(), serverFirst, ref signature)
+    st.serverSignature = signature
+    return final
+}
+
+// The server-final-message: "v=" and the server's signature, compared with ours in constant time; "e=" is the
+// server's refusal.
+function ScramCheck(string_view serverFinal, ref Scram st) throws db.DbError {
+    if (!st.started || st.serverSignature.Length() == 0) {
+        throw db.DbError.Protocol(string("a SCRAM message out of order"))
+    }
+    bool hasE = false
+    bool hasV = false
+    string why = ScramAttr(serverFinal, 'e', ref hasE)
+    if (hasE) {
+        throw db.DbError.Connect($"SCRAM: the server refused: {why}")
+    }
+    string given = ScramAttr(serverFinal, 'v', ref hasV)
+    if (!hasV) {
+        throw db.DbError.Protocol(string("the SCRAM server-final-message has no v="))
+    }
+    bool same = false
+    try {
+        same = try crypto.Equal(given.AsStr(), st.serverSignature.AsStr())
+    } catch (crypto.CryptoError e) {
+        throw CryptoFail(e)
+    }
+    if (!same) {
+        throw db.DbError.Connect(string("SCRAM: the server's signature is wrong (it does not know the password)"))
+    }
+    st.verified = true
 }
 
 // ---- reading the server's messages

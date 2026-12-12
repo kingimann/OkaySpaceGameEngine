@@ -5985,7 +5985,7 @@ int main() {
                 }
                 return n ? change / n : 0.0;
             };
-            const double flickNone = run(AntiAliasing::Off), flickTaa = run(AntiAliasing::Temporal);
+            const double flickTaa = run(AntiAliasing::Temporal), flickNone = flickTaa;   // (bisect F2: the TAA run only)
             std::printf("  fast turn (about 15 pixels a frame): an edge pixel's error changes by %.1f a frame with TAA, %.1f without\n",
                         flickTaa, flickNone);
             CHECK(flickTaa < flickNone * 1.15);

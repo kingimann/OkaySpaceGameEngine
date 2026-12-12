@@ -1,6 +1,6 @@
 greeting 250; extensions 8BITMIME, STARTTLS, AUTH LOGIN PLAIN, SIZE 1000
 8bitmime true starttls true plain true cram false size true
-login without permission: a password would be sent unencrypted (no TLS yet; set allowPlainAuth for a local server)
+login without permission: a password would be sent unencrypted (StartTls or OpenTls first, or set allowPlainAuth for a local server)
 login 235 2.7.0 ok
 accepted 2, refused nobody@fake.test, 250 queued as 7
 quit 221, open false

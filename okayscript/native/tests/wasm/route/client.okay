@@ -1,0 +1,29 @@
+// The client-side routing test (W12, run_wasm.sh runs it; wasm32): routes for the home page, a note and the rest of a
+// path, and a button that moves with route.Go. Each view is written into #view and printed, so the test can check
+// which handler ran for each move.
+import okay.web as web
+import okay.web.route as route
+
+function Show(string_view text) {
+    web.ById("view").SetText(text)
+    print(text)
+}
+
+route.Routes r = route.Routes()
+print(r.Add("/index.html", own (route.Params p) => { Show("home") }))
+print(r.Add("/notes/:id", own (route.Params p) => {
+    string_view id = p.Get("id") ?? "?"
+    Show($"note [{id}]".AsStr())
+}))
+print(r.Add("/files/*rest", own (route.Params p) => {
+    string_view rest = p.Get("rest") ?? "?"
+    Show($"file [{rest}]".AsStr())
+}))
+print(r.Add("/bad/*rest/more", own (route.Params p) => { Show("never") }))
+r.NotFound(own () => {
+    string path = web.Path()
+    Show($"not found [{path.AsStr()}]".AsStr())
+})
+route.Start(r)
+web.ById("go").On("click", own () => { route.Go("/notes/42") })
+web.Run()

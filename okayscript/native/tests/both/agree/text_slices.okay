@@ -1,0 +1,12 @@
+// Slices of text `s[a..b]`, `s[a..]`, `s[..b]` in a script, as natively (L-28, design note 223)
+string_view s = "héllo, wörld"
+print(s[0..1])
+print(s[1..3])
+print(s[7..])
+print(s[..6])
+long a = 3
+long b = 6
+print($"[{s[a..b]}]")
+foreach (i in 0..3) { print(s[i * 0..1]) }
+print(s[s.Length() - 3..s.Length()])
+print(s[0..0].Length())

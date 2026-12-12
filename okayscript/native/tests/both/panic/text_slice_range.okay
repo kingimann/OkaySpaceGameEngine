@@ -1,0 +1,3 @@
+// A string Slice past the end stops, as natively (design note 221).
+string s = string("hello")
+print(s.Slice(2, 9))

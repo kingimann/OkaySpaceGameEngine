@@ -6,6 +6,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/Lexer.hpp"
+#include "okayscript/detail/Text.hpp"           // IsNativeMarks: a hole's marks, as the native compiler reads them
 #include "okayscript/detail/TypedNumbers.hpp"   // TypedNumbersOn: block scopes and names are checked in the typed model
 #include <algorithm>
 #include <atomic>
@@ -227,6 +228,7 @@ public:
         }
         m_pos = keepPos;
         m_nextResult = keepNext;
+        m_resultTupleNext.clear();   // read for the scan only (design note 218)
     }
 
     // ---- type aliases (design note 150; LANGUAGE_COMPLETENESS T-55): `type Name = Existing` and `type Many<T> =
@@ -985,6 +987,44 @@ public:
             }
     }
     std::set<std::string> m_selfIfaces;
+    // ---- tuple types (design note 218): `(long, bool) p = ..` and `-> (long, long)` convert and check their items
+    std::vector<std::string> m_pendingTupleTypes, m_resultTupleNext, m_resultTuple;
+    /// The item types written in the tuple type whose `(` is at `open`, each as its words.
+    std::vector<std::string> TupleTypesAt(std::size_t open) const {
+        std::vector<std::string> out;
+        std::size_t start = open + 1;
+        for (std::size_t q = open + 1, depth = 0; m_toks[q].type != Tok::End; ++q) {
+            const Tok t = m_toks[q].type;
+            if (t == Tok::LParen || t == Tok::Lt || t == Tok::LBracket) { ++depth; continue; }
+            if ((t == Tok::RParen || t == Tok::Gt || t == Tok::RBracket) && depth > 0) { --depth; continue; }
+            if ((t == Tok::Comma && depth == 0) || t == Tok::RParen) {
+                out.push_back(Spell(start, q));
+                start = q + 1;
+                if (t == Tok::RParen) break;
+            }
+        }
+        return out;
+    }
+    /// `value` given where the tuple type `types` is wanted: a written tuple's items checked while reading (OS2002, its
+    /// count OS2002), and the value made `__tuple_as(value, "T", "U")`, which converts and checks each item when it runs.
+    ExprPtr TupleTyped(ExprPtr value, const std::vector<std::string>& types, int line, int column) {
+        if (auto* t = dynamic_cast<const CallExpr*>(value.get()); t && t->name == "__tuple") {
+            std::string shown = "(";
+            for (std::size_t k = 0; k < types.size(); ++k) shown += (k ? ", " : "") + types[k];
+            shown += ")";
+            if (t->args.size() != types.size())
+                throw ScriptError("error OS2002: expected " + shown + ", found a tuple of " + std::to_string(t->args.size()) +
+                                  " items", line, column);
+            for (std::size_t k = 0; k < types.size(); ++k)
+                CheckValue((unsigned char)(TypeKind(types[k]) & 0x0F), t->args[k].get(), line, column);
+        }
+        auto call = std::make_unique<CallExpr>("__tuple_as");
+        call->line = line;
+        call->args.push_back(std::move(value));
+        for (const std::string& ty : types) call->args.push_back(std::make_unique<StringExpr>(ty));
+        call->argNames.assign(call->args.size(), std::string());
+        return call;
+    }
     /// Each token inside the braces of the body that starts at the first `{` from `from` (nested braces included).
     template <class F> void ForEachBodyToken(std::size_t from, F f) const {
         std::size_t q = from;
@@ -1509,6 +1549,7 @@ private:
                 else if (m_toks[j].type == Tok::Comma && depth == 1) comma = true;
             }
             if (comma && m_toks[j].type == Tok::RParen && m_toks[j + 1].type != Tok::Arrow) {
+                m_resultTupleNext = TupleTypesAt(m_pos);   // what each `return` gives is made of these (design note 218)
                 m_pos = j + 1;
                 return KAny;
             }
@@ -1871,6 +1912,11 @@ private:
             }
             struct KeepTypeParams { std::vector<std::string>& a; std::vector<std::string> b; ~KeepTypeParams() { a.swap(b); } }
                 keepTypeParams{m_fnTypeParams, std::move(outerTypeParams)};
+            std::vector<std::string> outerTuple = std::move(m_resultTuple);   // `-> (long, long)` (design note 218)
+            m_resultTuple = std::move(m_resultTupleNext);
+            m_resultTupleNext.clear();
+            struct KeepTuple { std::vector<std::string>& r; std::vector<std::string> v; ~KeepTuple() { r.swap(v); } }
+                keepTuple{m_resultTuple, std::move(outerTuple)};
             m_resultOptional = m_nextResult;   // `-> long?`: each `return` in this body makes a `T?` (design note 138)
             m_nextResult = 0;
             const int savedKind = m_fnKind;
@@ -1906,7 +1952,7 @@ private:
         if (m_scoped && m_toks[j].type == Tok::RParen && m_toks[j + 1].type == Tok::Ident && m_toks[j + 1].line == m_toks[j].line) {
             bool comma = false;
             for (std::size_t q = i + 1; q < j; ++q) comma = comma || m_toks[q].type == Tok::Comma;
-            if (comma) { m_pos = j + 1; return true; }
+            if (comma) { m_pendingTupleTypes = TupleTypesAt(i); m_pos = j + 1; return true; }
         }
         if (m_toks[j].type != Tok::RParen || m_toks[j + 1].type != Tok::Arrow || m_toks[j + 2].type != Tok::Ident) return false;
         const std::size_t after = SkipTypeSuffix(j + 3);
@@ -3123,7 +3169,10 @@ private:
             return std::make_unique<VarDeclStmt>(name, LambdaFromFunction());
         }
         if (IsEventDeclAhead()) return ParseEventDecl();
+        m_pendingTupleTypes.clear();
         const bool fnTyped = FunctionTypeDeclAhead();   // `(long) => long f = ..` (design note 196): a function value
+        const std::vector<std::string> tupleTypes = std::move(m_pendingTupleTypes);   // `(long, bool) p` (note 218)
+        m_pendingTupleTypes.clear();
         const bool isVar = fnTyped || Match(Tok::Var);
         if (isVar || IsTypedVarDeclAhead()) {
             // `int x`, `const float y`, `public string name`: the type and const-ness
@@ -3165,6 +3214,7 @@ private:
             // a value whose type the reader knows and cannot go there (design notes 146, 190)
             if (!opt && !isVar && given) CheckValue(kind & 0x0F, init.get(), initLine, initCol);
             if (ofTypeParam) init = TypeParamValue(std::move(init), typeParam, declLine);
+            if (!tupleTypes.empty() && init) init = TupleTyped(std::move(init), tupleTypes, initLine, initCol);
             if (!declIface.empty() && init) init = InterfaceValue(std::move(init), declIface, declLine);
             if (auto* from = dynamic_cast<VarExpr*>(init.get()); from && !from->dotted && IsConstArray(from->n)) {
                 auto copy = std::make_unique<CallExpr>("__new_list");   // `var t = K`: a copy to change (design note 155)
@@ -3317,6 +3367,7 @@ private:
             if (!Check(Tok::Semicolon) && !Check(Tok::RBrace) && !Check(Tok::End) && (!m_scoped || Peek().line == Prev().line))
                 e = ParseExpression();
             CheckValue(m_returnKind, e.get(), valueAt.line, valueAt.column);   // `-> long` (design note 190)
+            if (!m_resultTuple.empty() && e) e = TupleTyped(std::move(e), m_resultTuple, valueAt.line, valueAt.column);
             if (m_resultOptional) e = TypedItemsInit(std::move(e), {m_resultOptional, false});   // `-> long?` (note 138)
             Match(Tok::Semicolon);
             return std::make_unique<ReturnStmt>(std::move(e));
@@ -3335,9 +3386,73 @@ private:
             c->label = std::move(label);
             return c;
         }
-        auto e = ParseExpression();
+        const Token stmtAt = Peek();
+        auto e = TextAppendStatement(ParseExpression(), stmtAt.column);
         EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
+    }
+    // okay.text's string appends as a statement on a `string` in the typed number model (design note 221):
+    // `s.AppendI64(v)` is `s += __text_piece("AppendI64", v)` (Append, Push, PushByte, AppendI64, AppendU64,
+    // AppendF64, AppendF32, AppendHex, AppendFixed, Reserve), and `s.Clear()` is `s = ""`; on a name or an item.
+    ExprPtr TextAppendStatement(ExprPtr e, int column) {
+        if (!m_scoped) return e;
+        // the receiver, the method and its arguments: `s.M(..)` on a name is a call of "s.M"; on an item, a method call
+        ExprPtr obj;
+        std::string method;
+        std::vector<ExprPtr>* args = nullptr;
+        if (auto* mc = dynamic_cast<MethodCallExpr*>(e.get()); mc && !mc->safe && dynamic_cast<IndexExpr*>(mc->obj.get())) {
+            method = mc->name;
+            args = &mc->args;
+        } else if (auto* c = dynamic_cast<CallExpr*>(e.get()); c && c->name.find('.') != std::string::npos) {
+            for (const std::string& n : c->argNames) if (!n.empty()) return e;
+            method = c->name.substr(c->name.rfind('.') + 1);
+            args = &c->args;
+        } else {
+            return e;
+        }
+        static const std::set<std::string> kAppends = {"Append", "Push", "PushByte", "AppendI64", "AppendU64", "AppendF64",
+                                                       "AppendF32", "AppendHex", "AppendFixed", "Reserve"};
+        const bool clear = method == "Clear" && args->empty();
+        if (!clear && !kAppends.count(method)) return e;
+        if (auto* mc = dynamic_cast<MethodCallExpr*>(e.get())) {
+            if (KnownType(mc->obj.get()).kind != KString) return e;
+            obj = std::move(mc->obj);
+        } else {
+            auto* c = static_cast<CallExpr*>(e.get());
+            auto recv = std::make_unique<VarExpr>(c->name.substr(0, c->name.rfind('.')));
+            if (KnownType(recv.get()).kind != KString) return e;
+            obj = std::move(recv);
+        }
+        const int line = e->line;
+        // each argument as natively: checked while reading where its type is known (`s.AppendI64(2.5)`: OS2002), and
+        // converted to the parameter's type when it runs (`s.AppendU64(-1)`: "does not fit")
+        static const std::map<std::string, std::vector<const char*>> kParams = {
+            {"Push", {"char"}}, {"PushByte", {"unsigned char"}}, {"AppendI64", {"long"}}, {"AppendU64", {"unsigned long"}},
+            {"AppendF64", {"double"}}, {"AppendF32", {"float"}}, {"AppendHex", {"unsigned long", "unsigned long", "bool"}},
+            {"AppendFixed", {"double", "unsigned long"}}, {"Reserve", {"unsigned long"}}};
+        if (auto p = kParams.find(method); p != kParams.end())
+            for (std::size_t k = 0; k < args->size() && k < p->second.size(); ++k) {
+                ExprPtr& x = (*args)[k];
+                CheckValue((unsigned char)(TypeKind(p->second[k]) & 0x0F), x.get(), x->line ? x->line : line, column);
+                auto as = std::make_unique<CallExpr>("__tp_as");
+                as->line = line;
+                as->args.push_back(std::move(x));
+                as->args.push_back(std::make_unique<StringExpr>(p->second[k]));
+                as->argNames.assign(2, std::string());
+                x = std::move(as);
+            }
+        if (clear) {
+            if (auto* var = dynamic_cast<VarExpr*>(obj.get()))
+                return std::make_unique<AssignExpr>(var->n, std::make_unique<StringExpr>(std::string()));
+            auto* ix = static_cast<IndexExpr*>(obj.get());
+            return std::make_unique<IndexAssignExpr>(std::move(ix->arr), std::move(ix->index), std::make_unique<StringExpr>(std::string()));
+        }
+        auto piece = std::make_unique<CallExpr>("__text_piece");
+        piece->line = line;
+        piece->args.push_back(std::make_unique<StringExpr>(method));
+        for (ExprPtr& x : *args) piece->args.push_back(std::move(x));
+        piece->argNames.assign(piece->args.size(), std::string());
+        return CompoundAssign(std::move(obj), Tok::Plus, std::move(piece));
     }
 
     // `repeat N { }` and `repeat { } until (c)` (owner point 6), as the native compiler reads them (ModuleParser.cpp,
@@ -3492,10 +3607,18 @@ private:
         ParseUnpackNames(*st);
         Expect(Tok::Assign, "'=' after the names to unpack");
         st->init = ParseExpression();
-        if (m_scoped && open.type == Tok::LParen)   // `var (a, b) = (1, 2, 3)`: as natively (design note 217)
+        if (m_scoped && open.type == Tok::LParen) {   // `var (a, b) = (1, 2, 3)`: as natively (design note 217)
             if (auto* t = dynamic_cast<const CallExpr*>(st->init.get()); t && t->name == "__tuple" && t->args.size() != st->names.size())
                 throw ScriptError("error OS2162: this tuple has " + std::to_string(t->args.size()) + " items, and " +
                                   std::to_string(st->names.size()) + " names are given", open.line, open.column + 1);
+            // a tuple from a call or a variable: its count checked when it is unpacked (design note 218)
+            auto check = std::make_unique<CallExpr>("__unpack_tuple");
+            check->line = open.line;
+            check->args.push_back(std::move(st->init));
+            check->args.push_back(std::make_unique<NumberExpr>((double)st->names.size()));
+            check->argNames.assign(2, std::string());
+            st->init = std::move(check);
+        }
         Match(Tok::Semicolon);
         return st;
     }
@@ -4167,6 +4290,32 @@ private:
         }
         return e;
     }
+    // `s[a..b]`, `s[a..]`, `s[..b]` on text (design note 223): bytes a..b, which stop the program off a character's start
+    // or outside the text, as natively; m_pos is at the `..`. A slice of an array or a List is programs only.
+    ExprPtr TextSliceOf(ExprPtr of, ExprPtr from, const Token& at) {
+        m_pos += 2;
+        ExprPtr to;
+        if (!Check(Tok::RBracket)) to = ParseExpression();
+        Expect(Tok::RBracket, "']'");
+        auto* lo = dynamic_cast<const NumberExpr*>(from.get());
+        auto* hi = dynamic_cast<const NumberExpr*>(to.get());
+        if (lo && hi && lo->v > hi->v)   // natively a constant range is checked when it compiles
+            throw ScriptError("error OS2023: the range " + std::to_string((long long)lo->v) + ".." +
+                              std::to_string((long long)hi->v) + " runs backwards", at.line, at.column);
+        const KnownTy k = KnownType(of.get());
+        const auto* var = dynamic_cast<const VarExpr*>(of.get());
+        const bool items = var && !var->dotted && ItemsOfVar(var->n).first != KAny;
+        if (k.kind != KString && (k.kind != 0 || !k.cls.empty() || !k.opt.empty() || items))
+            throw ScriptError("a slice `x[a..b]` of an array or a List is not in the script VM yet (programs only); a slice "
+                              "of text is", at.line, at.column);
+        auto call = std::make_unique<CallExpr>("__text_slice");
+        call->line = at.line;
+        call->args.push_back(std::move(of));
+        call->args.push_back(std::move(from));
+        if (to) call->args.push_back(std::move(to));
+        call->argNames.assign(call->args.size(), std::string());
+        return call;
+    }
     ExprPtr ParsePostfix() {
         ExprPtr e = ParsePrimary();
         // After `?.`, the rest of this chain is skipped when a step is null.
@@ -4187,7 +4336,22 @@ private:
                 if (call->args.empty()) throw ScriptError("parse error: `with { }` needs at least one field to change", w.line, w.column);
                 e = std::move(call);
             } else if (Match(Tok::LBracket)) {
-                ExprPtr idx = ParseExpression();
+                const Token at = Prev();
+                if (m_scoped && IsRangeAhead()) {   // `s[..b]`
+                    e = TextSliceOf(std::move(e), std::make_unique<NumberExpr>(0.0), at);
+                    continue;
+                }
+                ExprPtr idx;
+                {
+                    const bool saved = m_rangeHead;
+                    m_rangeHead = m_scoped;   // `s[a..b]`: the `..` after a is the slice's
+                    idx = ParseExpression();
+                    m_rangeHead = saved;
+                }
+                if (m_scoped && IsRangeAhead()) {
+                    e = TextSliceOf(std::move(e), std::move(idx), at);
+                    continue;
+                }
                 Expect(Tok::RBracket, "']'");
                 e = std::make_unique<IndexExpr>(std::move(e), std::move(idx), safe);
             } else if (Check(Tok::LParen) && Peek().line == Prev().line) {
@@ -4344,7 +4508,16 @@ private:
             p.m_fnTypeParams = m_fnTypeParams;
             ExprPtr value = p.ParseExpression();
             // `{hp:.2f}`, `{name:>8}`: a format spec after the ':', as format() takes
-            if (!piece.marks.empty()) {
+            if (!piece.marks.empty() && m_scoped && detail::IsNativeMarks(piece.marks)) {
+                // the native compiler's marks ($"{v:X8}", `+`, `0`, a width, `.N`): written as it writes them
+                // (design note 220); other specs, as format() takes them
+                auto call = std::make_unique<CallExpr>("__marks");
+                call->line = Prev().line;
+                call->args.push_back(std::move(value));
+                call->args.push_back(std::make_unique<StringExpr>(piece.marks));
+                call->argNames.assign(call->args.size(), std::string());
+                value = std::move(call);
+            } else if (!piece.marks.empty()) {
                 auto call = std::make_unique<MethodCallExpr>(std::make_unique<StringExpr>("{0:" + piece.marks + "}"), "format");
                 call->line = Prev().line;
                 call->args.push_back(std::move(value));

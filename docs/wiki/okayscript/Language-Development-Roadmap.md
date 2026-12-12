@@ -377,10 +377,11 @@ The plan for the `okayscript` command (design note 10):
 The owner asked for OkayScript to become a general-purpose language for every kind of software. The audit and the one
 capability tracker are the internal record `docs/design/okayscript_capabilities.md`: one row per capability of the
 owner's request (250 rows), each with one of the statuses Not implemented, Partially implemented, Implemented but
-untested, Tested and functional or Production-ready, and the test that proves it. On 2026-12-12: 55 rows Tested and
+untested, Tested and functional or Production-ready, and the test that proves it. On 2026-12-12: 58 rows Tested and
 functional (command-line tools, automation, concurrency, files, networking, HTTP/1.1, the data formats, the test
-runner, the formatter, the debugger, C interop on linux-x64), none Production-ready (no reference application is
-finished), 120 Not implemented (most of web, mobile, databases, AI and science).
+runner, the formatter, the debugger, C interop on linux-x64, desktop controls and the reference text editor on Linux
+X11, on a branch not merged yet), none Production-ready, 118 Not implemented (most of web, mobile, databases, AI and
+science).
 
 Foundations, each unlocking several kinds of software. All are **Planned** (none is on main):
 
@@ -391,7 +392,7 @@ Foundations, each unlocking several kinds of software. All are **Planned** (none
 | WebAssembly, JavaScript interop, browser and DOM bindings, WebSocket | web | **Planned**: in progress on `local/okayscript-web` (not merged) |
 | One language for game scripts and programs | games, mobile games | **Planned**: in progress (not merged) |
 | Database clients (SQLite file format, PostgreSQL, MySQL, SQL Server, Redis) | databases, backends | **Planned**: in progress on `claude/okayscript-db` (not merged) |
-| `okay.window`: windows, events, pixels, text, clipboard for programs without the engine; then controls and layouts | desktop applications | **Planned**: in progress on `local/okayscript-domains` (not merged) |
+| `okay.window`: windows, events, pixels, text, clipboard for programs without the engine; controls (text areas, lists, scroll areas, menus, a status line, a file dialog), a Windows back end over user32 and gdi32, and the reference text editor | desktop applications | **Planned**: in progress on `local/okayscript-domains` and `local/okayscript-desktop` (not merged) |
 | New targets: android-arm64, windows-arm64 | mobile, Windows on ARM | **Planned**, not started |
 | Freestanding runtime: a heap over a given block, `volatile`, sections, inline assembly | embedded, kernels | **Planned**: `--freestanding` is Experimental; the rest not started |
 

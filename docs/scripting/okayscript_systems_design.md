@@ -13594,3 +13594,50 @@ script change that would need its own owner decision), and `s.Hash()` is native 
 `coalesce_not_optional`; `both/panic/text_byte_range_out`; `bad/map_key_view_variable`.
 
 **Written from, and IP.** Written from our own checker and `okay.collections`. **Possible IP conflicts:** none found.
+
+## 216. One library surface, third step: `s[i]` is a byte in scripts, `s.Hash()`, `m[k] += v` (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-27, L-53 (work order step 9). The owner's decisions (2026-12-12, through the
+coordinator): the compiled behaviour is the language.
+
+- **`s[i]` of a `string_view` is a byte** in `okayscript script` as natively: an `unsigned char` (`"hello"[1]` is 101),
+  and an index past the end is the native panic (`index out of bounds (index i, length n)`, exit 70). The VM gave a
+  one-character text and "" past the end, a wrong answer for any program that adds or compares the byte. Every tracked
+  `.okay` script and example (96 outside the native tests and the library) was searched for indexing that used the
+  text, and the VM's own tests and the command-line cases run unchanged: none relied on it. The engine's rules keep the
+  text (their scripts are not typed).
+- **`s.Hash()`** is okay.hash's `HashStr` in the VM too (its byte loop and mixing, written again from our own
+  `hash.okay`), the same number on both sides.
+- **`m[k] += v` of a missing key** panics on both sides ("the Map has no such key"): it changes a value that must be
+  there. The VM added the key with the value treated as nothing; `m[k] = v` adds a key on both sides (design note 215).
+
+**Speed.** The VM's `s[i]` makes a number instead of a text (no allocation); the compiled side is unchanged.
+
+**Tests.** `both/agree/string_view_bytes`; `both/panic/string_view_index_out`, `map_compound_missing`.
+
+**Written from, and IP.** Written from our own `okay.hash` and the VM's index code. **Possible IP conflicts:** none
+found.
+
+## 217. Tuples in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-26 (work order step 8). Natively round E6 gave unnamed tuples (okay.core's Tuple2 to
+Tuple4); `okayscript script` had none (`-> (long, long)` was a parse error).
+
+**Existing code (rules 19c, 19d).** The VM's list value (`ValueList`, marked like a fixed array in design note 212), its
+list unpacking (`var [a, b] = ..`, DestructureStmt), its printing (`Value::AsString`), equality (`ValuesEqual`) and
+operators (`Arith`), and the type readers (`SkipFunctionType`, `ParseResultType`, `SkipTypeSuffix`). Extended in place.
+
+**What changed.** A tuple is a list marked `tuple`: `(a, b)` (two to four items, typed model only) is
+`__tuple(a, b)`; it prints `(a, b)`; `==` and `!=` compare item by item and `< <= > >=` in order (the first item that
+differs decides, `TupleOrder`); `Sort` of a List of tuples uses that order; a Map key is its printed text, so equal
+tuples are one key. `var (a, b) = t` unpacks it as a list (`_` skips), with the count checked against a tuple written
+there (OS2162). The types `(T, U)` are read in a declaration, a parameter, a result and a type argument
+(`List<(string_view, long)>`) and not checked further. Five items or more is OS2162, as natively.
+
+**Not done:** the item types of a tuple are not checked in the VM; an unpack of a tuple a call gives is not counted
+while reading.
+
+**Tests.** `both/agree/tuples` (the native `run/tuples` program); `both/refuse/tuple_too_long`, `tuple_unpack_count`.
+
+**Written from, and IP.** Written from our own round E6 rules and the VM's list code. **Possible IP conflicts:** none
+found.

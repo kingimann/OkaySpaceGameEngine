@@ -1,0 +1,17 @@
+// "Did you mean" (step 13): a statement that is one word, a misspelt `return`, `break` or `continue`, does nothing
+// (OS2013) and says which keyword was meant; a lone word that is near none of them only says it does nothing.
+module meant_keyword_alone
+
+function F(int n) -> int {
+    int a = n
+    while (a > 0) {
+        a = a - 1
+        brek
+    }
+    a
+    retun
+}
+
+function main() {
+    print(F(2))
+}

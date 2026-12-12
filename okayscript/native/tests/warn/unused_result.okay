@@ -1,0 +1,41 @@
+// OS3008 (step 13): the result of a call that can change nothing is dropped: a method of a plain struct that takes
+// `this` to read and is one `return` of arithmetic and other such methods. Not reported: a result that is used, a
+// method that changes its struct (`ref this`), one that prints, one whose constructor prints, a call with `try`, and a
+// function that is not a method (it may have effects the compiler cannot see from here).
+module unused_result
+
+struct Vec {
+    public int x
+    public int y
+
+    public function Doubled() -> Vec {
+        return Vec { x = x * 2, y = y * 2 }
+    }
+    public function Length2() -> int {
+        return x * x + y * y + Doubled().x * 0
+    }
+    public function Grow(ref this, int by) -> int {
+        x = x + by
+        return x
+    }
+    public function Shown() -> int {
+        print(x)
+        return x
+    }
+}
+
+function Pure(int a) -> int {
+    return a + 1
+}
+
+function main() {
+    Vec v = Vec { x = 1, y = 2 }
+    v.Doubled()
+    v.Length2()
+    v.Grow(3)
+    v.Shown()
+    Pure(4)
+    int kept = v.Length2()
+    v.Length2()  // allow(OS3008)
+    print(kept)
+}

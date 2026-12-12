@@ -125,7 +125,7 @@ function main() {
         c5.SetTimeout(5000)
         c5.maxBody = 10000
         try c5.WriteRequest(ref q5)
-        http.BodyReader r5 = try http.Stream(c5, "GET")
+        http.BodyReader r5 = try http.ResponseReader(c5, "GET")
         try {
             print(try Drain(ref r5))
         } catch (http.HttpError e) {
@@ -153,9 +153,9 @@ function main() {
         q7.headers.Add("Host", "127.0.0.1")
         try c7.WriteRequestHead(ref q7)
         for (int i = 0; i < 5; i++) {
-            try c7.WriteChunk($"part {i};")
+            try c7.WriteBodyChunk($"part {i};")
         }
-        try c7.WriteChunk("")
+        try c7.WriteBodyChunk("")
         try c7.EndChunks()
         http.Response a7 = try c7.ReadResponse("PUT")
         print($"upload: {a7.status} {a7.body.AsStr()}")

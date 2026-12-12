@@ -1,0 +1,222 @@
+module http_websocket_e2e
+import okay.base64
+import okay.crypto
+import okay.http
+import okay.http.router
+import okay.http.websocket as ws
+import okay.http.websocket.client as wsclient
+import okay.net
+import okay.sync
+import okay.text
+import okay.thread
+
+// okay.http.websocket from end to end, with the accept value made from okay.crypto's SHA-1: an echo server on
+// router.ServeThreads (3 worker threads; the site's Direct answers the upgrade), a client written by hand on a plain
+// TCP stream (the handshake text, a masked frame, the server's frame read back), and 6 client threads through
+// okay.http.websocket.client's Dial (text, binary, a ping, a fragmented message, the closing handshake). RFC 6455 1.3's
+// example key must give "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=". Hosted on linux-x64 (okay.crypto loads libraries), so this is
+// also the threaded server's test in a hosted program (threads are the C library's there).
+
+shareable class Echo : router.Site {
+    public sync.Atomic<long> sockets
+    public constructor() {
+        sockets = sync.Atomic<long>(0)
+    }
+    public function Routes(this, ref router.Router out) {
+        out = router.Router()
+    }
+    public function Direct(this, http.Request q, ref http.Connection c) -> bool {
+        if (q.Path() != "/echo") {
+            return false
+        }
+        string key = string("")
+        try {
+            key = try ws.CheckUpgrade(q)
+        } catch (ws.WsError e) {
+            bool _ok = http.Answer(ref c, q, ws.Refusal(e))
+            return true
+        }
+        string digest = string("")
+        try {
+            digest = try crypto.Sha1(ws.AcceptInput(key.AsStr()).AsStr())
+        } catch (crypto.CryptoError e) {
+            bool _ok = http.Answer(ref c, q, http.NewResponse(500, crypto.ErrorText(e)))
+            return true
+        }
+        http.Response r = ws.UpgradeResponse(ws.AcceptValue(digest.AsStr()).AsStr(), "")
+        try {
+            try c.WriteResponse(ref r, "GET")
+        } catch (http.HttpError e) {
+            c.Close()
+            return true
+        }
+        sockets.Add(1, sync.Order.SeqCst)
+        ws.Socket s = ws.Over(c.Release())   // the socket keeps the connection; the worker's is left closed
+        try {
+            while (true) {
+                ws.Message m = try s.Read()
+                if (m.kind == ws.Kind.Close) {
+                    break
+                }
+                if (m.kind == ws.Kind.Text) {
+                    string back = string("echo: ")
+                    back.Append(m.data.AsStr())
+                    try s.SendText(back.AsStr())
+                } else {
+                    try s.SendBinary(m.data.AsStr())
+                }
+            }
+        } catch (ws.WsError e) {
+        }
+        return true
+    }
+}
+
+// The client written by hand: the handshake of RFC 6455 1.3, then one masked frame and the server's answer.
+function ByHand(unsigned short port) -> string {
+    string out = string("")
+    net.TcpStream t = net.TcpStream()
+    try {
+        t = try net.Connect(net.Loopback4(port))
+    } catch (net.NetError e) {
+        out.Append("by hand: could not connect\n")
+        return out
+    }
+    t.SetTimeout(10000)
+    http.Connection c = http.Over(t)
+    c.SetTimeout(10000)
+    try {
+        try HandTalk(ref c, ref out)
+    } catch (http.HttpError e) {
+        out.Append($"by hand: {http.ErrorText(e).AsStr()}\n".AsStr())
+    }
+    c.Close()
+    return out
+}
+
+// The next frame from the server, read by hand into `got`.
+function HandFrame(ref http.Connection c, ref ws.Decoder d, ref ws.Frame got) -> bool throws http.HttpError {
+    while (true) {
+        bool whole = false
+        try {
+            whole = try d.Next(ref got)
+        } catch (ws.WsError e) {
+            return false
+        }
+        if (whole) {
+            return true
+        }
+        string more = string("")
+        if (!(try c.ReadBytes(ref more))) {
+            return false
+        }
+        d.Feed(more.AsStr())
+    }
+    return false
+}
+
+function HandTalk(ref http.Connection c, ref string out) throws http.HttpError {
+    http.Request q = http.NewRequest("GET", "/echo")
+    q.headers.Add("Host", "127.0.0.1")
+    q.headers.Add("Upgrade", "websocket")
+    q.headers.Add("Connection", "Upgrade")
+    q.headers.Add("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    q.headers.Add("Sec-WebSocket-Version", "13")
+    try c.WriteRequest(ref q)
+    http.Response r = try c.ReadResponse("GET")
+    out.Append($"by hand: {r.status} accept {r.headers.Get("Sec-WebSocket-Accept") ?? ""}\n".AsStr())
+    string f = string("")
+    ws.EncodeFrame(ref f, ws.kText, "Hello", true, true, 0x37fa213d)   // RFC 6455 5.7's masked "Hello"
+    try c.WriteBytes(f.AsStr())
+    ws.Decoder d = ws.Decoder()
+    d.fromClient = false
+    ws.Frame got = ws.Frame()
+    bool ok = try HandFrame(ref c, ref d, ref got)
+    out.Append($"by hand: {ok} fin {got.fin} opcode {got.opcode} [{got.payload.AsStr()}]\n".AsStr())
+    string bye = string("")
+    ws.EncodeFrame(ref bye, ws.kClose, ws.ClosePayload(1000, "").AsStr(), true, true, 0x01020304)
+    try c.WriteBytes(bye.AsStr())
+    ok = try HandFrame(ref c, ref d, ref got)
+    out.Append($"by hand: {ok} close echoed {got.opcode} {text.HexEncode(got.payload.AsStr()).AsStr()}\n".AsStr())
+}
+
+// One client through Dial: its messages and their echoes; how many came back right.
+function Talk(unsigned short port, long id) -> long {
+    long good = 0
+    try {
+        string url = $"ws://127.0.0.1:{port}/echo"
+        wsclient.Client s = try wsclient.Dial(url.AsStr())
+        string hi = $"hi {id}"
+        try s.SendText(hi.AsStr())
+        ws.Message m = try s.Read()
+        if (m.kind == ws.Kind.Text && m.data.AsStr() == $"echo: hi {id}".AsStr()) {
+            good++
+        }
+        string big = text.Repeat("z", 70000)   // a 64-bit length
+        try s.SendBinary(big.AsStr())
+        m = try s.Read()
+        if (m.kind == ws.Kind.Binary && m.data.Length() == 70000) {
+            good++
+        }
+        try s.Ping("are you there")
+        try s.SendText("after the ping")
+        m = try s.Read()   // the pong is passed over
+        if (m.data.AsStr() == "echo: after the ping") {
+            good++
+        }
+        try s.Close(1000, "done")
+        if (!s.IsOpen()) {
+            good++
+        }
+    } catch (ws.WsError e) {
+        print($"client {id}: {ws.ErrorText(e).AsStr()}")
+    }
+    return good
+}
+
+function main() {
+    print($"RFC 6455 1.3: {(wsclient.ExpectedAccept("dGhlIHNhbXBsZSBub25jZQ==") catch string("?")).AsStr()}")
+    string key = wsclient.NewKey() catch string("")
+    string raw = string("")
+    bool decoded = base64.DecodeText(key.AsStr(), ref raw)
+    print($"a new key: {key.Length()} characters, base64 {decoded}, {raw.Length()} random bytes")
+    string_view[3] bad = ["ftp://127.0.0.1/echo", "http://127.0.0.1/echo", "ws//nothing"]
+    foreach (u in bad) {
+        try {
+            wsclient.Client s = try wsclient.Dial(u)
+        } catch (ws.WsError e) {
+            print($"{u}: {ws.ErrorText(e).AsStr()}")
+        }
+    }
+
+    Echo site = Echo()
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short port = (l.LocalAddress() catch net.Any4(0)).port
+    var hand = spawn () => ByHand(port)
+    List<thread.Handle<long>> clients = List<thread.Handle<long>>()
+    for (long i = 0; i < 6; i++) {
+        clients.Push(spawn () => Talk(port, i))
+    }
+    var refused = spawn () => {
+        string o = string("")
+        try {
+            string url = $"ws://127.0.0.1:{port}/nowhere"
+            wsclient.Client s = try wsclient.Dial(url.AsStr())
+            o.Append("not refused")
+        } catch (ws.WsError e) {
+            o.Append(ws.ErrorText(e).AsStr())
+        }
+        return o
+    }
+    // 1 by hand + 6 through Dial + 1 refused: 8 connections
+    unsigned long served = router.ServeThreads(l, site, 3, 8, 10000) catch 0
+    print(hand.Join().AsStr())
+    long good = 0
+    while (clients.Length() > 0) {
+        var t = clients.Pop()
+        good += t.Join()
+    }
+    print($"Dial clients: {good} of 24 checks right")
+    print($"/nowhere: {refused.Join().AsStr()}")
+    print($"sockets opened: {site.sockets.Load(sync.Order.SeqCst)}, requests served: {served}")
+}

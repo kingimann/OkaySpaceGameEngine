@@ -43,8 +43,14 @@ function Table(int alphabet) -> signed char[256] {
     }
     return t
 }
-signed char[256] stdTable = Table(STANDARD)
-signed char[256] urlTable = Table(URL)
+// Constant, so any thread may read them (a module variable every thread shares would be a data race to the checker).
+const signed char[256] stdTable = Table(STANDARD)
+const signed char[256] urlTable = Table(URL)
+
+// The value of character `c` in `alphabet`, -1 when it is not one of its characters.
+function Digit(int alphabet, unsigned char c) -> int {
+    return (if (alphabet == URL) urlTable[c as unsigned long] else stdTable[c as unsigned long]) as int
+}
 
 // How many characters Encode writes for `n` bytes.
 public function EncodedLength(unsigned long n, bool pad) -> unsigned long {
@@ -105,7 +111,7 @@ public function DecodedLimit(unsigned long n) -> unsigned long { return n / 4 * 
 // Decode, skipping every character outside the alphabet; writes into `out` (room for DecodedLimit(text.length) bytes)
 // and returns how many bytes. Whole groups of four alphabet characters go through a fast path, as in the C++.
 public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alphabet = STANDARD) -> unsigned long {
-    signed char[] tab = if (alphabet == URL) urlTable else stdTable
+    signed char[256] tab = if (alphabet == URL) urlTable else stdTable   // a copy the fast path reads through a pointer
     unsigned long n = text.length
     unsigned long w = 0
     unsigned long i = 0
@@ -120,7 +126,7 @@ public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alp
             unsafe {
                 ptr<unsigned char> t = text.Data()
                 ptr<unsigned char> o = out.Data()
-                ptr<signed char> tp = tab.Data()
+                ptr<signed char> tp = &tab[0]
                 // Two groups of four a turn while eight characters are left (half the loop's own steps), then one.
                 while (i + 4 < last) {
                     long v = (tp[t[i] as unsigned long] as long) << 18
@@ -159,7 +165,7 @@ public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alp
             }
             if (i >= n) { break }
         }
-        int v = tab[text[i] as unsigned long] as int
+        int v = Digit(alphabet, text[i])
         i += 1
         if (v < 0) { continue }
         acc = ((acc << 6) | (v as unsigned int)) & 0xFFFFFF
@@ -177,7 +183,6 @@ public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alp
 // of 4. Writes into `out` (room for DecodedLimit(text.length) bytes) and the count into `written`; false on any broken
 // rule (the bytes written so far are then in `out`, as the C++ leaves them in its vector).
 public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = STANDARD) -> bool {
-    signed char[] tab = if (alphabet == URL) urlTable else stdTable
     unsigned long w = 0  // the count stays in a register; `written` is set once on the way out
     unsigned int acc = 0
     int have = 0
@@ -194,7 +199,7 @@ public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsi
                 return false
             }
         } else {
-            v = tab[c as unsigned long] as int
+            v = Digit(alphabet, c)
             if (pad != 0 || v < 0) {  // data after padding, or not in the alphabet
                 written = w
                 return false
@@ -228,12 +233,11 @@ public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsi
 public function DecodeUnpadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = URL) -> bool {
     written = 0
     if (text.length % 4 == 1) { return false }
-    signed char[] tab = if (alphabet == URL) urlTable else stdTable
     unsigned long w = 0
     unsigned int acc = 0
     unsigned int bits = 0
     foreach (c in text) {
-        int v = tab[c as unsigned long] as int
+        int v = Digit(alphabet, c)
         if (v < 0) {
             written = w
             return false

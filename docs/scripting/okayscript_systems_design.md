@@ -13260,10 +13260,11 @@ A socket file stays after its listener closes; RemoveUnixPath removes only a soc
 ENXIO). Windows' Socket passes protocol 0 for AF_UNIX. Written from unix(7) and Microsoft's AF_UNIX notes. Test:
 `run/net_unix.okay` (a path and an abstract name, each error); linux-x64 (the ARM64 simulator runs threads in turns).
 
-**Streamed HTTP bodies** (`okay.http`): BodyReader (Open, OpenGet, Stream) with the framing rules of ReadBody, which now
+**Streamed HTTP bodies** (`okay.http`): BodyReader (Open, OpenGet, ResponseReader: named Stream at first, renamed at the merge with the web branch, whose `Stream` is a streamed response) with the framing rules of ReadBody, which now
 asks Framing (one place for the Content-Length/chunked/to-the-end decision and the smuggling refusals) and ReadChunkSize
 (one chunk-size parser for both); ReadResponse is ReadResponseHead plus the body. Uploads: WriteRequestHead (the head with
-"Transfer-Encoding: chunked"), WriteChunk, EndChunks; WriteRequest shares RequestHead with it. Test:
+"Transfer-Encoding: chunked"), WriteBodyChunk (named WriteChunk at first; renamed when merged with the web branch's
+WriteChunk(ref Stream, data)), EndChunks; WriteRequest shares RequestHead with it. Test:
 `run/http_body_stream.okay` (3 MB Content-Length, 300 chunks with extensions and a trailer, to-the-end, an early stop, the
 limit, a stalled server, a chunked upload read by ReadRequest).
 
@@ -13276,7 +13277,7 @@ only sockets stays static) and every protocol on a TcpStream gets TLS the same w
 and Read/Write wait on WANT_READ/WANT_WRITE within the timeout. An end without close_notify is NetError.Tls (a body cut
 short must not look complete). NetError.Tls carries no text (a payload would make NetError a value that moves, breaking
 every `last = e`); tls.LastError() keeps the reason per thread. okay.https parses https URLs through http.ParseUrl
-(port 443 when none) and uses http.PrepareRequest, Stream and ServeConnection. Windows (SChannel): not done, NotSupported.
+(port 443 when none) and uses http.PrepareRequest, ResponseReader and ServeConnection. Windows (SChannel): not done, NotSupported.
 Test: `tests/tls/run_tls.sh` makes a CA, a server certificate for localhost and 127.0.0.1 and an untrusted CA with the
 openssl program, starts `openssl s_server -WWW`, and runs `tls_client_server.okay` (16 lines: an OkayScript HTTPS
 server and client, POST, a 200,000-byte body streamed, a plain client refused, an untrusted CA, a wrong host, an IP

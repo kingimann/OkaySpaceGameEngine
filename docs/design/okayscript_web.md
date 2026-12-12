@@ -70,11 +70,17 @@ Changes to existing modules: `text.PercentDecode` gained `keepBad` (WHATWG's len
 the script VM alike (`okayscript/src/StdlibModules.cpp`; test `tests/both/agree/text_percent_keep_bad`); `http.Connection`
 gained `ReadBytes` and `WriteBytes` (raw bytes after a 101 answer) and `StartStream`, `WriteChunk` and `EndStream` (a response in pieces), in blocks of their own at the end of the struct, with the `Stream` struct just after it; the chunks themselves are written by `WriteChunk(data)` and `EndChunks()`, shared with chunked uploads (merged from the systems branch).
 
-**Hooks that wait on the cryptography module (another branch; rule 18, the owner allows third-party code only for
-cryptography):** the WebSocket accept value needs SHA-1 (`websocket.AcceptValue` takes the 20-byte digest of
-`AcceptInput(key)` from the caller); session ids need the operating system's secure random source (`session.Store.Create`
-takes the id); password storage needs Argon2id and secret comparison a constant-time compare (`okay.http.auth` stores no
-passwords). wss and https wait on that branch's TLS.
+**Cryptography, now from `okay.crypto` (2026-12-12; rule 18, the owner allows third-party code only for cryptography):**
+the WebSocket accept value is `websocket.AcceptValue(try crypto.Sha1(websocket.AcceptInput(key).AsStr()))` (okay.http.websocket
+itself imports no library, so a server that only frames messages stays static); `okay.http.websocket.client` (`Dial`,
+`Client`) makes its key and masking keys from `crypto.RandomBytes` and checks the answer's accept value; session ids are
+made by `session.Store.Create` from `auth.NewToken` (256 secure random bits; the program cannot choose them; `Renew` for
+sign-in); `auth.HashPassword` and `auth.CheckPassword` store and check Argon2id strings (a missing account costs the same
+time); `auth.SameSecret` compares tokens in constant time (`crypto.Equal`; the Notes write token uses it). Programs that
+import auth, session or the client are hosted on linux-x64 and need libsodium (and libcrypto for SHA-1); the Windows
+stand-ins load no libraries, so those tests run on linux-x64 only and the Notes demo runs on linux-x64 (its stand-in
+build is still checked). `http.Connection.Release` moves a lent connection out (a WebSocket kept by `Site.Direct`).
+okay.base64's tables became constants, so any thread may decode (the race check refused base64 in worker threads).
 
 **Reference application:** `examples/okayscript_web/notes/` (Notes): an OkayScript server (`server.okay`: REST API over
 JSON with create, read, update, delete, validation, a write token, a rate limit, security headers and the static page) and
@@ -113,7 +119,7 @@ Stages in order; each names what it needs and what proves it. "Owner" is the ses
 | W1 | Back-end libraries (section 2), the Notes application | okay.http | tests above, Notes demo (done 2026-12-12, this branch) |
 | W2 | Server streaming: chunked responses written as they are made, Server-Sent Events (server push), a threaded server (all done 2026-12-12) (`ServeThreads`: one connection per worker thread, shared state behind `sync`) | W1; thread-safe stdlib tables (`claude/okayscript-const-array-threads`) | tests with a client reading events as they come; many clients at once |
 | W2b | Idle WebSocket connections without a thread each: the server's workers hand an upgraded connection to a loop on okay.net's readiness poller (`net.Poller`: epoll on Linux, WSAPoll on Windows; it already drives okay.async), which reads frames as they come and calls the site; SSE needs no reading and is done by `sse.Hub` | W2, W3 | hundreds of idle sockets on a handful of threads, each still answered |
-| W3 | WebSocket complete: SHA-1 from the crypto module in `AcceptValue`, a `websocket.Client` with masking keys from the secure random source; wss/https from the TLS branch | the crypto module, TLS | a browser (headless Chromium in CI) connects to an OkayScript WebSocket server |
+| W3 | WebSocket complete: SHA-1 from the crypto module in `AcceptValue`, a `websocket.Client` with masking keys from the secure random source (both done 2026-12-12); wss/https from the TLS branch | the crypto module, TLS | a browser (headless Chromium in CI) connects to an OkayScript WebSocket server |
 | W4 | HTML generation and server-side rendering (okay.html and the Notes `/list` page done 2026-12-12; templates and components to come): an `okay.html` module (escaping by context: text, attribute, URL; elements built as values, never by string joining), templates as OkayScript functions | W1 | escaping tests from the HTML standard's serialisation rules; Notes rendered on the server without JavaScript |
 | W5 | Forms and validation on the server: rules declared on the message structs (`@check(...)` attributes read with okay.meta), one validator used by the API and (later) the wasm front end; multipart/form-data uploads (RFC 7578) and downloads with Content-Disposition (RFC 6266) | W1, W4 | tests; an upload in the Notes app |
 | W6 | Dev server (front-end part with live reload done 2026-12-12, `okay.http.dev`): `okayscript serve <folder>` (static files, the API program rebuilt and restarted when a `.okay` file changes, the page told to reload through Server-Sent Events) | W2, W4 | a test that edits a file and sees the reload event |
@@ -149,9 +155,9 @@ builds values, not strings, so the same code renders on the server and drives th
 | HTTP server | Tested and functional | `okay.http` + router, files, limits; `router.ServeThreads` (worker threads, shared state in a shareable class; test `http_threads`, 400 runs with no failure); no https |
 | HTTPS server | Not implemented | waits on the TLS branch |
 | REST APIs | Tested and functional | router + JSON helpers; Notes app (in-memory store) |
-| WebSockets | Partially implemented | server framing, handshake checks and socket tested; the accept value's SHA-1 waits on the crypto module; no client, no wss |
-| Sessions and cookies | Partially implemented | cookies tested; session store tested with ids the program supplies (secure random ids wait on the crypto module) |
-| Authentication and authorization | Partially implemented | Bearer/Basic parsing, 401 challenges, middleware checks tested; no password hashing (crypto module) |
+| WebSockets | Tested and functional | server and client (`okay.http.websocket`, `okay.http.websocket.client`); test `http_websocket_e2e`: a real handshake with the accept value from okay.crypto's SHA-1 (RFC 6455's example), a client written by hand, 6 clients through `Dial` on 3 server threads, 50 runs with no failure; linux-x64 only (hosted); no wss yet; idle sockets still hold a thread each (W2b) |
+| Sessions and cookies | Tested and functional | cookies tested on all three targets; sessions with 256-bit secure random ids made by the store, `Renew` on sign-in (test `http_auth_session`, linux-x64 only: it needs okay.crypto) |
+| Authentication and authorization | Tested and functional | Bearer/Basic parsing, 401 challenges, middleware checks; Argon2id password storage with rehash and equal-time missing accounts, random tokens, constant-time comparison (test `http_auth_session`, linux-x64); no accounts store (waits on the database work), no OAuth |
 | File uploads and downloads | Tested and functional | uploads: `okay.http.multipart` (test `http_multipart`); downloads: `okay.http.files` (304, ETag) and `multipart.Attachment` for Content-Disposition; bodies are held whole in memory (up to `maxBody`), not streamed to disk |
 | Middleware | Tested and functional | `Router.Before` and `Router.After` |
 | Rate limiting | Tested and functional | `okay.http.limit` |

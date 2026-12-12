@@ -4,23 +4,25 @@ import okay.http
 import okay.net
 import okay.text
 
-// okay.http.websocket: the WebSocket protocol (RFC 6455) for a server: the opening handshake checked and answered, and
-// messages read and sent over the connection afterwards. For a server, on a connection it reads requests from by hand:
+// okay.http.websocket: the WebSocket protocol (RFC 6455): the opening handshake checked and answered, and messages read
+// and sent over the connection afterwards, for a server and (through okay.http.websocket.client) a client. For a
+// server, on a connection it reads requests from by hand:
 //
 //   http.Request q = try c.ReadRequest() ?? http.Request()
 //   string key = try websocket.CheckUpgrade(q)                      a bad upgrade: answer websocket.Refusal(e)
-//   http.Response r = websocket.UpgradeResponse(websocket.AcceptValue(Sha1Of(websocket.AcceptInput(key).AsStr())), "")
+//   http.Response r = websocket.UpgradeResponse(websocket.AcceptValue(try crypto.Sha1(websocket.AcceptInput(key).AsStr())), "")
 //   try c.WriteResponse(ref r, "GET")
 //   websocket.Socket ws = websocket.Over(c)                         the connection is the socket's now (moved)
 //   websocket.Message m = try ws.Read()                             Text, Binary or Close; pings are answered inside
 //   try ws.SendText("hello")
 //
-// WAITING ON THE CRYPTOGRAPHY MODULE (CLAUDE.md rule 18): the Sec-WebSocket-Accept value is base64(SHA-1(key + GUID))
-// (RFC 6455 4.2.2). SHA-1 is not written here: a SHA-1 comes from the libsodium-based cryptography module another
-// branch is building. Until then the program passes the 20-byte digest of AcceptInput(key) to AcceptValue itself
-// (the hook is that one call). The masking keys a client must use (RFC 6455 5.3) need random bytes from the same
-// module, so EncodeFrame takes the key from the caller and this module has no client yet. No wss:// (TLS is that
-// branch's too).
+// Cryptography (CLAUDE.md rule 18: never written by us): the Sec-WebSocket-Accept value is base64(SHA-1(key + GUID))
+// (RFC 6455 4.2.2), and SHA-1 comes from okay.crypto (`crypto.Sha1`, from the system's libcrypto or bcrypt.dll). This
+// module does not import okay.crypto itself, so a server that only frames messages needs no library and stays a static
+// program (and builds for linux-arm64 objects): the program passes the 20-byte digest to AcceptValue, as above. A
+// client's masking keys (RFC 6455 5.3, 10.3) must come from a secure random source: a client Socket (OverClient) is
+// given them (AddMaskKeys), and okay.http.websocket.client's Client gives it crypto.RandomBytes. wss:// is the client
+// module's (okay.tls); a server serves wss when its connections are TLS (okay.tls's StartServer, router.ServeThreads).
 //
 // What it does: the handshake request checked as RFC 6455 4.2.1 asks (GET, HTTP/1.1, "Upgrade: websocket",
 // "Connection: Upgrade", Sec-WebSocket-Version 13, a Sec-WebSocket-Key that is base64 of 16 bytes); frames read and
@@ -55,6 +57,7 @@ public enum WsError {
     NotUtf8                      // a Text message or Close reason that is not UTF-8 (closed with 1007)
     TooBig                       // a message over maxMessage (closed with 1009)
     Closed                       // the socket is closed (a Close was read or sent, or the connection ended)
+    Unavailable(string why)      // a client's masking keys or the handshake's SHA-1 could not be had (okay.crypto)
 }
 
 public function ErrorText(WsError e) -> string {
@@ -76,6 +79,10 @@ public function ErrorText(WsError e) -> string {
         NotUtf8 => o.Append("a text message that is not UTF-8")
         TooBig => o.Append("a message over the size limit")
         Closed => o.Append("the socket is closed")
+        Unavailable(why) => {
+            o.Append("cryptography unavailable: ")
+            o.Append(why.AsStr())
+        }
     }
     return o
 }
@@ -325,24 +332,74 @@ public struct Message {
 
 // Frames joined into messages, with the control frames handled, from bytes fed in. `TakePending()` gives the frames this
 // side must send (pongs, the Close echo); a Socket sends them, a program driving an Assembler by itself sends them.
+// `masking`: this side is a client, so the frames it reads must not be masked and the frames it sends are masked with
+// keys from AddMaskKeys (four random bytes each, RFC 6455 5.3); Next stops early (false, NeedsKeys) when fewer than two
+// keys are left, so a pong is never sent unmasked.
 public struct Assembler {
     public Decoder decoder
     public unsigned long maxMessage
+    public bool masking
     internal string partial
     internal unsigned char partialOp   // 0 when no fragmented message is going
     internal string out
     internal bool closed
+    internal string keys
+    internal unsigned long keyAt
 
     public constructor() {
         decoder = Decoder()
         maxMessage = kDefaultMaxMessage
+        masking = false
         partial = string("")
         partialOp = 0
         out = string("")
         closed = false
+        keys = string("")
+        keyAt = 0
     }
     public function Feed(ref this, string_view bytes) {
         decoder.Feed(bytes)
+    }
+    // Random bytes for masking keys (a client's; from a secure random source).
+    public function AddMaskKeys(ref this, string_view random) {
+        if (keyAt > 0) {
+            string rest = string(keys.AsStr().ByteRange(keyAt, keys.Length()))
+            keys = rest
+            keyAt = 0
+        }
+        keys.Append(random)
+    }
+    // How many whole masking keys are left.
+    public function MaskKeysLeft(this) -> unsigned long {
+        return (keys.Length() - keyAt) / 4
+    }
+    // Whether a masking side needs more keys before it reads on (fewer than two left).
+    public function NeedsKeys(this) -> bool {
+        return masking && MaskKeysLeft() < 2
+    }
+    // The next masking key (0 when none is left: callers check MaskKeysLeft first).
+    public function TakeKey(ref this) -> unsigned int {
+        if (MaskKeysLeft() == 0) {
+            return 0
+        }
+        string_view k = keys.AsStr()
+        unsigned int v = ((k[keyAt] as unsigned int) << 24) | ((k[keyAt + 1] as unsigned int) << 16) |
+                         ((k[keyAt + 2] as unsigned int) << 8) | (k[keyAt + 3] as unsigned int)
+        keyAt = keyAt + 4
+        return v
+    }
+    // A frame this side sends, added to `to` (masked when `masking`).
+    public function Encode(ref this, ref string to, unsigned char opcode, string_view payload, bool fin = true) {
+        if (masking) {
+            unsigned int k = TakeKey()
+            EncodeFrame(ref to, opcode, payload, fin, true, k)
+        } else {
+            EncodeFrame(ref to, opcode, payload, fin)
+        }
+    }
+    // A Close frame this side sends, with `code` and `reason`, added to `to`.
+    public function EncodeClose(ref this, ref string to, int code, string_view reason) {
+        Encode(ref to, kClose, ClosePayload(code, reason).AsStr())
     }
     // The frames to send, taken (empty when none).
     public function TakePending(ref this) -> string {
@@ -368,18 +425,23 @@ public struct Assembler {
                 TooBig => code = 1009
                 _ => {}
             }
-            AppendClose(ref out, code, "")
+            string o = string("")
+            EncodeClose(ref o, code, "")
+            out.Append(o.AsStr())
             closed = true
             throw e
         }
     }
     internal function Step(ref this, ref Message m) -> bool throws WsError {
         decoder.maxFrame = maxMessage
+        decoder.fromClient = !masking
         Frame f = Frame()
-        while (try decoder.Next(ref f)) {
+        while (!NeedsKeys() && try decoder.Next(ref f)) {
             unsigned char op = f.opcode
             if (op == kPing) {
-                EncodeFrame(ref out, kPong, f.payload.AsStr())
+                string o = string("")
+                Encode(ref o, kPong, f.payload.AsStr())
+                out.Append(o.AsStr())
                 continue
             }
             if (op == kPong) {
@@ -400,7 +462,9 @@ public struct Assembler {
                         throw WsError.NotUtf8
                     }
                 }
-                AppendClose(ref out, if (code == 1005) 1000 else code, "")
+                string o = string("")
+                EncodeClose(ref o, if (code == 1005) 1000 else code, "")
+                out.Append(o.AsStr())
                 closed = true
                 m.kind = Kind.Close
                 m.code = code
@@ -440,13 +504,18 @@ public struct Assembler {
     }
 }
 
-// A Close frame with `code` and `reason` added to `out`.
-public function AppendClose(ref string out, int code, string_view reason) {
+// A Close frame's payload: `code` (two bytes, most significant first) and `reason`.
+public function ClosePayload(int code, string_view reason) -> string {
     string p = string("")
     p.PushByte(((code >> 8) & 255) as unsigned char)
     p.PushByte((code & 255) as unsigned char)
     p.Append(reason)
-    EncodeFrame(ref out, kClose, p.AsStr())
+    return p
+}
+
+// A server's Close frame with `code` and `reason` added to `out`.
+public function AppendClose(ref string out, int code, string_view reason) {
+    EncodeFrame(ref out, kClose, ClosePayload(code, reason).AsStr())
 }
 
 // ---- a server's socket
@@ -462,7 +531,8 @@ function FromHttp(http.HttpError e) -> WsError {
     return WsError.Closed
 }
 
-// A WebSocket on an HTTP connection whose 101 answer was written, the server's side.
+// A WebSocket on an HTTP connection after its 101 answer: the server's side (Over) or a client's (OverClient, which
+// masks what it sends with keys from AddMaskKeys).
 public struct Socket {
     internal http.Connection conn
     public Assembler reader
@@ -470,6 +540,11 @@ public struct Socket {
     public constructor() {
         conn = http.Connection()
         reader = Assembler()
+    }
+    // Random bytes for a client socket's masking keys (four a frame; from a secure source: okay.http.websocket.client's
+    // Client adds them from crypto.RandomBytes).
+    public function AddMaskKeys(ref this, string_view random) {
+        reader.AddMaskKeys(random)
     }
     public function IsOpen(this) -> bool {
         return conn.IsOpen() && !reader.IsClosed()
@@ -489,9 +564,19 @@ public struct Socket {
         }
     }
     // The next message. Pings are answered and pongs skipped on the way. A Close is returned once (its echo sent and
-    // the connection closed); after it, or when the connection ended, Closed is thrown.
+    // the connection closed); after it, or when the connection ended, Closed is thrown. A client socket whose masking
+    // keys ran out throws Unavailable (okay.http.websocket.client's Client adds keys and uses ReadSome).
     public function Read(ref this) -> Message throws WsError {
         Message m = Message()
+        if (!(try ReadSome(ref m))) {
+            throw WsError.Unavailable(string("a client socket's masking keys ran out (AddMaskKeys)"))
+        }
+        return m
+    }
+    // The next message into `m` (Read's rules): true. False only for a client socket whose masking keys ran low (fewer
+    // than two, needed for the pongs and the Close echo it sends): add more with AddMaskKeys and call again; nothing
+    // read is lost.
+    public function ReadSome(ref this, ref Message m) -> bool throws WsError {
         while (true) {
             bool got = false
             try {
@@ -509,7 +594,10 @@ public struct Socket {
                 if (m.kind == Kind.Close) {
                     conn.Close()
                 }
-                return m
+                return true
+            }
+            if (reader.NeedsKeys()) {
+                return false
             }
             string more = string("")
             bool open = false
@@ -525,14 +613,17 @@ public struct Socket {
             }
             reader.Feed(more.AsStr())
         }
-        return m
+        return false
     }
     internal function Send(ref this, unsigned char op, string_view data) throws WsError {
         if (!IsOpen()) {
             throw WsError.Closed
         }
+        if (reader.masking && reader.MaskKeysLeft() == 0) {
+            throw WsError.Unavailable(string("a client socket's masking keys ran out (AddMaskKeys)"))
+        }
         string f = string("")
-        EncodeFrame(ref f, op, data)
+        reader.Encode(ref f, op, data)
         try {
             try conn.WriteBytes(f.AsStr())
         } catch (http.HttpError e) {
@@ -564,7 +655,12 @@ public struct Socket {
         }
         if (IsOpen()) {
             string f = string("")
-            AppendClose(ref f, code, reason)
+            if (reader.masking && reader.MaskKeysLeft() == 0) {
+                reader.closed = true
+                conn.Close()
+                throw WsError.Unavailable(string("a client socket's masking keys ran out (AddMaskKeys)"))
+            }
+            reader.EncodeClose(ref f, code, reason)
             try {
                 try conn.WriteBytes(f.AsStr())
             } catch (http.HttpError e) {
@@ -582,3 +678,14 @@ public function Over(own http.Connection c) -> Socket {
     s.conn = c
     return s
 }
+
+// A client's socket on the connection `c` (which it now owns) after the server's 101 answer was read and checked: its
+// frames are masked with keys from AddMaskKeys, which must be bytes from a cryptographically secure source (RFC 6455
+// 10.3). okay.http.websocket.client's Dial does all of it and gives a Client that adds the keys itself.
+public function OverClient(own http.Connection c) -> Socket {
+    Socket s = Socket()
+    s.conn = c
+    s.reader.masking = true
+    return s
+}
+

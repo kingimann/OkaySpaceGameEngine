@@ -25,7 +25,7 @@ import okay.time
 // line, kMaxHead bytes a head, kMaxFields fields, and Connection.maxBody bytes a body (kDefaultMaxBody to start).
 //
 // https is okay.https (the same messages over okay.tls, 2026-12-12). Streamed bodies (2026-12-12): BodyReader (Open,
-// OpenGet, Stream) hands out a response's body a part at a time, and WriteRequestHead, WriteChunk and EndChunks send a
+// OpenGet, ResponseReader) hands out a response's body a part at a time, and WriteRequestHead, WriteBodyChunk and EndChunks send a
 // request body in chunks.
 // Not there: HTTP/2 and HTTP/3, transfer codings other than chunked (gzip and deflate bodies are refused with
 // Unsupported), following redirects (a 3xx is returned as it is), cookies, proxies, a client that reuses connections by
@@ -574,6 +574,18 @@ public struct Connection {
         } catch (net.NetError e) {
         }
     }
+    // The connection moved out into a new Connection (its stream and the bytes read ahead), this one left closed: for
+    // a handler that is lent the connection (router.Site.Direct's `ref`) and keeps it (a WebSocket, okay.http.websocket).
+    public function Release(ref this) -> Connection {
+        Connection c = Connection()
+        c.stream = stream.Take()
+        c.buf = string(buf.AsStr().ByteRange(at, buf.Length()))
+        c.ended = ended
+        c.maxBody = maxBody
+        buf.Clear()
+        at = 0
+        return c
+    }
 
     // ---- reading
 
@@ -1045,7 +1057,7 @@ public struct Connection {
         try WriteRaw(out.AsStr())
     }
 
-    // `r`'s head sent with "Transfer-Encoding: chunked" (RFC 9112 7.1), its body to follow by WriteChunk and EndChunks:
+    // `r`'s head sent with "Transfer-Encoding: chunked" (RFC 9112 7.1), its body to follow by WriteBodyChunk and EndChunks:
     // a streaming upload of a body whose length is not known first. HTTP/1.1 only (r.version 10 is BadMessage). r.body
     // is not sent.
     public function WriteRequestHead(ref this, ref Request r) throws HttpError {
@@ -1059,7 +1071,7 @@ public struct Connection {
 
     // One chunk of a chunked body (a request's started by WriteRequestHead; a response's by StartStream): its size in hex, CRLF, the bytes, CRLF. Empty data sends nothing
     // (an empty chunk would end the body).
-    public function WriteChunk(ref this, string_view data) throws HttpError {
+    public function WriteBodyChunk(ref this, string_view data) throws HttpError {
         if (data.length == 0) {
             return
         }
@@ -1225,7 +1237,7 @@ public struct Connection {
             try WriteRaw(data)
             return
         }
-        try WriteChunk(data)
+        try WriteBodyChunk(data)
     }
 
     // The streamed body ended: the last chunk ("0" and an empty trailer) for HTTP/1.1, the connection closed for HTTP/1.0
@@ -1416,7 +1428,7 @@ public struct BodyReader {
 }
 
 // The response to a request for `method` on `c` (which the reader now owns), its body to be read with Read.
-public function Stream(own Connection c, string_view method) -> BodyReader throws HttpError {
+public function ResponseReader(own Connection c, string_view method) -> BodyReader throws HttpError {
     BodyReader b = BodyReader()
     bool hasBody = false
     b.head = try c.ReadResponseHead(method, ref hasBody)
@@ -1439,7 +1451,7 @@ public function Stream(own Connection c, string_view method) -> BodyReader throw
 // large to hold, or to use while they arrive. `ms` bounds each wait.
 public function Open(string_view url, own Request r, long ms = 10000) -> BodyReader throws HttpError {
     Connection c = try SendHead(url, ref r, ms)
-    return try Stream(c, r.method.AsStr())
+    return try ResponseReader(c, r.method.AsStr())
 }
 
 // GET `url` with the body to read a part at a time.

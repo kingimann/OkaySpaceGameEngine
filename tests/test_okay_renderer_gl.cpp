@@ -9941,12 +9941,22 @@ int main() {
                 px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
                 if (!log) continue;
                 const SceneRenderer::Stats& fs = wsc->LastStats();
-                char line[320];
+                // What the rays' own scene (on the CPU) finds along the water's mirror ray at the block's image.
+                Vec3 md = (onWater - eye).Normalized();
+                md.y = -md.y;
+                RayHit hit;
+                const RayScene* rs = wsc->RayTracingScene();
+                const bool cpuHit = rs && rs->Trace(onWater + Vec3{0.0f, 0.01f, 0.0f}, md, 100.0f, false, hit);
+                const Vec3 hp = onWater + md * (cpuHit ? hit.t : 0.0f);
+                char line[480];
                 std::snprintf(line, sizeof line, "    frame %d (sequence %llu, API frame %llu): red %d; traced %d, water traced %d (%u draws),"
-                              " reflectors %u, records sent %u, trees built %u, history %d (wrote buffer %u), SSR mask %d\n", f,
+                              " reflectors %u, records sent %u, trees built %u, history %d (wrote buffer %u), SSR mask %d; instances %u,"
+                              " triangles %llu; occlusion ready %d culled %u; the CPU's walk: %s (instance %d at y %.2f)\n", f,
                               (unsigned long long)fs.sequenceFrame, (unsigned long long)r->GetDevice()->LastFrame().apiFrame,
                               redness(px, at), (int)fs.rayTraced, (int)fs.rtWater, fs.rtWaterDraws, fs.rtReflectors, fs.rtUploadRecords,
-                              fs.rtMeshesBuilt, (int)fs.rtHistory, fs.rtHistWrite, (int)fs.rtSsrMask);
+                              fs.rtMeshesBuilt, (int)fs.rtHistory, fs.rtHistWrite, (int)fs.rtSsrMask, fs.rtInstances,
+                              (unsigned long long)fs.rtTriangles, (int)fs.occlusionReady, fs.occlusionCulled,
+                              cpuHit ? "hit" : "miss", hit.instance, hp.y);
                 *log += line;
             }
             SceneRenderer::RayTracing() = true;

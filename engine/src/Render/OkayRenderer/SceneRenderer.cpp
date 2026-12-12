@@ -5246,6 +5246,9 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         m_rtLastSceneKey = sceneKey;
         m_rtHistValid = false;
         m_giReset = true;
+        // The whole hierarchy goes to the device again: a new scene that only adds instances of trees kept from the last
+        // ones sends the top level alone, and leans on the device's copy of those trees being whole.
+        m_rtUploadAll = true;
     }
     // Every opaque object, wherever it is (a shadow or a reflection may come from outside the view): shadow rays see the
     // ones that cast shadows, reflection rays all of them.
@@ -5356,10 +5359,14 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         if (!m_rtScene.Valid()) { m_rtSceneCap = 0; return false; }
         m_dev.UpdateComputeBuffer(m_rtScene, 0, m_rt->Data().data(), records);
         m_stats.rtUploadRecords = records;
+    } else if (m_rtUploadAll) {
+        m_dev.UpdateComputeBuffer(m_rtScene, 0, m_rt->Data().data(), records);
+        m_stats.rtUploadRecords = records;
     } else if (m_rt->DirtyCount() > 0) {
         m_dev.UpdateComputeBuffer(m_rtScene, m_rt->DirtyFirst(), m_rt->Data().data() + (std::size_t)m_rt->DirtyFirst() * 4, m_rt->DirtyCount());
         m_stats.rtUploadRecords = m_rt->DirtyCount();
     }
+    m_rtUploadAll = false;
     if (!m_rt->SkinnedGpu().empty()) RayTracingSkin();
     // The traced pictures: linear values in 16-bit floats, each with its own depth buffer.
     if (!(m_rtShadowRt.Valid() && m_rtReflectRt.Valid() && m_rtLocalRt.Valid() && m_rtClearRt.Valid() && m_rtW == w && m_rtH == h)) {

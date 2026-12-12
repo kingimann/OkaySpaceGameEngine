@@ -1100,6 +1100,8 @@ export function requestListener(peer = { hostname: "127.0.0.1", port: 0 }) {
 // Under Deno (a Supabase Edge Function): loads the server program, starts its main, and gives the request handler for
 // Deno.serve. Its sockets go to Deno.connect (the database, other services); its listener gets the requests.
 //   Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }));
+// options.tls is passed to Deno.startTls (caCerts, ...). A host without shared memory (Supabase's Edge Runtime) needs a
+// module built with `--no-threads`.
 export async function serveOkayScript(source, options = {}) {
   const http = requestListener();
   const base = options.net || (typeof Deno !== "undefined" ? Deno : null);
@@ -1108,6 +1110,9 @@ export async function serveOkayScript(source, options = {}) {
     net: {
       connect: (a) => (base ? base.connect(a) : Promise.reject(new Error("no sockets here"))),
       resolveDns: (name, kind) => (base && base.resolveDns ? base.resolveDns(name, kind) : Promise.resolve([])),
+      // okay.tls's StartClient: the host's TLS, with options.tls added (for example { caCerts: [pem] } when the server's
+      // authority is not in the host's own list)
+      startTls: base && base.startTls ? (conn, o) => base.startTls(conn, { ...o, ...(options.tls || {}) }) : undefined,
       listen: http.listen,
     },
   });

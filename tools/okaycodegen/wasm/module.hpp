@@ -49,6 +49,10 @@ struct WasmOptions {
     };
     // Functions exported for JavaScript to call (a wrapper of the JavaScript-facing type calls each).
     std::vector<Boundary> exports;
+    // Threads: a module whose code can start one gets shared, imported memory and runs in the loader's Web Workers.
+    // False: one thread, plain memory (for hosts that refuse shared memory, such as Supabase's Edge Runtime); starting a
+    // thread gives -11 (EAGAIN, as clone(2) says when it cannot), which the program sees as an error.
+    bool threads = true;
     // Functions the module calls but does not define that JavaScript provides, imported from the module "env" with
     // their JavaScript-facing type (an adapter of the IR's form calls each). One no call reaches is left out.
     std::vector<Boundary> imports;

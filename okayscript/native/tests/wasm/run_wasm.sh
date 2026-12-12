@@ -165,6 +165,19 @@ if [[ -z "$FILTER" || "net" == *"$FILTER"* ]]; then
     echo "FAIL wasm net: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
+# the same socket program built with --no-threads (net/ again): plain memory (no shared env.memory import, which hosts
+# such as Supabase's Edge Runtime refuse), and every check still passes
+if [[ -z "$FILTER" || "nothreads" == *"$FILTER"* ]]; then
+  if (cd "$HERE/net" && "$OK" build --target wasm32 --no-threads tcp.okay -o "$W/tcp1.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/tcp1.wasm" > /dev/null &&
+     node -e 'const m = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
+              process.exit(WebAssembly.Module.imports(m).some((i) => i.kind === "memory") ? 1 : 0)' "$W/tcp1.wasm" &&
+     timeout 300 node "$HERE/net/run_net.js" "$W/tcp1.js" "$W/tcp1.wasm" "$HERE/net/tcp.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm nothreads: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 # a server program as an Edge Function (edge/): requests handed in as connections, its answers as Responses
 if [[ -z "$FILTER" || "edge" == *"$FILTER"* ]]; then
   if (cd "$HERE/edge" && "$OK" build --target wasm32 server.okay -o "$W/server.wasm" > "$W/build.txt" 2>&1) &&

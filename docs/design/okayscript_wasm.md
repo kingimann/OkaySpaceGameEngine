@@ -106,6 +106,13 @@ as Promises; the page's 10 ms timer must keep running).
 
 ## 4a. Threads
 
+`--no-threads` (WasmOptions::threads off) builds a one-thread module even when the code can start threads: plain memory,
+no `env.thread_start`, atomics as plain loads and stores, and `__okay_thread_start` gives -11 (EAGAIN), which the
+program sees as a failed spawn. For hosts that refuse shared WebAssembly memory: Supabase's Edge Runtime 1.79.1 (Deno
+2.1.4-compatible, V8 11.6) does ("Creating a shared memory is not supported", found by OpenWar's first deploy,
+2026-12-12), and every program that imports okay.net reaches the async reactor's thread. Test: `tests/wasm/run_wasm.sh`
+`nothreads` (the socket test built this way: no memory import, every check passes).
+
 A program that starts threads (its code calls `__okay_thread_start`) is built differently: its memory is imported and
 shared (`env.memory`, up to 1 GiB; the custom section `okay.threads` gives the starting size), its data is passive and
 written once by `_start` (`memory.init`, `data.drop`), so a thread's instantiation of the same module does not write it

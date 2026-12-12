@@ -958,6 +958,11 @@ bool FuncWriter::emitCall(const Inst& in) {
         set(in.dst);
         return true;
     }
+    if (fn == "__okay_thread_start") {  // a module built without threads (WasmOptions::threads): clone(2)'s EAGAIN
+        i64c(-11);
+        set(in.dst);
+        return true;
+    }
     if (fn == "__okay_atomic_fence" || fn == "__okay_spin_hint") {
         if (in.dst >= 0) { i64c(0); set(in.dst); }
         return true;
@@ -1776,7 +1781,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     for (const Function& f : m.funcs)
         for (const Block& b : f.blocks)
             for (const Inst& in : b.code)
-                if (in.op == Op::Call && in.func == "__okay_thread_start") ms.threads = true;
+                if (in.op == Op::Call && in.func == "__okay_thread_start" && options.threads) ms.threads = true;
     if (ms.threads) {
         ms.threadStartIndex = nextFunc++;
         imports.push_back({"thread_start", ms.type(Sig::i64s(5, 1))});

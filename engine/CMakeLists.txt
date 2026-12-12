@@ -554,6 +554,7 @@ add_library(okay_engine
     src/Modeling/ModelOpsRowsCurves.cpp
     src/Modeling/MeshDescribe.cpp
     src/Modeling/Bake.cpp
+    src/Modeling/MaterialLayers.cpp
     src/Modeling/ModelViews.cpp
     src/Modeling/ScreenSelect.cpp
     src/Modeling/MeshLibrary.cpp

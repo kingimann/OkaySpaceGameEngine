@@ -4,7 +4,8 @@
 #  1. test: shapes_test.okay's 8 tests (passing, failing Equal/True/Near checks, a panic, a test after the panic) give
 #     shapes_test.expected exactly and exit 1; the same with --release gives shapes_test.release.expected (overflow wraps
 #     there, so that test fails its check instead of panicking); --filter Near gives filter.expected; aliased_test.okay
-#     (okay.test imported `as t`, `@t.test` and `@test`) passes with exit 0; the files in bad/ (a test that takes a value,
+#     (okay.test imported `as t`, `@t.test` and `@test`) passes with exit 0; errors_test.okay's tests that throw (an
+#     error that leaves one fails it) give errors_test.expected; the files in bad/ (a test that takes a value,
 #     a file with its own main) are refused with bad.expected and exit 2; a filter that matches nothing exits 0;
 #  2. doc: ../doc/geometry.okay gives ../doc/geometry.expected.md on standard output, and the same page in <folder>/geometry.md
 #     with -o; a file with a mistake exits 2; no file exits 64.
@@ -43,6 +44,7 @@ expect shapes 1 shapes_test.expected "$OK" test shapes_test.okay
 expect shapes-release 1 shapes_test.release.expected "$OK" test shapes_test.okay --release
 expect filter 1 filter.expected "$OK" test --filter Near shapes_test.okay
 expect aliased 0 - "$OK" test aliased_test.okay
+expect throwing 1 errors_test.expected "$OK" test errors_test.okay  # `@test .. throws E` (design note 211)
 expect bad 2 bad.expected "$OK" test bad
 expect no-match 0 - "$OK" test --filter NoSuchTest shapes_test.okay
 expect test-usage 64 - "$OK" test --filter

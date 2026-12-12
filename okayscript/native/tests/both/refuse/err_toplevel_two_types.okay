@@ -1,0 +1,17 @@
+// The top-level code passes on errors of one type (OS2092, S-99).
+enum A {
+    One,
+}
+enum B {
+    Two,
+}
+
+function GetA() -> int throws A {
+    return 1
+}
+function GetB() -> int throws B {
+    return 2
+}
+
+print(try GetA())
+print(try GetB())

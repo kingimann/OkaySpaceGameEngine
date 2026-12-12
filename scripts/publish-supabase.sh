@@ -50,7 +50,7 @@
 #   DIST_DIR     build output to publish (default build-win-dist)
 #   INSTALL_MANIFEST  the per-file list to publish (default install-manifest.json when it exists; it must name this version)
 #   INSTALLER    the installer to publish and list (default OkaySpace-Setup.exe when it exists; it must be a Windows program)
-#   MAX_MB       per-file limit for every file but the installer (default 100)
+#   MAX_MB       per-file limit for every file but the installer (default 250; owner 2026-12-11: "up the limit")
 #   INSTALLER_MAX_MB  the installer's own limit (default 500); the bucket's file size limit is raised to the larger of the two
 #   NOTES_FILE   bullet lines for NOTES.txt (default: this version's block in dist/CHANGELOG.txt, else the last 6 commit subjects)
 #   KEEP         how many non-LTS versions to keep in the bucket (default 3)
@@ -72,7 +72,7 @@ BUCKET="${BUCKET:-releases}"
 SUPABASE_URL="${SUPABASE_URL:-${OKAY_DEFAULT_ACCOUNT_URL:-$(okay_public_account url)}}"
 SUPABASE_URL="${SUPABASE_URL%/}"
 REF="$(printf '%s' "$SUPABASE_URL" | sed -E 's#https://([a-z0-9]+)\.supabase\.co#\1#')"
-MAX_MB="${MAX_MB:-100}"   # per-file limit; the Supabase project and bucket limits were raised to 100 MB (project Settings > Storage)
+MAX_MB="${MAX_MB:-250}"   # per-file limit (owner 2026-12-11: "up the limit"; OkayEngine.exe passed 100 MB). The Supabase project-wide upload limit (Settings > Storage) must be at least this; the bucket limit is raised below
 MAX_BYTES=$((MAX_MB * 1024 * 1024))
 INSTALLER_MAX_MB="${INSTALLER_MAX_MB:-500}"   # the installer holds every program, so it is allowed to be bigger (owner, 2026-11-30)
 INSTALLER_MAX_BYTES=$((INSTALLER_MAX_MB * 1024 * 1024))

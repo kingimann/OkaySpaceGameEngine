@@ -553,6 +553,42 @@ void Commands(Driver& d, const std::string& scratch) {
         CHECK(mr && !mr->aoMap.empty() && !mr->normalMap.empty() && fs::exists(fs::u8path(mr->aoMap)));
     }
     CHECK(!d.Run("model.bake", R"({"object":"Pillar","maps":["shine"]})").ok);
+    // Mask bakes, cuts by place and a layered material (lane E).
+    r = d.Run("model.bake", R"({"object":"Pillar","maps":["curvature","thickness","ids","height"],"size":32,"rays":8})");
+    CHECK(r.ok && r.data.Get("files")->array.size() == 4 && r.data.Get("maps")->array.size() == 4);
+    r = d.Run("model.uv.seams", R"({"object":"Pillar"})");
+    CHECK(r.ok && r.data.Get("after")->Get("stretched")->number == 0 && r.data.Get("islands")->number >= 1);
+    r = d.Run("model.material", R"({"object":"Pillar","preset":"painted_metal","size":32})");
+    CHECK(r.ok && r.data.Get("files")->array.size() == 4 && r.data.Get("layers")->array.size() == 3);
+    if (r.ok) {
+        auto* mr = d.ed.scene().Find("Pillar")->GetComponent<MeshRenderer>();
+        CHECK(!mr->metallicRoughnessMap.empty() && !mr->texture.empty() && fs::exists(fs::u8path(mr->texture)));
+    }
+    r = d.Run("model.material", R"({"object":"Pillar","size":32,"layers":[{"name":"top","colour":{"r":1,"g":0,"b":0},"mask":{"facing":[0.5,0.9]}}]})");
+    CHECK(r.ok && r.data.Get("layers")->array[0].Get("coverage")->number > 0.05);
+    CHECK(!d.Run("model.material", R"({"object":"Pillar","preset":"chrome"})").ok);
+    CHECK(!d.Run("model.material", R"({"object":"Pillar","layers":[{"mask":{"convex":[1]}}]})").ok);
+    CHECK(!d.Run("model.material", R"({"object":"Pillar","layers":[{"shine":1}]})").ok);
+    if (const char* shots = std::getenv("OKAY_SHOT_DIR")) {   // pictures of layered materials on real models (never in the repo)
+        const std::string dir = std::string(shots);
+        struct Look { const char* make; const char* object; const char* preset; };
+        const Look looks[] = {
+            {R"({"kind":"box","width":0.6,"height":0.6,"depth":0.6,"name":"LookCrate","position":{"x":40,"y":0.3,"z":0}})", "LookCrate", "worn_wood"},
+            {R"({"template":"car","name":"LookCar","start":"sedan"})", "LookCar", "painted_metal"},
+            {R"({"kind":"box","width":3,"height":1.5,"depth":0.4,"name":"LookWall","position":{"x":50,"y":0.75,"z":0}})", "LookWall", "stone"},
+            {R"({"template":"furniture","name":"LookChair","start":"armchair"})", "LookChair", "leather"},
+        };
+        for (const Look& l : looks) {
+            const bool shape = std::string(l.make).find("\"kind\"") != std::string::npos;
+            if (!d.Run(shape ? "model.shape" : "model.template.make", l.make).ok) { CHECK(false); continue; }
+            const std::string o = l.object;
+            CHECK(d.Run("model.views", R"({"object":")" + o + R"(","sides":["corner"],"text":false,"pixels":640,"folder":")" + dir + "/" + o + R"(_before"})").ok);
+            CHECK(d.Run("model.uv.seams", R"({"object":")" + o + R"("})").ok);
+            const auto m = d.Run("model.material", R"({"object":")" + o + R"(","preset":")" + l.preset + R"(","size":1024})");
+            CHECK(m.ok);
+            CHECK(d.Run("model.views", R"({"object":")" + o + R"(","sides":["front","corner"],"text":false,"pixels":640,"folder":")" + dir + "/" + o + R"(_after"})").ok);
+        }
+    }
 
     // LODs: four levels by default, each with fewer triangles and sound; a bad list is refused.
     CHECK(d.Run("model.shape", R"({"kind":"sphere","radius":0.5,"sides":32,"rings":24,"name":"Ball","position":{"x":0,"y":0.5,"z":-10}})").ok);

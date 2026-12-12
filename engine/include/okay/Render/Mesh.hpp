@@ -1382,11 +1382,15 @@ public:
                 part.push_back(p >= 0 && p < (int)map.size() ? map[(std::size_t)p] : -1);
             }
         }
+        // Polygon groups: a side without them (an empty mesh, or plain triangles) gets one group per triangle, so the
+        // side that has them keeps its four-sided faces (combining into an empty mesh used to drop them).
         std::vector<int> poly;
-        if (pfThis && pfOther) {
-            poly = polyFace;
-            int hi = 0; for (int id : polyFace) hi = std::max(hi, id + 1);
-            for (int id : other.polyFace) poly.push_back(id + hi);
+        if (pfThis || pfOther) {
+            int next = 0;
+            if (pfThis) { poly = polyFace; for (int id : polyFace) next = std::max(next, id + 1); }
+            else for (int t = 0; t < tBase; ++t) poly.push_back(next++);
+            if (pfOther) { int hi = next; for (int id : other.polyFace) { poly.push_back(id + hi); next = std::max(next, id + hi + 1); } }
+            else for (int t = 0; t < other.TriangleCount(); ++t) poly.push_back(next++);
         }
         std::vector<Vec2> uv2;
         if (uvBoth) {

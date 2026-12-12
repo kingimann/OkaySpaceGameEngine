@@ -517,6 +517,36 @@ template <class V> [[noreturn]] void IndexPanic(const V& index, std::size_t n) {
     throw PanicError("index out of bounds (index " + std::to_string(i) + ", length " + std::to_string(n) + ")", 0);
 }
 
+// ---- Queries (L-60, design note 231; detail/Query.ipp has the steps) ----
+/// A view: {"__query": [[step, argument], ..], "__src": the source}.
+template <class V> bool IsQueryView(const V& v) {
+    auto m = v.IsMap() ? v.AsMap() : nullptr;
+    return m && m->count("__query");
+}
+/// A Map of the program (not a library object, an optional, an enum case, a function value or a view: those are
+/// maps with a "__" key).
+template <class V> bool IsPlainMap(const V& v) {
+    auto m = v.IsMap() ? v.AsMap() : nullptr;
+    if (!m || IsClassInstance(v)) return false;
+    for (auto& kv : *m)
+        if (kv.first.compare(0, 2, "__") == 0) return false;
+    return true;
+}
+template <class V> V QueryView(const V& src) {
+    V view = V::MakeMap();
+    (*view.AsMap())["__query"] = V::MakeArray();
+    (*view.AsMap())["__src"] = src;
+    return view;
+}
+/// One query's items as one value: the item, or a tuple of an index or a key and the item (natively QValue).
+template <class V> V QueryItemValue(const std::vector<V>& item) {
+    if (item.size() == 1) return item[0];
+    V t = V::MakeArray();
+    *t.AsArray() = item;
+    if constexpr (HasInt<V>::value) t.AsArray()->tuple = true;
+    return t;
+}
+
 // What `new List<T>()`, `new Dictionary<K, V>()` and `new T[n]` turn into (the parser lowers them to calls of
 // __new_list / __new_map / __new_array); the standalone interpreter and the engine both register these.
 template <class V> V NewList(std::vector<V>& a) {
@@ -821,6 +851,47 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
                 throw RuntimeError("error OS2162: this tuple has " + std::to_string(items->size()) + " items, and " +
                                    std::to_string(n) + " names are given", 0);
         }
+        return a[0];
+    };
+    // Queries (design note 231): `(a..b).Convert(..)` is __query_range(a, b), `Iterate(start, step)` is
+    // __query_iterate(start, step): views with no steps yet. `foreach (a, b in x)` walks __foreach_pairs(x, 2) (a
+    // Map's keys and values, or a view) and unpacks each item with __foreach_item(item, 2).
+    b["__query_range"] = [](std::vector<V>& a) -> V {
+        if (a.size() != 2) throw RuntimeError("a range is `a..b`", 0);
+        V lo = a[0], hi = a[1];
+        RangeEnds<V>(lo, hi, false);
+        V r = V::MakeMap();
+        (*r.AsMap())["__range"] = V{true};
+        (*r.AsMap())["lo"] = lo;
+        (*r.AsMap())["hi"] = hi;
+        return QueryView<V>(r);
+    };
+    b["__query_iterate"] = [](std::vector<V>& a) -> V {
+        if (a.size() != 2)
+            throw RuntimeError("error OS2005: `Iterate(start, step)` takes 2 arguments, got " + std::to_string(a.size()), 0);
+        V r = V::MakeMap();
+        (*r.AsMap())["__iterate"] = V{true};
+        (*r.AsMap())["start"] = a[0];
+        (*r.AsMap())["step"] = a[1];
+        return QueryView<V>(r);
+    };
+    b["__foreach_pairs"] = [](std::vector<V>& a) -> V {
+        if (a.empty()) return V{};
+        if (IsQueryView(a[0])) return a[0];
+        if (IsPlainMap(a[0])) return QueryView<V>(a[0]);
+        const std::size_t n = a.size() > 1 ? (std::size_t)NumOf(a[1]) : 2;
+        throw RuntimeError("error OS2163: this value gives 1 value per turn, and the foreach names " + std::to_string(n) +
+                           " (an index comes from `.Indexed()`)", 0);
+    };
+    b["__foreach_item"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return a.empty() ? V{} : a[0];
+        const std::size_t n = (std::size_t)NumOf(a[1]);
+        auto items = a[0].AsArray();
+        std::size_t has = 1;
+        if constexpr (HasInt<V>::value) if (items && items->tuple) has = items->size();
+        if (has != n)
+            throw RuntimeError("error OS2163: this query gives " + std::to_string(has) + (has == 1 ? " value" : " values") +
+                               " per turn, and the foreach names " + std::to_string(n), 0);
         return a[0];
     };
     // __lend(x): x itself, not copied where it is kept: an array lent to a slice parameter (design note 212)

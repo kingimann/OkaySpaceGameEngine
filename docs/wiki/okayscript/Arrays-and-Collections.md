@@ -247,7 +247,8 @@ main.okay:3:13: error OS2157: this returns a view of `a`, which ends with this f
 
 ## Ranges
 
-**Status: Implemented** (in the script VM too since 2026-12-10, design note 125; queries on a range are native only).
+**Status: Implemented** (in the script VM too since 2026-12-10, design note 125; queries on a range too since design
+note 231).
 
 `for i in a..b` walks the whole numbers from `a` up to, not including, `b` (round E6). `b` is worked out once, before
 the loop; `i` is read only in the body; its type is the ends' (int when both are literals). `foreach (i in a..b)` is the
@@ -996,7 +997,10 @@ item5
 
 ## Queries
 
-**Status: Implemented** (round E6, design note 70) for the source and steps below, written where they are walked.
+**Status: Implemented** (round E6, design note 70) for the source and steps below, written where they are walked. In
+`okayscript script` too since 2026-12-12 (design note 231): every step below, `foreach (i, x in ..)`, `(a..b)` and
+`Iterate` give the same results and refusals (OS2164, OS2165) as programs, except that a Map in a script gives its key
+as text and is walked in the order of that text.
 
 A query takes a source and some steps, and ends in a result, or is walked by `foreach`. It is compiled into the one
 loop a person writes by hand: the source's own loop, each lambda's expression in place, and the result built in a

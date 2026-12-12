@@ -1652,6 +1652,7 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             if (!ok && !classes.empty() && base.find('.') == std::string::npos && CallStatic(base, method, args, out))
                 return out;   // ClassName.Method(args)
             if (!ok) obj = GetDotted(base, ok);
+            if (ok && QueryMethod(obj, method, args, out)) return out;   // a query step (design note 231)
             if (ok && detail::IsClassInstance(obj)) return CallMethod(obj, method, args, true);
             if (ok && hooks && hooks->CallMember(*this, obj, method, args, out)) return out;
             if (ok && GeneratorMethod(obj, method, args, out)) return out;

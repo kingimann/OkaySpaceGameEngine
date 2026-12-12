@@ -5,6 +5,7 @@
 // nobody set reads as 0. A runtime error without a line gets the line of the statement running (Stamp).
 #include "okayscript/detail/Runtime.ipp"
 #include "okayscript/detail/Vm.ipp"
+#include "okayscript/detail/Query.ipp"
 #include "okayscript/Parser.hpp"
 #include "okayscript/BytecodeFile.hpp"
 #include <algorithm>
@@ -252,6 +253,7 @@ template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, co
 template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals) {
     V out;
     if (name == "__with") return WithFields(v, vals);   // `v with { .. }` (design note 127)
+    if (QueryMethod(v, name, vals, out)) return out;   // a query step (design note 231)
     if (detail::IsClassInstance(v)) return CallMethod(v, name, vals, true);
     if (hooks && hooks->CallMember(*this, v, name, vals, out)) return out;
     if (GeneratorMethod(v, name, vals, out)) return out;

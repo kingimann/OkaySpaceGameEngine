@@ -200,11 +200,15 @@ struct TryHandler { int pc, sp, mode; };
 
 /// One running foreach: the collection, where it is, and a map's keys. kind 1: a generator; 2: an iterator object
 /// (MoveNext / Current).
+/// A running query (detail/Query.ipp, design note 231): its source, where it is, and its steps.
+template <class V> struct QueryCursor;
+/// kind 3: a query view, walked by `query`.
 template <class V> struct ForEachState {
     V coll;
     std::size_t i = 0, n = 0;
     std::vector<std::string> keys;
     int kind = 0;
+    std::shared_ptr<QueryCursor<V>> query;
 };
 
 /// A paused generator body: its frame and everything RunChunk had in flight at the `yield` (detail/Vm.ipp).
@@ -382,6 +386,14 @@ public:
     /// (Ordered), Hash (Hashing), Copy (Copying), made from its fields as natively; false when it has none.
     bool DerivedMethod(const V& inst, const UserClass* c, const std::string& method, std::vector<V>& args, V& out);
     static bool ListsInterface(const UserClass* c, const char* iface);
+    /// Queries (L-60, design note 231; detail/Query.ipp): `src.m(args)` when m is a query step on a query source (a
+    /// view, or a result worked out); false when it is not a query.
+    bool QueryMethod(const V& src, const std::string& m, std::vector<V>& args, V& out);
+    std::shared_ptr<QueryCursor<V>> QueryStart(const V& view);
+    std::shared_ptr<QueryCursor<V>> QuerySource(const V& src, bool reversed);
+    bool QuerySourceNext(QueryCursor<V>& q, std::vector<V>& item);
+    bool QueryNext(QueryCursor<V>& q, std::vector<V>& item);
+    V QueryApply(const V& f, const std::vector<V>& item, const std::string& op, const V* acc = nullptr);
     /// `xs.Sort()` of a List of struct values: by their Compare (their own, or the one Ordered makes), as natively.
     bool SortObjects(const V& v, const std::string& m, std::vector<V>& a);
     /// super(args) / super.Method(args) inside a method or constructor.

@@ -13924,3 +13924,39 @@ short).
 (special values, 1e-300, 1e300, past exp's range): every value agrees except `math.Sin(2.5)`, which is 1 ulp apart
 (natively 0.5984721441039564 from okay.math's own Sin, in the script 0.5984721441039565 from the C library the VM
 calls). A bit-for-bit match needs the VM to run okay.math's own algorithms; listed on L-46, not done.
+
+## 231. Queries in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-60 (work order step 9). `okayscript script` had none of the native query steps
+(`xs.Keep(..)` was "'Keep' isn't a method"), `foreach (i, x in xs.Indexed())` was a parse error, and `(0..5)` and
+`Iterate` could not start a query.
+
+**What changed.** `detail/Query.ipp` (new) runs a query in the script VM: a view step (Keep, Convert, Indexed, First,
+After, Reversed, Paired) gives a view, a map naming the source and the steps; a result step (Total, Combine, CountOf
+and Count, Any, All, FindFirst and Find, IndexOf, Smallest, Largest, SmallestBy, LargestBy, ToList, Sorted, SortedBy,
+Unique, Grouped, Joined) or a foreach walks it with a cursor that takes one item at a time through every step before
+reading the next. So the lambdas run in the native order and as often (First and the results that stop at a match stop
+reading; `xs.Convert(Loud).First(2).Total()` calls Loud three times on both sides). The sources are a List or array,
+text (its characters), a Map (a key and a value), a struct with Next() (walked on a copy, as natively), `(a..b)` and
+`Iterate(start, step)`. A lambda gets the item's values one each, or one tuple when it takes one; another count is
+OS2164. Results take the native types: counts and indexes `unsigned long`, FindFirst, Smallest and the rest a `T?`,
+Total the item type's zero plus the items. `foreach (a, b in x)` (a Map, or a query of two values or more per turn)
+unpacks each turn's tuple; a different count is OS2163. Only the typed number model has queries (the engine's VM keeps
+its own Where/Select).
+
+The reader refuses, as natively: a lambda of statements in a query step (OS2164), a view left at the end of an
+expression when its source is known (a List or Map variable, text, a range, Iterate, another step; OS2165), and
+`(a..b)` not followed by a query step (OS2161). The runtime refuses `Reversed()` after another step and a result of
+`Iterate` with no end (OS2165), and a step given the wrong count of arguments (OS2005).
+
+**Not done.** In a script a Map's key is text and a Map is walked in the order of that text (the VM Map, L-53), so an
+unsorted result over a Map can differ; a view kept in a variable whose source the reader does not know (a struct
+array, a call's result) is refused only when it is used. `Unique` compares item by item (natively a hash map).
+
+**Tests.** `both/agree/lib_queries` (every step, every source, the order the lambdas run in, empty Lists, -0.0);
+`both/refuse/query_view_kept`, `query_lambda_arity`, `query_map_lambda_arity`, `query_lambda_statements`,
+`query_reversed_not_first`, `query_foreach_names`, `query_range_kept`, `query_iterate_endless`,
+`query_step_arguments`.
+
+**Written from, and IP.** The native compiler's query rules (native/src/Check.cpp, round E6). **Possible IP
+conflicts:** none found.

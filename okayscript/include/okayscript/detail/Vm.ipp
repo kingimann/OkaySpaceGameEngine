@@ -565,7 +565,13 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         // the loop variable lives in the current scope
                         if (in.c >= 0) declare(in.c, V{}); else Define(strs[in.k], V{});
                         st.kind = 0;
+                        st.query.reset();
                         if (GeneratorOf(st.coll)) { st.kind = 1; break; }
+                        if (detail::IsQueryView(st.coll)) {   // a query view, walked item by item (design note 231)
+                            st.query = QueryStart(st.coll);
+                            st.kind = 3;
+                            break;
+                        }
                         if (!classes.empty() && detail::IsClassInstance(st.coll)) {   // an iterator object
                             const UserClass* k = ClassOf(st.coll);
                             if (!FindMethod(k, "MoveNext") && FindMethod(k, "GetEnumerator")) {
@@ -589,7 +595,11 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         const std::string& var = strs[in.k];
                         auto& st = iters[(std::size_t)in.a];
                         auto put = [&](const V& v) { if (in.c >= 0) assignSlot(in.c, v, var); else Assign(var, v); };
-                        if (st.kind == 1) {   // a generator: its next value
+                        if (st.kind == 3) {   // a query view: its next item (a tuple for two values or more)
+                            std::vector<V> item;
+                            if (!st.query || !QueryNext(*st.query, item)) { st.coll = V{}; st.query.reset(); pc = in.b; break; }
+                            put(detail::QueryItemValue(item));
+                        } else if (st.kind == 1) {   // a generator: its next value
                             V v;
                             Generator<V>* g = GeneratorOf(st.coll);
                             if (!g || !Resume(*g, v)) { st.coll = V{}; pc = in.b; break; }

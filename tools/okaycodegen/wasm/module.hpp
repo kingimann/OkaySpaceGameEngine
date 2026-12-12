@@ -22,6 +22,7 @@
 //   (the method above); a function whose graph is not reducible is run by a dispatch loop instead (a label variable
 //   and a br_table), which is slower but always right.
 #include "ir/ir.hpp"
+#include "obj/image.hpp"  // Image::LineRow, the line table's row
 
 #include <string>
 #include <vector>
@@ -69,6 +70,9 @@ struct WasmOptions {
     // Functions the module calls but does not define that JavaScript provides, imported from the module "env" with
     // their JavaScript-facing type (an adapter of the IR's form calls each). One no call reaches is left out.
     std::vector<Boundary> imports;
+    // When set: filled with the line table of the module's code, in offset order (one row where the source position
+    // changes; `addr` the byte offset in the module's file), for a source map (OkayScript's --source-map).
+    std::vector<Image::LineRow>* lines = nullptr;
 };
 
 // The module's bytes, or empty with `error` set (a function uses something the target does not have yet).

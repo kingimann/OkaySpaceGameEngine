@@ -195,6 +195,9 @@ function main() {
         }
         button.Release()
     })
+    // the notes asked for again at the start: the same ones on a page the server drew (nothing changes), the server's
+    // notes on a page made ahead with none (`server page`, a packaged site on a static host)
+    Load(app, list)
     hydrate.Done(web.ById("app"))
     web.Run()
 }

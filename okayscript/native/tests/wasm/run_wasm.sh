@@ -5,7 +5,8 @@
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
 # JavaScript interop test (interop/), the okay.web page test (web/), hydration (hydrate/), keyed lists (keyed/),
-# client-side routing (route/), the Notes application's OkayScript front end (notes/),
+# client-side routing (route/), the Notes application's OkayScript front end (notes/), the browser APIs (socket/,
+# storage/, canvas/),
 # the calls that wait (wait/), okay.http through the page's fetch (fetch/)
 # TCP sockets (net/), a server run as an Edge Function (edge/), secure random bytes (random/)
 # okay.crypto through Web Crypto (crypto/) and okay.tls through the host's TLS (tls/).
@@ -177,9 +178,56 @@ if [[ -z "$FILTER" || "notes" == *"$FILTER"* ]]; then
     echo "FAIL wasm notes: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
+# W13's exit check (notes/run_packaged.js): the Notes front end as a packaged site of plain files (the page made ahead
+# by `notes page`, then `--site <folder> --package`: hashed names, gzip copies), served by `okayscript serve --api` and
+# by a plain static file server with /api passed to the back end, and used in headless Chromium
+if [[ -z "$FILTER" || "notes_packaged" == *"$FILTER"* ]]; then
+  NOTES="$(cd "$HERE/../../../../examples/okayscript_web/notes" && pwd)"
+  rm -rf "$W/notes_pkg"; mkdir -p "$W/notes_pkg"
+  cp "$NOTES/site/style.css" "$W/notes_pkg/"
+  if (cd "$NOTES" && "$OK" build server.okay -o "$W/notes_server" > "$W/build.txt" 2>&1 &&
+      "$W/notes_server" page "$W/notes_pkg/index.html" &&
+      "$OK" build --target wasm32 --no-threads client.okay --site "$W/notes_pkg" --package > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/notes_pkg/app.wasm" > /dev/null &&
+     timeout 600 node "$HERE/notes/run_packaged.js" "$OK" "$NOTES" "$W/notes_server" "$W/notes_pkg"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm notes_packaged: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# the front end's hot reload (hotreload/, W13): `okayscript serve --app` builds it into the site and builds it again when
+# a .okay file it uses changes; the open page reloads (and does not for a file it does not use)
+if [[ -z "$FILTER" || "hotreload" == *"$FILTER"* ]]; then
+  rm -rf "$W/hotreload"; mkdir -p "$W/hotreload"
+  if timeout 400 node "$HERE/hotreload/run_hotreload.js" "$OK" "$W/hotreload"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm hotreload"; fail=$((fail + 1))
+  fi
+fi
+# source maps (sourcemap/, W13): web/counter.okay built with --source-map, the map read and checked against the module,
+# and the browser must find it through the module's sourceMappingURL section
+if [[ -z "$FILTER" || "sourcemap" == *"$FILTER"* ]]; then
+  mkdir -p "$W/sm"
+  if (cd "$HERE/web" && "$OK" build --target wasm32 --source-map counter.okay -o "$W/sm/prog.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/sm/prog.wasm" > /dev/null &&
+     timeout 300 node "$HERE/sourcemap/run_sourcemap.js" "$W/sm/prog.js" "$W/sm/prog.wasm" counter.okay \
+       'web.SetTitle("Counter")' 'web.Body().Append(button)' 'web.Store("clicks", "0")'; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm sourcemap: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 # the reference web application (examples/okayscript_web/todo) with its own page
 TODO="$(cd "$HERE/../../../../examples/okayscript_web/todo" && pwd)"
 page_test todo web/todo "$TODO" todo.okay todo "$HERE/web/run_todo.js" "$TODO/index.html"
+# the browser APIs of W10: a WebSocket client (socket/, okay.web.websocket against an echo server on the page's
+# origin), IndexedDB as a key/value store (storage/, okay.web.indexeddb, kept across two visits) and canvas 2D drawing
+# (canvas/, okay.web.canvas: rectangles, paths, text, images, pixels)
+page_test socket socket "$HERE/socket" client.okay socket_client "$HERE/socket/run_socket.js" "$HERE/socket/client.expect"
+page_test storage storage "$HERE/storage" client.okay storage_client "$HERE/storage/run_storage.js" \
+  "$HERE/storage/client.expect" "$HERE/storage/again.expect"
+page_test canvas canvas "$HERE/canvas" client.okay canvas_client "$HERE/canvas/run_canvas.js" "$HERE/canvas/client.expect"
 # the calls that wait (wait/): a sleep and standard input given later, with the page running meanwhile (JSPI)
 page_test wait wait "$HERE/wait" wait.okay wait "$HERE/wait/run_wait.js" "$HERE/wait/wait.expect"
 # okay.http and okay.https in a page through its fetch (fetch/): GET, POST, 404, another origin, a closed port

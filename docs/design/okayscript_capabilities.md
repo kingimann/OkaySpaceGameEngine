@@ -86,7 +86,7 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 |---|---|---|---|
 | WebAssembly compilation | Tested and functional (Chromium only) | `okayscript build --target wasm32` (`tools/okaycodegen/wasm/`, our own validator `check_wasm`); `tests/wasm/run_wasm.sh`: 709 of 748 native test programs give the native output in headless Chromium; negative `tests/bad/web_on_linux.okay` | P-9; **wasm** (`docs/design/okayscript_wasm.md`); no files or processes in a page, not yet Firefox/Safari |
 | JavaScript interoperability | Tested and functional (numbers, bool, char, enums, pointers, strings, slices of numbers as typed arrays, structs as objects) | `export "C"`/`extern "C"` as the module's exports and imports; `tests/wasm/interop/`; negative `tests/bad/wasm_boundary_struct.okay`, `wasm_boundary_slice.okay`, `wasm_extern_string_result.okay` (OS2264, OS2041) | **wasm** |
-| Browser API bindings | Partially implemented | `okay/web.okay` (events, timers, frame calls, title, console, storage), the loader's `okay_web_*` imports; `tests/wasm/web/counter.okay` | **wasm**; HTTP requests through the page's fetch (okay.http's Send, Get, Post; `tests/wasm/fetch/`); no canvas or WebSockets yet |
+| Browser API bindings | Partially implemented | `okay/web.okay` (events, timers, frame calls, title, console, storage), the loader's `okay_web_*` imports; `tests/wasm/web/counter.okay`; fetch (`okay/web/fetch.okay`), a WebSocket client, IndexedDB and canvas 2D (`okay/web/websocket.okay`, `indexeddb.okay`, `canvas.okay`; `tests/wasm/socket`, `storage`, `canvas`; branch `claude/okayscript-web-9`, Experimental) | **wasm**; HTTP requests through the page's fetch (okay.http's Send, Get, Post; `tests/wasm/fetch/`); no WebGL or WebGPU yet |
 | DOM manipulation | Tested and functional (Chromium only) | `okay.web` `Element` (find, make, text, attributes, styles, classes, values, append, remove, focus, events); `tests/wasm/web/run_web.js` and the reference app `examples/okayscript_web/todo` (`run_todo.js`); negative `tests/bad/web_on_linux.okay` (OS2265) | **wasm** |
 | Reactive user interfaces | Not implemented | - | **web** |
 | Reusable UI components | Not implemented | - | **web** |
@@ -95,7 +95,7 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 | Server-side routing | Partially implemented | `okay/http.okay` (`Serve` takes one handler) | no router: the handler reads `Request.target` itself |
 | Server-side rendering | Not implemented | - | **web** |
 | Forms and validation | Not implemented | `okay/text.okay` has percent-decoding only | **web** |
-| Browser storage | Tested and functional (localStorage) | `web.Store`, `Stored`, `Forget`; `tests/wasm/web/run_web.js` | **wasm**; no IndexedDB |
+| Browser storage | Tested and functional (localStorage; IndexedDB Experimental) | `web.Store`, `Stored`, `Forget`; `tests/wasm/web/run_web.js`; IndexedDB as a key/value store (`okay.web.indexeddb`, `tests/wasm/storage`, branch `claude/okayscript-web-9`) | **wasm**; headless Chromium only |
 | HTTP clients and servers | Tested and functional (HTTP/1.1, no https) | `tests/run/http_server.okay`, `tests/run/http_messages.okay`; negative `tests/bad/http_get_without_try.okay` | https: **systems** (TLS) |
 | REST APIs | Partially implemented | `okay/http.okay` + `okay/json.okay` | no router, no JSON body binding helper |
 | WebSockets | Not implemented | - | **web** |
@@ -103,8 +103,8 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 | Authentication and authorization | Not implemented | - | needs crypto (**systems**) |
 | File uploads and downloads | Partially implemented | `okay/http.okay` (whole bodies, Content-Length and chunked) | no multipart/form-data; streaming: **systems** |
 | Web development server | Not implemented | - | **web** |
-| Hot reload | Not implemented (web) | the engine reloads game scripts: `engine/include/okay/Scripting/ScriptHotReload.hpp` | **web** |
-| Production web application packaging | Not implemented | - | **web** |
+| Hot reload | Partially implemented (web) | the engine reloads game scripts: `engine/include/okay/Scripting/ScriptHotReload.hpp`; web pages reload on a change and the back end restarts (`okay.http.dev`); an OkayScript front end is built again when a file it uses changes (`okayscript serve --app`, `tests/wasm/hotreload`, branch `claude/okayscript-web-9`) | **web**; no state-keeping module swap |
+| Production web application packaging | Tested and functional (Experimental) | `okayscript build --target wasm32 --site <folder> --package` (hashed names, gzip copies), `--source-map`; `tests/wasm/notes/run_packaged.js` (branch `claude/okayscript-web-9`) | **web**; not tried on a real static host yet |
 
 ## 2. Desktop applications (section 2)
 

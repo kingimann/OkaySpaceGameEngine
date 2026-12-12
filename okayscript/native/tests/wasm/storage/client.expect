@@ -1,0 +1,11 @@
+put b: ok true found false value [] keys [] error []
+put a: ok true found false value [] keys [] error []
+get b: ok true found true value [ 0 7 255] keys [] error []
+get zzz: ok true found false value [] keys [] error []
+keys: ok true found false value [] keys [ a b c] error []
+remove a: ok true found false value [] keys [] error []
+other put x: ok true found false value [] keys [] error []
+keys: ok true found false value [] keys [ b c] error []
+other clear: ok true found false value [] keys [] error []
+other put x: ok true found false value [] keys [] error []
+done

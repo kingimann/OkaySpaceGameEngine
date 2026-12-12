@@ -78,6 +78,9 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.web](#okayweb)
   - [okay.web.hydrate](#okaywebhydrate)
   - [okay.web.route](#okaywebroute)
+  - [okay.web.websocket](#okaywebwebsocket)
+  - [okay.web.indexeddb](#okaywebindexeddb)
+  - [okay.web.canvas](#okaywebcanvas)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.window](#okaywindow)
 - [okay.window.controls](#okaywindowcontrols)
@@ -3292,7 +3295,7 @@ that frames messages stays a static program.
 | `okay.http.auth` | `Credentials(headers, scheme) -> string_view?`, `Bearer(headers) -> string_view?`, `Basic(headers, ref user, ref password) -> bool`, `Challenge(scheme, realm) -> Response throws HttpError`; `HashPassword(password) -> string throws crypto.CryptoError`, `CheckPassword(string? stored, password) -> PasswordCheck throws crypto.CryptoError` (`PasswordCheck { Wrong, Right, RightRehash }`), `NewToken(bytes = 32) -> string throws crypto.CryptoError`, `SameSecret(given, want) -> bool`, `kMaxPassword` | RFC 9110 11, RFC 6750 2.1, RFC 7617. Passwords as Argon2id strings with their own salt (`crypto.PasswordHash`); `CheckPassword(None, ..)` (no such account) takes as long as a real check, so the timing does not tell which accounts exist; `RightRehash` says to store a new hash; `NewToken` is base64url of secure random bytes (43 characters for 32 bytes); `SameSecret` compares in constant time (`crypto.Equal`) and is false when it cannot compare. **Implemented**, tested on linux-x64 |
 | `okay.http.session` | `Store<T: Copying>(idleMs, maxAgeMs, maxSessions)` (`.Create(own data, nowMs) -> string?`, `.Renew(oldId, own data, nowMs) -> string?`, `.Get(id, nowMs) -> T?`, `.Put`, `.Remove`, `.Sweep`, `.Count`), `Cookie(name, id, maxAgeMs, secure) -> cookie.SetCookie`, `kIdLength` | sessions in memory with idle and absolute timeouts and a bounded table; the store makes each id (`auth.NewToken`: 256 secure random bits, 43 characters), the program cannot choose it; `Renew` gives a new id on sign-in (against session fixation); `Create` is None when the store is full or the random source failed. **Implemented**, tested on linux-x64 |
 | `okay.http.sse` | `Start(ref Connection, Request) -> http.Stream`, `Send(ref Connection, ref http.Stream, Event)`, `KeepAlive(ref Connection, ref http.Stream)`, `Event { name; data; id; retryMs }`, `Message(data) -> Event`, `Text(Event) -> string throws HttpError`, `LastEventId(Request)`, `Wants(Request)` | Server-Sent Events (WHATWG HTML 9.2): a 200 `text/event-stream` answer kept open, each event sent at once as `id:`, `event:`, `retry:` and one `data:` line per line of the data; a comment line keeps an idle stream open; a reconnecting browser's `Last-Event-ID`; an event name or id with a line break is refused; **`Hub(writeTimeoutMs)`** (a `shareable class`: `.Add(own Connection, own Stream, topic)`, `.Publish(topic, Event) -> unsigned long`, `.KeepAlive()`, `.Count()`, `.CloseAll()`) keeps streams open with no thread waiting on them: a worker hands the connection over and serves other requests, any thread publishes to a topic ("" for all), a write that fails or times out drops that stream |
-| `okay.http.dev` | `Server(folder, pollMs, api = 0)` (a `shareable class`, a `router.Site` for `router.ServeThreads`), `WithReload(page) -> string`, `Snapshot(folder) -> string`, `kReloadPath`, `kReloadScript` | a development server: the folder's files with no caching, HTML pages given a small script that opens an EventSource on `/__reload`, whose Server-Sent Events stream sends `reload` once a file under the folder was added, removed or changed; the page then reloads itself. `okayscript serve` runs it ([Compiler Commands](Compiler-Commands-and-Options#okayscript-serve)). With `api` (a port), requests to `/api` and `/api/...` are forwarded to the back end on 127.0.0.1 at that port (`Forward(request, port, ms) -> Response`: hop-by-hop fields taken out, RFC 9110 7.6.1; 502 when it cannot be reached; `IsApi(path)`). **`Backend(compiler, source, exe, own args)`** (`.Start() -> bool`, `.Check() -> bool`, `.IsRunning()`, `.Stop()`, `lastError`, `builds`): an OkayScript back end built with the compiler and started; `Check` (call it every few hundred ms) rebuilds and restarts it when a file under its folder changed, and a change that does not build keeps the old one running with the compiler's message in `lastError` (test `tests/web_dev/run_dev.sh`, linux-x64). |
+| `okay.http.dev` | `Server(folder, pollMs, api = 0)` (a `shareable class`, a `router.Site` for `router.ServeThreads`), `WithReload(page) -> string`, `Snapshot(folder) -> string`, `kReloadPath`, `kReloadScript` | a development server: the folder's files with no caching, HTML pages given a small script that opens an EventSource on `/__reload`, whose Server-Sent Events stream sends `reload` once a file under the folder was added, removed or changed; the page then reloads itself. `okayscript serve` runs it ([Compiler Commands](Compiler-Commands-and-Options#okayscript-serve)). With `api` (a port), requests to `/api` and `/api/...` are forwarded to the back end on 127.0.0.1 at that port (`Forward(request, port, ms) -> Response`: hop-by-hop fields taken out, RFC 9110 7.6.1; 502 when it cannot be reached; `IsApi(path)`). **`Backend(compiler, source, exe, own args)`** (`.Start() -> bool`, `.Check() -> bool`, `.IsRunning()`, `.Stop()`, `lastError`, `builds`): an OkayScript back end built with the compiler and started; `Check` (call it every few hundred ms) rebuilds and restarts it when a file under its folder changed, and a change that does not build keeps the old one running with the compiler's message in `lastError` (test `tests/web_dev/run_dev.sh`, linux-x64). **`Frontend(compiler, source, site, depsFile)`** (`.Build() -> bool`, `.Check() -> bool`, `lastError`, `builds`; **Experimental**, branch `claude/okayscript-web-9`, in review): an OkayScript front end built for wasm32 into the site folder (`--site`, `--no-threads`), and built again by `Check` when one of its own source files changed (the list the compiler writes with `--deps` to `depsFile`); the new module in the folder reloads the pages (`okayscript serve --app`; test `tests/wasm/hotreload`, headless Chromium). `SnapshotFiles(paths) -> string`: each file's size and change time, to compare. |
 | `okay.http.multipart` | `Read(request) -> Form throws HttpError`, `Parse(body, boundary) -> Form throws HttpError`, `Form` (`.Get(name) -> Part?`, `.Value(name, fallback) -> string`, `.Count()`, `parts`), `Part { name; filename; isFile; contentType; body }`, `Parameter(value, name) -> string?`, `BaseName(name)`, `Attachment(filename) -> string`, `kMaxParts`, `kMaxPartHead` | file uploads (RFC 7578 on RFC 2046's multipart syntax): parts with their field name, file name (any folder part taken off), type and bytes; at most 100 parts and 8 KiB of fields a part; a broken body is BadMessage. `Attachment` writes a download's Content-Disposition (RFC 6266; a non-ASCII name also as `filename*=UTF-8''...`, RFC 8187) |
 | `okay.http.websocket` | `CheckUpgrade(request) -> string throws WsError`, `Refusal(WsError) -> Response`, `AcceptInput(key)`, `AcceptValue(sha1Digest)`, `UpgradeResponse(accept, protocol)`, `EncodeFrame(ref out, opcode, payload, fin, masked, maskKey)`, `ClosePayload(code, reason)`, `Decoder` (`.Feed`, `.Next(ref Frame) -> bool`), `Assembler` (`.Feed`, `.Next(ref Message) -> bool`, `.TakePending()`, `masking`, `.AddMaskKeys`, `.MaskKeysLeft`), `Socket` (`.Read() -> Message`, `.ReadSome(ref Message) -> bool`, `.SendText`, `.SendBinary`, `.Ping`, `.Close(code, reason)`, `.AddMaskKeys`), `Over(own http.Connection) -> Socket`, `OverClient(own http.Connection) -> Socket`, `Socket.ReadReady(readOnce, ref List<Message>) -> bool`, `Socket.Handle()`, **`Hub(writeTimeoutMs)`** (a `shareable class`: `.Add(own Socket, topic) -> id`, `.Wait(ref List<Incoming>, ms) -> bool`, `.Send(id, text) -> bool`, `.Publish(topic, text) -> unsigned long`, `.Close(id, code, reason)`, `.Count()`, `.Stop()`, `.IsOpen()`), `Incoming { id; message }`, `IsSendableCloseCode`, `WsError` (with `Unavailable(why)`), `ErrorText`, `kText` and the other opcodes | RFC 6455: the handshake checked; frames with masking, shortest lengths, no reserved bits; fragments joined with control frames between; pings answered; close codes checked and echoed; Text checked as UTF-8; protocol errors close with 1002, 1007 or 1009. A server makes the accept value with `websocket.AcceptValue(try crypto.Sha1(websocket.AcceptInput(key).AsStr()))`; inside `router.Site.Direct`, `websocket.Over(c.Release())` keeps the worker's connection (`http.Connection.Release` moves it out). **Implemented**: tested end to end with a real handshake (`http_websocket_e2e`: RFC 6455's example key, a client written by hand and 6 clients through `Dial` on 3 server threads). **`Hub`** keeps idle sockets with no thread each: a worker answers the upgrade and hands the socket over (`hub.Add(websocket.Over(c.Release()), topic)`); ONE thread loops on `hub.Wait`, which waits on `net.Poller` (epoll on Linux, WSAPoll on Windows) for every socket at once and gives the messages that came (pings answered inside; a socket that ended gives a Close message, code 1006 when it ended without a Close frame); any thread sends to one socket or publishes to a topic; a write that fails or times out drops the socket. Tested with 300 clients on 2 workers and 1 hub thread (`http_ws_hub`, linux-x64; 50 runs, no failure) |
 | `okay.http.websocket.client` | `Dial(url, protocol = "", ms = 10000, tls.ClientConfig cfg) -> Client throws websocket.WsError`, `Client` (`.Read() -> websocket.Message`, `.SendText`, `.SendBinary`, `.Ping`, `.Close(code, reason)`, `.IsOpen()`, `.SetTimeout(ms)`, `socket`), `ExpectedAccept(key)`, `NewKey()`, `CheckAnswer(response, key, protocol) -> int`, `Problem(int)` | a WebSocket client (RFC 6455 4.1): `ws://` and `wss://` (over `okay.tls`, the server's certificate verified) URLs, a fresh 16-byte key, the answer checked (101, Upgrade, Connection, the accept value, no extension, the subprotocol asked for), every frame masked with keys from `crypto.RandomBytes`. **Implemented**, tested on linux-x64 (`ws://`), and `wss://` against a `router.ServeThreads` HTTPS server (`tests/tls/wss_threads`); `wss://` goes through `HTTPS_PROXY` as okay.https does |
@@ -3422,8 +3425,8 @@ simulator and the windows-x64 stand-ins (`tests/run/html_page`). Not in the scri
 | `Mark`, `State`, `ScriptSafeJson` | `Page.Mark(element, component, key) -> bool`, `Page.State(parent, id, json) -> long`, `function ScriptSafeJson(string_view json) -> string` | the server's half of hydration (W12): a component's root marked (`data-okay-component`, `data-okay-key`) and the state a front end starts from as `<script type="application/json" id="...">`, with `<`, `>`, `&`, U+2028 and U+2029 written as JSON escapes so the text can never end the element. The browser's half is `okay.web.hydrate` (wasm32) |
 | `AppendText`, `AppendAttr`, `Escape` | `function AppendText(ref string out, string_view s)`, `function AppendAttr(ref string out, string_view s)`, `function Escape(string_view s) -> string` | text escaped for between tags (`& < >` and U+00A0) or for a double-quoted attribute value (`& "` and U+00A0) |
 | `Bind`, `BindAttribute` | `Page.Bind(element, field) -> bool`, `Page.BindAttribute(element, attribute, field) -> bool` | reactive state (W12): the element shows the field `field` of its component's state as its text (`data-okay-field`) or in one attribute (`data-okay-attr="attribute:field"`), so `okay.web.hydrate`'s `Patch` sets it when the field changes in the browser. The component still writes the text or attribute itself. A field name is an ASCII letter or `_` then letters, digits and `_` (`GoodField`); an `on...` attribute is refused |
-| `KeyedList` | `Page.KeyedList(element, name) -> bool` | keyed lists (W12; **Experimental**, branch `claude/okayscript-web-8`, in review): the element marked as the container of the list `name` (`data-okay-list`); its children are the items, each a component root marked with `Mark` (the key tells one item from another). The browser's half is `okay.web.hydrate`'s `Keyed`. `name` is checked as an element name is |
-| `Children`, `TagOf`, `TextOf`, `Attributes`, `AttributeName`, `AttributeValue` | `.Children(n) -> List<long>`, `.TagOf(n) -> string_view`, `.TextOf(n) -> string_view`, `.Attributes(n) -> unsigned long`, `.AttributeName(n, i)`, `.AttributeValue(n, i)` | a page read back (branch `claude/okayscript-web-8`): a node's children in order, an element's tag (`""` for text), a text node's text (`""` for an element), and an element's attributes in the order they were set; what `hydrate.Build` uses to make the same elements in the browser |
+| `KeyedList` | `Page.KeyedList(element, name) -> bool` | keyed lists (W12; **Experimental**, merged #1785): the element marked as the container of the list `name` (`data-okay-list`); its children are the items, each a component root marked with `Mark` (the key tells one item from another). The browser's half is `okay.web.hydrate`'s `Keyed`. `name` is checked as an element name is |
+| `Children`, `TagOf`, `TextOf`, `Attributes`, `AttributeName`, `AttributeValue` | `.Children(n) -> List<long>`, `.TagOf(n) -> string_view`, `.TextOf(n) -> string_view`, `.Attributes(n) -> unsigned long`, `.AttributeName(n, i)`, `.AttributeValue(n, i)` | a page read back (#1785): a node's children in order, an element's tag (`""` for text), a text node's text (`""` for an element), and an element's attributes in the order they were set; what `hydrate.Build` uses to make the same elements in the browser |
 | `GoodTag`, `GoodAttrName`, `GoodField`, `IsVoid`, `IsRawText`, `SafeUrl`, `AttrAllowed` | | the checks `Page` makes, for code that writes HTML itself; `AttrAllowed(tag, name, value)` is `Set`'s whole attribute rule (a good name, not `on...`, a safe URL), which `Patch` also keeps to in the browser |
 
 ```okayscript run
@@ -3498,8 +3501,9 @@ web.Run()
 
 | Name | Signature | What it does |
 |---|---|---|
-| `Element` | `struct Element` with `.Exists()`, `.SetText(text)`, `.Text() -> string`, `.SetAttribute(name, value)`, `.Attribute(name, ref string out) -> bool`, `.RemoveAttribute(name)`, `.SetStyle(property, value)`, `.AddClass(name)`, `.RemoveClass(name)`, `.HasClass(name) -> bool`, `.Value() -> string`, `.SetValue(text)`, `.Append(child)`, `.InsertBefore(child, before)`, `.AppendText(text)`, `.Remove()`, `.Focus()`, `.On(event, own () => void handler)`, `.Release()` | an element of the page; copies are the same element. `Text` is DOM `textContent`; `Value` a form field's value; `SetStyle` with an empty value removes the property; `InsertBefore` puts `child` just before its child `before` (moved, not copied; at the end when `before` does not exist or is not a child) and `AppendText` adds a text node (both branch `claude/okayscript-web-8`); `Release` lets the loader forget it |
-| `NoElement` | `function NoElement() -> Element` | no element (`Exists()` is false): a starting value, and "none" for `InsertBefore` (branch `claude/okayscript-web-8`) |
+| `Element` | `struct Element` with `.Exists()`, `.SetText(text)`, `.Text() -> string`, `.SetAttribute(name, value)`, `.Attribute(name, ref string out) -> bool`, `.RemoveAttribute(name)`, `.SetStyle(property, value)`, `.AddClass(name)`, `.RemoveClass(name)`, `.HasClass(name) -> bool`, `.Value() -> string`, `.SetValue(text)`, `.Append(child)`, `.InsertBefore(child, before)`, `.AppendText(text)`, `.Remove()`, `.Focus()`, `.On(event, own () => void handler)`, `.Release()` | an element of the page; copies are the same element. `Text` is DOM `textContent`; `Value` a form field's value; `SetStyle` with an empty value removes the property; `InsertBefore` puts `child` just before its child `before` (moved, not copied; at the end when `before` does not exist or is not a child) and `AppendText` adds a text node (both #1785); `Release` lets the loader forget it |
+| `Element.Handle`, `Take` | `.Handle() -> unsigned int`, `function Take(long n, ref string out) -> bool` | for okay.web's own modules (**Experimental**, branch `claude/okayscript-web-9`, in review): the number the loader knows an element by (`okay.web.canvas` draws an element given to it), and the text or bytes a loader function left ready (its length `n`; false for -1) |
+| `NoElement` | `function NoElement() -> Element` | no element (`Exists()` is false): a starting value, and "none" for `InsertBefore` (#1785) |
 | `Body` | `function Body() -> Element` | `document.body` |
 | `Find` | `function Find(string_view selector) -> Element` | the first element a CSS selector matches; one that does not exist when none does |
 | `FindAll` | `function FindAll(string_view selector) -> List<Element>` | every element a CSS selector matches, in page order (`querySelectorAll`); empty when none does |
@@ -3561,13 +3565,13 @@ web.Run()
 | `Root` | `function Root(string_view component, string_view key) -> web.Element` | the root marked `data-okay-component`/`data-okay-key` (`Exists()` is false when there is none) |
 | `Selector`, `Inside` | `function Selector(component, key) -> string`, `function Inside(component, key, inner) -> string` | the root's attribute selector (`"` and `\` escaped as CSS strings need), and a descendant selector inside it, for `web.Find` |
 | `Done` | `function Done(web.Element root)` | the root marked `data-okay-hydrated="yes"` |
-| `Patch` | `function Patch<T>(string_view component, string_view key, T old, T now) -> unsigned long` | for each field of `T` whose value differs, the elements bound to it set (inside that component's root, and since branch `claude/okayscript-web-8` the root itself): a `Page.Bind` element's text, a `Page.BindAttribute` element's attribute (by `html.AttrAllowed`: no `on...` attribute, no `javascript:` URL). Fields of type `string`, `bool` and numbers are compared and shown as `$"{value}"` shows them (`true`/`false`); others (lists, structs, enums) are passed over. Gives how many elements were set |
+| `Patch` | `function Patch<T>(string_view component, string_view key, T old, T now) -> unsigned long` | for each field of `T` whose value differs, the elements bound to it set (inside that component's root, and since #1785 the root itself): a `Page.Bind` element's text, a `Page.BindAttribute` element's attribute (by `html.AttrAllowed`: no `on...` attribute, no `javascript:` URL). Fields of type `string`, `bool` and numbers are compared and shown as `$"{value}"` shows them (`true`/`false`); others (lists, structs, enums) are passed over. Gives how many elements were set |
 | `Live` | `class Live<T>`, `Live<T>(component, key, own T start)`, `.Now() -> T`, `.Set(own T now) -> unsigned long` | a component's state kept in the browser: `Now` a copy (T must have `Copy`, as a struct listing `Copying` has), `Set` patches the page and keeps the new state. A class, so every handler that captures it shares one state |
 | `Build` | `function Build(html.Page page, long node) -> web.Element` | the elements of `node` of `page` and everything under it made in the browser (off the page until appended): the same tags, attributes in the same order and text as the server writes for that node, so one `okay.html` render function draws a piece on both sides. Text becomes text nodes, never markup |
 | `Keyed` | `class Keyed<T>`, `Keyed<T>(listName, componentName, own (T) => string key, own (T) => html.Page render, List<T> start)`, `.Set(List<T> now) -> ListChanges`, `.Now() -> List<T>`, `.Length()`, `.Exists()` | a keyed list (see above): the constructor takes over the items the server drew for `start` (one not drawn is made, a marked child not in `start` is taken out); `Set` brings the page to `now`. `render` gives a page whose root's first child is the item's root. A key that comes twice is kept the first time. T must have `Copy` |
 | `ListChanges` | `struct ListChanges { added, removed, moved, set }` | what one `Set` changed: items made, taken out, moved, and bound elements patched |
 
-Keyed lists (2026-12-12, branch `claude/okayscript-web-8`, **Experimental**, in review): the server marks a list's
+Keyed lists (2026-12-12, merged #1785, **Experimental**): the server marks a list's
 container with `Page.KeyedList` and each item's root with `Page.Mark` (the item's key); in the browser `Keyed<T>` takes
 the drawn items over and `Set(now)` brings the page to a new list with the fewest changes. Items whose keys are gone are
 taken out, new ones are made with the component's own `okay.html` render function (`Build`), and of the items that stay
@@ -3611,8 +3615,8 @@ web.Run()
 
 ### okay.web.fetch
 
-File: `okayscript/okay/web/fetch.okay`; `import okay.web.fetch as fetch`. **Experimental** (2026-12-12, branch
-`claude/okayscript-web-8`, in review; stage W10's fetch): okay.http's client in the browser, for `--target wasm32`
+File: `okayscript/okay/web/fetch.okay`; `import okay.web.fetch as fetch`. **Experimental** (2026-12-12,
+merged #1785; stage W10's fetch): okay.http's client in the browser, for `--target wasm32`
 only. `Send` sends an `http.Request` with the browser's `fetch()` and gives the answer as an `http.Response`, the same
 types a server and `http.Send` use. The page cannot wait, so the answer comes to a handler. `q.target` is the address: a
 path of the page's site, anything relative to the page, or a whole URL (another site answers only when its CORS rules
@@ -3639,6 +3643,128 @@ web.Run()
 | Name | Signature | What it does |
 |---|---|---|
 | `Send` | `function Send(http.Request q, own (http.Response) => void done)` | `q` sent with `fetch()` (its method, header fields and body; `target` as the address); `done` runs with the answer: status, reason, header fields and body (status 0: no answer) |
+
+### okay.web.websocket
+
+File: `okayscript/okay/web/websocket.okay`; `import okay.web.websocket as socket`. **Experimental** (2026-12-12, branch
+`claude/okayscript-web-9`, in review; stage W10's WebSocket client): `okay.http.websocket.client` in the browser, for
+`--target wasm32` only, with the browser's own `WebSocket`. The same `websocket.Message` values (Text, Binary, and a
+Close with its code and reason) and `websocket.WsError` errors as the native client, and the same calls where a page
+can make them: `Dial`, `SendText`, `SendBinary`, `Close`, `IsOpen`. A page cannot wait, so there is no `Read`: each
+message comes to the `OnMessage` handlers as it arrives, and the last one is the Close (the server's code and reason,
+1005 when it gave none, 1006 when the connection failed or ended without one). No `Ping` (a browser answers pings
+itself and sends none) and no timeouts. The address may be `ws://`, `wss://`, `http(s)://` (read as ws and wss) or
+relative to the page (`/chat`). Tested in headless Chromium against an echo server on the page's origin
+(`okayscript/native/tests/wasm/socket/`: an address refused, a send before the open, Text and Binary both ways with
+bytes 0 and 255 and UTF-8, a close code a page may not send, the server's Close, a connection that fails); not against
+a real OkayScript server in the browser yet, and not in Firefox, Safari or on a phone.
+
+```okayscript check target=wasm32
+import okay.http.websocket as websocket
+import okay.web as web
+import okay.web.websocket as socket
+
+try {
+    socket.Client s = try socket.Dial("/chat")
+    s.OnOpen(own () => {
+        try {
+            try s.SendText("hello")
+        } catch (websocket.WsError e) {
+            web.Log(websocket.ErrorText(e).AsStr())
+        }
+    })
+    s.OnMessage(own (websocket.Message m) => {
+        if (m.kind == websocket.Kind.Close) {
+            web.Log($"closed {m.code}")
+        } else {
+            web.Log(m.data.AsStr())
+        }
+    })
+} catch (websocket.WsError e) {
+    web.Log(websocket.ErrorText(e).AsStr())
+}
+web.Run()
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Dial` | `function Dial(string_view url, string_view protocol = "") -> Client throws websocket.WsError` | starts connecting at once (asking for `protocol` when it is not `""`); `BadHandshake` when the browser refuses the address (not ws, wss, http or https, or with a fragment) |
+| `Client` | `struct Client` with `.IsOpen()`, `.IsConnecting()`, `.Protocol() -> string`, `.Buffered() -> unsigned long`, `.OnOpen(own () => void)`, `.OnMessage(own (websocket.Message) => void)`, `.SendText(s)`, `.SendBinary(bytes)`, `.Close(code = 1000, reason = "")` | a socket of the page (copies are the same socket). The sends give `Closed` when it is not open; `Close` gives `Protocol` for a code other than 1000 or 3000 to 4999 or a reason over 123 bytes |
+
+### okay.web.indexeddb
+
+File: `okayscript/okay/web/indexeddb.okay`; `import okay.web.indexeddb as indexeddb`. **Experimental** (2026-12-12,
+branch `claude/okayscript-web-9`, in review; stage W10's storage): the browser's IndexedDB as a simple key/value store,
+for `--target wasm32` only. `okay.web`'s `Store` keeps a little text in `localStorage` and answers at once; this keeps
+any number of values of any size (bytes) and answers later: each call gives control back at once and its `done`
+handler runs with an `Answer`. A `Store` is a database's name and one object store in it; the first call opens the
+database (and makes the object store when it is not there: the database's version goes up by one). Calls on one store
+run in the order they were made. Tested in headless Chromium (`okayscript/native/tests/wasm/storage/`: text and bytes
+with 0 and 255, a missing key, the keys in order, a removal, a second store in the same database, a clear, and the
+values found again by a second visit); not yet in Firefox, Safari or on a phone.
+
+```okayscript check target=wasm32
+import okay.web as web
+import okay.web.indexeddb as indexeddb
+
+indexeddb.Store drafts = indexeddb.Open("notes", "drafts")
+drafts.Put("7", "milk", own (indexeddb.Answer a) => {
+    if (!a.ok) {
+        web.Log(a.error.AsStr())
+    }
+})
+drafts.Get("7", own (indexeddb.Answer a) => {
+    if (a.found) {
+        web.Log(a.value.AsStr())
+    }
+})
+web.Run()
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Open` | `function Open(string_view database, string_view store) -> Store` | names a store (no work until a call) |
+| `Store` | `.Put(key, value, done)`, `.Get(key, done)`, `.Remove(key, done)`, `.Keys(done)`, `.Clear(done)`; `done` is `own (Answer) => void` | keep a value under a key (replacing), read it, remove it (ok when it was not there), list the keys, empty the store |
+| `Answer` | `struct Answer { bool ok; bool found; string value; List<string> keys; string error }` | `ok`: it worked (else `error` is the browser's reason); `found` and `value` for `Get`; `keys` for `Keys`, in IndexedDB's order (text by UTF-16 code units). A value another program kept that is not text or bytes is an error |
+
+### okay.web.canvas
+
+File: `okayscript/okay/web/canvas.okay`; `import okay.web.canvas as canvas`. **Experimental** (2026-12-12, branch
+`claude/okayscript-web-9`, in review; stage W10's canvas 2D): drawing on a `<canvas>` element with its 2D context, for
+`--target wasm32` only: rectangles, paths, text, images and pixels. Coordinates are the canvas's own pixel grid (its
+`width` and `height`), x to the right and y down; angles in radians; colours and fonts are CSS text (a text the canvas
+does not understand is ignored). The drawing state stays until changed; `Save` and `Restore` keep and bring it back.
+Not here: gradients, patterns, clipping, shadows, compositing modes, dashes, WebGL and WebGPU. Tested in headless
+Chromium (`okayscript/native/tests/wasm/canvas/`: each operation's pixels read back with `Pixels` and with
+`getImageData` itself; antialiased edges and text only as "something was drawn"); not yet in Firefox, Safari or on a
+phone.
+
+```okayscript check target=wasm32
+import okay.web as web
+import okay.web.canvas as canvas
+
+canvas.Canvas c = canvas.Of(web.ById("picture"))
+c.SetFill("#3366cc")
+c.FillRect(10, 10, 100, 50)
+c.SetStroke("black")
+c.BeginPath()
+c.Arc(80, 80, 30, 0, 6.283185307179586)
+c.Stroke()
+c.SetFont("16px sans-serif")
+c.FillText("Hello", 10, 120)
+string rgba = c.Pixels(0, 0, 4, 4)
+web.Log($"{rgba.Length()} bytes")
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Of` | `function Of(web.Element element) -> Canvas` | the element's 2D context (`getContext("2d")`); one that does not exist (`Exists()` false) for an element that is not a `<canvas>` |
+| size and state | `.Width()`, `.Height()`, `.SetSize(w, h)`, `.SetFill(css)`, `.SetStroke(css)`, `.SetLineWidth(w)`, `.SetFont(css)`, `.SetTextAlign(a)`, `.SetTextBaseline(b)`, `.SetAlpha(a)`, `.Save()`, `.Restore()`, `.Translate(x, y)`, `.Rotate(angle)`, `.Scale(x, y)`, `.ResetTransform()` | the grid (setting it clears the canvas) and the drawing state |
+| rectangles | `.FillRect(x, y, w, h)`, `.StrokeRect(x, y, w, h)`, `.ClearRect(x, y, w, h)` | filled, outlined, made transparent |
+| paths | `.BeginPath()`, `.MoveTo(x, y)`, `.LineTo(x, y)`, `.CurveTo(cx, cy, x, y)`, `.BezierTo(c1x, c1y, c2x, c2y, x, y)`, `.Arc(x, y, r, start, end, backwards = false)`, `.Rect(x, y, w, h)`, `.ClosePath()`, `.Fill()`, `.Stroke()` | a path, then filled (nonzero rule) or drawn along |
+| text | `.FillText(text, x, y)`, `.StrokeText(text, x, y)`, `.Measure(text) -> double` | text in the current font; `Measure` its width in pixels |
+| images | `.DrawImage(image, x, y) -> bool`, `.DrawImageScaled(image, x, y, w, h) -> bool` | an `<img>` (once loaded), another canvas or a `<video>`; false when it is none of those or not ready |
+| pixels | `.Pixels(x, y, w, h) -> string`, `.PutPixels(rgba, x, y, w, h) -> bool` | the pixels as bytes (red, green, blue, alpha for each, row by row; `""` when refused), and bytes of that form put as they are (false when not `w * h * 4` bytes) |
 
 ### okay.web.route
 

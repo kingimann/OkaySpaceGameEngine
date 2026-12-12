@@ -1,0 +1,159 @@
+module okay.web.indexeddb
+import okay.mem as mem
+import okay.web as web
+
+// okay.web.indexeddb: the browser's IndexedDB as a simple key/value store (docs/design/okayscript_web.md, stage W10:
+// "storage"). okay.web's Store, Stored and Forget keep a little text in localStorage and answer at once; this keeps any
+// number of values of any size (bytes, not only text) in a database of the page's origin, and answers later, as the
+// standard does: each call gives control back at once and its `done` handler runs with an Answer when the browser is
+// finished.
+//
+//   indexeddb.Store drafts = indexeddb.Open("notes", "drafts")
+//   drafts.Put("7", json.Write(note), own (indexeddb.Answer a) => { if (!a.ok) { web.Log(a.error) } })
+//   drafts.Get("7", own (indexeddb.Answer a) => { if (a.found) { ... a.value ... } })
+//
+// A Store is a database's name and one object store in it; Open only names them (no work is done until a call). The
+// first call opens the database and makes the object store when it is not there yet (a version change: the database's
+// version goes up by one), and the page keeps the database open after that. Keys are text; values are bytes (a string,
+// as everywhere in OkayScript). Calls on one store run in the order they were made (each is its own transaction, and
+// IndexedDB runs transactions on the same store in the order they were made). A value another program kept that is
+// not text or bytes is answered as an error.
+//
+// For wasm32 only (it imports okay.web). Our own code, written from the W3C Indexed Database API 3.0 (IDBFactory.open,
+// upgradeneeded, IDBDatabase.createObjectStore and transaction, IDBObjectStore put, get, delete, getAllKeys and clear,
+// versionchange).
+
+// What a call gives its `done` handler. ok: it worked (else `error` is the browser's reason); found: Get found the
+// key (`value` is what is kept under it); keys: what Keys found, in IndexedDB's order (text by its UTF-16 code units).
+public struct Answer {
+    public bool ok
+    public bool found
+    public string value
+    public List<string> keys
+    public string error
+
+    public constructor() {
+        ok = false
+        found = false
+        value = string("")
+        keys = List<string>()
+        error = string("")
+    }
+}
+
+when os == web {
+    extern "C" {
+        // `names`: eight words, the address and the length of the database's name, the store's, the key and the value
+        function okay_web_idb(int op, ptr<unsigned long> names, unsigned long code, unsigned long env)
+        function okay_web_idb_status() -> int
+        function okay_web_idb_keys() -> int
+        function okay_web_idb_part(int part) -> long
+    }
+}
+
+// One object store of one database (Open names it).
+public struct Store {
+    internal string database
+    internal string store
+
+    // `value` kept under `key` (put: what was there is replaced).
+    public function Put(this, string_view key, string_view value, own (Answer) => void done) {
+        () => void handler = own () => {
+            Answer a = Current()
+            done(a)
+        }
+        unsafe {
+            ptr<unsigned long> h = mem.Alloc(16) as ptr<unsigned long>   // kept until the page ends, as okay.web's
+            *(h as ptr<() => void>) = handler                            // handlers
+            Begin(1, key, value, h)
+        }
+    }
+    // What is kept under `key`: found and value, or not found.
+    public function Get(this, string_view key, own (Answer) => void done) {
+        () => void handler = own () => {
+            Answer a = Current()
+            done(a)
+        }
+        unsafe {
+            ptr<unsigned long> h = mem.Alloc(16) as ptr<unsigned long>   // kept until the page ends, as okay.web's
+            *(h as ptr<() => void>) = handler                            // handlers
+            Begin(2, key, "", h)
+        }
+    }
+    // Nothing kept under `key` any more (ok when there was nothing either).
+    public function Remove(this, string_view key, own (Answer) => void done) {
+        () => void handler = own () => {
+            Answer a = Current()
+            done(a)
+        }
+        unsafe {
+            ptr<unsigned long> h = mem.Alloc(16) as ptr<unsigned long>   // kept until the page ends, as okay.web's
+            *(h as ptr<() => void>) = handler                            // handlers
+            Begin(3, key, "", h)
+        }
+    }
+    // Every key in the store, in order.
+    public function Keys(this, own (Answer) => void done) {
+        () => void handler = own () => {
+            Answer a = Current()
+            done(a)
+        }
+        unsafe {
+            ptr<unsigned long> h = mem.Alloc(16) as ptr<unsigned long>   // kept until the page ends, as okay.web's
+            *(h as ptr<() => void>) = handler                            // handlers
+            Begin(4, "", "", h)
+        }
+    }
+    // Every key and value taken out of the store.
+    public function Clear(this, own (Answer) => void done) {
+        () => void handler = own () => {
+            Answer a = Current()
+            done(a)
+        }
+        unsafe {
+            ptr<unsigned long> h = mem.Alloc(16) as ptr<unsigned long>   // kept until the page ends, as okay.web's
+            *(h as ptr<() => void>) = handler                            // handlers
+            Begin(5, "", "", h)
+        }
+    }
+    // The call started: the loader copies the names, the key and the value before it returns, and calls the handler
+    // whose two words are at `h` with the answer.
+    internal unsafe function Begin(this, int op, string_view key, string_view value, ptr<unsigned long> h) {
+        unsafe {
+            string_view d = database.AsStr()
+            string_view s = store.AsStr()
+            unsigned long[8] words = [d.Data() as unsigned long, d.Length(), s.Data() as unsigned long, s.Length(),
+                                      key.Data() as unsigned long, key.Length(), value.Data() as unsigned long,
+                                      value.Length()]
+            okay_web_idb(op, &words[0], h[0], h[1])
+        }
+    }
+}
+
+// The object store `store` of the page's database `database` (both made by the first call when they are not there).
+public function Open(string_view database, string_view store) -> Store {
+    return Store { database = string(database), store = string(store) }
+}
+
+// The answer the handler is running for.
+function Current() -> Answer {
+    Answer a = Answer()
+    int status = 0
+    int keys = 0
+    unsafe {
+        status = okay_web_idb_status()
+        keys = okay_web_idb_keys()
+    }
+    a.ok = status > 0
+    a.found = status == 2
+    unsafe {
+        web.Take(okay_web_idb_part(0), ref a.value)
+        web.Take(okay_web_idb_part(1), ref a.error)
+        for (int i = 0; i < keys; i++) {
+            string k = string("")
+            web.Take(okay_web_idb_part(2 + i), ref k)
+            a.keys.Push(k)
+        }
+    }
+    return a
+}

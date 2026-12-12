@@ -1,0 +1,9 @@
+// The front end of the hot reload test (W13, hotreload/run_hotreload.js): it shows the greeting greeting.okay gives.
+import greeting
+import okay.web as web
+
+web.Element p = web.Make("p")
+p.SetAttribute("id", "greeting")
+p.SetText(greeting.Text())
+web.Body().Append(p)
+web.Run()

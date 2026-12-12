@@ -29,7 +29,9 @@ import okay.text
 //   while (true) { os.SleepMs(300); api.Check() }
 //
 // `okayscript serve <folder> --api <server.okay>` puts both together (Server with an api port: /api forwarded to the
-// back end, Forward). Not here yet: hot reload of WebAssembly front ends (W13).
+// back end, Forward). A front end in OkayScript (W13): a Frontend builds it for wasm32 into the folder and builds it
+// again when one of its own .okay files changes (the files the compiler says it read: `--deps`); the new module in the
+// folder then reloads the page like any other change. `okayscript serve <folder> --app <client.okay>` does that.
 //
 // Our own code, written from the WHATWG HTML standard (9.2, Server-sent events and EventSource; 13.3 for where the
 // script goes) and our okay.http modules. No other project's code was read or followed.
@@ -181,6 +183,113 @@ function Serve(string_view root, http.Request q, router.Params p) -> http.Respon
     return r
 }
 
+// The compiler run with `args`: true when it worked (`lastError` emptied), else false with its message (or why it could
+// not start) in `lastError`. Backend and Frontend build with it.
+function RunCompiler(string_view compiler, List<string> args, ref string lastError) -> bool {
+    string out = string("")
+    long code = -1
+    try {
+        code = try os.RunCapture(compiler, args, ref out)
+    } catch (os.IoError e) {
+        lastError = string("the compiler could not be started: ")
+        lastError.Append(os.ErrorText(e))
+        return false
+    }
+    if (code != 0) {
+        lastError = out
+        if (lastError.Length() == 0) {
+            lastError = string("the build failed")
+        }
+        return false
+    }
+    lastError = string("")
+    return true
+}
+
+// What a list of files holds, to compare: each path with its size and change time ("-1 0" when it is gone).
+public function SnapshotFiles(List<string> paths) -> string {
+    string out = string("")
+    foreach (p in paths) {
+        fs.Info i = fs.Stat(p.AsStr()) catch fs.Info { size = -1, isDir = false, modifiedNs = 0 }
+        out.Append($"{p.AsStr()} {i.size} {i.modifiedNs}\n".AsStr())
+    }
+    return out
+}
+
+// ---- the front end, built again when a file it uses changes (W13, 2026-12-12)
+
+// An OkayScript front end for the browser: built with `compiler` from `source` for wasm32 into the folder `site`
+// (`--site`: app.wasm, app.js, and index.html when the folder has none), with `--no-threads` (the development server's
+// pages are not cross-origin isolated, which a module with threads needs) and `--deps` (the program's own source files,
+// written to `depsFile`: keep it outside the site and the source's folders). Check builds it again when one of those
+// files changed; the new app.wasm in the site makes the Server's pages reload. A build that fails keeps the last good
+// front end in the site and its errors in `lastError`.
+//   dev.Frontend app = dev.Frontend("okayscript", "client.okay", "site", "/tmp/app.deps")
+//   app.Build()
+//   while (true) { os.SleepMs(300); app.Check() }
+public struct Frontend {
+    internal string compiler
+    internal string source
+    internal string site
+    internal string depsFile
+    internal List<string> deps    // the program's own files, from its last build that worked
+    internal string seen          // their SnapshotFiles when it was built
+    public string lastError       // the compiler's message when the last build failed, else ""
+    public unsigned long builds   // builds that worked
+
+    public constructor(string_view compiler0, string_view source0, string_view site0, string_view depsFile0) {
+        compiler = string(compiler0)
+        source = string(source0)
+        site = string(site0)
+        depsFile = string(depsFile0)
+        deps = List<string>()
+        deps.Push(string(source0))
+        seen = string("")
+        lastError = string("")
+        builds = 0
+    }
+
+    // Build it into the site: true when that worked (else lastError says why).
+    public function Build(ref this) -> bool {
+        seen = SnapshotFiles(deps)
+        List<string> a = List<string>()
+        foreach (w in ["build", "--target", "wasm32", "--no-threads", "--no-warnings", "--site", "--deps"]) {
+            a.Push(string(w))
+            if (w == "--site") {
+                a.Push(string(site.AsStr()))
+            } else if (w == "--deps") {
+                a.Push(string(depsFile.AsStr()))
+            }
+        }
+        a.Push(string(source.AsStr()))
+        if (!RunCompiler(compiler.AsStr(), a, ref lastError)) {
+            return false
+        }
+        string list = fs.ReadAll(depsFile.AsStr()) catch string("")
+        List<string> now = List<string>()
+        foreach (line in list.AsStr().Lines()) {
+            if (line.length > 0) {
+                now.Push(string(line))
+            }
+        }
+        if (now.Length() > 0) {
+            deps = now
+        }
+        seen = SnapshotFiles(deps)
+        builds++
+        return true
+    }
+
+    // When a file the front end uses changed since its last build: build it again. True when a new one was written.
+    public function Check(ref this) -> bool {
+        string now = SnapshotFiles(deps)
+        if (now.AsStr() == seen.AsStr()) {
+            return false
+        }
+        return Build()
+    }
+}
+
 // ---- the back end, rebuilt and restarted when its files change (W6, 2026-12-12)
 
 // An OkayScript program run as a development back end: built with `compiler` ("okayscript", or its path) from `source`
@@ -267,23 +376,9 @@ public struct Backend {
         a.Push(string("-o"))
         a.Push(string(exe.AsStr()))
         a.Push(string("--no-warnings"))
-        string out = string("")
-        long code = -1
-        try {
-            code = try os.RunCapture(compiler.AsStr(), a, ref out)
-        } catch (os.IoError e) {
-            lastError = string("the compiler could not be started: ")
-            lastError.Append(os.ErrorText(e))
+        if (!RunCompiler(compiler.AsStr(), a, ref lastError)) {
             return false
         }
-        if (code != 0) {
-            lastError = out
-            if (lastError.Length() == 0) {
-                lastError = string("the build failed")
-            }
-            return false
-        }
-        lastError = string("")
         builds++
         return true
     }

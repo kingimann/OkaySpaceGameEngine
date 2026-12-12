@@ -25,5 +25,9 @@ const char* WebLoaderSource();
 // docs/design/okayscript_web.md, W6).
 const char* ServeSource();
 
+// okayscript/native/src/package.okay: the step `okayscript build --target wasm32 --site <folder> --package` builds and
+// runs on the folder (Driver.cpp, PackageSite; docs/design/okayscript_web.md, W13).
+const char* PackageSource();
+
 }  // namespace native
 }  // namespace okayscript

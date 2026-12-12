@@ -58,7 +58,8 @@ One command, `okayscript`, holds two different things. The **command** says whic
 ```text
 usage: okayscript <command> <file.okay> ...
   build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]
-                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])
+                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook];
+                       --target wasm32: [--site <folder> [--package]] [--source-map] [--no-threads] [--no-jspi])
   run    <file.okay>   compile natively and run it ([args...])
   check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])
   script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])
@@ -127,6 +128,10 @@ other files are found through `import` ("one source file at a time" is a usage e
 | `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64, `.wasm` for wasm32 (its loader `.js` beside it); `.o` for `--emit obj` |
 | `--target <t>` | `linux-x64`, `linux-arm64`, `windows-x64` or `wasm32` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
 | `--no-threads` | wasm32 only: one thread and plain (not shared) memory, for hosts that refuse shared memory (Supabase's Edge Runtime); starting a thread then fails (EAGAIN) | threads on: a program that can start one gets shared memory and runs in Web Workers |
+| `--site <folder>` | wasm32 only, **Experimental** (2026-12-12, branch `claude/okayscript-web-9`, in review): writes `app.wasm` and `app.js` into the folder (made if needed), and `index.html` when the folder has none (a page that only starts the module); `-o` is not used with it | none |
+| `--package` | with `--site`, **Experimental** (same branch): makes the folder ready to publish: a copy of every file but the pages, `.map` and `.gz` files named by its content (`app.<12 hex digits>.wasm`, FNV-1a), each page naming those copies, a gzip copy (`x.gz`, our own DEFLATE from okay.compress) of each text and WebAssembly file that it makes smaller, and `okay-package.txt` so that the next run takes it all back first. The plain names stay, for pages a server draws itself | off |
+| `--source-map` | wasm32 only, **Experimental** (same branch): `<output>.map`, a Source Map revision 3 file from the back end's line table (columns are byte offsets in the module, as browsers read a module's map; the sources' text inside it), and a `sourceMappingURL` section in the module naming it | off |
+| `--deps <file>` | **Experimental** (same branch): writes the program's own source files to `<file>`, one a line (the standard library's left out); what `okayscript serve --app` watches | none |
 | `--no-jspi` | wasm32 only: the module waits (sleeps, sockets, TLS, crypto, name lookup) without JSPI, by stopping and going on by itself (the loader drives it); for hosts without WebAssembly.Suspending (Supabase's Edge Runtime); somewhat bigger (a web server example: 1.15 times) | JSPI where the host has it, else calls that wait cannot wait |
 | `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines and moves loop-invariant code | off (a debug build) |
 | `-O` (also `--optimize`) | the full optimizer (inlining, loop-invariant code motion), as `--release`, but integer overflow still panics: a debug build's checks with release speed elsewhere | off |
@@ -363,6 +368,10 @@ Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { en
 A panic prints its message, the failed check's position and then the stack as `  at <function>` lines (the
 JavaScript engine's WebAssembly frames, by the module's function names; without lines and columns, which only the
 failed check has).
+
+A site to publish (**Experimental**, 2026-12-12, branch `claude/okayscript-web-9`, in review): `--site <folder>` writes
+`app.wasm`, `app.js` and an `index.html` that starts it; `--package` adds content-hashed copies and gzip copies;
+`--source-map` writes a source map the browser's developer tools read (see the options above).
 
 Not yet on wasm32: files and processes (the browser has none: an IoError), UDP, `net.Poller`, structs and arrays across
 the JavaScript boundary. Design and status: `docs/design/okayscript_wasm.md`.
@@ -1256,7 +1265,7 @@ example.) Not done yet: the methods an `extend` block adds, links between pages.
 `okayscript/native/tests/web_dev/run_dev.sh`; not run on Windows yet).
 
 ```text
-okayscript serve <folder> [--port N] [--api <server.okay>]
+okayscript serve <folder> [--port N] [--api <server.okay>] [--app <client.okay>]
 ```
 
 The development server for a web front end and its OkayScript back end (stage W6 of
@@ -1268,6 +1277,19 @@ so the page and its back end share one origin. When a file under the back end's 
 and restarted; a change that does not build keeps the old one running and prints the compiler's message. Ctrl+C stops
 it. The server itself is an OkayScript program kept inside the compiler (`okayscript/native/src/serve.okay`), built for
 this machine each time.
+
+With `--app` (**Experimental**, 2026-12-12, branch `claude/okayscript-web-9`, in review; tested on Linux x86-64 in
+headless Chromium by `okayscript/native/tests/wasm/hotreload/run_hotreload.js`), it also builds an OkayScript front end
+for wasm32 into the folder (as `okayscript build --target wasm32 --no-threads --site <folder>`: the dev server's pages are
+not cross-origin isolated, which a module with threads needs), and builds it again when one of the `.okay` files it
+uses changes (the files the compiler read, from `--deps`; a file it does not use changes nothing). The new module in the
+folder reloads the open pages; a change that does not build keeps the last good front end and prints the compiler's
+message (`okay.http.dev`'s `Frontend`).
+
+A packaged site (`--site <folder> --package`) is served by `okayscript serve <folder> --api <server.okay>` or by any
+static file host; a host that sends `x.gz` with `Content-Encoding: gzip` to browsers that accept gzip, and lets
+browsers keep the hashed names for a long time, gets the most from it. Tested with the Notes application both ways
+(`okayscript/native/tests/wasm/notes/run_packaged.js`; the static server is one written in the test).
 
 ## okayscript bench and okayscript repl
 

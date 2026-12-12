@@ -192,7 +192,13 @@ function webImports(m) {
     push(url);
     navigated(ev);
   };
+  // what okay.web's own modules' functions (below webImports) share with these: the page's objects and the answer
+  // waiting for okay_web_take
+  const kit = { keep, el, str, give, giveBytes: (bytes) => { pending = bytes; return BigInt(bytes.length); }, m };
   return {
+    ...webSocketImports(kit),
+    ...indexedDbImports(kit),
+    ...canvasImports(kit),
     okay_web_body: () => keep(document.body),
     okay_web_find: (at, n) => keep(document.querySelector(str(at, n))),
     okay_web_find_all: (at, n) => { found = Array.from(document.querySelectorAll(str(at, n))); return found.length; },
@@ -310,6 +316,213 @@ function webImports(m) {
     okay_web_prevent_default: () => {
       const ev = m.currentEvent();
       if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+    },
+  };
+}
+
+// okay.web.websocket (okayscript/okay/web/websocket.okay): the page's WebSocket objects. A socket's handlers get the
+// message as their event: { okaySocket, kind (1 Text, 2 Binary, 8 Close), code, data (bytes) }, read by
+// okay_web_socket_message, _message_code and _message_data. The last one is the Close: the server's code and reason, or
+// 1006 when the connection failed or ended without one (the close event's code). From the WHATWG WebSockets Living
+// Standard and the URL standard.
+function webSocketImports({ keep, el, str, give, giveBytes, m }) {
+  const encoder = new TextEncoder();
+  const message = () => { const e = m.currentEvent(); return e && e.okaySocket ? e : null; };
+  return {
+    okay_web_socket_open: (at, n, pat, pn) => {
+      try {
+        const url = new URL(str(at, n), location.href);
+        if (url.protocol === "http:") url.protocol = "ws:";
+        else if (url.protocol === "https:") url.protocol = "wss:";
+        if ((url.protocol !== "ws:" && url.protocol !== "wss:") || url.hash !== "") return 0;
+        const protocol = Number(pn) > 0 ? str(pat, pn) : undefined;
+        const ws = protocol === undefined ? new WebSocket(url.href) : new WebSocket(url.href, protocol);
+        ws.binaryType = "arraybuffer";
+        ws.okayHandlers = [[], []];  // open, message
+        const each = (kind, ev) => { for (const [code, env] of ws.okayHandlers[kind]) m.callHandler(code, env, ev); };
+        ws.addEventListener("open", () => each(0, { okaySocket: true, kind: 0, code: 0, data: new Uint8Array(0) }));
+        ws.addEventListener("message", (ev) => {
+          const text = typeof ev.data === "string";
+          each(1, { okaySocket: true, kind: text ? 1 : 2, code: 0,
+                    data: text ? encoder.encode(ev.data) : new Uint8Array(ev.data) });
+        });
+        ws.addEventListener("close", (ev) => {
+          each(1, { okaySocket: true, kind: 8, code: ev.code, data: encoder.encode(ev.reason || "") });
+        });
+        return keep(ws);
+      } catch (err) {
+        return 0;  // an address the WebSocket constructor refuses (SyntaxError)
+      }
+    },
+    okay_web_socket_on: (id, kind, code, env) => { if (el(id)) el(id).okayHandlers[kind].push([code, env]); },
+    okay_web_socket_send: (id, kind, at, n) => {
+      const ws = el(id);
+      if (!ws || ws.readyState !== 1) return 0;
+      ws.send(kind === 1 ? str(at, n) : m.bytesAt(at, n).slice());
+      return 1;
+    },
+    okay_web_socket_close: (id, code, at, n) => {
+      try {
+        if (el(id)) el(id).close(code, str(at, n));
+        return 0;
+      } catch (err) {
+        return -1;
+      }
+    },
+    okay_web_socket_state: (id) => (el(id) ? el(id).readyState : 3),
+    okay_web_socket_buffered: (id) => (el(id) ? el(id).bufferedAmount : 0),
+    okay_web_socket_protocol: (id) => give(el(id) ? el(id).protocol : ""),
+    okay_web_socket_message: () => (message() ? message().kind : -1),
+    okay_web_socket_message_code: () => (message() ? message().code : 0),
+    okay_web_socket_message_data: () => (message() ? giveBytes(message().data) : -1n),
+  };
+}
+
+// okay.web.indexeddb (okayscript/okay/web/indexeddb.okay): IndexedDB as a key/value store. One open connection per
+// database name, kept; a store that is not there yet is made by opening the database again one version up (its
+// upgradeneeded event). Each call is one transaction; the handler gets { okayStore, status (0 failed, 1 done, 2 found),
+// value (bytes), error, keys } as its event. From the W3C Indexed Database API 3.0.
+function indexedDbImports({ str, give, giveBytes, m }) {
+  const open = new Map();  // database name -> Promise of its IDBDatabase
+  const request = (q) => new Promise((done, fail) => {
+    q.onsuccess = () => done(q.result);
+    q.onerror = () => fail(q.error);
+  });
+  const connect = (name, version, store) => {
+    const q = version === undefined ? indexedDB.open(name) : indexedDB.open(name, version);
+    q.onupgradeneeded = () => { if (store && !q.result.objectStoreNames.contains(store)) q.result.createObjectStore(store); };
+    q.onblocked = () => { /* another page holds an older version open: it is asked to close (versionchange) */ };
+    return request(q).then((db) => {
+      db.onversionchange = () => { db.close(); open.delete(name); };
+      return db;
+    });
+  };
+  const database = (name, store) => {
+    if (!open.has(name)) open.set(name, connect(name, undefined, store));  // a new database gets the store at once
+    return open.get(name).then((db) => {
+      if (db.objectStoreNames.contains(store)) return db;
+      db.close();
+      const again = connect(name, db.version + 1, store);
+      open.set(name, again);
+      return again;
+    }).catch((err) => { open.delete(name); throw err; });
+  };
+  const answer = () => { const e = m.currentEvent(); return e && e.okayStore ? e : null; };
+  const bytesOf = (v) => {
+    if (v instanceof Uint8Array) return v;
+    if (v instanceof ArrayBuffer) return new Uint8Array(v);
+    if (typeof v === "string") return new TextEncoder().encode(v);
+    throw new Error("a value that is not text or bytes");
+  };
+  return {
+    okay_web_idb: (op, names, code, env) => {
+      const v = new DataView(m.bytesAt(names, 64).slice().buffer);
+      const w = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => v.getBigUint64(8 * i, true));
+      const name = str(w[0], w[1]), store = str(w[2], w[3]), key = str(w[4], w[5]);
+      const value = op === 1 ? m.bytesAt(w[6], w[7]).slice() : null;  // copied now: memory may change before it is kept
+      database(name, store).then((db) => {
+        const t = db.transaction(store, op === 2 || op === 4 ? "readonly" : "readwrite");
+        const s = t.objectStore(store);
+        const q = op === 1 ? s.put(value, key) : op === 2 ? s.get(key) : op === 3 ? s.delete(key) :
+          op === 4 ? s.getAllKeys() : s.clear();
+        const finished = new Promise((done, fail) => {
+          t.oncomplete = () => done();
+          t.onerror = () => fail(t.error);
+          t.onabort = () => fail(t.error || new Error("the transaction was aborted"));
+        });
+        return Promise.all([request(q), finished]).then(([result]) => {
+          if (op === 2) {
+            return result === undefined ? { status: 1 } : { status: 2, value: bytesOf(result) };
+          }
+          return { status: 1, keys: op === 4 ? result.map(String) : [] };
+        });
+      }).catch((err) => ({ status: 0, error: String((err && (err.message || err.name)) || err) }))
+        .then((a) => m.callHandler(code, env, { okayStore: true, value: new Uint8Array(0), error: "", keys: [], ...a }));
+    },
+    okay_web_idb_status: () => (answer() ? answer().status : 0),
+    okay_web_idb_keys: () => (answer() ? answer().keys.length : 0),
+    okay_web_idb_part: (part) => {
+      const a = answer();
+      if (!a) return -1n;
+      if (part === 0) return giveBytes(a.value);
+      if (part === 1) return give(a.error);
+      return give(a.keys[part - 2]);
+    },
+  };
+}
+
+// okay.web.canvas (okayscript/okay/web/canvas.okay): a <canvas> element's 2D context, kept as one of the page's objects.
+// okay_web_draw does the numeric operations by number (canvas.okay's Op calls), okay_web_draw_text the ones with text.
+// From the WHATWG HTML Living Standard 4.12.5 (CanvasRenderingContext2D).
+function canvasImports({ keep, el, str, giveBytes, m }) {
+  const draw = [
+    null,
+    (c) => c.canvas.width, (c) => c.canvas.height,
+    (c, w, h) => { c.canvas.width = w; c.canvas.height = h; },
+    (c, w) => { c.lineWidth = w; }, (c, a) => { c.globalAlpha = a; },
+    (c) => c.save(), (c) => c.restore(),
+    (c, x, y) => c.translate(x, y), (c, a) => c.rotate(a), (c, x, y) => c.scale(x, y), (c) => c.resetTransform(),
+    (c, x, y, w, h) => c.fillRect(x, y, w, h), (c, x, y, w, h) => c.strokeRect(x, y, w, h),
+    (c, x, y, w, h) => c.clearRect(x, y, w, h),
+    (c) => c.beginPath(), (c, x, y) => c.moveTo(x, y), (c, x, y) => c.lineTo(x, y),
+    (c, cx, cy, x, y) => c.quadraticCurveTo(cx, cy, x, y),
+    (c, a, b, d, e, x, y) => c.bezierCurveTo(a, b, d, e, x, y),
+    (c, x, y, r, s, e) => c.arc(x, y, r, s, e, false), (c, x, y, r, s, e) => c.arc(x, y, r, s, e, true),
+    (c, x, y, w, h) => c.rect(x, y, w, h), (c) => c.closePath(), (c) => c.fill(), (c) => c.stroke(),
+  ];
+  const text = [
+    null,
+    (c, t) => { c.fillStyle = t; }, (c, t) => { c.strokeStyle = t; }, (c, t) => { c.font = t; },
+    (c, t) => { c.textAlign = t; }, (c, t) => { c.textBaseline = t; },
+    (c, t, x, y) => c.fillText(t, x, y), (c, t, x, y) => c.strokeText(t, x, y), (c, t) => c.measureText(t).width,
+  ];
+  const ctx = (id) => { const c = el(id); return c instanceof CanvasRenderingContext2D ? c : null; };
+  return {
+    okay_web_canvas_of: (id) => {
+      const e = el(id);
+      return e instanceof HTMLCanvasElement ? keep(e.getContext("2d")) : 0;
+    },
+    okay_web_draw: (id, op, numbers) => {
+      const v = new DataView(m.bytesAt(numbers, 48).slice().buffer);
+      const [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map((i) => v.getFloat64(8 * i, true));
+      const x = ctx(id);
+      const r = x && draw[op] ? draw[op](x, a, b, c, d, e, f) : 0;
+      return typeof r === "number" ? r : 0;
+    },
+    okay_web_draw_text: (id, op, at, n, x, y) => {
+      const c = ctx(id);
+      const r = c && text[op] ? text[op](c, str(at, n), x, y) : 0;
+      return typeof r === "number" ? r : 0;
+    },
+    okay_web_draw_image: (id, image, x, y, w, h) => {
+      const c = ctx(id), i = el(image);
+      if (!c || !i) return 0;
+      if (i instanceof HTMLImageElement && !(i.complete && i.naturalWidth > 0)) return 0;
+      try {
+        if (w < 0) c.drawImage(i, x, y);
+        else c.drawImage(i, x, y, w, h);
+        return 1;
+      } catch (err) {
+        return 0;  // not an image, canvas or video
+      }
+    },
+    okay_web_pixels: (id, x, y, w, h) => {
+      const c = ctx(id);
+      try {
+        return c ? giveBytes(new Uint8Array(c.getImageData(x, y, w, h).data.buffer)) : -1n;
+      } catch (err) {
+        return giveBytes(new Uint8Array(0));  // a size of 0, or a canvas tainted by another origin's image
+      }
+    },
+    okay_web_put_pixels: (id, at, n, place) => {
+      const v = new DataView(m.bytesAt(place, 32).slice().buffer);
+      const [x, y, w, h] = [0, 1, 2, 3].map((i) => v.getFloat64(8 * i, true));
+      const c = ctx(id);
+      if (!c || w <= 0 || h <= 0 || Number(n) !== w * h * 4) return 0;
+      const data = new Uint8ClampedArray(w * h * 4);
+      data.set(m.bytesAt(at, n));
+      c.putImageData(new ImageData(data, w, h), x, y);
+      return 1;
     },
   };
 }

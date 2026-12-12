@@ -1,14 +1,16 @@
 // `okayscript serve` (docs/design/okayscript_web.md, stage W6): the development server. Inside the compiler as text
 // (build.sh, ServeSource), built for this machine and run with the words after `serve`:
 //
-//   okayscript serve <folder> [--port N] [--api <server.okay>]
+//   okayscript serve <folder> [--port N] [--api <server.okay>] [--app <client.okay>]
 //
 // <folder>'s files on http://127.0.0.1:N (8000 when no port is given), with no caching, and every open page reloaded
 // when a file in the folder changes (okay.http.dev's Server). With --api, an OkayScript back end: built with this
 // compiler (the OKAYSCRIPT variable `okayscript serve` sets), started with the PORT variable set to a free port, which
 // it listens on (127.0.0.1), rebuilt and restarted when a file under its folder changes (a change that does not build
 // keeps the old one running and prints the compiler's message: dev.Backend), and every request to /api or /api/...
-// forwarded to it, so the page and its back end share one origin. Stop it with Ctrl+C.
+// forwarded to it, so the page and its back end share one origin. With --app (W13), an OkayScript front end: built for
+// wasm32 into the folder (app.wasm, app.js, and index.html when the folder has none; dev.Frontend) and built again when
+// a .okay file it uses changes, which reloads the open pages. Stop it with Ctrl+C.
 // Our own code, on okay.http.dev and okay.http.router.
 import okay.fs
 import okay.http.dev
@@ -19,7 +21,7 @@ import okay.text
 import okay.thread
 
 function Usage() {
-    print("usage: okayscript serve <folder> [--port N] [--api <server.okay>]")
+    print("usage: okayscript serve <folder> [--port N] [--api <server.okay>] [--app <client.okay>]")
     os.Exit(64)
 }
 
@@ -62,10 +64,34 @@ function Watch(string_view compiler, string_view source, string_view exe, unsign
     return 0
 }
 
+// The front end built into the site, and built again when a file it uses changes, looked at every `ms` milliseconds;
+// never returns.
+function WatchApp(string_view compiler, string_view source, string_view site, string_view deps, long ms) -> int {
+    dev.Frontend f = dev.Frontend(compiler, source, site, deps)
+    if (f.Build()) {
+        print($"okayscript serve: the front end {source} is built into {site} (app.wasm, app.js); a change to it reloads the page")
+    } else {
+        print($"okayscript serve: the front end did not build:\n{f.lastError.AsStr()}")
+    }
+    while (true) {
+        os.SleepMs(ms)
+        string before = string(f.lastError.AsStr())
+        unsigned long built = f.builds
+        bool _changed = f.Check()
+        if (f.builds > built) {
+            print($"okayscript serve: the front end was built again (build {f.builds}); the pages reload")
+        } else if (f.lastError.Length() > 0 && f.lastError.AsStr() != before.AsStr()) {
+            print($"okayscript serve: the front end's change does not build; the last good one stays:\n{f.lastError.AsStr()}")
+        }
+    }
+    return 0
+}
+
 function main() {
     List<string> args = os.Args()
     string folder = string("")
     string api = string("")
+    string app = string("")
     long port = 8000
     unsigned long i = 1
     while (i < args.Length()) {
@@ -75,6 +101,9 @@ function main() {
                 print("okayscript serve: the port must be a number from 1 to 65535")
                 os.Exit(64)
             }
+            i = i + 2
+        } else if (a == "--app" && i + 1 < args.Length()) {
+            app = string(args[i + 1].AsStr())
             i = i + 2
         } else if (a == "--api" && i + 1 < args.Length()) {
             api = string(args[i + 1].AsStr())
@@ -90,16 +119,22 @@ function main() {
         Usage()
     }
     unsigned short apiPort = 0
-    List<thread.Handle<int>> watchers = List<thread.Handle<int>>()   // the back end's watcher, for as long as main runs
+    List<thread.Handle<int>> watchers = List<thread.Handle<int>>()   // the watchers, for as long as main runs
+    string compiler = Env("OKAYSCRIPT")
+    if (compiler.Length() == 0) {
+        compiler = string("okayscript")
+    }
+    if (app.Length() > 0) {
+        string deps = fs.Join(fs.TempDir().AsStr(), $"okayscript-serve-app-{os.ProcessId()}.deps".AsStr())
+        string appCompiler = string(compiler.AsStr())   // copies: the watcher's thread takes what it uses
+        string appSite = string(folder.AsStr())
+        watchers.Push(spawn () => WatchApp(appCompiler.AsStr(), app.AsStr(), appSite.AsStr(), deps.AsStr(), 300))
+    }
     if (api.Length() > 0) {
         apiPort = FreePort()
         try {
             try os.SetEnv("PORT", $"{apiPort}".AsStr())
         } catch (os.IoError e) {
-        }
-        string compiler = Env("OKAYSCRIPT")
-        if (compiler.Length() == 0) {
-            compiler = string("okayscript")
         }
         string exe = fs.Join(fs.TempDir().AsStr(), $"okayscript-serve-api-{os.ProcessId()}".AsStr())
         watchers.Push(spawn () => Watch(compiler.AsStr(), api.AsStr(), exe.AsStr(), apiPort, 300))

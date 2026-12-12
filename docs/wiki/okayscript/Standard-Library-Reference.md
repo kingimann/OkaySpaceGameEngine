@@ -2794,6 +2794,162 @@ written by a system call
 -9
 ```
 
+## okay.jwt
+
+File: `okayscript/okay/jwt.okay`; `import okay.jwt`. **Implemented** (the format and the claim checks) on linux-x64;
+tests `run/jwt_rfc` and `run/jwt_checks`. **Signature checking needs okay.crypto (not yet in the library)**: this
+module has no cryptography (rule 18), so it cannot check an HS256 signature by itself. A signature is made and checked
+by a function the program passes; until okay.crypto has HMAC-SHA-256, nothing here proves who made a token.
+
+JSON Web Tokens of RFC 7519 in the JWS Compact Serialization of RFC 7515: `header.payload.signature`, each part
+base64url without padding (RFC 4648 section 5, through okay.base64's `URL` alphabet with `pad` false). `Decode`
+checks the shape and the JSON and keeps the exact signing input; `Verify` runs the caller's check; `Validate` checks
+`exp`, `nbf`, `iss` and `aud`; `Encode` builds a token with the caller's signer.
+
+**Refused by `Decode`** (`JwtError`): not three parts (five parts, an encrypted JWE, is named as such), an empty
+header, a part that is not strict base64url (`=`, `+`, `/`, a space, a length of 1 more than a multiple of 4, unused
+bits set), a header or claims that are not a JSON object (bad JSON, bad UTF-8, a key twice), no `alg` or a non-string
+one, a `crit` header (no extension is understood, RFC 7515 4.1.11), and registered claims of the wrong type (`iss`,
+`sub`, `jti` not strings; `exp`, `nbf`, `iat` not numbers; `aud` not a string or an array of strings).
+
+**`alg: none`** (an unsigned token) is refused by `Verify` and `Encode`; only `AcceptUnsigned` and `EncodeUnsigned`
+take it, on purpose. `Verify` also wants the algorithm the program expects and refuses any other one, so a token
+cannot choose its own algorithm.
+
+**Times.** `exp`, `nbf` and `iat` are NumericDates: seconds since 1970-01-01T00:00:00Z, maybe with a fraction.
+`Validate` compares them exactly: valid while `now < exp + leeway` and once `now >= nbf - leeway`. The time is the
+program's: `os.UnixTimeNs() / 1000000000`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Decode` | `function Decode(string_view text) -> Token throws JwtError` | takes a token apart and checks it as above; the signature is not checked |
+| `Token` | `struct Token { dynamic header; dynamic claims; string signature; string signingInput }` | `signature` is the signature's bytes; `signingInput` is `header.payload` as it came (what is signed) |
+| `Token` methods | `.Algorithm() -> string_view`, `.HeaderText(name) -> string_view?`, `.Text(name) -> string_view?`, `.Issuer()`, `.Subject()`, `.Id()` | a header parameter or claim that is a string (None when missing or another kind); any claim through `t.claims["name"]` (okay.dynamic) |
+| | `.Seconds(name) -> long?`, `.Expires()`, `.NotBefore()`, `.IssuedAt()` | a NumericDate in whole seconds (a fraction rounded down) |
+| | `.Audience() -> List<string>`, `.HasAudience(string_view a) -> bool` | `aud` as one string or an array |
+| `Verify` | `function Verify<F: (string_view, string_view) => bool>(Token t, string_view algorithm, F check) throws JwtError` | `Unsigned` for `none`, `WrongAlgorithm` when the token names another algorithm, `BadSignature` when `check(signingInput, signature)` is false |
+| `AcceptUnsigned` | `function AcceptUnsigned(Token t) throws JwtError` | accepts `alg: none` with an empty signature, on purpose |
+| `Checks` | `struct Checks { long now; long leeway; string issuer; string audience; bool needExpiry }`, `Checks(long now, long leeway = 0)` | what `Validate` checks; `""` leaves `issuer` or `audience` unchecked; `needExpiry` (true) refuses a token with no `exp` |
+| `Validate` | `function Validate(Token t, Checks c) throws JwtError` | `Expired`, `NotYetValid`, `WrongIssuer`, `WrongAudience`, `MissingClaim(name)` |
+| `Header` | `function Header(string_view algorithm) -> dynamic` | `{"alg":algorithm,"typ":"JWT"}` |
+| `Encode` | `function Encode<F: (string_view) => string>(dynamic header, dynamic claims, F sign) -> string throws JwtError` | header and claims as JSON (no spaces), base64url, then `sign(signingInput)`'s bytes; `Unsigned` for `alg: none` |
+| `EncodeUnsigned` | `function EncodeUnsigned(dynamic claims) -> string throws JwtError` | `{"alg":"none"}` and an empty third part |
+| `JwtError` | `enum JwtError { Malformed(string_view why), BadHeader(string why), BadClaims(string why), Unsigned, WrongAlgorithm(string got), BadSignature, Expired, NotYetValid, WrongIssuer, WrongAudience, MissingClaim(string_view name) }` | what went wrong |
+| `Describe` | `function Describe(JwtError e) -> string` | `"the token has expired (exp)"` |
+
+The example token of RFC 7519 section 3.1 (its HS256 signature is not checked here: that needs okay.crypto):
+
+```okayscript run
+import okay.jwt
+
+function main() {
+    string_view text = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    try {
+        jwt.Token t = try jwt.Decode(text)
+        print($"{t.Algorithm()} {t.Issuer() ?? "none"} {t.Expires() ?? 0} {t.signature.Length()} bytes")
+        print(t.claims["http://example.com/is_root"].AsBool())
+        try jwt.Validate(t, jwt.Checks(1300819380, 60))
+        print("valid within a minute of leeway")
+        try jwt.Validate(t, jwt.Checks(1300819440, 60))
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+    try {
+        jwt.Token _bad = try jwt.Decode("eyJhbGciOiJIUzI1NiJ9.e30")
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+}
+```
+
+```output
+HS256 joe 1300819380 32 bytes
+true
+valid within a minute of leeway
+the token has expired (exp)
+malformed token: two parts (a token has three: header.payload.signature)
+```
+
+## okay.supabase
+
+File: `okayscript/okay/supabase.okay`; `import okay.supabase`. **Implemented** on linux-x64 (query building also run
+on linux-arm64 and through the Windows stand-ins); tests `run/supabase_query` and `run/supabase_client`. **Not usable
+with a hosted Supabase project yet**: those are https only, and okay.http has no TLS, so `NewClient` refuses an
+`https://` URL with `NoTls`. It works with any `http://` URL (a local Supabase, or a proxy in front of one). The
+client was tested against a stand-in server written for the test, not against real PostgREST or Supabase Auth.
+
+A client for Supabase's REST API (PostgREST, under `/rest/v1`) and its Auth API (GoTrue, under `/auth/v1`) over
+okay.http, written from the PostgREST and Supabase Auth API documentation. Every request carries `apikey: <key>` and
+`Authorization: Bearer <the user's access token, or the key when there is none>`, on a new connection.
+
+**Queries.** `From(table)` and chained calls build the path: filters `column=operator.value` in the order they are
+added (`Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `Like`, `ILike` (`*` stands for `%`), `Is`, `In`, `Contains` (`cs`),
+`ContainedBy` (`cd`), `Not`, and any other operator through `Filter`), logic trees (`Or`, `And`, `NotOr`, `NotAnd`
+of conditions made by `Condition`, `ConditionIn`, `AllOf`, `AnyOf`, `Negate`), `Select`, `Order`, `Limit`,
+`Offset`, `OnConflict`, `Columns`, the `Range` header and `CountExact` (`Prefer: count=exact`). The path is
+`/rest/v1/table?select=...&filters...&order=...&limit=...&offset=...&on_conflict=...&columns=...`.
+
+**Encoding.** Inside an `in` list, a `cs`/`cd` array and a condition, a value holding `, . : ( ) * { }`, a double
+quote, a backslash or white space, or empty, or the word `null`, goes in double quotes, with `"` and `\` after a
+backslash (PostgREST's reserved characters; in `like` and `ilike` conditions a `*` is the wildcard and is not
+quoted, and an `is` value is never quoted). A plain filter's value is not quoted. Then names and values are
+percent-encoded byte by byte (RFC 3986), all but letters, digits, `- . _ ~` and the syntax characters `( ) , : * !`:
+`"` is `%22`, a space `%20`, `{` `%7B`, `é` `%C3%A9`.
+
+**Replies.** REST calls give a `Result`: the status, the body (JSON text), `count` (the total of `Content-Range`, -1
+when there is none) and, for a status of 400 or more, `code` and `message` from the error body. An error status is not
+thrown: `Check()` throws it as `Api`. Auth calls throw `Api(status, code, message)` for an error status, and parse the
+session JSON (`access_token`, `token_type`, `expires_in`, `expires_at`, `refresh_token`, `user`). The access token is a
+JWT ([okay.jwt](#okayjwt) reads it; its signature needs okay.crypto).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `NewClient` | `function NewClient(string_view url, string_view apiKey) -> Client throws SupabaseError` | `http://host[:port][/path]` (a `/` at the end dropped); `NoTls` for `https://`, `BadUrl` otherwise |
+| `Client` | `struct Client { string url; string apiKey; string accessToken; long timeout }` | `accessToken` `""`: the key is the bearer; `timeout` in milliseconds per wait (10000) |
+| `.Get`, `.Delete` | `.Get(Query q) -> Result`, `.Delete(Query q, bool returnRows = false) -> Result` (both `throws SupabaseError`) | GET the rows; DELETE the rows the filters select |
+| `.Insert`, `.Upsert`, `.Update` | `.Insert(Query q, string_view rows, bool returnRows = true) -> Result`, same for `Upsert` and `Update` | POST (`Prefer: return=representation` with `returnRows`); POST with `resolution=merge-duplicates`; PATCH |
+| `.Rpc` | `.Rpc(string_view name, string_view args) -> Result` | POST `/rest/v1/rpc/name` with the JSON arguments |
+| `.SignUp` | `.SignUp(string_view email, string_view password) -> Session` | POST `/auth/v1/signup`; without a session (email to confirm) `accessToken` is `""` and `user` is the new user |
+| `.SignInWithPassword` | `.SignInWithPassword(string_view email, string_view password) -> Session` | POST `/auth/v1/token?grant_type=password` |
+| `.Refresh` | `.Refresh(string_view refreshToken) -> Session` | POST `/auth/v1/token?grant_type=refresh_token` |
+| `.GetUser` | `.GetUser(string_view token = "") -> User` | GET `/auth/v1/user` with that token (`""`: the client's) |
+| `.SignOut`, `.Recover` | `.SignOut(string_view token = "")`, `.Recover(string_view email)` | POST `/auth/v1/logout`; POST `/auth/v1/recover` |
+| `From` | `function From(string_view table) -> Query` | a query on a table or view |
+| `Query` | `.Select(cols)`, `.Eq/.Neq/.Gt/.Gte/.Lt/.Lte/.Like/.ILike/.Is(col, value)`, `.In/.Contains/.ContainedBy(col, string_view[] values)`, `.Filter/.Not(col, op, value)`, `.Or/.And/.NotOr/.NotAnd(string_view[] conditions)`, `.Order(col, bool descending = false, int nulls = NULLS_DEFAULT)`, `.Limit(n)`, `.Offset(n)`, `.Range(from, to)`, `.CountExact()`, `.OnConflict(cols)`, `.Columns(cols)` | each gives the query back; `NULLS_FIRST`, `NULLS_LAST`; `Range(10, -1)` is `10-` |
+| | `.Path() -> string`, `.QueryText() -> string`, `.RangeText() -> string` | the request path, its query string, the `Range` value |
+| `Condition`, `ConditionIn` | `function Condition(string_view column, string_view op, string_view value) -> string`, `ConditionIn(column, string_view[] values)` | `age.lt.18`, `id.in.(1,2)` |
+| `AllOf`, `AnyOf`, `Negate` | `function AllOf(string_view[] conditions) -> string` | `and(...)`, `or(...)`, `not.` before a condition |
+| `Quote`, `Encode`, `AppendEncoded` | `function Quote(string_view v, bool wildcard = false) -> string`, `Encode(string_view text) -> string` | the quoting and the percent-encoding above |
+| `TotalOf` | `function TotalOf(string_view contentRange) -> long` | `"0-24/3573458"` gives 3573458; `*` or bad text -1 |
+| `Result` | `struct Result { int status; string body; long count; string code; string message }`, `.Ok()`, `.Check()`, `.Json() -> dynamic` | `Json` throws `BadReply` for a body that is not JSON |
+| `Session`, `User` | `struct Session { accessToken; refreshToken; tokenType; expiresIn; expiresAt; User user }`, `struct User { id; email; phone; role; dynamic raw }` | `ParseSession(string_view body, bool needToken = true) -> Session` reads one |
+| `SupabaseError` | `enum SupabaseError { NoTls, BadUrl(string why), Http(http.HttpError e), Api(int status, string code, string message), BadReply(string why) }` | what went wrong |
+| `Describe` | `function Describe(SupabaseError e) -> string` | `"400 invalid_grant: Invalid login credentials"` |
+
+```okayscript run
+import okay.supabase
+
+function main() {
+    supabase.Query q = supabase.From("people").Select("id,name").Gte("age", "18")
+        .In("name", ["Hebdon,John", "Ada"]).Order("age", true, supabase.NULLS_LAST).Limit(10)
+    print(q.Path().AsStr())
+    string young = supabase.Condition("age", "lt", "18")
+    string old = supabase.Condition("age", "gt", "65")
+    print(supabase.From("people").Or([young.AsStr(), old.AsStr()]).Path().AsStr())
+    try {
+        supabase.Client _c = try supabase.NewClient("https://example.supabase.co", "key")
+    } catch (supabase.SupabaseError e) {
+        print(supabase.Describe(e).AsStr())
+    }
+}
+```
+
+```output
+/rest/v1/people?select=id,name&age=gte.18&name=in.(%22Hebdon,John%22,Ada)&order=age.desc.nullslast&limit=10
+/rest/v1/people?or=(age.lt.18,age.gt.65)
+https needs TLS, which okay.http does not have yet (only http:// URLs work for now)
+```
+
 ## okay.bigint
 
 File: `okayscript/okay/bigint.okay`; `import okay.bigint`. **Implemented** on all three targets (linux-x64 run here;
@@ -2906,71 +3062,6 @@ try {
     print(try decimal.Parse("1.2.3"))
 } catch (decimal.DecimalError e) {
     print(decimal.Describe(e))
-## okay.jwt
-
-File: `okayscript/okay/jwt.okay`; `import okay.jwt`. **Implemented** (the format and the claim checks) on linux-x64;
-tests `run/jwt_rfc` and `run/jwt_checks`. **Signature checking needs okay.crypto (not yet in the library)**: this
-module has no cryptography (rule 18), so it cannot check an HS256 signature by itself. A signature is made and checked
-by a function the program passes; until okay.crypto has HMAC-SHA-256, nothing here proves who made a token.
-
-JSON Web Tokens of RFC 7519 in the JWS Compact Serialization of RFC 7515: `header.payload.signature`, each part
-base64url without padding (RFC 4648 section 5, through okay.base64's `URL` alphabet with `pad` false). `Decode`
-checks the shape and the JSON and keeps the exact signing input; `Verify` runs the caller's check; `Validate` checks
-`exp`, `nbf`, `iss` and `aud`; `Encode` builds a token with the caller's signer.
-
-**Refused by `Decode`** (`JwtError`): not three parts (five parts, an encrypted JWE, is named as such), an empty
-header, a part that is not strict base64url (`=`, `+`, `/`, a space, a length of 1 more than a multiple of 4, unused
-bits set), a header or claims that are not a JSON object (bad JSON, bad UTF-8, a key twice), no `alg` or a non-string
-one, a `crit` header (no extension is understood, RFC 7515 4.1.11), and registered claims of the wrong type (`iss`,
-`sub`, `jti` not strings; `exp`, `nbf`, `iat` not numbers; `aud` not a string or an array of strings).
-
-**`alg: none`** (an unsigned token) is refused by `Verify` and `Encode`; only `AcceptUnsigned` and `EncodeUnsigned`
-take it, on purpose. `Verify` also wants the algorithm the program expects and refuses any other one, so a token
-cannot choose its own algorithm.
-
-**Times.** `exp`, `nbf` and `iat` are NumericDates: seconds since 1970-01-01T00:00:00Z, maybe with a fraction.
-`Validate` compares them exactly: valid while `now < exp + leeway` and once `now >= nbf - leeway`. The time is the
-program's: `os.UnixTimeNs() / 1000000000`.
-
-| Name | Signature | What it does |
-|---|---|---|
-| `Decode` | `function Decode(string_view text) -> Token throws JwtError` | takes a token apart and checks it as above; the signature is not checked |
-| `Token` | `struct Token { dynamic header; dynamic claims; string signature; string signingInput }` | `signature` is the signature's bytes; `signingInput` is `header.payload` as it came (what is signed) |
-| `Token` methods | `.Algorithm() -> string_view`, `.HeaderText(name) -> string_view?`, `.Text(name) -> string_view?`, `.Issuer()`, `.Subject()`, `.Id()` | a header parameter or claim that is a string (None when missing or another kind); any claim through `t.claims["name"]` (okay.dynamic) |
-| | `.Seconds(name) -> long?`, `.Expires()`, `.NotBefore()`, `.IssuedAt()` | a NumericDate in whole seconds (a fraction rounded down) |
-| | `.Audience() -> List<string>`, `.HasAudience(string_view a) -> bool` | `aud` as one string or an array |
-| `Verify` | `function Verify<F: (string_view, string_view) => bool>(Token t, string_view algorithm, F check) throws JwtError` | `Unsigned` for `none`, `WrongAlgorithm` when the token names another algorithm, `BadSignature` when `check(signingInput, signature)` is false |
-| `AcceptUnsigned` | `function AcceptUnsigned(Token t) throws JwtError` | accepts `alg: none` with an empty signature, on purpose |
-| `Checks` | `struct Checks { long now; long leeway; string issuer; string audience; bool needExpiry }`, `Checks(long now, long leeway = 0)` | what `Validate` checks; `""` leaves `issuer` or `audience` unchecked; `needExpiry` (true) refuses a token with no `exp` |
-| `Validate` | `function Validate(Token t, Checks c) throws JwtError` | `Expired`, `NotYetValid`, `WrongIssuer`, `WrongAudience`, `MissingClaim(name)` |
-| `Header` | `function Header(string_view algorithm) -> dynamic` | `{"alg":algorithm,"typ":"JWT"}` |
-| `Encode` | `function Encode<F: (string_view) => string>(dynamic header, dynamic claims, F sign) -> string throws JwtError` | header and claims as JSON (no spaces), base64url, then `sign(signingInput)`'s bytes; `Unsigned` for `alg: none` |
-| `EncodeUnsigned` | `function EncodeUnsigned(dynamic claims) -> string throws JwtError` | `{"alg":"none"}` and an empty third part |
-| `JwtError` | `enum JwtError { Malformed(string_view why), BadHeader(string why), BadClaims(string why), Unsigned, WrongAlgorithm(string got), BadSignature, Expired, NotYetValid, WrongIssuer, WrongAudience, MissingClaim(string_view name) }` | what went wrong |
-| `Describe` | `function Describe(JwtError e) -> string` | `"the token has expired (exp)"` |
-
-The example token of RFC 7519 section 3.1 (its HS256 signature is not checked here: that needs okay.crypto):
-
-```okayscript run
-import okay.jwt
-
-function main() {
-    string_view text = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-    try {
-        jwt.Token t = try jwt.Decode(text)
-        print($"{t.Algorithm()} {t.Issuer() ?? "none"} {t.Expires() ?? 0} {t.signature.Length()} bytes")
-        print(t.claims["http://example.com/is_root"].AsBool())
-        try jwt.Validate(t, jwt.Checks(1300819380, 60))
-        print("valid within a minute of leeway")
-        try jwt.Validate(t, jwt.Checks(1300819440, 60))
-    } catch (jwt.JwtError e) {
-        print(jwt.Describe(e).AsStr())
-    }
-    try {
-        jwt.Token _bad = try jwt.Decode("eyJhbGciOiJIUzI1NiJ9.e30")
-    } catch (jwt.JwtError e) {
-        print(jwt.Describe(e).AsStr())
-    }
 }
 ```
 
@@ -2982,91 +3073,6 @@ function main() {
 [33.34, 33.33, 33.33]
 [1.67, 3.33, 5.00]
 at byte 3: not a decimal digit
-HS256 joe 1300819380 32 bytes
-true
-valid within a minute of leeway
-the token has expired (exp)
-malformed token: two parts (a token has three: header.payload.signature)
-```
-
-## okay.supabase
-
-File: `okayscript/okay/supabase.okay`; `import okay.supabase`. **Implemented** on linux-x64 (query building also run
-on linux-arm64 and through the Windows stand-ins); tests `run/supabase_query` and `run/supabase_client`. **Not usable
-with a hosted Supabase project yet**: those are https only, and okay.http has no TLS, so `NewClient` refuses an
-`https://` URL with `NoTls`. It works with any `http://` URL (a local Supabase, or a proxy in front of one). The
-client was tested against a stand-in server written for the test, not against real PostgREST or Supabase Auth.
-
-A client for Supabase's REST API (PostgREST, under `/rest/v1`) and its Auth API (GoTrue, under `/auth/v1`) over
-okay.http, written from the PostgREST and Supabase Auth API documentation. Every request carries `apikey: <key>` and
-`Authorization: Bearer <the user's access token, or the key when there is none>`, on a new connection.
-
-**Queries.** `From(table)` and chained calls build the path: filters `column=operator.value` in the order they are
-added (`Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `Like`, `ILike` (`*` stands for `%`), `Is`, `In`, `Contains` (`cs`),
-`ContainedBy` (`cd`), `Not`, and any other operator through `Filter`), logic trees (`Or`, `And`, `NotOr`, `NotAnd`
-of conditions made by `Condition`, `ConditionIn`, `AllOf`, `AnyOf`, `Negate`), `Select`, `Order`, `Limit`,
-`Offset`, `OnConflict`, `Columns`, the `Range` header and `CountExact` (`Prefer: count=exact`). The path is
-`/rest/v1/table?select=...&filters...&order=...&limit=...&offset=...&on_conflict=...&columns=...`.
-
-**Encoding.** Inside an `in` list, a `cs`/`cd` array and a condition, a value holding `, . : ( ) * { }`, a double
-quote, a backslash or white space, or empty, or the word `null`, goes in double quotes, with `"` and `\` after a
-backslash (PostgREST's reserved characters; in `like` and `ilike` conditions a `*` is the wildcard and is not
-quoted, and an `is` value is never quoted). A plain filter's value is not quoted. Then names and values are
-percent-encoded byte by byte (RFC 3986), all but letters, digits, `- . _ ~` and the syntax characters `( ) , : * !`:
-`"` is `%22`, a space `%20`, `{` `%7B`, `é` `%C3%A9`.
-
-**Replies.** REST calls give a `Result`: the status, the body (JSON text), `count` (the total of `Content-Range`, -1
-when there is none) and, for a status of 400 or more, `code` and `message` from the error body. An error status is not
-thrown: `Check()` throws it as `Api`. Auth calls throw `Api(status, code, message)` for an error status, and parse the
-session JSON (`access_token`, `token_type`, `expires_in`, `expires_at`, `refresh_token`, `user`). The access token is a
-JWT ([okay.jwt](#okayjwt) reads it; its signature needs okay.crypto).
-
-| Name | Signature | What it does |
-|---|---|---|
-| `NewClient` | `function NewClient(string_view url, string_view apiKey) -> Client throws SupabaseError` | `http://host[:port][/path]` (a `/` at the end dropped); `NoTls` for `https://`, `BadUrl` otherwise |
-| `Client` | `struct Client { string url; string apiKey; string accessToken; long timeout }` | `accessToken` `""`: the key is the bearer; `timeout` in milliseconds per wait (10000) |
-| `.Get`, `.Delete` | `.Get(Query q) -> Result`, `.Delete(Query q, bool returnRows = false) -> Result` (both `throws SupabaseError`) | GET the rows; DELETE the rows the filters select |
-| `.Insert`, `.Upsert`, `.Update` | `.Insert(Query q, string_view rows, bool returnRows = true) -> Result`, same for `Upsert` and `Update` | POST (`Prefer: return=representation` with `returnRows`); POST with `resolution=merge-duplicates`; PATCH |
-| `.Rpc` | `.Rpc(string_view name, string_view args) -> Result` | POST `/rest/v1/rpc/name` with the JSON arguments |
-| `.SignUp` | `.SignUp(string_view email, string_view password) -> Session` | POST `/auth/v1/signup`; without a session (email to confirm) `accessToken` is `""` and `user` is the new user |
-| `.SignInWithPassword` | `.SignInWithPassword(string_view email, string_view password) -> Session` | POST `/auth/v1/token?grant_type=password` |
-| `.Refresh` | `.Refresh(string_view refreshToken) -> Session` | POST `/auth/v1/token?grant_type=refresh_token` |
-| `.GetUser` | `.GetUser(string_view token = "") -> User` | GET `/auth/v1/user` with that token (`""`: the client's) |
-| `.SignOut`, `.Recover` | `.SignOut(string_view token = "")`, `.Recover(string_view email)` | POST `/auth/v1/logout`; POST `/auth/v1/recover` |
-| `From` | `function From(string_view table) -> Query` | a query on a table or view |
-| `Query` | `.Select(cols)`, `.Eq/.Neq/.Gt/.Gte/.Lt/.Lte/.Like/.ILike/.Is(col, value)`, `.In/.Contains/.ContainedBy(col, string_view[] values)`, `.Filter/.Not(col, op, value)`, `.Or/.And/.NotOr/.NotAnd(string_view[] conditions)`, `.Order(col, bool descending = false, int nulls = NULLS_DEFAULT)`, `.Limit(n)`, `.Offset(n)`, `.Range(from, to)`, `.CountExact()`, `.OnConflict(cols)`, `.Columns(cols)` | each gives the query back; `NULLS_FIRST`, `NULLS_LAST`; `Range(10, -1)` is `10-` |
-| | `.Path() -> string`, `.QueryText() -> string`, `.RangeText() -> string` | the request path, its query string, the `Range` value |
-| `Condition`, `ConditionIn` | `function Condition(string_view column, string_view op, string_view value) -> string`, `ConditionIn(column, string_view[] values)` | `age.lt.18`, `id.in.(1,2)` |
-| `AllOf`, `AnyOf`, `Negate` | `function AllOf(string_view[] conditions) -> string` | `and(...)`, `or(...)`, `not.` before a condition |
-| `Quote`, `Encode`, `AppendEncoded` | `function Quote(string_view v, bool wildcard = false) -> string`, `Encode(string_view text) -> string` | the quoting and the percent-encoding above |
-| `TotalOf` | `function TotalOf(string_view contentRange) -> long` | `"0-24/3573458"` gives 3573458; `*` or bad text -1 |
-| `Result` | `struct Result { int status; string body; long count; string code; string message }`, `.Ok()`, `.Check()`, `.Json() -> dynamic` | `Json` throws `BadReply` for a body that is not JSON |
-| `Session`, `User` | `struct Session { accessToken; refreshToken; tokenType; expiresIn; expiresAt; User user }`, `struct User { id; email; phone; role; dynamic raw }` | `ParseSession(string_view body, bool needToken = true) -> Session` reads one |
-| `SupabaseError` | `enum SupabaseError { NoTls, BadUrl(string why), Http(http.HttpError e), Api(int status, string code, string message), BadReply(string why) }` | what went wrong |
-| `Describe` | `function Describe(SupabaseError e) -> string` | `"400 invalid_grant: Invalid login credentials"` |
-
-```okayscript run
-import okay.supabase
-
-function main() {
-    supabase.Query q = supabase.From("people").Select("id,name").Gte("age", "18")
-        .In("name", ["Hebdon,John", "Ada"]).Order("age", true, supabase.NULLS_LAST).Limit(10)
-    print(q.Path().AsStr())
-    string young = supabase.Condition("age", "lt", "18")
-    string old = supabase.Condition("age", "gt", "65")
-    print(supabase.From("people").Or([young.AsStr(), old.AsStr()]).Path().AsStr())
-    try {
-        supabase.Client _c = try supabase.NewClient("https://example.supabase.co", "key")
-    } catch (supabase.SupabaseError e) {
-        print(supabase.Describe(e).AsStr())
-    }
-}
-```
-
-```output
-/rest/v1/people?select=id,name&age=gte.18&name=in.(%22Hebdon,John%22,Ada)&order=age.desc.nullslast&limit=10
-/rest/v1/people?or=(age.lt.18,age.gt.65)
-https needs TLS, which okay.http does not have yet (only http:// URLs work for now)
 ```
 
 ## Not in the library

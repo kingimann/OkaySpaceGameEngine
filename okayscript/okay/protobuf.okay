@@ -1,0 +1,782 @@
+module okay.protobuf
+import okay.math
+import okay.text
+
+// okay.protobuf: the Protocol Buffers wire format, without a schema. Written from the public "Encoding" page of the
+// Protocol Buffers documentation (protobuf.dev/programming-guides/encoding): a message is a run of records, each a tag
+// (a varint: field number << 3 | wire type) and a value; varints are 7 bits per byte, the lowest group first, the top
+// bit set on every byte but the last, at most 10 bytes for 64 bits; wire types 0 VARINT (int32, int64, uint32, uint64,
+// sint32, sint64, bool, enum), 1 I64 (fixed64, sfixed64, double: 8 bytes little-endian), 2 LEN (a varint length, then
+// that many bytes: string, bytes, embedded messages, packed repeated fields), 3 SGROUP and 4 EGROUP (groups, deprecated),
+// 5 I32 (fixed32, sfixed32, float: 4 bytes little-endian); int32 and int64 negatives are sign-extended to 64 bits (10
+// bytes); sint32 and sint64 use ZigZag (n << 1) ^ (n >> 31 or 63); field numbers are 1 to 2^29 - 1; packed repeated
+// fields are one LEN record of the values back to back, and a reader takes a repeated scalar field both packed and not.
+//
+//   Writer w = protobuf.Writer()        w.UInt64(1, 150)  w.String(2, "testing")  w.BeginMessage(3) ... w.EndMessage()
+//   w.AsStr() -> the bytes
+//   Reader r = protobuf.Reader(bytes)   while (try r.Next()) { match r.Number() ... try r.ReadUInt64() ... }
+//
+// Input is untrusted: Next checks every record whole (varint length, LEN length against the bytes left, fixed sizes,
+// wire type, field number, groups closed) before a value is read, so no input makes the reader panic or read outside
+// the bytes; every mistake is a ReadError with the byte offset where it is (from 0, in the bytes the first Reader was
+// made over: a sub-reader keeps the same offsets). Groups are not decoded: Next walks over a whole group (up to its
+// matching end group, at most 64 deep) so it can be skipped as an unknown field, and an end group with no start is a
+// mistake. Our own code.
+
+// The wire types (the low 3 bits of a tag). 6 and 7 are not wire types.
+public enum WireType : unsigned int {
+    Varint = 0,
+    I64 = 1,
+    Len = 2,
+    StartGroup = 3,
+    EndGroup = 4,
+    I32 = 5
+}
+
+// The largest field number (2^29 - 1).
+public const unsigned int MAX_FIELD = 536870911
+// How deep groups may nest before the reader gives up.
+public const long MAX_GROUP_DEPTH = 64
+
+// What was wrong with the bytes.
+public enum ErrorKind {
+    TruncatedVarint,      // the bytes end inside a varint
+    VarintTooLong,        // a varint of more than 10 bytes, or one whose 10th byte holds more than bit 63
+    LengthPastEnd,        // a LEN record's length is more than the bytes left
+    Truncated,            // the bytes end inside a fixed 4- or 8-byte value
+    UnknownWireType,      // wire type 6 or 7
+    BadFieldNumber,       // field number 0, or above 2^29 - 1
+    UnmatchedEndGroup,    // an end group with no start group, or with another field number than its start
+    GroupTooDeep,         // groups nested more than 64 deep
+    WrongWireType,        // the value was read as a type its wire type cannot hold (ReadDouble on a VARINT ...)
+    BadPackedLength       // a packed fixed32/fixed64 field whose length is not a multiple of 4 or 8
+}
+
+// What the reader throws: the byte offset (from 0) and what was wrong there.
+public enum ReadError {
+    Invalid(unsigned long offset, ErrorKind kind)
+}
+
+public function KindText(ErrorKind k) -> string_view {
+    return match (k) {
+        TruncatedVarint => "the bytes end inside a varint"
+        VarintTooLong => "a varint is longer than 10 bytes or bigger than 64 bits"
+        LengthPastEnd => "a length is more than the bytes left"
+        Truncated => "the bytes end inside a fixed-size value"
+        UnknownWireType => "unknown wire type (6 or 7)"
+        BadFieldNumber => "field number 0 or above 2^29 - 1"
+        UnmatchedEndGroup => "an end group that matches no start group"
+        GroupTooDeep => "groups nested more than 64 deep"
+        WrongWireType => "the value's wire type does not hold the type asked for"
+        BadPackedLength => "a packed field's length is not a multiple of its values' size"
+    }
+}
+
+// "byte N: what was wrong".
+public function Describe(ReadError e) -> string {
+    string out = string()
+    match (e) {
+        Invalid(offset, kind) => out.Append($"byte {offset}: {KindText(kind)}")
+    }
+    return out
+}
+
+// ---- encoding helpers
+
+// ZigZag: 0, -1, 1, -2 ... as 0, 1, 2, 3 ...
+public function ZigZag32(int n) -> unsigned int {
+    return ((n as unsigned int) << 1) ^ ((n >> 31) as unsigned int)
+}
+public function ZigZag64(long n) -> unsigned long {
+    return ((n as unsigned long) << 1) ^ ((n >> 63) as unsigned long)
+}
+public function UnZigZag32(unsigned int u) -> int {
+    return ((u >> 1) as int) ^ -((u & 1) as int)
+}
+public function UnZigZag64(unsigned long u) -> long {
+    return ((u >> 1) as long) ^ -((u & 1) as long)
+}
+
+// How many bytes the varint of v takes (1 to 10).
+public function VarintSize(unsigned long v) -> unsigned long {
+    unsigned long n = 1
+    unsigned long x = v >> 7
+    while (x != 0) {
+        n++
+        x = x >> 7
+    }
+    return n
+}
+
+// The varint of v, added to `out`.
+public function AppendVarint(ref string out, unsigned long v) {
+    unsigned long x = v
+    while (x >= 128) {
+        out.PushByte(((x & 127) | 128) as unsigned char)
+        x = x >> 7
+    }
+    out.PushByte(x as unsigned char)
+}
+
+// `n` bytes of v, the lowest first.
+function AppendLittle(ref string out, unsigned long v, unsigned long n) {
+    unsigned long x = v
+    for i in 0..n {
+        out.PushByte((x & 255) as unsigned char)
+        x = x >> 8
+    }
+}
+
+// ---- writing
+
+// Builds a message: each call adds one record (or, for the packed ones, one LEN record of all the values).
+// A program error (a field number of 0 or above MAX_FIELD) panics.
+public struct Writer {
+    public string bytes
+    List<unsigned long> open  // where each message begun with BeginMessage starts (its first byte after the tag)
+
+    public constructor() {
+        bytes = string()
+        open = List<unsigned long>()
+    }
+    public function AsStr(this) -> string_view {
+        return bytes.AsStr()
+    }
+    public function Length(this) -> unsigned long {
+        return bytes.Length()
+    }
+    // Empties the writer (its room is kept, to write the next message).
+    public function Clear(ref this) {
+        bytes.Clear()
+        open.Clear()
+    }
+
+    // A tag: field number and wire type.
+    public function Tag(ref this, unsigned int field, WireType wire) {
+        if (field == 0 || field > MAX_FIELD) {
+            panic("protobuf: a field number must be 1 to 2^29 - 1")
+        }
+        AppendVarint(ref bytes, ((field as unsigned long) << 3) | ((wire as unsigned int) as unsigned long))
+    }
+    // A varint with no tag (inside a packed field begun with BeginPacked).
+    public function RawVarint(ref this, unsigned long v) {
+        AppendVarint(ref bytes, v)
+    }
+    // 4 or 8 bytes with no tag (inside a packed field begun with BeginPacked).
+    public function RawFixed32(ref this, unsigned int v) {
+        AppendLittle(ref bytes, v as unsigned long, 4)
+    }
+    public function RawFixed64(ref this, unsigned long v) {
+        AppendLittle(ref bytes, v, 8)
+    }
+
+    // VARINT fields.
+    public function UInt64(ref this, unsigned int field, unsigned long v) {
+        Tag(field, WireType.Varint)
+        AppendVarint(ref bytes, v)
+    }
+    public function UInt32(ref this, unsigned int field, unsigned int v) {
+        UInt64(field, v as unsigned long)
+    }
+    // int64 and int32: a negative value is its 64-bit two's complement, so always 10 bytes.
+    public function Int64(ref this, unsigned int field, long v) {
+        UInt64(field, v as unsigned long)
+    }
+    public function Int32(ref this, unsigned int field, int v) {
+        UInt64(field, (v as long) as unsigned long)
+    }
+    public function SInt64(ref this, unsigned int field, long v) {
+        UInt64(field, ZigZag64(v))
+    }
+    public function SInt32(ref this, unsigned int field, int v) {
+        UInt64(field, ZigZag32(v) as unsigned long)
+    }
+    public function Bool(ref this, unsigned int field, bool v) {
+        UInt64(field, if (v) 1 else 0)
+    }
+    // An enum is written as its int32 number.
+    public function Enum(ref this, unsigned int field, int v) {
+        Int32(field, v)
+    }
+
+    // I32 and I64 fields.
+    public function Fixed32(ref this, unsigned int field, unsigned int v) {
+        Tag(field, WireType.I32)
+        AppendLittle(ref bytes, v as unsigned long, 4)
+    }
+    public function Fixed64(ref this, unsigned int field, unsigned long v) {
+        Tag(field, WireType.I64)
+        AppendLittle(ref bytes, v, 8)
+    }
+    public function SFixed32(ref this, unsigned int field, int v) {
+        Fixed32(field, v as unsigned int)
+    }
+    public function SFixed64(ref this, unsigned int field, long v) {
+        Fixed64(field, v as unsigned long)
+    }
+    public function Float(ref this, unsigned int field, float v) {
+        Fixed32(field, math.Bits(v))
+    }
+    public function Double(ref this, unsigned int field, double v) {
+        Fixed64(field, math.Bits(v))
+    }
+
+    // LEN fields: bytes, a string (its UTF-8 bytes as they are), a message written in another Writer.
+    public function Bytes(ref this, unsigned int field, string_view v) {
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, v.length)
+        bytes.Append(v)
+    }
+    public function String(ref this, unsigned int field, string_view v) {
+        Bytes(field, v)
+    }
+    public function Message(ref this, unsigned int field, Writer sub) {
+        Bytes(field, sub.bytes.AsStr())
+    }
+
+    // An embedded message written in place: BeginMessage(field), its fields, EndMessage(). The length is put in front
+    // at EndMessage (the message's bytes move up by the length's size), so nothing is written twice. They nest; a
+    // packed field can be written the same way (BeginPacked, Raw..., EndPacked).
+    public function BeginMessage(ref this, unsigned int field) {
+        Tag(field, WireType.Len)
+        open.Push(bytes.Length())
+    }
+    public function EndMessage(ref this) {
+        if (open.Length() == 0) {
+            panic("protobuf: EndMessage without BeginMessage")
+        }
+        unsigned long start = open.Pop()
+        unsigned long n = bytes.Length() - start
+        unsigned long k = VarintSize(n)
+        // make room at the end, move the message's bytes up by k, and write the length where they started
+        for i in 0..k {
+            bytes.PushByte(0)
+        }
+        unsafe {
+            ptr<unsigned char> p = bytes.bytes
+            MoveBytes(p + start + k, p + start, n)
+            unsigned long x = n
+            for i in 0..k {
+                unsigned long b = x & 127
+                x = x >> 7
+                if (i + 1 < k) {
+                    b = b | 128
+                }
+                p[start + i] = b as unsigned char
+            }
+        }
+    }
+    public function BeginPacked(ref this, unsigned int field) {
+        BeginMessage(field)
+    }
+    public function EndPacked(ref this) {
+        EndMessage()
+    }
+    // How many BeginMessage/BeginPacked are not yet ended.
+    public function OpenCount(this) -> unsigned long {
+        return open.Length()
+    }
+
+    // Packed repeated fields (one LEN record; nothing is written for no values, as the encoding page says).
+    public function PackedUInt64(ref this, unsigned int field, unsigned long[] values) {
+        if (values.length == 0) {
+            return
+        }
+        unsigned long n = 0
+        foreach (v in values) {
+            n += VarintSize(v)
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, n)
+        foreach (v in values) {
+            AppendVarint(ref bytes, v)
+        }
+    }
+    public function PackedUInt32(ref this, unsigned int field, unsigned int[] values) {
+        if (values.length == 0) {
+            return
+        }
+        unsigned long n = 0
+        foreach (v in values) {
+            n += VarintSize(v as unsigned long)
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, n)
+        foreach (v in values) {
+            AppendVarint(ref bytes, v as unsigned long)
+        }
+    }
+    public function PackedInt64(ref this, unsigned int field, long[] values) {
+        if (values.length == 0) {
+            return
+        }
+        unsigned long n = 0
+        foreach (v in values) {
+            n += VarintSize(v as unsigned long)
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, n)
+        foreach (v in values) {
+            AppendVarint(ref bytes, v as unsigned long)
+        }
+    }
+    public function PackedInt32(ref this, unsigned int field, int[] values) {
+        if (values.length == 0) {
+            return
+        }
+        unsigned long n = 0
+        foreach (v in values) {
+            n += VarintSize((v as long) as unsigned long)
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, n)
+        foreach (v in values) {
+            AppendVarint(ref bytes, (v as long) as unsigned long)
+        }
+    }
+    public function PackedSInt64(ref this, unsigned int field, long[] values) {
+        if (values.length == 0) {
+            return
+        }
+        unsigned long n = 0
+        foreach (v in values) {
+            n += VarintSize(ZigZag64(v))
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, n)
+        foreach (v in values) {
+            AppendVarint(ref bytes, ZigZag64(v))
+        }
+    }
+    public function PackedSInt32(ref this, unsigned int field, int[] values) {
+        if (values.length == 0) {
+            return
+        }
+        unsigned long n = 0
+        foreach (v in values) {
+            n += VarintSize(ZigZag32(v) as unsigned long)
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, n)
+        foreach (v in values) {
+            AppendVarint(ref bytes, ZigZag32(v) as unsigned long)
+        }
+    }
+    public function PackedFixed32(ref this, unsigned int field, unsigned int[] values) {
+        if (values.length == 0) {
+            return
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, values.length * 4)
+        foreach (v in values) {
+            AppendLittle(ref bytes, v as unsigned long, 4)
+        }
+    }
+    public function PackedFixed64(ref this, unsigned int field, unsigned long[] values) {
+        if (values.length == 0) {
+            return
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, values.length * 8)
+        foreach (v in values) {
+            AppendLittle(ref bytes, v, 8)
+        }
+    }
+    public function PackedFloat(ref this, unsigned int field, float[] values) {
+        if (values.length == 0) {
+            return
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, values.length * 4)
+        foreach (v in values) {
+            AppendLittle(ref bytes, math.Bits(v) as unsigned long, 4)
+        }
+    }
+    public function PackedDouble(ref this, unsigned int field, double[] values) {
+        if (values.length == 0) {
+            return
+        }
+        Tag(field, WireType.Len)
+        AppendVarint(ref bytes, values.length * 8)
+        foreach (v in values) {
+            AppendLittle(ref bytes, math.Bits(v), 8)
+        }
+    }
+}
+
+// ---- reading
+
+// Walks the records of a message one at a time. After Next gives true, Number() and Wire() say what the record is and
+// one Read... call of a type its wire type holds gives the value (reading is optional: Next goes past an unread value,
+// which is how unknown fields are skipped).
+public struct Reader {
+    string_view src
+    unsigned long at        // the next record
+    unsigned long end       // where this reader's bytes end
+    internal unsigned long tagAt     // where the current record's tag is
+    internal unsigned long valueAt   // where its value starts (for LEN: after the length)
+    internal unsigned long valueEnd  // where it ends
+    internal unsigned int number
+    internal WireType wire
+
+    // A reader over all of `bytes`.
+    public constructor(string_view bytes) {
+        src = bytes
+        end = bytes.length
+        wire = WireType.Varint
+    }
+    // The current record's field number, wire type, and the offset of its tag.
+    public function Number(this) -> unsigned int {
+        return number
+    }
+    public function Wire(this) -> WireType {
+        return wire
+    }
+    public function Offset(this) -> unsigned long {
+        return tagAt
+    }
+    // Whether every record has been read.
+    public function AtEnd(this) -> bool {
+        return at >= end
+    }
+
+    // A varint at `p` (before `limit`); `p` moves past it.
+    function Varint(this, ref unsigned long p, unsigned long limit) -> unsigned long throws ReadError {
+        unsigned long start = p
+        unsigned long v = 0
+        unsigned long shift = 0
+        while (true) {
+            if (p >= limit) {
+                throw ReadError.Invalid(start, ErrorKind.TruncatedVarint)
+            }
+            unsigned long b = src[p] as unsigned long
+            p++
+            if (shift == 63 && b > 1) {
+                throw ReadError.Invalid(start, ErrorKind.VarintTooLong)  // the 10th byte: only bit 63 is left
+            }
+            v = v | ((b & 127) << shift)
+            if (b < 128) {
+                return v
+            }
+            shift += 7
+        }
+    }
+
+    // Moves to the next record and checks it whole. False at the end of the bytes.
+    public function Next(ref this) -> bool throws ReadError {
+        if (at < valueEnd) {
+            at = valueEnd
+        }
+        if (at >= end) {
+            return false
+        }
+        tagAt = at
+        unsigned long p = at
+        unsigned long tag = try Varint(ref p, end)
+        try CheckTag(tag, tagAt)
+        number = (tag >> 3) as unsigned int
+        unsigned long w = tag & 7
+        if (w == 0) {
+            wire = WireType.Varint
+            valueAt = p
+            try Varint(ref p, end)
+        } else if (w == 1) {
+            wire = WireType.I64
+            valueAt = p
+            if (end - p < 8) {
+                throw ReadError.Invalid(p, ErrorKind.Truncated)
+            }
+            p += 8
+        } else if (w == 2) {
+            wire = WireType.Len
+            unsigned long lenAt = p
+            unsigned long n = try Varint(ref p, end)
+            if (n > end - p) {
+                throw ReadError.Invalid(lenAt, ErrorKind.LengthPastEnd)
+            }
+            valueAt = p
+            p += n
+        } else if (w == 3) {
+            wire = WireType.StartGroup
+            valueAt = p
+            p = try SkipGroup(number, p)
+        } else if (w == 4) {
+            throw ReadError.Invalid(tagAt, ErrorKind.UnmatchedEndGroup)
+        } else if (w == 5) {
+            wire = WireType.I32
+            valueAt = p
+            if (end - p < 4) {
+                throw ReadError.Invalid(p, ErrorKind.Truncated)
+            }
+            p += 4
+        } else {
+            throw ReadError.Invalid(tagAt, ErrorKind.UnknownWireType)
+        }
+        valueEnd = p
+        at = p
+        return true
+    }
+
+    function CheckTag(this, unsigned long tag, unsigned long where) throws ReadError {
+        unsigned long field = tag >> 3
+        if (field == 0 || field > (MAX_FIELD as unsigned long)) {
+            throw ReadError.Invalid(where, ErrorKind.BadFieldNumber)
+        }
+    }
+
+    // The offset just past the end group that closes a group of field `field` whose contents start at `from`.
+    function SkipGroup(this, unsigned int field, unsigned long from) -> unsigned long throws ReadError {
+        unsigned int[64] numbers
+        numbers[0] = field
+        long depth = 1
+        unsigned long p = from
+        while (true) {
+            if (p >= end) {
+                throw ReadError.Invalid(p, ErrorKind.TruncatedVarint)  // the group never ends: a tag is missing
+            }
+            unsigned long here = p
+            unsigned long tag = try Varint(ref p, end)
+            try CheckTag(tag, here)
+            unsigned long w = tag & 7
+            unsigned int f = (tag >> 3) as unsigned int
+            if (w == 0) {
+                try Varint(ref p, end)
+            } else if (w == 1) {
+                if (end - p < 8) {
+                    throw ReadError.Invalid(p, ErrorKind.Truncated)
+                }
+                p += 8
+            } else if (w == 2) {
+                unsigned long lenAt = p
+                unsigned long n = try Varint(ref p, end)
+                if (n > end - p) {
+                    throw ReadError.Invalid(lenAt, ErrorKind.LengthPastEnd)
+                }
+                p += n
+            } else if (w == 3) {
+                if (depth >= MAX_GROUP_DEPTH) {
+                    throw ReadError.Invalid(here, ErrorKind.GroupTooDeep)
+                }
+                numbers[depth as unsigned long] = f
+                depth++
+            } else if (w == 4) {
+                if (numbers[(depth - 1) as unsigned long] != f) {
+                    throw ReadError.Invalid(here, ErrorKind.UnmatchedEndGroup)
+                }
+                depth--
+                if (depth == 0) {
+                    return p
+                }
+            } else if (w == 5) {
+                if (end - p < 4) {
+                    throw ReadError.Invalid(p, ErrorKind.Truncated)
+                }
+                p += 4
+            } else {
+                throw ReadError.Invalid(here, ErrorKind.UnknownWireType)
+            }
+        }
+    }
+
+    function Need(this, WireType w) throws ReadError {
+        if (wire != w) {
+            throw ReadError.Invalid(tagAt, ErrorKind.WrongWireType)
+        }
+    }
+    function Little(this, unsigned long n) -> unsigned long {
+        unsigned long v = 0
+        for i in 0..n {
+            v = v | ((src[valueAt + i] as unsigned long) << (8 * i))
+        }
+        return v
+    }
+
+    // VARINT values (Next has checked the varint).
+    public function ReadUInt64(this) -> unsigned long throws ReadError {
+        try Need(WireType.Varint)
+        unsigned long p = valueAt
+        return try Varint(ref p, valueEnd)
+    }
+    // uint32, int32 and enum: the low 32 bits, as the encoding page says a reader of a 32-bit field does.
+    public function ReadUInt32(this) -> unsigned int throws ReadError {
+        return (try ReadUInt64()) as unsigned int
+    }
+    public function ReadInt64(this) -> long throws ReadError {
+        return (try ReadUInt64()) as long
+    }
+    public function ReadInt32(this) -> int throws ReadError {
+        return ((try ReadUInt64()) as unsigned int) as int
+    }
+    public function ReadSInt64(this) -> long throws ReadError {
+        return UnZigZag64(try ReadUInt64())
+    }
+    public function ReadSInt32(this) -> int throws ReadError {
+        return UnZigZag32((try ReadUInt64()) as unsigned int)
+    }
+    // Any value other than 0 is true.
+    public function ReadBool(this) -> bool throws ReadError {
+        return (try ReadUInt64()) != 0
+    }
+    public function ReadEnum(this) -> int throws ReadError {
+        return try ReadInt32()
+    }
+
+    // I32 and I64 values.
+    public function ReadFixed32(this) -> unsigned int throws ReadError {
+        try Need(WireType.I32)
+        return Little(4) as unsigned int
+    }
+    public function ReadFixed64(this) -> unsigned long throws ReadError {
+        try Need(WireType.I64)
+        return Little(8)
+    }
+    public function ReadSFixed32(this) -> int throws ReadError {
+        return (try ReadFixed32()) as int
+    }
+    public function ReadSFixed64(this) -> long throws ReadError {
+        return (try ReadFixed64()) as long
+    }
+    public function ReadFloat(this) -> float throws ReadError {
+        return math.FromBits(try ReadFixed32())
+    }
+    public function ReadDouble(this) -> double throws ReadError {
+        return math.FromBits(try ReadFixed64())
+    }
+
+    // A LEN value's bytes (a view of the reader's bytes). Text is not checked for UTF-8 here.
+    public function ReadBytes(this) -> string_view throws ReadError {
+        try Need(WireType.Len)
+        return text.ByteRange(src, valueAt, valueEnd)
+    }
+    // A reader over an embedded message (a LEN value). Its errors give offsets in the same bytes as this reader's.
+    public function ReadMessage(this) -> Reader throws ReadError {
+        try Need(WireType.Len)
+        Reader r = Reader(src)
+        r.at = valueAt
+        r.end = valueEnd
+        r.valueEnd = valueAt
+        return r
+    }
+
+    // The values of a packed repeated varint field (or of one unpacked record of it: a reader takes both forms),
+    // added to `out` as 64-bit numbers (cut them to 32 bits for 32-bit fields, UnZigZag for sint).
+    public function ReadPackedVarints(this, ref List<unsigned long> out) throws ReadError {
+        if (wire == WireType.Varint) {
+            out.Push(try ReadUInt64())
+            return
+        }
+        try Need(WireType.Len)
+        unsigned long p = valueAt
+        while (p < valueEnd) {
+            out.Push(try Varint(ref p, valueEnd))
+        }
+    }
+    // The same for uint32 values (each cut to its low 32 bits).
+    public function ReadPackedUInt32(this, ref List<unsigned int> out) throws ReadError {
+        if (wire == WireType.Varint) {
+            out.Push(try ReadUInt32())
+            return
+        }
+        try Need(WireType.Len)
+        unsigned long p = valueAt
+        while (p < valueEnd) {
+            out.Push((try Varint(ref p, valueEnd)) as unsigned int)
+        }
+    }
+    // A packed fixed32/sfixed32/float field (or one I32 record), as the 32-bit patterns.
+    public function ReadPackedFixed32(this, ref List<unsigned int> out) throws ReadError {
+        if (wire == WireType.I32) {
+            out.Push(try ReadFixed32())
+            return
+        }
+        try Need(WireType.Len)
+        if ((valueEnd - valueAt) % 4 != 0) {
+            throw ReadError.Invalid(tagAt, ErrorKind.BadPackedLength)
+        }
+        unsigned long p = valueAt
+        while (p < valueEnd) {
+            unsigned long v = 0
+            for i in 0..(4 as unsigned long) {
+                v = v | ((src[p + i] as unsigned long) << (8 * i))
+            }
+            out.Push(v as unsigned int)
+            p += 4
+        }
+    }
+    // A packed fixed64/sfixed64/double field (or one I64 record), as the 64-bit patterns.
+    public function ReadPackedFixed64(this, ref List<unsigned long> out) throws ReadError {
+        if (wire == WireType.I64) {
+            out.Push(try ReadFixed64())
+            return
+        }
+        try Need(WireType.Len)
+        if ((valueEnd - valueAt) % 8 != 0) {
+            throw ReadError.Invalid(tagAt, ErrorKind.BadPackedLength)
+        }
+        unsigned long p = valueAt
+        while (p < valueEnd) {
+            unsigned long v = 0
+            for i in 0..(8 as unsigned long) {
+                v = v | ((src[p + i] as unsigned long) << (8 * i))
+            }
+            out.Push(v)
+            p += 8
+        }
+    }
+}
+
+// ---- reading without a schema, to look at a message
+
+// One record: its field number, wire type, offset, and its value (a VARINT's number, an I32's or I64's bits, or a LEN's
+// bytes; a group's bytes from after its start tag to its end tag).
+public struct Record {
+    public unsigned int number
+    public WireType wire
+    public unsigned long offset
+    public unsigned long value
+    public string bytes
+}
+
+// Every record of a message (not of the messages inside it: give a LEN record's bytes to Decode again for those).
+public function Decode(string_view message) -> List<Record> throws ReadError {
+    List<Record> out = List<Record>()
+    Reader r = Reader(message)
+    while (try r.Next()) {
+        Record rec = Record { number = r.number, wire = r.wire, offset = r.tagAt, value = 0, bytes = string() }
+        match (r.wire) {
+            Varint => rec.value = try r.ReadUInt64()
+            I64 => rec.value = try r.ReadFixed64()
+            I32 => rec.value = (try r.ReadFixed32()) as unsigned long
+            Len => rec.bytes.Append(try r.ReadBytes())
+            StartGroup => rec.bytes.Append(text.ByteRange(message, r.valueAt, r.valueEnd))
+            EndGroup => {}
+        }
+        out.Push(rec)
+    }
+    return out
+}
+
+// The records as text, one per line: "field 1 varint 150", "field 2 len 7 bytes 74657374696e67", "field 5 i32 0x...".
+public function Dump(string_view message) -> string throws ReadError {
+    string out = string()
+    var records = try Decode(message)
+    foreach (rec in records) {
+        out.Append($"field {rec.number} ")
+        match (rec.wire) {
+            Varint => out.Append($"varint {rec.value}")
+            I64 => out.Append($"i64 0x{rec.value:x16}")
+            I32 => out.Append($"i32 0x{rec.value:x8}")
+            Len => {
+                out.Append($"len {rec.bytes.Length()} bytes ")
+                out.Append(text.HexEncode(rec.bytes.AsStr()).AsStr())
+            }
+            StartGroup => {
+                out.Append($"group {rec.bytes.Length()} bytes ")
+                out.Append(text.HexEncode(rec.bytes.AsStr()).AsStr())
+            }
+            EndGroup => {}
+        }
+        out.PushByte(10)
+    }
+    return out
+}

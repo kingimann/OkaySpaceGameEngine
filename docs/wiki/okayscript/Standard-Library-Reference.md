@@ -34,6 +34,9 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.json](#okayjson)
 - [okay.jwt](#okayjwt)
 - [okay.binary](#okaybinary)
+- [okay.protobuf](#okayprotobuf)
+- [okay.tiles](#okaytiles)
+- [okay.mvt](#okaymvt)
 - [okay.math](#okaymath)
 - [okay.bigint](#okaybigint)
 - [okay.decimal](#okaydecimal)
@@ -3075,6 +3078,217 @@ try {
 at byte 3: not a decimal digit
 ```
 
+## okay.protobuf
+
+File: `okayscript/okay/protobuf.okay`; `import okay.protobuf`. **Implemented** (built and tested on linux-x64; nothing in it
+is target-specific). The Protocol Buffers wire format without a schema, written from the "Encoding" page of the Protocol Buffers
+documentation: records of a tag (field number << 3 | wire type) and a value; varints of 7 bits a byte, lowest first,
+at most 10 bytes; wire types 0 VARINT, 1 I64, 2 LEN, 5 I32 (3 and 4, groups, are deprecated: the reader skips a whole
+group and decodes none); negative `int32`/`int64` as 10-byte varints; ZigZag for `sint32`/`sint64`; field numbers 1 to
+2^29 - 1; packed repeated fields as one LEN record. The program knows its own message layout and calls the matching
+write or read for each field.
+
+`Writer` (its bytes are the public field `bytes`, or `AsStr()`). A field number of 0 or above `MAX_FIELD` panics (a
+mistake in the program).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `UInt64`, `UInt32`, `Int64`, `Int32`, `SInt64`, `SInt32`, `Bool`, `Enum` | `function UInt64(ref this, unsigned int field, unsigned long v)` (the value's own type for each) | one VARINT record |
+| `Fixed32`, `Fixed64`, `SFixed32`, `SFixed64`, `Float`, `Double` | `function Double(ref this, unsigned int field, double v)` | one I32 or I64 record (little-endian) |
+| `Bytes`, `String` | `function Bytes(ref this, unsigned int field, string_view v)` | one LEN record |
+| `Message` | `function Message(ref this, unsigned int field, Writer sub)` | another Writer's bytes as a LEN record |
+| `BeginMessage`, `EndMessage` | `function BeginMessage(ref this, unsigned int field)` | an embedded message written in place: its length goes in front at `EndMessage` (nothing is written twice); they nest. `EndMessage` with none open panics |
+| `BeginPacked`, `EndPacked`, `RawVarint`, `RawFixed32`, `RawFixed64` | | a packed field written value by value |
+| `PackedUInt64`, `PackedUInt32`, `PackedInt64`, `PackedInt32`, `PackedSInt64`, `PackedSInt32`, `PackedFixed32`, `PackedFixed64`, `PackedFloat`, `PackedDouble` | `function PackedUInt32(ref this, unsigned int field, unsigned int[] values)` | one packed LEN record (nothing for no values) |
+| `Tag`, `Clear`, `Length`, `OpenCount` | | a tag alone; empty the writer (keeps its room); its size; open `BeginMessage`s |
+
+`Reader` over a `string_view`. `Next` checks each record whole before anything is read from it, so no input makes it
+panic or read outside the bytes; every mistake is a `ReadError` with the byte offset.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Reader` | `Reader(string_view bytes)` | a reader over a whole message | |
+| `Next` | `function Next(ref this) -> bool throws ReadError` | moves to the next record (past an unread value: that is how unknown fields are skipped); false at the end | truncated or too-long varints, a length past the end, a cut fixed value, wire type 6 or 7, field 0 or above 2^29 - 1, an end group with no matching start, groups over 64 deep |
+| `Number`, `Wire`, `Offset`, `AtEnd` | | the record's field number, `WireType`, the offset of its tag; whether all is read | |
+| `ReadUInt64`, `ReadUInt32`, `ReadInt64`, `ReadInt32`, `ReadSInt64`, `ReadSInt32`, `ReadBool`, `ReadEnum` | `function ReadUInt64(this) -> unsigned long throws ReadError` | a VARINT value (the 32-bit ones keep the low 32 bits) | `WrongWireType` for another wire type |
+| `ReadFixed32`, `ReadFixed64`, `ReadSFixed32`, `ReadSFixed64`, `ReadFloat`, `ReadDouble` | | an I32 or I64 value | `WrongWireType` |
+| `ReadBytes` | `function ReadBytes(this) -> string_view throws ReadError` | a LEN value's bytes (a view of the input; not checked as UTF-8) | `WrongWireType` |
+| `ReadMessage` | `function ReadMessage(this) -> Reader throws ReadError` | a reader over an embedded message; its errors keep the outer offsets | `WrongWireType` |
+| `ReadPackedVarints`, `ReadPackedUInt32`, `ReadPackedFixed32`, `ReadPackedFixed64` | `function ReadPackedVarints(this, ref List<unsigned long> out) throws ReadError` | a packed field's values added to `out`; an unpacked record of the same field gives its one value | truncated varint; `BadPackedLength` (fixed sizes) |
+| `Decode`, `Dump` | `function Decode(string_view message) -> List<Record> throws ReadError` | every record (number, wire type, offset, value or bytes), and the same as text, one line each, to look at a message | as `Next` |
+| `ZigZag32`, `ZigZag64`, `UnZigZag32`, `UnZigZag64`, `VarintSize`, `AppendVarint` | | the encodings on their own | |
+| `ReadError`, `ErrorKind`, `Describe`, `KindText` | `enum ReadError { Invalid(unsigned long offset, ErrorKind kind) }` | "byte N: what was wrong" | |
+
+```okayscript run
+import okay.protobuf
+import okay.text
+
+var w = protobuf.Writer()
+w.UInt64(1, 150)
+w.String(2, "testing")
+w.BeginMessage(3)
+w.SInt32(1, -2)
+w.EndMessage()
+print(text.HexEncode(w.AsStr()))
+try {
+    var r = protobuf.Reader(w.AsStr())
+    while (try r.Next()) {
+        if (r.Number() == 1) {
+            print("id", try r.ReadUInt64())
+        } else if (r.Number() == 2) {
+            print("name", try r.ReadBytes())
+        } else {
+            print("skipped field", r.Number(), "at byte", r.Offset())
+        }
+    }
+    var cut = protobuf.Reader("\x12\x07test")
+    while (try cut.Next()) {}
+} catch (protobuf.ReadError e) {
+    print(protobuf.Describe(e))
+}
+```
+
+```output
+089601120774657374696e671a020803
+id 150
+name testing
+skipped field 3 at byte 12
+byte 1: a length is more than the bytes left
+```
+
+Tests: `run/protobuf_wire` (the Encoding page's examples, boundary values, ZigZag, every writer, in-place and separate
+sub-messages), `run/protobuf_read` (the examples read back, packed and unpacked, groups skipped, every error with its
+offset, 2000 random records written and read back).
+
+## okay.tiles
+
+File: `okayscript/okay/tiles.okay`; `import okay.tiles`. **Implemented** (built and tested on linux-x64; nothing in it
+is target-specific). Web Mercator (EPSG:3857: a sphere of radius 6378137 m) and the XYZ tile grid of web maps, written
+from the EPSG:3857 definition, the OpenStreetMap wiki page "Slippy map tilenames" and the Bing Maps "Tile System"
+article (quadkeys). Zoom z has 2^z x 2^z tiles, x from 0 at 180 degrees west, y from 0 at the north edge; zoom levels
+are 0 to 30. Wherever a tile is found, latitudes are clamped to +-`MAX_LATITUDE` (85.0511287798 degrees, where the
+map is square) and longitudes to +-180, so every point falls in a tile (a point on an edge takes the tile east or south
+of it; the last row and column take the grid's edges). Tile-taking functions check the tile is on its grid.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Tile` | `struct Tile { int z, long x, long y }` | a tile; prints as `z/x/y`; `Equals` and `Hash` (a `Map` key) | |
+| `Bounds` | `struct Bounds { double west, south, east, north }` | an area in degrees, or in metres (west the smallest x, south the smallest y) | |
+| `LonLatToMeters`, `MetersToLonLat` | `function LonLatToMeters(double lon, double lat) -> (double, double)` | degrees to EPSG:3857 metres (latitude clamped) and back | |
+| `TileAt`, `TileAtMeters` | `function TileAt(double lon, double lat, int z) -> Tile throws TileError` | the tile holding a point | `BadZoom`, `BadCoordinate` (NaN, infinite) |
+| `FractionalTile`, `FractionalTileMeters` | `function FractionalTile(double lon, double lat, int z) -> (double, double) throws TileError` | the point on the grid in tiles, 0 to 2^z each way | as `TileAt` |
+| `TileBounds`, `TileMeters` | `function TileBounds(Tile t) -> Bounds throws TileError` | a tile's edges in degrees, in metres | `BadTile`, `BadZoom` |
+| `Key`, `ParseKey` | `function ParseKey(string_view key) -> Tile throws TileError` | `"z/x/y"` and back | `BadKey` (byte offset), `BadZoom`, `BadTile` |
+| `Quadkey`, `QuadkeyToTile` | `function Quadkey(Tile t) -> string throws TileError` | the Bing quadkey (tile 3,5 at level 3 is `"213"`; zoom 0 is `""`) and back | `BadQuadkey` (offset of a character not 0-3, or more than 30) |
+| `Parent`, `Children`, `Ancestor` | `function Children(Tile t) -> Tile[4] throws TileError` | one level up; the four one level down in quadkey order; the tile at a lower zoom that holds it | `BadZoom` at the top or bottom of the tree |
+| `Covering`, `CoveringMeters` | `function Covering(Bounds box, int z) -> TileRange throws TileError` | the tiles of zoom z over a box, as a `TileRange` (`Count()`, `foreach`, row by row; `minX` ... `maxY`); a box ending exactly on a tile edge does not take the tile past it | `BadBounds` (west > east or south > north: a box across 180 degrees is two boxes), `BadCoordinate`, `BadZoom` |
+| `CoveringList` | `function CoveringList(Bounds box, int z, unsigned long cap) -> List<Tile> throws TileError` | the same as a list | `TooManyTiles(count, cap)` before anything is made |
+| `GridOf` | `function GridOf(Tile t, unsigned int extent) -> Grid throws TileError` | a tile's own grid of extent x extent units, y down (vector tiles use 4096) | `BadExtent` (not 1 to 2^20), `BadTile` |
+| `Grid.Local`, `LocalFraction`, `LocalMeters`, `ToLonLat` | `function Local(this, double lon, double lat) -> (long, long)` | a point's whole-number coordinates in the tile (rounded; points outside the tile go below 0 or past extent), unrounded, from metres; and back to degrees | |
+| `Check`, `CheckZoom`, `TilesPerSide`, `ClampLatitude` | | the checks and the grid's size on their own | |
+| `TileError`, `Describe` | `enum TileError { BadZoom(long), BadTile(int, long, long), BadCoordinate, BadBounds, BadQuadkey(unsigned long), BadKey(unsigned long), TooManyTiles(unsigned long, unsigned long), BadExtent(unsigned int) }` | the mistake in words | |
+
+Constants: `EARTH_RADIUS` (6378137.0), `HALF_WORLD` (pi times it: 20037508.342789244 m), `MAX_LATITUDE`, `MAX_ZOOM` (30).
+
+```okayscript run
+import okay.tiles
+
+try {
+    var t = try tiles.TileAt(-79.3832, 43.6532, 10)
+    print(t, try tiles.Quadkey(t), try tiles.Parent(t))
+    var b = try tiles.TileBounds(t)
+    print($"west {b.west:.4} north {b.north:.4}")
+    var g = try tiles.GridOf(t, 4096)
+    print(g.Local(-79.3832, 43.6532))
+    var (x, y) = tiles.LonLatToMeters(-79.3832, 43.6532)
+    print($"{x:.1} {y:.1}")
+    print(try tiles.QuadkeyToTile("213"))
+    print(try tiles.TileAt(0.0, 0.0, 31))
+} catch (tiles.TileError e) {
+    print(tiles.Describe(e))
+}
+```
+
+```output
+10/286/373 0302231312 9/143/186
+west -79.4531 north 43.8345
+(815, 2924)
+-8836897.4 5411930.0
+3/3/5
+zoom 31 is outside 0 to 30, or past the top or bottom of the tile tree
+```
+
+Tests: `run/tiles_grid` (hand-worked tiles, metres and bounds, the Bing quadkey example, tile-local coordinates, the
+grid's edges at zoom 0, 1 and 30, coverings, every error, and 3000 random points checked against their tiles).
+
+## okay.mvt
+
+File: `okayscript/okay/mvt.okay`; `import okay.mvt` (it uses [okay.protobuf](#okayprotobuf)). **Implemented** (built
+and tested on linux-x64; nothing in it is target-specific). Mapbox Vector Tiles, written from the Mapbox Vector Tile
+Specification 2.1: a tile's layers (name, features, keys, values, extent, version 2), features (optional id, tags,
+type, geometry) and values (string, float, double, int64, uint64, sint64, bool); geometry as MoveTo/LineTo/ClosePath
+commands with ZigZag-encoded differences from a cursor, in whole-number tile coordinates (x right, y down). An exterior
+ring has a positive area by the surveyor's formula (it looks clockwise with y down), an interior ring a negative one.
+The writer takes coordinates already in tile space (`okay.tiles` `Grid.Local` makes them) and does not clip or simplify.
+It does what the specification says an encoder must or should: drops repeated consecutive points and a ring's closing
+point, drops lines of fewer than 2 points and rings of fewer than 3 points or of no area (and the holes of a dropped
+exterior ring), turns each ring to its role's winding, and keeps each key and value once per layer.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Point` | `struct Point { int x, int y }` | a point on the tile's grid | |
+| `Value` | `enum Value { Text(string s), Float(float f), Double(double d), Int(long i), UInt(unsigned long u), SInt(long z), Bool(bool b) }` | a property's value (`Int` is int64, `SInt` sint64) | |
+| `GeomType` | `enum GeomType : unsigned int { Unknown, Point, LineString, Polygon }` | the feature types (0 to 3) | |
+| `Feature` | `mvt.Feature()`; fields `hasId`, `id`, `type`, `parts` (`List<List<Point>>`), `exterior` (`List<bool>`), `keys`, `values` | a feature; `parts` holds all points in one part, or one part per line or ring; `exterior` says which rings are exterior | |
+| `Feature.AddPoint`, `AddLine`, `AddPolygon`, `AddHole` | `function AddPolygon(ref this, Point[] ring)` | geometry (several of one kind make a multi-geometry; a hole belongs to the polygon before it) | |
+| `Feature.SetId`, `Set`, `Get` | `function Set(ref this, string_view key, Value v)`, `function Get(this, string_view key) -> Value?` | the id; a property; a property's value | |
+| `LayerBuilder` | `LayerBuilder(string_view name, unsigned int extent = 4096)` | a layer being built; `FeatureCount`, `KeyCount`, `ValueCount` | |
+| `LayerBuilder.Add` | `function Add(ref this, Feature f) throws BuildError` | encodes the feature into the layer | `MixedGeometry`, `HoleWithoutPolygon`, `EmptyGeometry` (nothing left to write), `CoordinateOutOfRange` (beyond +-2^29); nothing is added |
+| `TileBuilder` | `TileBuilder()`; `function AddLayer(ref this, LayerBuilder layer) throws BuildError`; `AsStr()`, `Length()` | the tile's bytes, layer by layer | `EmptyLayer`, `DuplicateLayer` (a name used twice), `BadExtent` (0) |
+| `Decode` | `function Decode(string_view bytes) -> Tile throws DecodeError` | `Tile { List<Layer> layers }`, `Layer { name, version, extent, features }`, each `Feature` with its points (rings without the closing point), ring roles from their areas, and properties; unknown fields are skipped | `DecodeError.Wire` (okay.protobuf's error), or `Invalid(offset, reason)`: an unknown command id, a count past the end, a ClosePath with a count other than 1, a MoveTo or LineTo of count 0, geometry that breaks its type's rules, a first ring that is not exterior, coordinates past 32 bits, an unknown value type or a value with no type or two, tags not in pairs or past the keys or values, no geometry, a geometry type above 3, a layer with no name, a version other than 1 or 2, extent 0, two layers of one name |
+| `RingArea2`, `Command` | `function RingArea2(Point[] ring) -> long` | twice a ring's signed area (surveyor's formula; positive is exterior); a command integer | |
+| `BuildError`, `DescribeBuild`, `DecodeError`, `Describe` | | the mistakes in words | |
+
+```okayscript run
+import okay.mvt
+import okay.text
+
+var park = mvt.Feature()
+mvt.Point[4] ring = [mvt.Point { x = 3, y = 6 }, mvt.Point { x = 20, y = 34 }, mvt.Point { x = 8, y = 12 }, mvt.Point { x = 3, y = 6 }]
+park.AddPolygon(ring)  // given anticlockwise and closed: the writer turns it and drops the closing point
+park.SetId(42)
+park.Set("name", mvt.Value.Text(string("park")))
+var layer = mvt.LayerBuilder("parks")
+var tile = mvt.TileBuilder()
+try {
+    try layer.Add(park)
+    try tile.AddLayer(layer)
+} catch (mvt.BuildError e) {
+    print(mvt.DescribeBuild(e))
+}
+print(text.HexEncode(tile.AsStr()))
+try {
+    var t = try mvt.Decode(tile.AsStr())
+    ref var f = t.layers.At(0).features.At(0)
+    print(t.layers[0].name, f.type, f.id, f.parts[0], f.exterior[0], f.Get("name"))
+    var broken = try mvt.Decode("\x1a\x05\x0a\x01")
+    print(broken.layers.Length())
+} catch (mvt.DecodeError e) {
+    print(mvt.Describe(e))
+}
+```
+
+```output
+1a2f0a057061726b731213082a120200001803220909060c120a0c182c0f1a046e616d6522060a047061726b2880207802
+parks Polygon 42 [(3, 6), (8, 12), (20, 34)] true Has(Text(park))
+byte 1: a length is more than the bytes left
+```
+
+Tests: `run/mvt_encode` (the specification's geometry examples to the exact command integers, a whole tile worked by
+hand, cleaning and turning of rings and lines, key and value de-duplication, what the writer refuses), `run/mvt_decode`
+(the examples read back with properties and ring roles, 400 random features written and read back, 32 malformed
+tiles with their errors, and the defaults and skipped extensions).
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3127,6 +3341,10 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 - Design: `docs/scripting/okayscript_systems_design.md` sections 8, 22, 24 (okay.math), 28 (okay.os, okay.fs), 30
   (okay.sync, okay.thread), 35 (IoError), 43 (`float` math), 62 (okay.dynamic), 67 (okay.meta), 68 (okay.json,
   okay.binary).
+- `okayscript/okay/protobuf.okay`: written from the Protocol Buffers documentation, "Encoding" (wire format).
+- `okayscript/okay/tiles.okay`: written from the EPSG:3857 definition, the OpenStreetMap wiki "Slippy map tilenames"
+  and the Bing Maps "Tile System" article (quadkeys).
+- `okayscript/okay/mvt.okay`: written from the Mapbox Vector Tile Specification, version 2.1.
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
   `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).
 - `okayscript/okay/jwt.okay`: written from RFC 7519 (JWT), RFC 7515 (JWS, sections 2, 4.1, 5 and 7.1, appendix A.1)

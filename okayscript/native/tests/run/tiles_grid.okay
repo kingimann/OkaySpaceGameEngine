@@ -1,0 +1,227 @@
+module tiles_grid
+import okay.tiles
+import okay.random
+import okay.math
+
+// okay.tiles: Web Mercator and the XYZ tile grid. Expected values worked by hand from the formulas of the OSM wiki
+// page "Slippy map tilenames", EPSG:3857 and the Bing Maps "Tile System" article:
+//
+// - lon 0, lat 0 at zoom 1: x = (0 + 180) / 360 * 2 = 1; ln(tan 0 + sec 0) = ln 1 = 0, so y = (1 - 0) / 2 * 2 = 1:
+//   tile 1/1/1 (the point is on the corner of four tiles and takes the one east and south of it). At zoom 0: 0/0/0.
+// - Toronto City Hall, lon -79.3832, lat 43.6532, zoom 10 (n = 1024):
+//   x = (-79.3832 + 180) / 360 * 1024 = 100.6168 / 360 * 1024 = 286.198898 -> column 286;
+//   lat in radians 0.761892; tan = 0.954059; sec = 1 / cos = 1.382110; ln(0.954059 + 1.382110) = ln 2.336170 = 0.848513;
+//   / pi = 0.270090; (1 - 0.270090) / 2 = 0.364955; * 1024 = 373.713936 -> row 373: tile 10/286/373.
+//   In metres: x = 6378137 * -79.3832 * pi / 180 = -8836897.40; y = 6378137 * ln(tan(pi/4 + lat/2)) = 5411930.00.
+// - Tile 10/286/373's edges: west 286 / 1024 * 360 - 180 = -79.453125, east 287 / 1024 * 360 - 180 = -79.1015625;
+//   north atan(sinh(pi * (1 - 2 * 373 / 1024))) = atan(sinh(pi * 0.271484375)) = atan(0.960123) = 43.834527 degrees,
+//   south (row 374) 43.580391. In metres the tile is 2 * 20037508.342789 / 1024 = 39135.758482 wide: west
+//   -20037508.342789 + 286 * 39135.758482 = -8844681.42, east -8805545.66, south 20037508.342789 - 374 * 39135.758482
+//   = 5400734.67, north 5439870.43.
+// - The Toronto point inside that tile with extent 4096: (286.198898 - 286) * 4096 = 814.69 -> 815, (373.713936 - 373)
+//   * 4096 = 2924.28 -> 2924. The tile's north-west corner is (0, 0) and its south-east corner (4096, 4096).
+// - Quadkeys (Bing): tile x 3 = 011, y 5 = 101 at level 3: digits (0 + 2*1), (1 + 2*0), (1 + 2*1) = "213".
+// - Edges: lat +-90 clamps to +-85.0511287798, the grid's top and bottom; lon 180 is the east edge, which the last
+//   column takes; zoom 30 has 2^30 = 1073741824 tiles a side.
+// Then 3000 random points (okay.random.Rng seed 77) at random zooms: the tile's bounds hold the point, quadkeys and
+// keys read back, the parent holds the child; the count of failures must be 0.
+
+function Show(tiles.Bounds b) {
+    print($"W {b.west:.6} S {b.south:.6} E {b.east:.6} N {b.north:.6}")
+}
+
+function ShowM(tiles.Bounds b) {
+    print($"W {b.west:.2} S {b.south:.2} E {b.east:.2} N {b.north:.2}")
+}
+
+function Expect(string_view name, string_view got) {
+    print($"{name}: {got}")
+}
+
+function Fail(string_view name, tiles.TileError e) {
+    print($"{name}: {tiles.Describe(e)}")
+}
+
+function Basics() throws tiles.TileError {
+    print(try tiles.TileAt(0.0, 0.0, 1))
+    print(try tiles.TileAt(0.0, 0.0, 0))
+    var t = try tiles.TileAt(-79.3832, 43.6532, 10)
+    print(t, tiles.Key(t))
+    var (fx, fy) = try tiles.FractionalTile(-79.3832, 43.6532, 10)
+    print($"{fx:.6} {fy:.6}")
+    var (mx, my) = tiles.LonLatToMeters(-79.3832, 43.6532)
+    print($"{mx:.2} {my:.2}")
+    var (lon, lat) = tiles.MetersToLonLat(mx, my)
+    print($"{lon:.9} {lat:.9}")
+    print(try tiles.TileAtMeters(mx, my, 10))
+    Show(try tiles.TileBounds(t))
+    ShowM(try tiles.TileMeters(t))
+    Show(try tiles.TileBounds(tiles.Tile { z = 0, x = 0, y = 0 }))
+    ShowM(try tiles.TileMeters(tiles.Tile { z = 0, x = 0, y = 0 }))
+    print($"{tiles.MAX_LATITUDE:.10} {tiles.HALF_WORLD:.6}")
+    var (topX, topY) = tiles.LonLatToMeters(180.0, 90.0)
+    print($"{topX:.6} {topY:.6}")
+
+    // the tile's own grid
+    var g = try tiles.GridOf(t, 4096)
+    print(g.Local(-79.3832, 43.6532))
+    var b = try tiles.TileBounds(t)
+    print(g.Local(b.west, b.north), g.Local(b.east, b.south))
+    print(g.Local(-79.5, 43.9))  // west and north of the tile: below 0
+    var (bl, bt) = g.ToLonLat(815.0, 2924.0)
+    print($"{bl:.4} {bt:.4}")
+    var tm = try tiles.TileMeters(t)
+    print(g.LocalMeters(tm.west, tm.north), g.LocalMeters(tm.east, tm.south))
+
+    // quadkeys
+    print(try tiles.Quadkey(tiles.Tile { z = 3, x = 3, y = 5 }))
+    print(try tiles.QuadkeyToTile("213"))
+    print($"[{try tiles.Quadkey(tiles.Tile { z = 0, x = 0, y = 0 })}]", try tiles.QuadkeyToTile(""))
+    print(try tiles.Quadkey(t))
+
+    // the tree
+    print(try tiles.Parent(t), try tiles.Ancestor(t, 3), try tiles.Ancestor(t, 10))
+    var kids = try tiles.Children(tiles.Tile { z = 3, x = 3, y = 5 })
+    print(kids[0], kids[1], kids[2], kids[3])
+    print(try tiles.Quadkey(kids[0]), try tiles.Quadkey(kids[3]))
+
+    // edges
+    print(try tiles.TileAt(-180.0, 90.0, 1), try tiles.TileAt(180.0, -90.0, 1), try tiles.TileAt(500.0, -1000.0, 2))
+    print(try tiles.TileAt(180.0, -90.0, 30), try tiles.TileAt(-180.0, 90.0, 30))
+    print(try tiles.TileAt(0.0, 0.0, 30))
+    var (ex, ey) = try tiles.FractionalTile(180.0, 90.0, 3)
+    print(ex, ey)
+    print(try tiles.TilesPerSide(30), try tiles.TilesPerSide(0))
+    Show(try tiles.TileBounds(tiles.Tile { z = 30, x = 1073741823, y = 0 }))
+
+    // keys
+    print(try tiles.ParseKey("15/9156/11966"), try tiles.ParseKey("0/0/0"))
+
+    // covering
+    var all = try tiles.Covering(tiles.Bounds { west = -180.0, south = -90.0, east = 180.0, north = 90.0 }, 2)
+    print(all.Count(), all.minX, all.minY, all.maxX, all.maxY)
+    var edge = try tiles.Covering(tiles.Bounds { west = 0.0, south = 0.0, east = 90.0, north = 0.0 }, 2)
+    print(edge.Count(), edge.minX, edge.minY, edge.maxX, edge.maxY)
+    var city = try tiles.CoveringList(tiles.Bounds { west = -79.6, south = 43.58, east = -79.1, north = 43.85 }, 12, 100)
+    print(city.Length(), city[0], city[city.Length() - 1])
+    var one = try tiles.Covering(tiles.Bounds { west = -79.3832, south = 43.6532, east = -79.3832, north = 43.6532 }, 17)
+    foreach (x in one) {
+        print("point box:", x)
+    }
+    var exact = try tiles.CoveringMeters(try tiles.TileMeters(t), 10)
+    print("tile's own box:", exact.Count(), exact.minX, exact.minY)
+    var sub = try tiles.CoveringMeters(try tiles.TileMeters(t), 12)
+    print("at zoom 12:", sub.Count(), sub.minX, sub.minY, sub.maxX, sub.maxY)
+}
+
+function Errors() {
+    try { print(try tiles.TileAt(0.0, 0.0, 31)) } catch (tiles.TileError e) { Fail("zoom 31", e) }
+    try { print(try tiles.TileAt(0.0, 0.0, -1)) } catch (tiles.TileError e) { Fail("zoom -1", e) }
+    try { print(try tiles.TileAt(math.NAN, 0.0, 3)) } catch (tiles.TileError e) { Fail("NaN", e) }
+    try { print(try tiles.TileAt(0.0, math.INF, 3)) } catch (tiles.TileError e) { Fail("inf", e) }
+    try { print(try tiles.TileBounds(tiles.Tile { z = 2, x = 4, y = 0 })) } catch (tiles.TileError e) { Fail("x 4 at zoom 2", e) }
+    try { print(try tiles.TileMeters(tiles.Tile { z = 2, x = 0, y = -1 })) } catch (tiles.TileError e) { Fail("y -1", e) }
+    try { print(try tiles.Quadkey(tiles.Tile { z = 40, x = 0, y = 0 })) } catch (tiles.TileError e) { Fail("zoom 40 quadkey", e) }
+    try { print(try tiles.QuadkeyToTile("2104")) } catch (tiles.TileError e) { Fail("quadkey 2104", e) }
+    try { print(try tiles.QuadkeyToTile("0123012301230123012301230123012")) } catch (tiles.TileError e) { Fail("31 digits", e) }
+    try { print(try tiles.Parent(tiles.Tile { z = 0, x = 0, y = 0 })) } catch (tiles.TileError e) { Fail("parent of 0/0/0", e) }
+    try {
+        var k = try tiles.Children(tiles.Tile { z = 30, x = 0, y = 0 })
+        print(k[0])
+    } catch (tiles.TileError e) {
+        Fail("children at 30", e)
+    }
+    try { print(try tiles.Ancestor(tiles.Tile { z = 3, x = 0, y = 0 }, 4)) } catch (tiles.TileError e) { Fail("ancestor below", e) }
+    try { print(try tiles.ParseKey("15/9156")) } catch (tiles.TileError e) { Fail("key 15/9156", e) }
+    try { print(try tiles.ParseKey("a/1/1")) } catch (tiles.TileError e) { Fail("key a/1/1", e) }
+    try { print(try tiles.ParseKey("1/1/1/")) } catch (tiles.TileError e) { Fail("key 1/1/1/", e) }
+    try { print(try tiles.ParseKey("31/0/0")) } catch (tiles.TileError e) { Fail("key 31/0/0", e) }
+    try { print(try tiles.ParseKey("2/4/0")) } catch (tiles.TileError e) { Fail("key 2/4/0", e) }
+    try { print(try tiles.ParseKey("1/99999999999999999999/0")) } catch (tiles.TileError e) { Fail("key huge", e) }
+    try { print(try tiles.ParseKey("")) } catch (tiles.TileError e) { Fail("empty key", e) }
+    var world = tiles.Bounds { west = -180.0, south = -90.0, east = 180.0, north = 90.0 }
+    try { print(try tiles.CoveringList(world, 2, 10)) } catch (tiles.TileError e) { Fail("cap 10", e) }
+    try {
+        var r = try tiles.Covering(tiles.Bounds { west = 10.0, south = 0.0, east = -10.0, north = 1.0 }, 2)
+        print(r.Count())
+    } catch (tiles.TileError e) {
+        Fail("west > east", e)
+    }
+    try {
+        var r = try tiles.Covering(tiles.Bounds { west = 0.0, south = 0.0, east = 1.0, north = math.NAN }, 2)
+        print(r.Count())
+    } catch (tiles.TileError e) {
+        Fail("NaN box", e)
+    }
+    try {
+        var g = try tiles.GridOf(tiles.Tile { z = 1, x = 0, y = 0 }, 0)
+        print(g.extent)
+    } catch (tiles.TileError e) {
+        Fail("extent 0", e)
+    }
+}
+
+function RoundTrips() -> long throws tiles.TileError {
+    var rng = random.Rng(77)
+    long bad = 0
+    for i in 0..(3000 as unsigned long) {
+        double lon = rng.RangeF64(-180.0, 180.0)
+        double lat = rng.RangeF64(-85.0, 85.0)
+        int z = rng.RangeI32(0, 30)
+        var t = try tiles.TileAt(lon, lat, z)
+        var b = try tiles.TileBounds(t)
+        double eps = 0.000000001
+        if (lon < b.west - eps || lon > b.east + eps || lat < b.south - eps || lat > b.north + eps) {
+            bad++
+        }
+        var (mx, my) = tiles.LonLatToMeters(lon, lat)
+        var m = try tiles.TileMeters(t)
+        double meps = 0.0001
+        if (mx < m.west - meps || mx > m.east + meps || my < m.south - meps || my > m.north + meps) {
+            bad++
+        }
+        var (lon2, lat2) = tiles.MetersToLonLat(mx, my)
+        if (math.Abs(lon2 - lon) > 0.000000001 || math.Abs(lat2 - lat) > 0.000000001) {
+            bad++
+        }
+        string q = try tiles.Quadkey(t)
+        if (q.Length() != (z as unsigned long) || !(try tiles.QuadkeyToTile(q.AsStr())).Equals(t)) {
+            bad++
+        }
+        string k = tiles.Key(t)
+        if (!(try tiles.ParseKey(k.AsStr())).Equals(t)) {
+            bad++
+        }
+        if (z > 0) {
+            var p = try tiles.Parent(t)
+            var kids = try tiles.Children(p)
+            bool found = false
+            foreach (c in kids) {
+                found = found || c.Equals(t)
+            }
+            if (!found || !(try tiles.TileAt(lon, lat, z - 1)).Equals(p)) {
+                bad++
+            }
+        }
+        var g = try tiles.GridOf(t, 4096)
+        var (px, py) = g.Local(lon, lat)
+        if (px < 0 || px > 4096 || py < 0 || py > 4096) {
+            bad++
+        }
+    }
+    return bad
+}
+
+function main() {
+    try {
+        try Basics()
+    } catch (tiles.TileError e) {
+        Fail("basics", e)
+    }
+    Errors()
+    try {
+        print("random points, failures:", try RoundTrips())
+    } catch (tiles.TileError e) {
+        Fail("round trips", e)
+    }
+}

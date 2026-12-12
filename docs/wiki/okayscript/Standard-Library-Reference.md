@@ -3659,7 +3659,11 @@ import okay.web.websocket as socket
 try {
     socket.Client s = try socket.Dial("/chat")
     s.OnOpen(own () => {
-        s.SendText("hello") catch web.Log("not open")
+        try {
+            try s.SendText("hello")
+        } catch (websocket.WsError e) {
+            web.Log(websocket.ErrorText(e).AsStr())
+        }
     })
     s.OnMessage(own (websocket.Message m) => {
         if (m.kind == websocket.Kind.Close) {

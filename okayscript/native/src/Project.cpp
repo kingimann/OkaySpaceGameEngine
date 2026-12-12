@@ -371,6 +371,8 @@ struct Project {
     bool release = false, freestanding = false;
     std::string target, output, entry, registry;
     std::vector<std::string> libraryPaths;  // [build] library_paths: folders searched for imports, absolute
+    bool workspace = false;                 // a [workspace] file: no project of its own, only members
+    std::vector<fs::path> members;          // [workspace] members, absolute and normal
     std::vector<Dependency> deps;
 };
 
@@ -421,10 +423,47 @@ bool LoadProject(const fs::path& root, Project& p, std::string& error) {
     }
     const std::string at = file.generic_string() + ": ";
     for (const auto& kv : *doc.AsMap())
-        if (kv.first != "project" && kv.first != "build" && kv.first != "registry" && kv.first != "dependencies") {
-            error = at + "unknown table [" + kv.first + "] (known: project, build, registry, dependencies)";
+        if (kv.first != "project" && kv.first != "build" && kv.first != "registry" && kv.first != "dependencies" &&
+            kv.first != "workspace") {
+            error = at + "unknown table [" + kv.first + "] (known: project, build, registry, dependencies, workspace)";
             return false;
         }
+    if (const Value* ws = Field(doc, "workspace")) {
+        // a workspace: the projects it holds, and a registry they share; nothing of its own to build
+        for (const auto& kv : *doc.AsMap())
+            if (kv.first != "workspace" && kv.first != "registry") {
+                error = at + "a [workspace] file has only [workspace] and [registry] (found [" + kv.first + "])";
+                return false;
+            }
+        const Value* members = Field(*ws, "members");
+        if (!members || !members->IsArray() || members->AsArray()->empty()) {
+            error = at + "workspace.members must list the member project folders";
+            return false;
+        }
+        for (const auto& kv : *ws->AsMap())
+            if (kv.first != "members") {
+                error = at + "unknown key workspace." + kv.first + " (known: members)";
+                return false;
+            }
+        for (const Value& m : *members->AsArray()) {
+            std::error_code ec;
+            if (!m.IsString() || !fs::is_regular_file(root / m.AsString() / kProjectFile, ec)) {
+                error = at + "workspace member " + (m.IsString() ? m.AsString() : std::string("?")) +
+                        " is not a folder with an okayscript.toml";
+                return false;
+            }
+            p.members.push_back(fs::weakly_canonical(root / m.AsString(), ec));
+        }
+        p.workspace = true;
+        if (const Value* r = Field(doc, "registry")) {
+            if (!TakeString(*r, "folder", p.registry, why, "registry")) {
+                error = at + why;
+                return false;
+            }
+            if (!p.registry.empty() && fs::path(p.registry).is_relative()) p.registry = (root / p.registry).generic_string();
+        }
+        return true;
+    }
     const Value* proj = Field(doc, "project");
     if (!proj || !proj->IsMap()) {
         error = at + "no [project] table";
@@ -1092,9 +1131,34 @@ void AddEnvironmentPaths(PackagePaths& paths) {
     }
 }
 
+// The workspace that lists `root` as a member: the nearest folder above it whose okayscript.toml has [workspace] with
+// it among the members. False when there is none.
+bool FindWorkspace(const fs::path& root, Project& ws) {
+    std::error_code ec;
+    const fs::path self = fs::weakly_canonical(root, ec);
+    for (fs::path d = self.parent_path(); !d.empty(); d = d.parent_path()) {
+        if (fs::is_regular_file(d / kProjectFile, ec)) {
+            std::string error;
+            Project w;
+            if (LoadProject(d, w, error) && w.workspace &&
+                std::find(w.members.begin(), w.members.end(), self) != w.members.end()) {
+                ws = w;
+                return true;
+            }
+        }
+        if (d == d.parent_path()) break;
+    }
+    return false;
+}
+
 // Resolves the project's packages, unpacks the archives that are not unpacked yet (or changed), writes the lock file
 // when it changed, and sets the import search to the project and its packages.
-bool PrepareProject(const Project& p, bool update, bool verbose, std::string& error) {
+bool PrepareProject(const Project& given, bool update, bool verbose, std::string& error) {
+    Project p = given;
+    // a member of a workspace: the workspace's registry, unless its own names one
+    Project ws;
+    const bool inWorkspace = FindWorkspace(p.root, ws);
+    if (inWorkspace && p.registry.empty()) p.registry = ws.registry;
     std::map<std::string, Resolved> packages;
     if (!p.deps.empty()) {
         Resolver r(p, update);
@@ -1143,6 +1207,13 @@ bool PrepareProject(const Project& p, bool update, bool verbose, std::string& er
     for (const std::string& d : p.libraryPaths) paths.dirs.push_back(d);
     paths.packages[p.name] = Folder(p.root / "src");
     for (const auto& kv : packages) paths.packages[kv.first] = Folder(kv.second.root / "src");
+    if (inWorkspace)  // the workspace's libraries, by name, without a dependency line (a dependency of that name wins)
+        for (const fs::path& m : ws.members) {
+            Project mp;
+            std::string why;
+            if (LoadProject(m, mp, why) && mp.kind == "library" && !paths.packages.count(mp.name))
+                paths.packages[mp.name] = Folder(m / "src");
+        }
     AddEnvironmentPaths(paths);
     SetPackagePaths(paths);
     // the script VM (`okayscript script`, okayscript/cli/main.cpp) finds imports through OKAYSCRIPT_PATH: the same folders
@@ -1232,6 +1303,12 @@ int ScaffoldCommand(int argc, char** argv) {
     return 0;
 }
 
+std::string Rel(const fs::path& p) {
+    std::error_code ec;
+    fs::path r = fs::relative(p, fs::current_path(ec), ec);
+    return (ec || r.empty() ? p : r).generic_string();
+}
+
 // Finds and prepares the project for a command; prints why not and gives the exit code when it fails.
 int OpenProject(const fs::path& from, Project& p, bool update, bool verbose, bool required) {
     fs::path root;
@@ -1242,15 +1319,14 @@ int OpenProject(const fs::path& from, Project& p, bool update, bool verbose, boo
     }
     std::string error;
     if (!LoadProject(root, p, error)) return Fail(error, 2);
+    if (p.workspace) {
+        if (!required) return -1;
+        return Fail(Rel(root / kProjectFile) + " is a workspace: run this inside one of its members", 64);
+    }
     if (!PrepareProject(p, update, verbose, error)) return Fail(error, 2);
     return 0;
 }
 
-std::string Rel(const fs::path& p) {
-    std::error_code ec;
-    fs::path r = fs::relative(p, fs::current_path(ec), ec);
-    return (ec || r.empty() ? p : r).generic_string();
-}
 
 // `okayscript build|run|check` with no file: the project's main program (a library: its main module, as an object).
 int BuildProject(int argc, char** argv, const ProjectTools& tools) {
@@ -1452,6 +1528,9 @@ int RemoveCommand(int argc, char** argv) {
     fs::path root;
     if (!FindProjectRoot(".", root)) return Fail("no okayscript.toml in this folder or above it", 64);
     std::string error, backup;
+    Project before;
+    if (LoadProject(root, before, error) && before.workspace)
+        return Fail("this is a workspace: remove a dependency inside the member that has it", 64);
     ReadBytes(root / kProjectFile, backup);
     if (!RemoveDependencyLine(root / kProjectFile, name, error)) return Fail(error, 64);
     Project p;
@@ -1502,6 +1581,7 @@ int AddCommand(int argc, char** argv) {
                                                                 : Quoted(version));
     Project before;
     if (!LoadProject(root, before, error)) return Fail(error);
+    if (before.workspace) return Fail("this is a workspace: add a dependency inside the member that needs it", 64);
     std::string backup;
     ReadBytes(root / kProjectFile, backup);
     if (!AddDependencyLine(root / kProjectFile, name, line, error)) return Fail(error, 73);
@@ -1512,6 +1592,28 @@ int AddCommand(int argc, char** argv) {
     }
     std::cout << "added " << line << "\n";
     return 0;
+}
+
+// A command at a workspace's root: run in each member's folder in the listed order; every member runs, and the result is
+// the first failure's exit code (0 when all passed). `run` has no meaning there.
+int EachMember(const Project& ws, int argc, char** argv, const std::function<int(int, char**)>& command) {
+    if (std::strcmp(argv[1], "run") == 0) return Fail("this is a workspace: run a program inside its member's folder", 64);
+    std::error_code ec;
+    const fs::path back = fs::current_path(ec);
+    int rc = 0, failed = 0;
+    for (const fs::path& m : ws.members) {
+        std::cout << "== " << Rel(m) << "\n" << std::flush;
+        fs::current_path(m, ec);
+        const int r = command(argc, argv);
+        fs::current_path(back, ec);
+        if (r != 0) {
+            ++failed;
+            if (rc == 0) rc = r;
+        }
+    }
+    std::cout << "workspace: " << ws.members.size() << (ws.members.size() == 1 ? " member, " : " members, ") << failed
+              << " failed\n";
+    return rc;
 }
 
 int FetchCommand(int argc, char** argv) {
@@ -1527,6 +1629,14 @@ int FetchCommand(int argc, char** argv) {
         } else
             return Fail("unknown option " + a + " (okayscript fetch --help)", 64);
     }
+    fs::path root;
+    Project top;
+    std::string why;
+    if (FindProjectRoot(".", root) && LoadProject(root, top, why) && top.workspace)
+        return EachMember(top, argc, argv, [update](int, char**) {
+            Project p;
+            return OpenProject(".", p, update, true, true);
+        });
     Project p;
     return OpenProject(".", p, update, true, true);
 }
@@ -1659,6 +1769,11 @@ int ProjectCommand(int argc, char** argv, const ProjectTools& tools) {
             std::vector<std::string> args(argv, argv + argc);
             return tools.test(args);
         }
+        Project top;
+        std::string why;
+        if (LoadProject(root, top, why) && top.workspace) return EachMember(top, argc, argv, [&](int c, char** v) {
+            return fileCommand ? BuildProject(c, v, tools) : ProjectFolders(c, v, tools);
+        });
         return fileCommand ? BuildProject(argc, argv, tools) : ProjectFolders(argc, argv, tools);
     }
     // A file inside a project: its imports see the project and its packages.

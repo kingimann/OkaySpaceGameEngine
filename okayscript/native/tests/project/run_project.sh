@@ -13,6 +13,7 @@
 #     that changed since the lock (refused); an archive dependency; `add` leaving okayscript.toml unchanged when the
 #     dependency is bad; `remove` (and the lock emptied); an archive naming a file outside its folder (refused).
 #  5. `repl`: a session's values, definitions, a mistake it goes on after, exit(n); :reset and :quit.
+#  7. workspaces: commands across the members, libraries by name, refusals.
 #  6. a library outside the program's folder: OKAYSCRIPT_PATH (folders and name=folder) and [build] library_paths, for
 #     the native compiler and the script VM.
 # Prints "projects: N passed, M failed" and exits 1 on a failure. Our own code.
@@ -341,6 +342,36 @@ here=.
 printf '[project]\nname = "game2"\n\n[build]\nlibrary_paths = ["nowhere"]\n' > game/okayscript.toml
 here=game
 run "project: a library path that is not a folder" 2 "is not a folder" "$OK" run server/main.okay
+here=.
+
+# 7. a workspace: a root okayscript.toml listing member projects; commands at the root run in each member; a member
+#    imports the workspace's libraries by name
+mkdir ws
+here=ws
+run "workspace: a library member" 0 "made" "$OK" new library wslib --path server/lib
+run "workspace: a server member" 0 "made" "$OK" new server wsserver --path server/app
+run "workspace: a tool member" 0 "made" "$OK" new cli wstool --path tools
+here=.
+printf '[workspace]\nmembers = ["server/lib", "server/app", "tools"]\n' > ws/okayscript.toml
+cat > ws/tools/src/main.okay <<'EOF'
+import wslib
+
+function main() {
+    List<double> v = [1.0, 5.0]
+    print(wslib.Mean(v))
+}
+EOF
+here=ws
+run "workspace: test runs every member" 0 "workspace: 3 members, 0 failed" "$OK" test
+run "workspace: build runs every member" 0 "built build/wstool" "$OK" build
+run "workspace: run at the root is refused" 64 "run a program inside its member" "$OK" run
+run "workspace: add at the root is refused" 64 "inside the member" "$OK" add x --path y
+here=ws/tools
+run "workspace: a member imports a workspace library by name" 0 "3.0" "$OK" run
+here=.
+printf '[workspace]\nmembers = ["server/lib", "nowhere"]\n' > ws/okayscript.toml
+here=ws
+run "workspace: a member that is not a project" 2 "is not a folder with an okayscript.toml" "$OK" test
 here=.
 
 echo "projects: $pass passed, $fail failed"

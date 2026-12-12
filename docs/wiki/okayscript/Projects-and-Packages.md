@@ -25,6 +25,7 @@ Status of each part (the full list with the reasons is in the repository's `docs
 - [okayscript new: the templates](#okayscript-new-the-templates)
 - [The project file: okayscript.toml](#the-project-file-okayscripttoml)
 - [Commands in a project](#commands-in-a-project)
+- [Workspaces: several projects in one tree](#workspaces-several-projects-in-one-tree)
 - [Where imports are found in a project](#where-imports-are-found-in-a-project)
 - [Libraries outside the program's folder](#libraries-outside-the-programs-folder-okayscript_path-and-library_paths)
 - [okayscript bench: benchmarks](#okayscript-bench-benchmarks)
@@ -151,6 +152,41 @@ The project is the nearest folder, from the current one upward, that has an `oka
 
 Before each one, the dependencies are resolved (and unpacked when they are archives), as `okayscript fetch` does. With a
 file named (`okayscript run tools/x.okay`), the file is used, and its imports still see the project's packages.
+
+## Workspaces: several projects in one tree
+
+**Status: Implemented** 2026-12-12 (Linux x86-64 tested; Windows unverified).
+
+A workspace is a folder whose `okayscript.toml` lists member projects instead of being one itself, for example a game
+whose server, tools and shared library live side by side:
+
+```text
+[workspace]
+members = ["server/lib", "server/app", "tools"]   # folders, each with its own okayscript.toml
+
+[registry]                                        # optional: the registry every member uses (a member's own wins)
+folder = "../registry"
+```
+
+At the workspace's folder, `okayscript build`, `check`, `test`, `bench`, `doc` and `fetch` run in each member, in the
+listed order; every member runs, the output says which member is which (`== server/lib`), and the exit code is the
+first failure's. `run`, `add` and `remove` belong to one member and are refused at the root. Inside a member, the
+workspace's library members are imported by their names (`import warlib`) without a dependency line; a dependency of the
+same name in the member's own file wins. A `[workspace]` file has only `[workspace]` and `[registry]`.
+
+```text
+$ okayscript test
+== server/lib
+...
+2 tests: 2 passed, 0 failed
+== server/app
+...
+3 tests: 3 passed, 0 failed
+== tools
+...
+1 test: 1 passed, 0 failed
+workspace: 3 members, 0 failed
+```
 
 ## Where imports are found in a project
 
@@ -387,7 +423,6 @@ Programs](Scripts-and-Programs#what-works-where).
 
 - Signed packages (libsodium signatures, after a hosted registry).
 - A hosted registry (waits on the owner's go-ahead), and with it `okayscript search`.
-- Workspaces with several projects.
 - The templates in the second table above.
 - Running `okayscript bench` and the package commands on Windows (unverified).
 

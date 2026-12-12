@@ -92,14 +92,13 @@ x86-64. Nothing here was run on Windows or macOS.
 | Publishing applications (12) | Partially implemented | `publish` is for libraries; publishing an application (installers, stores) is the engine's Publishing Manager and is not wired to OkayScript projects |
 | `okayscript remove` (11) | Tested and functional | takes the dependency out of the project file and the lock |
 | Pre-release versions (11) | Tested and functional | Semantic Versioning 2.0.0 order, build metadata kept and ignored; a pre-release only when a requirement names one of the same numbers |
-| Workspaces (several projects) | Not implemented | not started |
+| Workspaces (several projects) (11, 12) | Tested and functional | `[workspace] members`; build/check/test/bench/doc/fetch across members; member libraries by name; a shared registry |
 
 ## 4. Next steps, in order
 
 1. Signed packages (libsodium signatures), with the hosted registry.
 2. The waiting templates, each when its library lands (webapp, desktop, game, mobile), with tests in `run_project.sh`.
 3. A hosted registry on our own storage, after the owner's go-ahead; then `okayscript search`.
-4. Workspaces.
 5. Run the commands on Windows (`_spawnv` in the runner, paths with `\`).
 
 ## Sources

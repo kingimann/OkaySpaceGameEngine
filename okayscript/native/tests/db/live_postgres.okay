@@ -2,6 +2,7 @@ module live_postgres
 import okay.db
 import okay.db.postgres as pg
 import okay.os
+import okay.fs
 
 // okay.db.postgres against a real server (live_postgres.sh starts one and gives its port): types both ways, values as
 // data (never SQL), several statements, prepared statements, transactions and savepoints, errors (the connection stays
@@ -192,6 +193,70 @@ function Main(unsigned short port) throws db.DbError {
     var u = db.Open(try pg.ConnectUrl($"postgres://okay_pw:pw%20secret@127.0.0.1:{port}/postgres"))
     print($"by address: {db.Show(try u.Scalar("SELECT current_database()"))}")
     try u.Close()
+
+    // TLS asked for: this test server has none, so "prefer" goes on without it and "require" is refused
+    pg.Options pref = Options(port, "postgres", "")
+    pref.sslmode = string("prefer")
+    var p1 = db.Open(try pg.Connect(pref))
+    print($"sslmode=prefer: {db.Show(try p1.Scalar("SELECT 1"))}")
+    try p1.Close()
+    try {
+        var p2 = db.Open(try pg.ConnectUrl($"postgres://postgres@127.0.0.1:{port}/postgres?sslmode=require"))
+    } catch (db.DbError e) {
+        print($"sslmode=require: {db.Describe(e)}")
+    }
+    // pooled (transaction-pooler) mode from DATABASE_URL: statements kept on the client, run as unnamed ones
+    try SetVar("DATABASE_URL", $"postgres://postgres@127.0.0.1:{port}/postgres?pooled=true")
+    var pooled = db.Open(try pg.ConnectEnv())
+    db.Statement st = try pooled.Prepare("SELECT ? || '!'")
+    print($"pooled: {db.Show(try pooled.Scalar("SELECT count(*) FROM pg_prepared_statements"))} on the server")
+    for (long i = 1; i <= 2; i++) {
+        db.Result pr = try pooled.Run(st, db.Args().Text($"run {i}"))
+        print($"  {db.Show(pr.rows[0][0])}")
+    }
+    try pooled.Close()
+    // migrations from a folder, with the advisory lock
+    string folder = try TempFolder()
+    try WriteText((fs.Join(folder.AsStr(), "001_a.sql")).AsStr(), "CREATE TABLE mig_a (x int)")
+    try WriteText((fs.Join(folder.AsStr(), "002_b.sql")).AsStr(), "INSERT INTO mig_a VALUES (1), (2)")
+    var m = db.Open(try pg.Connect(Options(port, "postgres", "")))
+    print($"folder: {(try db.ApplyFolder(ref m, folder.AsStr())).Join(" ")}")
+    print($"folder again: {(try db.ApplyFolder(ref m, folder.AsStr())).Length()}")
+    print($"sum: {db.Show(try m.Scalar("SELECT sum(x) FROM mig_a"))}, locks held: {db.Show(try m.Scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"))}")
+    try m.Close()
+    try RemoveFolder(folder.AsStr())
+}
+
+function SetVar(string_view name, string_view value) throws db.DbError {
+    try {
+        try os.SetEnv(name, value)
+    } catch (os.IoError e) {
+        throw db.DbError.Io(string(e.Name()))
+    }
+}
+
+function TempFolder() -> string throws db.DbError {
+    try {
+        return try fs.MakeTempDir("okay_pgmig")
+    } catch (os.IoError e) {
+        throw db.DbError.Io(string(e.Name()))
+    }
+}
+
+function WriteText(string_view path, string_view text) throws db.DbError {
+    try {
+        try fs.WriteAll(path, text)
+    } catch (os.IoError e) {
+        throw db.DbError.Io(string(e.Name()))
+    }
+}
+
+function RemoveFolder(string_view path) throws db.DbError {
+    try {
+        try fs.RemoveAll(path)
+    } catch (os.IoError e) {
+        throw db.DbError.Io(string(e.Name()))
+    }
 }
 
 function main() -> int {

@@ -24,3 +24,8 @@ X'5C78616263'
 '{1,2}'
 constraint failed (23503): insert violates foreign key
 42601: syntax error (near here)
+db.example:6543 require true 7000 open war
+disable true
+cannot connect: connect_timeout in the address is not a whole number of seconds
+true
+false

@@ -2,6 +2,7 @@ module okay.db.postgres
 import okay.db
 import okay.net
 import okay.math
+import okay.os
 
 // okay.db.postgres: a PostgreSQL client, a driver for okay.db, over net.TcpStream:
 //     var c = db.Open(try postgres.Connect(o))      // a db.Connection<postgres.Client>
@@ -53,6 +54,14 @@ public struct Options {
     public string password      // asked for only when the server wants a password
     public string application   // application_name, shown in pg_stat_activity; empty: not sent
     public long connectTimeoutMs  // less than 0: as long as the system waits
+    // "disable" (the start): no TLS asked for. "prefer": ask; a server that says no is used without TLS. "require":
+    // ask, and refuse a server without TLS. A server that says yes needs a TLS stream, which waits for the crypto module
+    // (Connect then throws Unsupported; with "prefer" it connects again without asking).
+    public string sslmode
+    // Through a connection pooler in transaction mode (Supabase's Supavisor or PgBouncer on port 6543): the server
+    // connection may change between transactions, so prepared statements are kept here and each Run sends its text as an
+    // unnamed statement (Parse, Bind, Execute in one round trip) instead of naming one the server may not have.
+    public bool pooled
 
     public constructor() {
         host = string("localhost")
@@ -62,6 +71,8 @@ public struct Options {
         password = string("")
         application = string("")
         connectTimeoutMs = 10000
+        sslmode = string("disable")
+        pooled = false
     }
 }
 
@@ -78,6 +89,8 @@ public struct Client : db.Driver {
     bool broken           // a message came that does not fit the protocol: nothing more is sent
     List<string> names
     List<string> values
+    internal bool pooled
+    List<string> kept     // pooled: statement n's text at n - 1 ("" once forgotten)
 
     internal constructor(own net.TcpStream s) {
         stream = s
@@ -89,6 +102,12 @@ public struct Client : db.Driver {
         statements = 0
         closed = false
         broken = false
+        pooled = false
+    }
+
+    // Whether Prepare keeps statements here (Options.pooled).
+    public function Pooled(this) -> bool {
+        return pooled
     }
 
     // The server's process id and secret key (BackendKeyData), for a cancel request.
@@ -136,6 +155,10 @@ public struct Client : db.Driver {
         try this.Usable()
         statements++
         long id = statements
+        if (pooled) {
+            kept.Push(string(sql))
+            return id
+        }
         string name = $"okay_s{id}"
         string text = Numbered(sql)
         List<db.Value> none = List<db.Value>()
@@ -149,6 +172,19 @@ public struct Client : db.Driver {
 
     public function Run(ref this, long statement, List<db.Value> params) -> db.Result throws db.DbError {
         try this.Usable()
+        if (pooled) {
+            if (statement < 1 || statement as unsigned long > kept.Length() || kept[(statement - 1) as unsigned long].Length() == 0) {
+                throw db.DbError.Query(string("26000"), $"prepared statement \"okay_s{statement}\" does not exist")
+            }
+            string sql = kept[(statement - 1) as unsigned long].Copy()
+            string text = Numbered(sql.AsStr())
+            string out = string("")
+            AppendParse(ref out, "", text.AsStr(), params, true)
+            AppendBind(ref out, "", params)
+            AppendTail(ref out)
+            try this.Send(out.AsStr())
+            return try this.Results()
+        }
         string name = $"okay_s{statement}"
         string out = string("")
         AppendBind(ref out, name.AsStr(), params)
@@ -159,6 +195,12 @@ public struct Client : db.Driver {
 
     public function Forget(ref this, long statement) throws db.DbError {
         try this.Usable()
+        if (pooled) {
+            if (statement >= 1 && statement as unsigned long <= kept.Length()) {
+                kept.At((statement - 1) as unsigned long) = string("")
+            }
+            return
+        }
         string body = string("")
         body.PushByte('S')
         PutText(ref body, $"okay_s{statement}".AsStr())
@@ -355,6 +397,34 @@ public struct Client : db.Driver {
 // A connection to a PostgreSQL server over TCP, started (Start), or db.DbError.Connect: `var c =
 // db.Open(try postgres.Connect(o))` makes the db.Connection<postgres.Client> programs use.
 public function Connect(Options o) -> Client throws db.DbError {
+    string mode = string(o.sslmode.AsStr())
+    if (mode.Length() == 0) {
+        mode = string("disable")
+    }
+    if (mode.AsStr() != "disable" && mode.AsStr() != "prefer" && mode.AsStr() != "require") {
+        throw db.DbError.Connect($"sslmode {mode} is not one of disable, prefer, require (verify-ca and verify-full wait for TLS)")
+    }
+    net.TcpStream s = try Dial(o)
+    if (mode.AsStr() != "disable") {
+        bool yes = try AskTls(ref s)
+        if (yes) {
+            if (mode.AsStr() == "require") {
+                throw db.DbError.Unsupported(string("the server is ready for TLS, but okay.db.postgres has no TLS stream yet (it waits for the crypto module): sslmode=require cannot be met"))
+            }
+            // prefer: the server now expects a TLS handshake on this socket, so start again without asking
+            try {
+                try s.Close()
+            } catch (net.NetError e) {
+            }
+            s = try Dial(o)
+        } else if (mode.AsStr() == "require") {
+            throw db.DbError.Connect(string("the server does not offer TLS, and sslmode=require"))
+        }
+    }
+    return try Start(s, o)
+}
+
+function Dial(Options o) -> net.TcpStream throws db.DbError {
     net.TcpStream s = net.TcpStream()
     try {
         s = try net.ConnectHost(o.host.AsStr(), o.port, o.connectTimeoutMs)
@@ -365,11 +435,46 @@ public function Connect(Options o) -> Client throws db.DbError {
         try s.SetNoDelay(true)
     } catch (net.NetError e) {
     }
-    return try Start(s, o)
+    return s
 }
 
-// The same from an address: postgres://user:password@host:port/database (or postgresql://). Every part but the host
-// may be left out; user, password and database are percent-decoded. Anything after `?` is not read.
+// The SSLRequest ("Message Flow", SSL Session Encryption): 8 bytes, the length and the code 80877103; the server
+// answers one byte, 'S' (go on with a TLS handshake on this socket) or 'N' (no TLS; the start-up may follow). Whether
+// it said 'S'. This is where a TLS stream takes over the socket once the crypto module exists.
+public function AskTls(ref net.TcpStream s) -> bool throws db.DbError {
+    string req = string("")
+    PutU32(ref req, 8)
+    PutU32(ref req, 80877103)
+    string got = string("")
+    try {
+        try s.Write(req.AsStr())
+        try s.ReadExact(ref got, 1)
+    } catch (net.NetError e) {
+        throw db.DbError.Connect($"asking for TLS: {net.ErrorText(e)}")
+    }
+    unsigned char b = got.AsStr()[0]
+    if (b == 'S') {
+        return true
+    }
+    if (b == 'N') {
+        return false
+    }
+    throw db.DbError.Protocol(string("the answer to the TLS request is not S or N (a server older than protocol 3?)"))
+}
+
+// A connection from the address in the environment variable `name` (DATABASE_URL by default), as hosted databases
+// give it (Supabase: postgres://user:password@host:6543/postgres?sslmode=require&pooled=true).
+public function ConnectEnv(string_view name = "DATABASE_URL") -> Client throws db.DbError {
+    string url = string("")
+    if (!os.Env(name, ref url) || url.Length() == 0) {
+        throw db.DbError.Connect($"the environment variable {name} is not set")
+    }
+    return try ConnectUrl(url.AsStr())
+}
+
+// The same from an address: postgres://user:password@host:port/database?options (or postgresql://). Every part but
+// the host may be left out; user, password and database are percent-decoded. Options read after `?`: sslmode,
+// application_name, connect_timeout (seconds), and pooled=true or pgbouncer=true (Options.pooled); others are skipped.
 public function ConnectUrl(string_view url) -> Client throws db.DbError {
     Options o = try ParseUrl(url)
     return try Connect(o)
@@ -389,6 +494,14 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
     unsigned long end = at
     while (end < url.length && url[end] != '?' && url[end] != '#') {
         end++
+    }
+    if (end < url.length && url[end] == '?') {
+        unsigned long q = end + 1
+        unsigned long qend = q
+        while (qend < url.length && url[qend] != '#') {
+            qend++
+        }
+        try ReadUrlOptions(ByteRange(url, q, qend), ref o)
     }
     string_view rest = url[at..end]
     long slash = Find(rest, "/")
@@ -457,6 +570,38 @@ public function ParseUrl(string_view url) -> Options throws db.DbError {
     return o
 }
 
+function ReadUrlOptions(string_view query, ref Options o) throws db.DbError {
+    foreach (pair in query.Split("&")) {
+        if (pair.length == 0) {
+            continue
+        }
+        long eq = Find(pair, "=")
+        string key = string("")
+        string value = string("")
+        if (eq < 0) {
+            if (!PercentDecode(pair, ref key)) {
+                throw db.DbError.Connect(string("an option in the address has a bad % escape"))
+            }
+        } else if (!PercentDecode(ByteRange(pair, 0, eq as unsigned long), ref key) || !PercentDecode(ByteRange(pair, (eq + 1) as unsigned long, pair.length), ref value)) {
+            throw db.DbError.Connect(string("an option in the address has a bad % escape"))
+        }
+        string_view k = key.AsStr()
+        if (k == "sslmode") {
+            o.sslmode = value.Copy()
+        } else if (k == "application_name") {
+            o.application = value.Copy()
+        } else if (k == "connect_timeout") {
+            long secs = 0
+            if (!ParseI64(value.AsStr(), ref secs) || secs < 0) {
+                throw db.DbError.Connect(string("connect_timeout in the address is not a whole number of seconds"))
+            }
+            o.connectTimeoutMs = secs * 1000
+        } else if (k == "pooled" || k == "pgbouncer") {
+            o.pooled = value.AsStr() == "true" || value.AsStr() == "1"
+        }
+    }
+}
+
 // The start-up (startup message, authentication, the server's parameters, its key) on a stream that is already
 // connected to a server: a Client ready for queries. Connect uses it; a test can give its own stream.
 public function Start(own net.TcpStream s, Options o) -> Client throws db.DbError {
@@ -464,6 +609,7 @@ public function Start(own net.TcpStream s, Options o) -> Client throws db.DbErro
         throw db.DbError.Connect(string("no user name was given"))
     }
     Client c = Client(s)
+    c.pooled = o.pooled
     string body = string("")
     PutU32(ref body, 196608)  // protocol 3.0: 3 in the high 16 bits, 0 in the low
     PutText(ref body, "user")

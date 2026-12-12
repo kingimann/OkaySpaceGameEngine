@@ -8,7 +8,8 @@ import okay.os
 // writing its pages (the rollback journal is built here by hand from the file format page, section 4.1: the 8 magic
 // bytes, the record count, nonce, old size in pages, sector size and page size, then per page its number, its old
 // bytes and the checksum: nonce plus the bytes at page size - 200, - 400, ...) played back when the file opens again;
-// two connections to one file (what one commits, the other reads); the okay.db layer on top: typed rows (db.Row), prepared statements, the query builder, migrations and the pool.
+// two connections to one file (what one commits, the other reads); the okay.db layer on top: typed rows (db.Row), prepared statements, the query builder, migrations (by version, and
+// from a folder of .sql files) and the pool.
 // Expected output worked out by hand.
 
 struct Item : db.Row {
@@ -70,6 +71,14 @@ function ReadFile(string_view path) -> string throws db.DbError {
 function WriteFile(string_view path, string_view data) throws db.DbError {
     try {
         try fs.WriteAll(path, data)
+    } catch (os.IoError e) {
+        throw db.DbError.Io(string(e.Name()))
+    }
+}
+
+function MakeFolder(string_view path) throws db.DbError {
+    try {
+        try fs.MakeDirs(path)
     } catch (os.IoError e) {
         throw db.DbError.Io(string(e.Name()))
     }
@@ -150,6 +159,25 @@ function main() -> int {
         print(db.Show(try m.Scalar("SELECT count(*) FROM sqlite_schema WHERE name = 'half'")))
         print(db.Show(try m.Scalar("SELECT name || ' ' || score FROM player")))
         try m.Close()
+
+        // migrations from a folder of .sql files, in name order, each once (db.ApplyFolder, OpenWar's form)
+        string folder = fs.Join(base.AsStr(), "db_sqlite_migrations")
+        try MakeFolder(folder.AsStr())
+        try WriteFile((fs.Join(folder.AsStr(), "002_scores.sql")).AsStr(), "INSERT INTO hero (name) VALUES ('ann'); INSERT INTO hero (name) VALUES ('bob')")
+        try WriteFile((fs.Join(folder.AsStr(), "001_heroes.sql")).AsStr(), "CREATE TABLE hero (id INTEGER PRIMARY KEY, name TEXT)")
+        try WriteFile((fs.Join(folder.AsStr(), "notes.txt")).AsStr(), "not SQL")
+        var h = db.Open(try sqlite.Open(path.AsStr()))
+        print((try db.ApplyFolder(ref h, folder.AsStr())).Join(" "))
+        print((try db.ApplyFolder(ref h, folder.AsStr())).Length())
+        try WriteFile((fs.Join(folder.AsStr(), "003_bad.sql")).AsStr(), "INSERT INTO hero (name) VALUES ('cy'); INSERT INTO nowhere VALUES (1)")
+        try {
+            try db.ApplyFolder(ref h, folder.AsStr())
+        } catch (db.DbError err) {
+            print(db.Describe(err))
+        }
+        print(db.Show(try h.Scalar("SELECT group_concat(name) FROM hero")))
+        print(db.Show(try h.Scalar("SELECT count(*) FROM schema_migrations")))
+        try h.Close()
 
         // the pool: at most two open, one given back and taken again
         db.Pool<sqlite.Driver, Files> pool = db.Pool<sqlite.Driver, Files>(Files { path = path.Copy() }, 2)

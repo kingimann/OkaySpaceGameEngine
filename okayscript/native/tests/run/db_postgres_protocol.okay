@@ -567,12 +567,80 @@ function Failures(ref net.TcpListener server) throws net.NetError {
     }
 }
 
+// The TLS request ("SSL Session Encryption"): the 8 bytes sent (length 8, code 80877103 = 04 D2 16 2F), and the one-byte
+// answers S, N and a wrong one. Then a pooled connection (Options.pooled, as through Supabase's transaction pooler):
+// Prepare sends nothing, each Run sends its text as an unnamed statement (Parse "" ... Bind "" ... Execute, Sync), and
+// a statement after Forget is refused with 26000 without asking the server.
+function Pooled(ref net.TcpListener server) throws net.NetError {
+    print("tls request:")
+    for (int k = 0; k < 3; k++) {
+        string answer = string("S")
+        if (k == 1) {
+            answer = string("N")
+        } else if (k == 2) {
+            answer = string("X")
+        }
+        net.TcpStream client = net.TcpStream()
+        net.TcpStream s = try Pair(ref server, answer.AsStr(), ref client)
+        try {
+            bool yes = try pg.AskTls(ref client)
+            print($"  {answer}: {yes}")
+        } catch (db.DbError e) {
+            print($"  {answer}: {db.Describe(e)}")
+        }
+        try client.Close()
+        string sent = try Sent(ref s)
+        string hex = string("")
+        for (unsigned long i = 0; i < sent.Length(); i++) {
+            hex.AppendHex(sent.AsStr()[i] as unsigned long, 2, true)
+        }
+        print($"  sent {hex}")
+    }
+    print("pooled:")
+    string a = string("")
+    Auth(ref a, 0, "")
+    Ready(ref a, 'I')
+    for (long i = 0; i < 2; i++) {
+        Empty(ref a, '1')
+        Empty(ref a, '2')
+        Columns(ref a, L("n:23"))
+        Data(ref a, L($"{i + 1}"))
+        Done(ref a, "SELECT 1")
+        Ready(ref a, 'I')
+    }
+    net.TcpStream client = net.TcpStream()
+    net.TcpStream s = try Pair(ref server, a.AsStr(), ref client)
+    try {
+        pg.Options o = Opts("")
+        o.pooled = true
+        var c = db.Open(try pg.Start(client, o))
+        db.Statement st = try c.Prepare("SELECT ? AS n")
+        for (long i = 1; i <= 2; i++) {
+            db.Result r = try c.Run(st, db.Args().Int(i))
+            ShowResult(ref r)
+        }
+        try c.Forget(st)
+        try {
+            try c.Run(st, db.Args().Int(3))
+        } catch (db.DbError e) {
+            print($"  {db.Describe(e)}")
+        }
+        try c.Close()
+    } catch (db.DbError e) {
+        print($"  unexpected: {db.Describe(e)}")
+    }
+    print("  sent:")
+    string sent = try Sent(ref s)
+    Decode(sent.AsStr())
+}
+
 function main() {
     try {
         net.TcpListener server = try net.Listen(net.Loopback4(0))
         try Driver(ref server)
         try Connection(ref server)
         try Failures(ref server)
+        try Pooled(ref server)
     } catch (net.NetError e) {
         print($"unexpected: {net.ErrorText(e)}")
     }

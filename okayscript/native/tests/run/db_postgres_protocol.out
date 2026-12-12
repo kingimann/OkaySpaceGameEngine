@@ -88,3 +88,29 @@ failures:
   protocol error: the connection was left out of step by an earlier protocol error; open a new one
   input/output error: the server closed the connection
   cannot connect: no user name was given
+tls request:
+  S: true
+  sent 0000000804D2162F
+  N: false
+  sent 0000000804D2162F
+  X: protocol error: the answer to the TLS request is not S or N (a server older than protocol 3?)
+  sent 0000000804D2162F
+pooled:
+  columns: n; affected 1; lastId 0
+  row: 1
+  columns: n; affected 1; lastId 0
+  row: 2
+  26000: prepared statement "okay_s1" does not exist
+  sent:
+  startup 3.0 "user" "ann" "database" "game" "application_name" "test" "client_encoding" "UTF8" "bytea_output" "hex"
+  P Parse "" "SELECT $1 AS n" types 0
+  B Bind "" "" formats values [1] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  P Parse "" "SELECT $1 AS n" types 0
+  B Bind "" "" formats values [2] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  X Terminate

@@ -1,6 +1,8 @@
 module okay.db
 import okay.meta
 import okay.math
+import okay.fs
+import okay.os
 
 // okay.db: one way to talk to every database (docs/design/okayscript_db.md). A Connection wraps a Driver (okay.db.sql
 // for SQLite files and in-memory databases, okay.db.postgres for PostgreSQL); the program gives SQL text and the values
@@ -127,6 +129,18 @@ public function Describe(DbError e) -> string {
         PoolExhausted => out.Append("every connection of the pool is in use")
     }
     return out
+}
+
+// Whether trying the same transaction again may work: a serialization failure or a deadlock (SQLSTATE 40001, 40P01;
+// MySQL's 1213 and 1205), or SQLite's SQLITE_BUSY.
+public function IsRetryable(DbError e) -> bool {
+    match (e) {
+        Query(code, _m) => {
+            string_view c = code.AsStr()
+            return c == "40001" || c == "40P01" || c == "1213" || c == "1205" || c == "SQLITE_BUSY"
+        }
+        _ => return false
+    }
 }
 
 // ---- parameters
@@ -1184,6 +1198,72 @@ public function SchemaVersion<D: Driver>(ref Connection<D> c) -> long throws DbE
     long n = 0
     try FromValue(v, ref n, "version")
     return n
+}
+
+// SQL files from a folder, as OpenWar's server keeps its schema (moved here from OpenWar's server/lib/migrate.okay,
+// written by the OpenWar session, so the program can use this one and delete its copy): every `.sql` file of `folder`
+// not applied yet runs once, in name order (001_x.sql, 002_y.sql ...), each in a transaction of its own with its row in
+// schema_migrations (name, applied_at), the same table lib.migrate keeps, so a program switching to this needs nothing
+// moved. On PostgreSQL a session advisory lock (key 7340021, lib.migrate's) keeps two servers that start at once from
+// applying the same file twice. Gives the names applied now; a file that fails is rolled back and thrown.
+public function ApplyFolder<D: Driver>(ref Connection<D> c, string_view folder) -> List<string> throws DbError {
+    List<string> files = List<string>()
+    try {
+        List<string> all = try fs.ListDir(folder)
+        for (unsigned long i = 0; i < all.Length(); i++) {
+            if (all[i].AsStr().EndsWith(".sql")) {
+                files.Push(all[i].Copy())
+            }
+        }
+    } catch (os.IoError e) {
+        throw DbError.Io($"cannot list {folder}: {e.Name()}")
+    }
+    files.Sort()
+    bool pg = c.Dialect() == Dialect.Postgres
+    if (pg) {
+        try c.Script("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
+        try c.Script("SELECT pg_advisory_lock(7340021)")
+    } else {
+        try c.Script("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+    }
+    List<string> done = List<string>()
+    try {
+        for (unsigned long i = 0; i < files.Length(); i++) {
+            string_view name = files[i].AsStr()
+            Result have = try c.Query("SELECT 1 FROM schema_migrations WHERE name = ?", Args().Text(name))
+            if (have.rows.Length() > 0) {
+                continue
+            }
+            string sql = string("")
+            try {
+                sql = try fs.ReadAll((fs.Join(folder, name)).AsStr())
+            } catch (os.IoError e) {
+                throw DbError.Io($"cannot read {name}: {e.Name()}")
+            }
+            try c.Begin()
+            try {
+                try c.Script(sql.AsStr())
+                try c.Execute("INSERT INTO schema_migrations (name) VALUES (?)", Args().Text(name))
+            } catch (DbError e) {
+                try c.Rollback()
+                throw e
+            }
+            try c.Commit()
+            done.Push(string(name))
+        }
+    } catch (DbError e) {
+        if (pg) {
+            try {
+                try c.Script("SELECT pg_advisory_unlock(7340021)")
+            } catch (DbError _u) {
+            }
+        }
+        throw e
+    }
+    if (pg) {
+        try c.Script("SELECT pg_advisory_unlock(7340021)")
+    }
+    return done
 }
 
 // ---- the connection pool

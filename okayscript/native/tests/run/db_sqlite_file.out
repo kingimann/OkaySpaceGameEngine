@@ -17,6 +17,11 @@ SQLITE_ERROR: no such table: nowhere
 2
 0
 'ann 0'
+001_heroes.sql 002_scores.sql
+0
+SQLITE_ERROR: no such table: nowhere
+'ann,bob'
+2
 every connection of the pool is in use
 1 1
 3

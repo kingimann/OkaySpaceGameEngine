@@ -151,6 +151,15 @@ order, each in a transaction of its own with its row in the table `okay_migratio
 database as it was before that step and throws. It gives how many steps ran. `db.SchemaVersion(ref c)` is the highest
 version applied (0: none).
 
+`db.ApplyFolder(ref c, folder)` is the other form, for a schema kept as SQL files: every `.sql` file of the folder not
+applied yet runs once, in name order (`001_heroes.sql`, `002_scores.sql` ...), each in its own transaction with its row
+in `schema_migrations (name, applied_at)`; on PostgreSQL an advisory lock keeps two servers starting at once from
+applying the same file twice. It gives the names applied now. (Moved here from the OpenWar server's `lib.migrate`, with
+the same table and lock, so a program using that one can switch with nothing to move.)
+
+`db.IsRetryable(e)` says whether trying the same transaction again may work: a serialization failure or deadlock
+(SQLSTATE 40001, 40P01; MySQL 1213, 1205) or `SQLITE_BUSY`.
+
 ```okayscript run
 import okay.db
 import okay.db.sqlite
@@ -321,6 +330,17 @@ client reads on to ReadyForQuery first, so the connection is ready for the next 
 only ROLLBACK works, as in every PostgreSQL client). A start-up error is `Connect`; a message the protocol does not have
 is `Protocol`, after which the connection refuses every call. Notices are skipped.
 
+**Hosted databases (Supabase) and poolers.** `pg.ConnectEnv()` connects to the address in the environment variable
+`DATABASE_URL` (or another name given). The address may carry options after `?`: `sslmode` (`disable`, the start;
+`prefer`; `require`), `application_name`, `connect_timeout` (seconds) and `pooled=true` (or `pgbouncer=true`).
+**`pooled`** is for a connection pooler in transaction mode (Supabase's Supavisor or PgBouncer on port 6543), where the
+server connection may change between transactions: `Prepare` keeps the statement on the client and each `Run` sends
+its text as an unnamed statement (Parse, Bind, Execute in one round trip), so nothing depends on a server-side
+statement. **`sslmode`** sends PostgreSQL's SSLRequest (`pg.AskTls`): a server without TLS answers no, and `prefer`
+goes on without it while `require` is refused; a server that answers yes needs a TLS stream, which **waits for the
+crypto module**, so today `require` against such a server throws `Unsupported` and `prefer` connects again without
+asking. Supabase needs TLS and SCRAM, so it cannot be reached yet.
+
 **Sign-in.** Trust and a clear-text password work. **MD5 and SCRAM-SHA-256 throw `Unsupported`**: they need hashing,
 which waits for the engine's crypto module (we do not write cryptography). No TLS for the same reason: use a server on
 the same machine or a trusted network. **Not done:** COPY (refused with `Unsupported`; the connection stays usable),
@@ -331,7 +351,10 @@ LISTEN/NOTIFY (skipped), cancel requests (the key is kept), binary results.
 | `Options` | `struct Options { host; port; user; database; password; application; connectTimeoutMs }`, `Options()` | `localhost`, 5432, a 10-second connect timeout; `database` empty: the user's name; `application` is `application_name` |
 | `Connect` | `function Connect(Options o) -> Client throws db.DbError` | a TCP connection and the start-up; `Connect` when the server cannot be reached or refuses |
 | `ConnectUrl` | `function ConnectUrl(string_view url) -> Client throws db.DbError` | the same from `postgres://user:password@host:port/database` (or `postgresql://`, `[v6]` hosts; percent-decoded; text after `?` not read) |
-| `ParseUrl` | `function ParseUrl(string_view url) -> Options throws db.DbError` | the Options an address gives |
+| `ParseUrl` | `function ParseUrl(string_view url) -> Options throws db.DbError` | the Options an address gives (with `sslmode`, `application_name`, `connect_timeout`, `pooled`/`pgbouncer` after `?`) |
+| `ConnectEnv` | `function ConnectEnv(string_view name = "DATABASE_URL") -> Client throws db.DbError` | the same from an environment variable |
+| `AskTls` | `function AskTls(ref net.TcpStream s) -> bool throws db.DbError` | sends the SSLRequest; whether the server is ready for TLS |
+| `Options.sslmode`, `Options.pooled` | `string`, `bool` | see above (`"disable"` and `false` at the start) |
 | `Start` | `function Start(own net.TcpStream s, Options o) -> Client throws db.DbError` | the start-up on a stream that is already connected |
 | `Client` | `.Execute`, `.Prepare`, `.Run`, `.Forget`, `.Close`, `.Kind()` (`db.Driver`), `.TransactionStatus() -> char`, `.ServerParameter(name) -> string`, `.BackendPid()`, `.BackendSecret()` | the driver; `TransactionStatus` is `'I'`, `'T'` or `'E'` (a failed transaction) as the last ReadyForQuery said. `Prepare` makes the server-side statement `okay_s<N>`; `Forget` closes it |
 | `Numbered` | `function Numbered(string_view sql) -> string` | the text as sent: `?` numbered, unless it has `$n` marks |

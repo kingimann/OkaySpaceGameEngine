@@ -66,4 +66,17 @@ function main() {
     Field(ref q, 'D', "near here")
     q.PushByte(0)
     print(db.Describe(pg.ErrorOf(q.AsStr())))
+
+    // the options after `?`: sslmode, pooled (or pgbouncer), connect_timeout in seconds, application_name; others skipped
+    try {
+        pg.Options u = try pg.ParseUrl("postgres://svc:pw@db.example:6543/postgres?sslmode=require&pgbouncer=true&connect_timeout=7&application_name=open%20war&other=1")
+        print($"{u.host}:{u.port} {u.sslmode} {u.pooled} {u.connectTimeoutMs} {u.application}")
+        pg.Options v = try pg.ParseUrl("postgresql://a@h/d?pooled=1")
+        print($"{v.sslmode} {v.pooled}")
+        pg.Options w = try pg.ParseUrl("postgres://a@h/d?connect_timeout=x")
+    } catch (db.DbError err) {
+        print(db.Describe(err))
+    }
+    print(db.IsRetryable(db.DbError.Query(string("40001"), string("could not serialize access"))))
+    print(db.IsRetryable(db.DbError.Query(string("23505"), string("duplicate key"))))
 }

@@ -60,6 +60,8 @@ production-ready: it is new, unreviewed, and has had no use by real programs yet
 | Rows into typed structs (`db.Row`, `@db("col")`, `@db(skip)`) | Tested and functional | whole numbers, bool, float, double, string, db.Value, `T?` |
 | Query builder (`db.From`, `InsertInto`, `Update`, `DeleteFrom`) | Tested and functional | names checked and quoted per dialect; Update/Delete without Where refused; no joins or aggregates in the builder (write SQL) |
 | Migrations (`db.Migrate`, `db.SchemaVersion`) | Tested and functional | `okay_migrations` table, one transaction per step; tested on SQLite |
+| Migrations from a folder of .sql files (`db.ApplyFolder`) | Tested and functional | moved from OpenWar's `server/lib/migrate.okay` (same `schema_migrations` table and advisory lock key); tested on SQLite and live PostgreSQL |
+| Retryable errors (`db.IsRetryable`) | Tested and functional | from OpenWar's `lib.pg` `IsRetryable`, for every driver |
 | Connection pool (`db.Pool<D, O>`) | Partially implemented | one thread; several threads must hold it in a `sync.Mutex`; no idle timeouts or health checks |
 | Serialization (`db.ArgsOf`, `Insert.Fields`, `db.ToValue`) | Tested and functional | a struct's fields as values in field order |
 | SQLite file format: read and write | Tested and functional | B-trees with overflow pages and freelist; files we write pass our integrity check; **not checked against SQLite itself** (rule 19a) |
@@ -69,11 +71,24 @@ production-ready: it is new, unreviewed, and has had no use by real programs yet
 | SQL engine (CREATE/DROP TABLE and INDEX, INSERT/UPDATE/DELETE, SELECT with joins, GROUP BY, HAVING, ORDER BY, LIMIT, subqueries, UNION/INTERSECT/EXCEPT, upsert, RETURNING, ALTER ADD COLUMN/RENAME) | Tested and functional | `db_sqlite_sql`, `db_sqlite_file`; RIGHT/FULL joins, USING, CTEs (`WITH`), window functions, views, triggers, RENAME COLUMN, VACUUM, collations other than BINARY: not implemented |
 | SQLite query planning | Partially implemented | rowid lookups and an index's first column for `=` (also inside joins); everything else is a full scan; GROUP BY and DISTINCT compare rows one by one (quadratic) |
 | PostgreSQL client | Tested and functional | trust and clear-text password; MD5, SCRAM-SHA-256 and TLS wait for the crypto module; no COPY, LISTEN/NOTIFY, cancel |
+| PostgreSQL for hosted servers (Supabase): `DATABASE_URL`, URL options, pooler mode, SSLRequest | Partially implemented | `ConnectEnv`, `sslmode`, `pooled` (statements kept on the client for transaction-mode poolers) tested live; the TLS handshake after the server says yes, and SCRAM, wait for the crypto module, so Supabase itself cannot be reached yet |
+| PostgreSQL over a Unix domain socket (peer sign-in) | Not implemented | waits for Unix sockets in `okay.net` (branch `claude/okayscript-systems`) |
 | Redis client (RESP2/RESP3, pipelines, MULTI/EXEC, pub/sub) | Tested and functional | no TLS (crypto), no Cluster or Sentinel, no async calls |
 | MySQL and MariaDB client | Not implemented | next: client/server protocol; `caching_sha2_password` and `mysql_native_password` need the crypto module |
 | Microsoft SQL Server client | Not implemented | after MySQL: [MS-TDS]; login needs TLS for the password, so it waits for the crypto module |
 | Document databases | Not implemented | design below |
 | Geospatial databases | Not implemented | design below |
+
+## OpenWar's client (rule 19d)
+
+The OpenWar server (repository `kingimann/OpenWar`, branch `claude/lucid-feynman-6ffbql`) had its own OkayScript
+PostgreSQL client, `server/lib/pg.okay`, and migrations runner, `server/lib/migrate.okay`, written before this module.
+Compared on 2026-12-12: `okay.db.postgres` already does everything `lib.pg` does (start-up, trust and clear-text
+password, simple and extended query with text parameters, NULLs, command tags, SQLSTATE errors, transaction status)
+and more (prepared statements, typed values, bytea, URLs, the db interface). What `lib.pg` and `lib.migrate` had that
+the library did not was moved in: `IsRetryable` (now `db.IsRetryable`) and the folder migrations (now
+`db.ApplyFolder`, same table and lock). Left out on purpose: `lib.pg.Quote` (pasting a quoted literal into SQL text; the
+library only sends values apart). OpenWar's own session switches it to the library and deletes its copy.
 
 ## Known gaps and decisions
 

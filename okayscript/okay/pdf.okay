@@ -1,5 +1,6 @@
 module okay.pdf
 import okay.time
+import okay.compress  // FlateDecode streams (ISO 32000-1 7.4.4: zlib, RFC 1950)
 
 // okay.pdf: writing PDF files (design note 120's section 10 list). A Document is built in memory, page by page, and
 // Bytes() gives the whole file:
@@ -19,8 +20,8 @@ import okay.time
 // information (title, author, subject, keywords, creator, producer, creation date from okay.time); and a
 // cross-reference table with the exact byte offset of every object, and the trailer.
 //
-// Not there: compressed streams (FlateDecode waits on okay.compress, being written on another branch: every stream is
-// written uncompressed, which PDF allows); embedded or TrueType fonts; proportional text widths (the standard fonts'
+// Streams are written uncompressed unless `compress` is set: then each content and image stream is zlib data with
+// /Filter /FlateDecode (ISO 32000-1 7.4.4; okay.compress). Not there: embedded or TrueType fonts; proportional text widths (the standard fonts'
 // widths are Adobe's published AFM metrics, a third-party data table, rule 19a: waiting on an owner decision), so
 // Wrap measures text by a width the caller gives, or exactly for Courier, whose every character is COURIER_WIDTH;
 // reading PDF files; links, outlines, forms, encryption.
@@ -261,6 +262,8 @@ public struct Document {
     public string keywords
     public string creator
     public string producer = string("OkayScript okay.pdf")
+    // Compress the content and image streams (FlateDecode); false (the default) writes them as they are, readable as text.
+    public bool compress = false
     bool hasDate = false
     time.DateTime created
     List<Page> pages
@@ -566,8 +569,8 @@ public struct Document {
             offsets.Push(o.Length())
             o.Append($"{firstImage + (i as long)} 0 obj\n<< /Type /XObject /Subtype /Image /Width {im.width} /Height {im.height}")
             o.Append(if (im.channels == 3) " /ColorSpace /DeviceRGB" else " /ColorSpace /DeviceGray")
-            o.Append($" /BitsPerComponent 8 /Length {im.samples.Length()} >>\nstream\n")
-            o.Append(im.samples.AsStr())
+            o.Append(" /BitsPerComponent 8")
+            AppendStream(ref o, im.samples.AsStr(), compress)
             o.Append("\nendstream\nendobj\n")
         }
         for (unsigned long p = 0; p < pages.Length(); p++) {
@@ -580,8 +583,8 @@ public struct Document {
             AppendNumber(ref o, pg.height)
             o.Append($"] /Resources {res.AsStr()} /Contents {obj + 1} 0 R >>\nendobj\n")
             offsets.Push(o.Length())
-            o.Append($"{obj + 1} 0 obj\n<< /Length {pg.content.Length()} >>\nstream\n")
-            o.Append(pg.content.AsStr())
+            o.Append($"{obj + 1} 0 obj\n<<")
+            AppendStream(ref o, pg.content.AsStr(), compress)
             o.Append("\nendstream\nendobj\n")
         }
 
@@ -636,4 +639,17 @@ function Clamp01(double v) -> double {
         return 0.0
     }
     return if (v > 1.0) 1.0 else v
+}
+
+// A stream's dictionary end, `/Length N >>`, and its bytes (7.3.8), compressed with FlateDecode when `flate` says so;
+// the caller has written `<<` and the dictionary's other keys and writes "\nendstream" after.
+function AppendStream(ref string o, string_view data, bool flate) {
+    if (flate) {
+        string z = compress.CompressZlib(data)
+        o.Append($" /Filter /FlateDecode /Length {z.Length()} >>\nstream\n")
+        o.Append(z.AsStr())
+        return
+    }
+    o.Append($" /Length {data.length} >>\nstream\n")
+    o.Append(data)
 }

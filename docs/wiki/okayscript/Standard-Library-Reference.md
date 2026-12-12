@@ -2981,12 +2981,14 @@ targets: a PDF writer. A `Document` is built in memory, page by page, and `Bytes
 (ISO 32000-1:2008 section 7.5). Coordinates are points (1/72 inch) from the page's bottom-left corner, y going up.
 Text uses the 14 standard Type 1 fonts every PDF reader has (no font is embedded) with WinAnsiEncoding: Latin-1
 characters (U+0020 to U+007E, U+00A0 to U+00FF) are written, any other becomes `?` and is counted. Streams are written
-uncompressed (FlateDecode waits on okay.compress). Drawing before the first `AddPage` is a mistake in the program (a
+uncompressed, or compressed (`/Filter /FlateDecode`, zlib from okay.compress) when the field `compress` is `true`
+(2026-12-12, `run/pdf_flate`). Drawing before the first `AddPage` is a mistake in the program (a
 panic), and so is a page outside 3 to 14400 points.
 
 | Name | Signature | What it does |
 |---|---|---|
 | `Document` | `struct`; fields `title`, `author`, `subject`, `keywords`, `creator`, `producer` (`string`) | a document being made; the fields go into the document information dictionary (ASCII as is, other text in UTF-16BE) |
+| `compress` | `public bool compress = false` (a field of `Document`) | `true`: every content and image stream is written with FlateDecode (ISO 32000-1 7.4.4) |
 | `SetCreated` | `function SetCreated(ref this, time.DateTime t)` | the creation date (`D:20231114221320Z`) |
 | `AddPage`, `PageCount` | `function AddPage(ref this, double width = A4_WIDTH, double height = A4_HEIGHT)` | a page; the drawing calls after it draw on it |
 | `SetFont` | `function SetFont(ref this, Font f, double size)` | the font and size of the text after it (Helvetica 12 to start) |
@@ -3736,7 +3738,9 @@ truncated FLAC metadata (code 3)
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http (okay.compress decodes them; okay.http does not ask for them yet).
+- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http and no STARTTLS or SMTPS in
+  okay.smtp; reading mail (POP3, IMAP); proportional widths of the standard PDF fonts (Adobe's AFM metrics are a
+  third-party data table: an owner decision); HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http (okay.compress decodes them; okay.http does not ask for them yet).
 - Time zones on Windows: okay.zone reads the TZif files Linux and other POSIX systems keep; Windows keeps its zones in
   the registry, which nothing reads yet, so there only a TZ variable holding a POSIX rule works. No time-zone database
   is bundled anywhere (rule 19a). Also not there: leap-second zone files (the `right/` zones), local names of months

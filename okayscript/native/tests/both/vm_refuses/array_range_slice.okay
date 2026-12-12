@@ -1,0 +1,5 @@
+// A slice of an array: programs only for now; the script VM refuses it (design note 223).
+long[] xs = [1, 2, 3, 4]
+long t = 0
+foreach (x in xs[1..3]) { t += x }
+print(t)

@@ -1,0 +1,2 @@
+// A tuple type's items are checked (OS2002, design note 218).
+(long, bool) p = (1, 2.5)

@@ -225,7 +225,7 @@ bool ParseWhole(const std::string& s, std::int64_t& out) {
 // okay.text's ParseF64Status: 0 a number, 1 not a number (the form okay.text reads: an optional sign, digits with an
 // optional point, an optional exponent; at least one digit), 2 out of range (strtod's ERANGE, which is what the
 // native rule was written to match). The C library's strtod rounds correctly, as okay.text does.
-int ParseDecimal(const std::string& s, double& out) {
+int ReadDecimalText(const std::string& s, double& out, bool single = false) {
     std::size_t i = 0, digits = 0;
     if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
     while (i < s.size() && s[i] >= '0' && s[i] <= '9') { ++i; ++digits; }
@@ -239,7 +239,7 @@ int ParseDecimal(const std::string& s, double& out) {
     }
     if (i != s.size()) return 1;
     errno = 0;
-    out = std::strtod(s.c_str(), nullptr);
+    out = single ? (double)std::strtof(s.c_str(), nullptr) : std::strtod(s.c_str(), nullptr);
     return errno == ERANGE ? 2 : 0;
 }
 const std::vector<std::string> kParseError = {"NotANumber", "OutOfRange"};
@@ -248,6 +248,45 @@ std::string FillChar(Args& a, std::size_t i) {
     if (a[i].IsString()) return a.String(i);
     return detail::Utf8Encode((std::uint32_t)IntArg(a, i));
 }
+
+// C's strtol on the start of s (okay.text's ReadWholePrefix): white space, a sign, `0x`/`0b` where the base allows it
+// (base 0 picks it from the text), the longest run of digits; the bytes used (0 when there is no digit); `over` when
+// the digits do not fit 64 bits; status 1 for a base outside 0 and 2..36.
+U64 ReadWholePrefix(const std::string& s, U64 base, bool& negative, U64& v, bool& over, int& status) {
+    negative = over = false;
+    v = 0;
+    status = 0;
+    if (base == 1 || base > 36) { status = 1; return 0; }
+    auto digit = [](unsigned char c) -> U64 {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : 99;
+    };
+    std::size_t i = 0;
+    while (i < s.size() && SpaceByte((unsigned char)s[i])) ++i;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) { negative = s[i] == '-'; ++i; }
+    if (i + 2 < s.size() && s[i] == '0') {
+        const char mark = s[i + 1];
+        if ((mark == 'x' || mark == 'X') && (base == 0 || base == 16) && digit((unsigned char)s[i + 2]) < 16) { base = 16; i += 2; }
+        else if ((mark == 'b' || mark == 'B') && (base == 0 || base == 2) && digit((unsigned char)s[i + 2]) < 2) { base = 2; i += 2; }
+    }
+    if (base == 0) base = i < s.size() && s[i] == '0' ? 8 : 10;
+    const std::size_t start = i;
+    const U64 most = ~(U64)0 / base;
+    for (; i < s.size(); ++i) {
+        const U64 d = digit((unsigned char)s[i]);
+        if (d >= base) break;
+        if (over) continue;
+        if (v > most || (v == most && d > ~(U64)0 - most * base)) over = true;
+        else v = v * base + d;
+    }
+    if (i == start) { negative = false; return 0; }
+    return i;
+}
+// A `char` argument as its code point (one character of text too); a `char` result.
+std::uint32_t CharArg(Args& a, std::size_t i) {
+    if (i < a.Size() && a[i].IsString()) { std::uint32_t cp = 0; detail::ReadUtf8Char(a.String(i), 0, cp); return cp; }
+    return (std::uint32_t)IntArg(a, i);
+}
+V CharValue(std::uint32_t cp) { return Typed((std::int64_t)cp, IntKind::Char); }
 
 void InstallText(Interpreter& in) {
     ModuleBuilder m{in, "text"};
@@ -263,7 +302,7 @@ void InstallText(Interpreter& in) {
     }, Arity::Exactly(1));
     m.Fn("ParseDouble", [](Args& a) {
         double v = 0;
-        const int status = ParseDecimal(a.String(0), v);
+        const int status = ReadDecimalText(a.String(0), v);
         if (status != 0) ThrowCase("ParseError", kParseError, (std::size_t)status - 1);
         return Real(v, false);
     }, Arity::Exactly(1));
@@ -288,9 +327,102 @@ void InstallText(Interpreter& in) {
     m.Fn("ParseF64", [](Args& a) {
         V out = RefIn(a, 1);
         double v = 0;
-        const int status = ParseDecimal(a.String(0), v);
+        const int status = ReadDecimalText(a.String(0), v);
         return RefReturn(a, V{status != 1}, {{1, status != 1 ? Real(v, false) : out}});
     }, Arity::Exactly(2));
+    // ParseF64Status, ParseF32Status and ParseF32 (0 a number, 1 not a number: out unchanged, 2 out of range), and the
+    // prefix readers ReadF64Prefix, ReadF32Prefix (C's strtod and strtof: the C library rounds correctly, as okay.text
+    // does; checked against it by interop/strtod_prefix), ReadI64Prefix and ReadU64Prefix (design note 222)
+    m.Fn("ParseF64Status", [](Args& a) {
+        V out = RefIn(a, 1);
+        double v = 0;
+        const int status = ReadDecimalText(a.String(0), v);
+        return RefReturn(a, Int(status), {{1, status != 1 ? Real(v, false) : out}});
+    }, Arity::Exactly(2));
+    for (const bool flag : {false, true}) {
+        m.Fn(flag ? "ParseF32" : "ParseF32Status", [flag](Args& a) {
+            V out = RefIn(a, 1);
+            double v = 0;
+            const int status = ReadDecimalText(a.String(0), v, true);
+            return RefReturn(a, flag ? V{status != 1} : Int(status), {{1, status != 1 ? Real(v, true) : out}});
+        }, Arity::Exactly(2));
+    }
+    for (const bool single : {false, true}) {
+        m.Fn(single ? "ReadF32Prefix" : "ReadF64Prefix", [single](Args& a) {
+            RefIn(a, 1);
+            RefIn(a, 2);
+            const std::string s = a.String(0);
+            char* end = nullptr;
+            errno = 0;
+            const double v = single ? (double)std::strtof(s.c_str(), &end) : std::strtod(s.c_str(), &end);
+            const int status = errno == ERANGE ? 2 : 0;
+            return RefReturn(a, ULong((U64)(end - s.c_str())), {{1, Real(v, single)}, {2, Int(status)}});
+        }, Arity::Exactly(3));
+    }
+    for (const bool isUnsigned : {false, true}) {
+        m.Fn(isUnsigned ? "ReadU64Prefix" : "ReadI64Prefix", [isUnsigned](Args& a) {
+            RefIn(a, 1);
+            RefIn(a, 2);
+            bool negative = false, over = false;
+            int status = 0;
+            U64 v = 0;
+            const U64 used = ReadWholePrefix(a.String(0), (U64)IntOr(a, 3, 10), negative, v, over, status);
+            if (isUnsigned) {
+                if (over) { v = ~(U64)0; status = 2; }
+                else if (negative) v = 0 - v;
+                return RefReturn(a, ULong(used), {{1, ULong(v)}, {2, Int(status)}});
+            }
+            const U64 limit = negative ? 9223372036854775808ull : 9223372036854775807ull;
+            if (over || v > limit) { v = limit; status = 2; }
+            return RefReturn(a, ULong(used), {{1, Long(negative ? (std::int64_t)(0 - v) : (std::int64_t)v)}, {2, Int(status)}});
+        }, Arity::Between(3, 4));
+    }
+    // The UTF-8 functions (as the text methods; design note 222): ByteRange, IsValidUtf8, Chars, AppendUtf16
+    m.Fn("ByteRange", [](Args& a) {
+        return V{detail::TextSlice(a.String(0), (long long)IntArg(a, 1), (long long)IntArg(a, 2), false)};
+    }, Arity::Exactly(3));
+    m.Fn("IsValidUtf8", [](Args& a) { return V{detail::ValidUtf8Text(a.String(0))}; }, Arity::Exactly(1));
+    m.Fn("Chars", [](Args& a) {
+        V out = detail::Utf8Chars<V>(a.String(0));
+        out.AsArray()->itemKind = KChar;
+        return out;
+    }, Arity::Exactly(1));
+    m.Fn("AppendUtf16", [](Args& a) {
+        V out = RefIn(a, 0);
+        auto units = out.AsArray();
+        if (!units) a.Fail("argument 1 must be a List<unsigned short>");
+        const std::string s = a.String(1);
+        std::uint32_t cp = 0;
+        for (std::size_t i = 0, n = 0; (n = detail::ReadUtf8Char(s, i, cp)) != 0; i += n) {
+            if (cp == 0xFFFD && !(n == 3 && (unsigned char)s[i] == 0xEF)) return RefReturn(a, V{false}, {{0, out}});
+            auto unit = [](std::uint32_t u) { return Typed((std::int64_t)u, IntKind::U16); };
+            if (cp < 0x10000) units->push_back(unit(cp));
+            else { units->push_back(unit(0xD800 + ((cp - 0x10000) >> 10))); units->push_back(unit(0xDC00 + ((cp - 0x10000) & 1023))); }
+        }
+        return RefReturn(a, V{true}, {{0, out}});
+    }, Arity::Exactly(2));
+    // The ASCII character classes and conversions (code points 0..127; every other character is in none of them)
+    const std::vector<std::pair<const char*, bool (*)(std::uint32_t)>> kClasses = {
+        {"IsAscii", [](std::uint32_t c) { return c < 128; }},
+        {"IsDigit", [](std::uint32_t c) { return c >= '0' && c <= '9'; }},
+        {"IsUpper", [](std::uint32_t c) { return c >= 'A' && c <= 'Z'; }},
+        {"IsLower", [](std::uint32_t c) { return c >= 'a' && c <= 'z'; }},
+        {"IsLetter", [](std::uint32_t c) { return (c | 32) >= 'a' && (c | 32) <= 'z'; }},
+        {"IsLetterOrDigit", [](std::uint32_t c) { return ((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= '0' && c <= '9'); }},
+        {"IsHexDigit", [](std::uint32_t c) { return c < 128 && detail::HexDigit((char)c) >= 0; }},
+        {"IsSpace", [](std::uint32_t c) { return c == 32 || (c >= 9 && c <= 13); }},
+        {"IsControl", [](std::uint32_t c) { return c < 32 || c == 127; }},
+        {"IsPunctuation", [](std::uint32_t c) {
+            return c > 32 && c < 127 && !(((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= '0' && c <= '9'));
+        }}};
+    for (const auto& k : kClasses) {
+        bool (*test)(std::uint32_t) = k.second;
+        m.Fn(k.first, [test](Args& a) { return V{test(CharArg(a, 0))}; }, Arity::Exactly(1));
+    }
+    m.Fn("UpperChar", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return CharValue(c >= 'a' && c <= 'z' ? c - 32 : c); }, Arity::Exactly(1));
+    m.Fn("LowerChar", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return CharValue(c >= 'A' && c <= 'Z' ? c + 32 : c); }, Arity::Exactly(1));
+    m.Fn("DigitOf", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return Int(c >= '0' && c <= '9' ? (std::int64_t)(c - '0') : -1); }, Arity::Exactly(1));
+    m.Fn("HexDigitOf", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return Int(c < 128 ? detail::HexDigit((char)c) : -1); }, Arity::Exactly(1));
     // HexDecode(text, ref out) and PercentDecode(text, ref out, plusIsSpace = false, keepBad = false): the bytes added to
     // out; false, and out as it was, for broken text (okay.text's strict rules, not the lenient hex_decode and
     // url_decode); with keepBad a '%' without two hex digits is kept as it is (WHATWG URL's percent-decode), as natively

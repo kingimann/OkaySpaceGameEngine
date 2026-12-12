@@ -1,0 +1,66 @@
+1.5: 0 1.5 0 1.5 true
+1e400: 2 inf 2 inf true
+x: 1 inf 1 inf false
+-0: 0 -0.0 0 -0.0 true
+1e-400: 2 0.0 2 0.0 true
+2.5e-3: 0 0.0025 0 0.0025 true
+2 1e-40
+2 inf
+[  12.5abc] 6 12.5 6 12.5 0
+[-inf] 4 -inf 4 -inf 0
+[nan(x1)] 7 nan 7 nan 0
+[0x1.8p1] 7 3.0 7 3.0 0
+[0x] 1 0.0 1 0.0 0
+[1e] 1 1.0 1 1.0 0
+[abc] 0 0.0 0 0.0 0
+[1e999] 5 inf 5 inf 2
+[  .5] 4 0.5 4 0.5 0
+[ -42xyz] i10 4 -42 0
+[ -42xyz] i0 4 -42 0
+[ -42xyz] u16 4 18446744073709551550 0
+[0x1F] i10 1 0 0
+[0x1F] i0 4 31 0
+[0x1F] u16 4 31 0
+[0b101] i10 1 0 0
+[0b101] i0 5 5 0
+[0b101] u16 5 45313 0
+[077] i10 3 77 0
+[077] i0 3 63 0
+[077] u16 3 119 0
+[99999999999999999999] i10 20 9223372036854775807 2
+[99999999999999999999] i0 20 9223372036854775807 2
+[99999999999999999999] u16 20 18446744073709551615 2
+[-9223372036854775808] i10 20 -9223372036854775808 0
+[-9223372036854775808] i0 20 -9223372036854775808 0
+[-9223372036854775808] u16 20 18446744073709551615 2
+[+] i10 0 0 0
+[+] i0 0 0 0
+[+] u16 0 0 0
+[z] i10 0 0 0
+[z] i0 0 0 0
+[z] u16 0 0 0
+0 0 1
+el true false
+97
+233
+128512
+65533
+33
+120
+65533
+65533
+121
+65533
+65533
+65533
+122
+true [97, 55357, 56832]
+false [97, 55357, 56832, 98]
+true false false true true true true false false false A a -1 10
+true false true false true true false false false false Z z -1 -1
+true true false false false true true false false false 5 5 5 5
+true false false false false false false true false false     -1 -1
+true false false false false false false true true false 	 	 -1 -1
+true false false false false false false false false true ! ! -1 -1
+false false false false false false false false false false é é -1 -1
+true false false false false false false false true false   -1 -1

@@ -320,6 +320,9 @@ function Resources() -> List<ResourceDef> {
     v.Push(ResourceDef { uri = string("okay://commands"), name = string("command-reference"), title = string("Command reference"),
         description = string("Every automation command with its parameters and what it returns, as Markdown."),
         mime = string("text/markdown"), command = string() })
+    v.Push(ResourceDef { uri = string("okay://model/guide"), name = string("modeling-guide"), title = string("Modeling guide"),
+        description = string("How to model here in few calls: directions and units, faces and pick rules, and the build, inspect, fix, change order (model.guide)."),
+        mime = string("application/json"), command = string("model.guide") })
     return v
 }
 

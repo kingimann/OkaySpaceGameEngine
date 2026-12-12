@@ -24,15 +24,17 @@ What is taken (UTS #35, "Unicode Locale Data Markup Language"):
 
 Written for this project from UTS #35's text; no code from CLDR's tools, ICU or any other project.
 
-  python3 scripts/gen_cldr_tables.py --download 49     fetch core.zip from unicode.org (SHA-512 checked), then write
-  python3 scripts/gen_cldr_tables.py --cldr PATH       PATH is core.zip or the folder it unpacks to
+  python3 scripts/gen_cldr_tables.py --download 49     fetch cldr-common-49.zip (the same bytes as core.zip) from
+                                                       unicode.org, check its SHA-512 against hashes/SHASUM512.txt,
+                                                       then write (the download is deleted afterwards)
+  python3 scripts/gen_cldr_tables.py --cldr PATH --version 49   PATH is core.zip or the folder it unpacks to
   add --check to compare with the committed files instead of writing (exit 1 when they differ).
 """
 import argparse
 import hashlib
 import io
 import os
-import re
+import shutil
 import sys
 import tempfile
 import urllib.request
@@ -74,21 +76,22 @@ class Source:
 
 
 def download(version, folder):
+    # cldr-common-<version>.zip (the same bytes as core.zip in that folder), checked against hashes/SHASUM512.txt.
     url = BASE_URL + version + "/"
+    name = "cldr-common-%s.zip" % version
     readme = urllib.request.urlopen(url + "README.html").read().decode("utf-8", "replace")
-    if "future CLDR release" in readme or "development" in readme.lower():
+    if "future CLDR release" in readme:
         sys.exit("CLDR %s is not a released version (its README says so)" % version)
     sums = urllib.request.urlopen(url + "hashes/SHASUM512.txt").read().decode("ascii")
     want = None
     for line in sums.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[1] == "core.zip":
+        if len(parts) == 2 and parts[1] == name:
             want = parts[0]
-    data = urllib.request.urlopen(url + "core.zip").read()
-    got = hashlib.sha512(data).hexdigest()
-    if want is None or got != want:
-        sys.exit("core.zip's SHA-512 does not match hashes/SHASUM512.txt")
-    path = os.path.join(folder, "core.zip")
+    data = urllib.request.urlopen(url + name).read()
+    if want is None or hashlib.sha512(data).hexdigest() != want:
+        sys.exit("%s's SHA-512 does not match hashes/SHASUM512.txt" % name)
+    path = os.path.join(folder, name)
     with open(path, "wb") as f:
         f.write(data)
     return path
@@ -606,6 +609,7 @@ def main():
     if a.download:
         tmp = tempfile.mkdtemp(prefix="cldr-")
         path, version = download(a.download, tmp), a.download
+        print("downloaded and checked %s" % os.path.basename(path))
     elif a.cldr:
         path, version = a.cldr, a.version
         if not version:
@@ -626,14 +630,16 @@ def main():
     module, n_locales, n_rows, n_pool = render(version, c, modern, plural_c, plural_o)
     test, test_out = render_test(version, plural_c, plural_o)
     license_text = src.read("LICENSE").decode("utf-8")
-    m = license_text.find("UNICODE LICENSE V3")
-    if m < 0:
+    if "UNICODE LICENSE V3" not in license_text:
         sys.exit("LICENSE has no Unicode License v3 part")
     license_text = ("The CLDR data in data.okay (and the samples in okayscript/native/tests/run/locale_cldr_plurals.okay)\n"
-                    "comes from CLDR %s, https://unicode.org/Public/cldr/%s/core.zip, under this licence\n"
-                    "(the LICENSE file of that archive, from \"UNICODE LICENSE V3\" on):\n\n" % (version, version)
-                    + license_text[m:])
+                    "comes from CLDR %s, https://unicode.org/Public/cldr/%s/core.zip, and is \"other content\" under the\n"
+                    "Unicode License v3 below. The LICENSE file of that archive, word for word:\n\n" % (version, version)
+                    + license_text)
     outs = [(OUT_MODULE, module), (OUT_TEST, test), (OUT_TEST_OUT, test_out), (OUT_LICENSE, license_text)]
+    if tmp is not None:
+        src.zip.close()
+        shutil.rmtree(tmp)
     if a.check:
         bad = 0
         for p, t in outs:

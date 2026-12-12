@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The OkayScript programs the Windows release ships in examples/okayscript_native (docs/try_it/osnative1-*.md), and
-# the async echo server of examples/okayscript_async: each
+# the async echo server of examples/okayscript_async and the Notes web application of examples/okayscript_web: each
 # builds (debug and --release) and prints exactly its .expected.txt, on linux-x64 here and as windows-x64 programs
 # through the kernel32 stand-ins. The real Windows run is .github/workflows/okaycodegen-run.yml's. Our own code.
 #   shipped_examples.sh <okayscript>
@@ -39,7 +39,21 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins" "--releas
   if [[ "$got" == "$want" ]]; then pass=$((pass + 1)); else
     echo "FAIL shipped example async_echo_server demo ($flags): got '$got'"; fail=$((fail + 1)); fi
 done
-echo "shipped examples (examples/okayscript_native, okayscript_async echo): $pass passed, $fail failed"
+# The Notes web application of examples/okayscript_web/notes (docs/design/okayscript_web.md): its REST API, page and
+# middleware, in its demo form (the server and the program started again as the client, over a port the system picks),
+# run from its folder so the server finds site/.
+NW="$(cd "$(dirname "$0")/../../../examples/okayscript_web/notes" && pwd)"
+want="$(cat "$NW/server.expected.txt")"
+for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+  # shellcheck disable=SC2086
+  if ! "$OK" build $flags "$NW/server.okay" -o "$W/notes_server" > "$W/err" 2>&1; then
+    echo "FAIL shipped example okayscript_web/notes ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+  fi
+  got="$(cd "$NW" && timeout 60 "$W/notes_server" demo)"
+  if [[ "$got" == "$want" ]]; then pass=$((pass + 1)); else
+    echo "FAIL shipped example okayscript_web/notes demo ($flags): got '$got'"; fail=$((fail + 1)); fi
+done
+echo "shipped examples (examples/okayscript_native, okayscript_async echo, okayscript_web notes): $pass passed, $fail failed"
 # Demos that import engine ports, which the release copies next to them (scripts/build-windows-dist.sh): each is laid out
 # the same way in a work folder and built three ways, and must print its .out exactly.
 #   ported_demo <folder in examples/> <demo name> <folder beside the demo for the ports> <port files in the repository>

@@ -1,0 +1,331 @@
+// Notes: a small full-stack web application, the reference application for OkayScript's web back end
+// (docs/design/okayscript_web.md, section 4). The back end is this OkayScript program: a REST API over JSON
+// (okay.http.router), the page and its script served from site/ (okay.http.files), a rate limit (okay.http.limit) and
+// a token check in front of the writes (okay.http.auth, middleware). The front end is site/index.html, site/style.css
+// and site/app.js, plain JavaScript type-checked against site/contract.d.ts, the TypeScript declarations this program
+// writes from its own message types (okay.json.typescript), so the two sides share one definition of every message.
+//
+// The notes are kept in memory (a database-backed store waits on the database work; the API does not change for it).
+// Sign-in is a fixed token given on the command line: accounts and password hashes wait on the cryptography module.
+//
+//   okayscript run server.okay                serves http://127.0.0.1:8080 (site/ beside the program's folder)
+//   okayscript run server.okay contract       prints the TypeScript declarations (what site/contract.d.ts holds)
+//   okayscript build server.okay -o notes && ./notes demo
+//                                             the server and a client (this program started again), over a free
+//                                             port: the test (tests/shipped_examples.sh)
+//
+// Our own code. Written from RFC 9110 (methods and status codes), RFC 8259 (JSON) and our own okay.http modules.
+module notes_server
+import okay.http
+import okay.http.auth
+import okay.http.files
+import okay.http.limit
+import okay.http.router
+import okay.json
+import okay.json.typescript as ts
+import okay.net
+import okay.os
+import okay.process
+import okay.text
+
+const unsigned short kPort = 8080
+const unsigned long kMaxNotes = 1000
+const unsigned long kMaxText = 2000
+
+// ---- the messages (the shared contract: site/contract.d.ts is made from these)
+
+public struct Note : json.Fields, Copying {
+    public long id
+    public string title
+    public string text
+    public bool done
+}
+
+// What a client sends to make or change a note (a key it leaves out keeps its value).
+public struct NoteInput : json.Fields {
+    public string title
+    public string text
+    public bool done
+}
+
+public struct NoteList : json.Fields {
+    public List<Note> notes
+    public long count
+}
+
+public struct ApiError : json.Fields {
+    public string error
+}
+
+// ---- the store
+
+// The server's state: a class object, shared by the handlers (each `own` lambda keeps a reference to it). Only the
+// serving thread touches it.
+class Book {
+    public List<Note> notes
+    public long nextId
+    public limit.Limiter limits
+    public string token    // "" when writes need no token
+    public constructor(string_view t) {
+        notes = List<Note>()
+        nextId = 1
+        limits = limit.Limiter(20.0, 40.0, 10000)
+        token = string(t)
+    }
+}
+
+
+function Fail(int status, string_view why) -> http.Response {
+    return router.Json(status, ApiError { error = string(why) })
+}
+
+// The input of a POST or PUT, checked: Some when it is good, else the answer to send.
+function ReadInput(http.Request q, ref NoteInput into) -> http.Response? {
+    try {
+        into = try router.ReadJson<NoteInput>(q)
+    } catch (json.ReadError e) {
+        return Fail(400, json.Describe(e).AsStr())
+    }
+    if (into.title.Length() == 0 || into.title.Length() > 200) {
+        return Fail(422, "a title of 1 to 200 bytes is needed")
+    }
+    if (into.text.Length() > kMaxText) {
+        return Fail(422, "the text is over 2000 bytes")
+    }
+    return None
+}
+
+function IdOf(router.Params p) -> long {
+    long id = 0
+    string_view s = p.Get("id") ?? ""
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] < 48 || s[i] > 57 || i >= 15) {
+            return -1
+        }
+        id = id * 10 + (s[i] - 48) as long
+    }
+    return if (s.length == 0) -1 else id
+}
+
+function ListNotes(Book g, http.Request _q, router.Params _p) -> http.Response {
+    NoteList all = NoteList { notes = List<Note>(), count = 0 }
+    foreach (n in g.notes) {
+        all.notes.Push(n.Copy())
+    }
+    all.count = all.notes.Length() as long
+    return router.Json(200, all)
+}
+
+function GetNote(Book g, http.Request _q, router.Params p) -> http.Response {
+    long id = IdOf(p)
+    foreach (n in g.notes) {
+        if (n.id == id) {
+            return router.Json(200, n.Copy())
+        }
+    }
+    return Fail(404, "no such note")
+}
+
+function AddNote(Book g, http.Request q, router.Params _p) -> http.Response {
+    NoteInput in0 = NoteInput { title = string(""), text = string(""), done = false }
+    http.Response? bad = ReadInput(q, ref in0)
+    if (!(bad is None)) {
+        return bad ?? http.Response()
+    }
+    if (g.notes.Length() >= kMaxNotes) {
+        return Fail(507, "the notebook is full")
+    }
+    Note n = Note { id = g.nextId, title = string(in0.title.AsStr()), text = string(in0.text.AsStr()), done = in0.done }
+    g.nextId = g.nextId + 1
+    g.notes.Push(n.Copy())
+    http.Response r = router.Json(201, n)
+    r.headers.Add("Location", $"/api/notes/{n.id}".AsStr())
+    return r
+}
+
+function ChangeNote(Book g, http.Request q, router.Params p) -> http.Response {
+    long id = IdOf(p)
+    NoteInput in0 = NoteInput { title = string(""), text = string(""), done = false }
+    http.Response? bad = ReadInput(q, ref in0)
+    if (!(bad is None)) {
+        return bad ?? http.Response()
+    }
+    for (unsigned long i = 0; i < g.notes.Length(); i++) {
+        if (g.notes[i].id == id) {
+            g.notes[i].title = string(in0.title.AsStr())
+            g.notes[i].text = string(in0.text.AsStr())
+            g.notes[i].done = in0.done
+            return router.Json(200, g.notes[i].Copy())
+        }
+    }
+    return Fail(404, "no such note")
+}
+
+function DeleteNote(Book g, http.Request _q, router.Params p) -> http.Response {
+    long id = IdOf(p)
+    for (unsigned long i = 0; i < g.notes.Length(); i++) {
+        if (g.notes[i].id == id) {
+            g.notes.RemoveAt(i)
+            return http.NewResponse(204, "")
+        }
+    }
+    return Fail(404, "no such note")
+}
+
+// Middleware: 20 requests a second (bursts of 40) per token, or for all clients without one; writes need the token.
+function Guard(Book g, http.Request q) -> http.Response? {
+    string_view who = auth.Bearer(q.headers) ?? "anonymous"
+    if (!g.limits.Allow(who, os.MonotonicNs() / 1000000)) {
+        http.Response r = Fail(429, "too many requests")
+        r.headers.Add("Retry-After", "1")
+        return r
+    }
+    string_view m = q.method.AsStr()
+    bool write = m == "POST" || m == "PUT" || m == "DELETE"
+    if (write && g.token.Length() > 0) {
+        if ((auth.Bearer(q.headers) ?? "") != g.token.AsStr()) {
+            return Fail(401, "a write needs the token (Authorization: Bearer ...)")
+        }
+    }
+    return None
+}
+
+// Every answer: no caching of the API, the page may not be framed, and the connection is closed after each request
+// (http.Serve serves one connection at a time, so a kept connection would hold up the next client).
+function Fields(http.Request q, http.Response _r) -> http.Headers {
+    http.Headers h = http.Headers()
+    if (q.Path().StartsWith("/api/")) {
+        h.Add("Cache-Control", "no-store")
+    }
+    h.Add("X-Content-Type-Options", "nosniff")
+    h.Add("X-Frame-Options", "DENY")
+    h.Add("Connection", "close")
+    return h
+}
+
+function Site(http.Request q, router.Params p) -> http.Response {
+    string root = string("")
+    if (!os.Env("NOTES_SITE", ref root)) {
+        root = string("site")
+    }
+    string path = string("/")
+    path.Append(p.Get("rest") ?? "")
+    return files.Serve(root.AsStr(), path.AsStr(), q)
+}
+
+// The routes, around a new notebook whose writes need `token` ("" for none).
+function Routes(string_view token) -> router.Router {
+    Book g = Book(token)
+    router.Router r = router.Router()
+    r.Add("GET", "/api/notes", own (http.Request q, router.Params p) => ListNotes(g, q, p))
+    r.Add("POST", "/api/notes", own (http.Request q, router.Params p) => AddNote(g, q, p))
+    r.Add("GET", "/api/notes/:id", own (http.Request q, router.Params p) => GetNote(g, q, p))
+    r.Add("PUT", "/api/notes/:id", own (http.Request q, router.Params p) => ChangeNote(g, q, p))
+    r.Add("DELETE", "/api/notes/:id", own (http.Request q, router.Params p) => DeleteNote(g, q, p))
+    r.Add("GET", "/*rest", Site)
+    r.Before(own (http.Request q) => Guard(g, q))
+    r.After(Fields)
+    return r
+}
+
+function Contract() -> string {
+    ts.Contract c = ts.Contract()
+    ts.Declare<Note>(ref c)
+    ts.Declare<NoteInput>(ref c)
+    ts.Declare<NoteList>(ref c)
+    ts.Declare<ApiError>(ref c)
+    return c.Text()
+}
+
+// ---- the demo: this program started again as the client (`server client PORT`), against the server here
+
+function Call(string_view method, string_view url, string_view body, bool withToken) -> string {
+    http.Request q = http.NewRequest(method, "/")
+    if (body.length > 0) {
+        q.headers.Add("Content-Type", "application/json")
+        q.body = string(body)
+    }
+    if (withToken) {
+        q.headers.Add("Authorization", "Bearer demo-token")
+    }
+    try {
+        http.Response r = try http.Send(url, q, 5000)
+        return string($"{method} {r.status} {r.body.AsStr()}")
+    } catch (http.HttpError e) {
+        return http.ErrorText(e)
+    }
+}
+
+function Client(unsigned short port) -> List<string> {
+    string base = string($"http://127.0.0.1:{port}")
+    string_view b = base.AsStr()
+    List<string> out = List<string>()
+    out.Push(Call("GET", $"{b}/api/notes".AsStr(), "", false))
+    out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"milk\"}", false))
+    out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"milk\",\"text\":\"two litres\"}", true))
+    out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"bread\"}", true))
+    out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"\"}", true))
+    out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":5}", true))
+    out.Push(Call("PUT", $"{b}/api/notes/1".AsStr(), "{\"title\":\"milk\",\"text\":\"two litres\",\"done\":true}", true))
+    out.Push(Call("DELETE", $"{b}/api/notes/2".AsStr(), "", true))
+    out.Push(Call("GET", $"{b}/api/notes/2".AsStr(), "", false))
+    out.Push(Call("GET", $"{b}/api/notes/x1".AsStr(), "", false))
+    out.Push(Call("PATCH", $"{b}/api/notes/1".AsStr(), "{}", true))
+    out.Push(Call("GET", $"{b}/api/notes".AsStr(), "", false))
+    string page = Call("GET", $"{b}/".AsStr(), "", false)
+    out.Push(string($"page: {page.AsStr().Contains("<title>Notes</title>")}"))
+    out.Push(Call("GET", $"{b}/../server.okay".AsStr(), "", false))
+    return out
+}
+
+function main() {
+    List<string> args = os.Args()
+    string_view mode = if (args.Length() >= 2) args[1].AsStr() else ""
+    if (mode == "contract") {
+        print(Contract().AsStr())
+        return
+    }
+    if (mode == "client" && args.Length() >= 3) {
+        long port = 0
+        if (!text.ParseI64(args[2].AsStr(), ref port)) {
+            os.Exit(64)
+        }
+        foreach (line in Client(port as unsigned short)) {
+            print(line.AsStr())
+        }
+        return
+    }
+    bool demo = mode == "demo"
+    string given = string("")
+    os.Env("NOTES_TOKEN", ref given)
+    router.Router r = Routes(if (demo) "demo-token" else given.AsStr())
+    net.TcpListener listener = net.TcpListener()
+    try {
+        listener = try net.Listen(net.Loopback4(if (demo) 0 as unsigned short else kPort))
+    } catch (net.NetError e) {
+        print($"notes: {net.ErrorText(e)}")
+        os.Exit(1)
+    }
+    net.Address at = listener.LocalAddress() catch net.Any4(0)
+    try {
+        if (!demo) {
+            print($"notes on http://{at} (writes need NOTES_TOKEN when it is set; Ctrl+C stops it)")
+            try http.Serve(listener, (http.Request q) => r.Handle(q), 0, 10000)
+            return
+        }
+        List<string> clientArgs = List<string>()
+        clientArgs.Push(string("client"))
+        clientArgs.Push(string($"{at.port}"))
+        process.Process client = process.Start(args[0].AsStr(), clientArgs, 0) catch process.Process()
+        if (!client.IsStarted()) {
+            print("notes: could not start the demo client")
+            os.Exit(1)
+        }
+        unsigned long answered = try http.Serve(listener, (http.Request q) => r.Handle(q), 14, 5000)
+        long code = client.Wait() catch -1
+        print($"server answered {answered} requests; the client ended with {code}")
+    } catch (http.HttpError e) {
+        print($"notes: {http.ErrorText(e).AsStr()}")
+        os.Exit(1)
+    }
+}

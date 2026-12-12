@@ -1050,6 +1050,30 @@ public struct Connection {
         }
         try WriteRaw(out.AsStr())
     }
+
+    // ---- raw bytes (okay.http.websocket, after a 101 Switching Protocols the connection carries another protocol)
+
+    // The bytes that come after the last message read, added to `out`: first those already read ahead, then what the
+    // stream gives (at most 16384 bytes a call). False at the stream's end.
+    public function ReadBytes(ref this, ref string out) -> bool throws HttpError {
+        if (at < buf.Length()) {
+            out.Append(buf.AsStr().ByteRange(at, buf.Length()))
+            buf.Clear()
+            at = 0
+            return true
+        }
+        if (!(try Fill())) {
+            return false
+        }
+        out.Append(buf.AsStr().ByteRange(at, buf.Length()))
+        buf.Clear()
+        at = 0
+        return true
+    }
+    // `data` written to the stream as it is.
+    public function WriteBytes(ref this, string_view data) throws HttpError {
+        try WriteRaw(data)
+    }
 }
 
 // "Name: value\r\n" for each field, then the empty line.

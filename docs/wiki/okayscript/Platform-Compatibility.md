@@ -30,7 +30,7 @@ functions a Windows program calls, used to run Windows code on Linux.
 | `windows-x64` (Windows 10/11, x86-64) | **Experimental** | runs with the kernel32 stand-ins: 203 / 45 / 281 pass (2026-12-04, after #1552); every real `.exe` is checked by `check_pe` | the same 36 programs and 11 interop programs on a GitHub Windows runner (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
 | macOS, Windows on ARM, iOS | **Planned**, parked (CLAUDE.md rule 14) | none | none |
 | Android | **Incomplete**: no Android target; ARM64 objects for an Android `.so` are written but never linked or run on a device | | none |
-| WebAssembly | not planned until asked (design note 6.4) | | |
+| WebAssembly | **Planned** (asked for on 2026-12-12; not started in the compiler; stages W7 to W13 of `docs/design/okayscript_web.md`). Game scripts already run in the browser inside the engine's web player (the VM compiled with Emscripten) | | |
 
 "Experimental" here means: the code generation and the operating-system layer for the target are written and every
 test passes in the simulator or with stand-ins, and a selected set of programs runs correctly on real machines, but most
@@ -243,7 +243,7 @@ the failed check's position (an object has no trace table) and ends the process 
   --entry NAME` for linux-x64 and linux-arm64 machine code (ELF executables and objects), no system call in the
   output, calls that need the OS refused (OS2241); run in our AArch64 simulator and from a C++ program, not yet on real
   hardware ([Compiler Commands and Options](Compiler-Commands-and-Options#no-operating-system---freestanding)).
-- **WebAssembly:** not planned until asked.
+- **WebAssembly:** Planned (owner, 2026-12-12): a wasm back end in OkayCodegen, the browser OS layer, JavaScript interop and DOM bindings, in the order of `docs/design/okayscript_web.md`. Until then a web front end is TypeScript, HTML and CSS, and the back end is OkayScript.
 - **Engine game scripts compiled natively** (`GameScripts.dll`): **Planned**, stage 15. Games use the script VM today.
 
 ## Known differences between targets

@@ -1,0 +1,15 @@
+GET 200 {"notes":[],"count":0}
+POST 401 {"error":"a write needs the token (Authorization: Bearer ...)"}
+POST 201 {"id":1,"title":"milk","text":"two litres","done":false}
+POST 201 {"id":2,"title":"bread","text":"","done":false}
+POST 422 {"error":"a title of 1 to 200 bytes is needed"}
+POST 400 {"error":"line 1, column 10, at title: expected a string, found a number"}
+PUT 200 {"id":1,"title":"milk","text":"two litres","done":true}
+DELETE 204 
+GET 404 {"error":"no such note"}
+GET 404 {"error":"no such note"}
+PATCH 405 method not allowed
+GET 200 {"notes":[{"id":1,"title":"milk","text":"two litres","done":true}],"count":1}
+page: true
+GET 400 a bad path
+server answered 14 requests; the client ended with 0

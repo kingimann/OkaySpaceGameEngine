@@ -47,6 +47,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.process](#okayprocess)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
+- [okay.http's web modules](#okayhttps-web-modules)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.os.layer (internal)](#okayoslayer-internal)
@@ -547,7 +548,7 @@ cuts at any byte (design note 101).
 | `UpperChar`, `LowerChar` | `function UpperChar(char c) -> char` | design note 118, **Implemented**: an ASCII letter in the other case; any other character as it is |
 | `DigitOf`, `HexDigitOf` | `function DigitOf(char c) -> int` | design note 118, **Implemented**: the value of a decimal (hex: `0-9 a-f A-F`) digit, or -1 |
 | `HexEncode`, `HexDecode` | `function HexEncode(string_view bytes, bool upper = false) -> string`, `function HexDecode(string_view text, ref string out) -> bool` | design note 176, **Implemented**: each byte as two hex digits (RFC 4648 section 8); back from either case, false (and `out` unchanged) for an odd length or a non-digit |
-| `PercentEncode`, `PercentDecode` | `function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> string`, `function PercentDecode(string_view text, ref string out, bool plusIsSpace = false) -> bool` | design note 176, **Implemented**: RFC 3986 percent-encoding, every byte but `A-Z a-z 0-9 - . _ ~` as `%XX` (upper-case digits); decoding is strict (a `%` without two hex digits gives false and leaves `out` unchanged); `+` for a space only when asked (HTML forms) |
+| `PercentEncode`, `PercentDecode` | `function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> string`, `function PercentDecode(string_view text, ref string out, bool plusIsSpace = false, bool keepBad = false) -> bool` | design note 176, **Implemented**: RFC 3986 percent-encoding, every byte but `A-Z a-z 0-9 - . _ ~` as `%XX` (upper-case digits); decoding is strict (a `%` without two hex digits gives false and leaves `out` unchanged), or with `keepBad = true` (fourth parameter, 2026-12-12, native and VM) such a `%` is kept as it is (WHATWG URL's percent-decode); `+` for a space only when asked (HTML forms) |
 
 ```okayscript run
 import okay.collections
@@ -2483,8 +2484,7 @@ report a failed connection. A completion-port backend, and letting `async` code 
 ## okay.http
 
 File: `okayscript/okay/http.okay`; `import okay.http`. **Implemented** (design note 124) on linux-x64, linux-arm64 and
-windows-x64 (Windows checked through the stand-ins, not yet on a real Windows PC). On branch
-`claude/okayscript-http`, **not merged yet**. HTTP/1.1 (RFC 9112 and RFC 9110) over `okay.net`'s TCP: a client
+windows-x64 (Windows checked through the stand-ins, not yet on a real Windows PC); merged. HTTP/1.1 (RFC 9112 and RFC 9110) over `okay.net`'s TCP: a client
 (`Get`, `Post`, `Send`), a server (`Serve`, `ServeConnection`), and `Connection` for both sides by hand. Not in the
 script VM. **No https**: TLS needs cryptography, which is never written by us, so `https://` URLs are refused with
 `Unsupported`.
@@ -2520,7 +2520,7 @@ once, accept on your own and give each connection to `ServeConnection` on a thre
 | `Serve` | `function Serve<F: (Request) => Response>(net.TcpListener listener, F handler, unsigned long connections, long ms = 10000) -> unsigned long throws HttpError` | accepts `connections` connections (0: for ever) and serves each in turn; how many requests were answered. Throws only when `Accept` fails |
 | `ServeConnection` | `function ServeConnection<F: (Request) => Response>(ref Connection c, F handler) -> unsigned long` | answers requests on `c` until it ends; a request it cannot read gets `StatusFor`'s status and the connection is closed |
 | `Over` | `function Over(own net.TcpStream stream) -> Connection` | a `Connection` on a TCP stream made by hand |
-| `Connection` | `.ReadRequest() -> Request?`, `.WriteResponse(ref Response r, string_view method)`, `.WriteRequest(ref Request r)`, `.ReadResponse(string_view method) -> Response`, `.SetTimeout(ms)`, `.Close()`, `.IsOpen()`, `maxBody` | one TCP connection's messages, with bytes read ahead kept for the next message. `ReadRequest` gives None when the client closed before a request; `method` says whether the answer has a body (`HEAD`) |
+| `Connection` | `.ReadRequest() -> Request?`, `.WriteResponse(ref Response r, string_view method)`, `.WriteRequest(ref Request r)`, `.ReadResponse(string_view method) -> Response`, `.SetTimeout(ms)`, `.Close()`, `.IsOpen()`, `maxBody`, `.ReadBytes(ref string out) -> bool`, `.WriteBytes(string_view data)` (raw bytes after a 101 answer; 2026-12-12) | one TCP connection's messages, with bytes read ahead kept for the next message. `ReadRequest` gives None when the client closed before a request; `method` says whether the answer has a body (`HEAD`) |
 | `Request` | `struct Request { method; target; version; headers; body }`, `.Path()`, `.Query()`, `.KeepAlive()` | `version` 10 or 11; `Path` is the target up to `?`, `Query` after it |
 | `NewRequest` | `function NewRequest(string_view method, string_view target) -> Request` | HTTP/1.1, no fields, no body |
 | `Response` | `struct Response { status; reason; version; headers; body }` | `reason` `""` is written as `ReasonFor(status)` |
@@ -2593,6 +2593,110 @@ POST /greet lang=en Ada
 ::1 8080 /a?b
 not supported: https (okay.http has no TLS)
 ```
+
+## okay.http's web modules
+
+Files: `okayscript/okay/http/*.okay`; `import okay.http.router` and the rest. **Implemented** (2026-12-12, branch
+`local/okayscript-web`, not merged yet; design record `docs/design/okayscript_web.md`): what a web back end needs on top of
+`okay.http`, each our own code written from the standard named. Tested on linux-x64 (`tests/run/http_*.okay`), and by the
+test run on the linux-arm64 simulator and the windows-x64 stand-ins; not on a real Windows PC. Not in the script VM.
+What waits on the cryptography module (another branch, rule 18): the WebSocket accept value's SHA-1, secure random
+session ids, password hashing; and https/wss wait on its TLS.
+
+| Module | Names | What it does |
+|---|---|---|
+| `okay.http.form` | `Parse(input) -> Values`, `Encode(Values) -> string`, `Values` (`.Get(name) -> string_view?`, `.GetAll`, `.Has`, `.GetLong(name, fallback)`, `.Add`, `.Count`, `.Name(i)`, `.Value(i)`, `cut`), `Segments(path, ref List<string>) -> bool`, `kMaxPairs` | query strings and form bodies, WHATWG URL 5.1 and 5.2 (`+` a space, a bad `%` kept); at most 1,000 pairs (`cut` says more were dropped); `Segments` decodes a path and refuses `.`, `..`, `%2F` and `%00` in a segment |
+| `okay.http.cookie` | `Read(headers) -> Jar` (`.Get`, `.Has`, `.Count`), `ReadLine(ref Jar, line)`, `SetCookie` (`name`, `value`, `path`, `domain`, `maxAge`, `expiresUnix`, `secure`, `httpOnly`, `sameSite`), `New(name, value)`, `Remove(name, path = "/")`, `Text(SetCookie) -> string throws HttpError`, `Add(ref Headers, SetCookie) throws HttpError`, `SameSite { Unset, Strict, Lax, None }`, `IsCookieOctet`, `IsCookieValue` | RFC 6265: reading is lenient (a bad pair is skipped), writing strict (a name that is not a token, a value with `;`, CR or LF, or SameSite=None without Secure is refused) |
+| `okay.http.router` | `Router` (`.Add(method, pattern, own handler) -> bool`, `.Handle(request) -> Response`, `.Before(own step)`, `.After(own step)`, `.NotFound(own handler)`), `Params` (`.Get(name)`), `Json<T>(status, value)`, `ReadJson<T>(request) -> T throws json.ReadError`, `JsonError(status, message)` | patterns with `:name` and a last `*rest`; first match wins; 405 with `Allow` when only other methods match; HEAD served by a GET route; a bad path 400; `Before` steps (`(Request) => Response?`) may answer early, `After` steps (`(Request, Response) => Headers`) add fields to every answer |
+| `okay.http.limit` | `Limiter(perSecond, burst, maxKeys)` (`.Allow(key, nowMs) -> bool`, `.RetryAfterMs(key, nowMs)`, `.DropFull(nowMs)`, `.Keys()`, `refusedFull`) | token buckets per key; the clock is passed in; a full table drops buckets that are full again and otherwise refuses new keys |
+| `okay.http.files` | `Serve(root, urlPath, request) -> Response`, `SafePath(root, urlPath, ref string) -> bool`, `TypeFor(name)`, `ETagFor(size, modifiedNs)`, `NoneMatchHas(list, etag)`, `kMaxFile` | static files under `root` only (hidden files, `..`, `\` and `:` refused), a folder's index.html, Content-Type, weak ETag, Last-Modified, 304, 405 for other methods, 413 over 64 MiB |
+| `okay.http.auth` | `Credentials(headers, scheme) -> string_view?`, `Bearer(headers) -> string_view?`, `Basic(headers, ref user, ref password) -> bool`, `Challenge(scheme, realm) -> Response throws HttpError` | RFC 9110 11, RFC 6750 2.1, RFC 7617; no password hashing (cryptography module) |
+| `okay.http.session` | `Store<T: Copying>(idleMs, maxAgeMs, maxSessions)` (`.Create(id, own data, nowMs) -> bool`, `.Get(id, nowMs) -> T?`, `.Put`, `.Remove`, `.Sweep`, `.Count`), `Cookie(name, id, maxAgeMs, secure) -> cookie.SetCookie`, `kMinIdLength` | sessions in memory with idle and absolute timeouts and a bounded table; the id comes from the program (at least 22 cookie characters) until the cryptography module gives secure random ones |
+| `okay.http.websocket` | `CheckUpgrade(request) -> string throws WsError`, `Refusal(WsError) -> Response`, `AcceptInput(key)`, `AcceptValue(sha1Digest)`, `UpgradeResponse(accept, protocol)`, `EncodeFrame(ref out, opcode, payload, fin, masked, maskKey)`, `Decoder` (`.Feed`, `.Next(ref Frame) -> bool`), `Assembler` (`.Feed`, `.Next(ref Message) -> bool`, `.TakePending()`), `Socket` (`.Read() -> Message`, `.SendText`, `.SendBinary`, `.Ping`, `.Close(code, reason)`), `Over(own http.Connection) -> Socket`, `IsSendableCloseCode`, `WsError`, `ErrorText`, `kText` and the other opcodes | RFC 6455: the handshake checked; frames with masking, shortest lengths, no reserved bits; fragments joined with control frames between; pings answered; close codes checked and echoed; Text checked as UTF-8; protocol errors close with 1002, 1007 or 1009. **The accept value needs SHA-1**: `AcceptValue` takes the 20-byte digest from the caller until the cryptography module has it |
+| `okay.json.typescript` | `Contract` (`.Text()`, `.Count()`), `Declare<T>(ref Contract)`, `TypeOf<T>(ref string, ref Contract)` | TypeScript declarations of the JSON `okay.json` writes: `boolean`, `number`, `string`, `T[]`, `Record<string, T>`, `T \| null`, enum unions (numbers, or names with `@json(names)`), interfaces keyed as `@json` says; so a TypeScript front end uses the back end's message types |
+
+`http.Connection` also has `ReadBytes(ref out) -> bool` and `WriteBytes(data)` (the bytes after a `101 Switching
+Protocols`, which `websocket.Over` uses), and `text.PercentDecode` takes `keepBad` (WHATWG's lenient decoding, natively and
+in the script VM).
+
+A small REST API, answered without a network (`Router.Handle` is what `http.Serve` calls for each request):
+
+```okayscript run
+import okay.http
+import okay.http.form
+import okay.http.router
+import okay.json
+
+struct Score : json.Fields {
+    public string player
+    public long points
+}
+
+router.Router r = router.Router()
+r.Add("GET", "/scores/:player", own (http.Request q, router.Params p) => {
+    form.Values query = form.Parse(q.Query())
+    return router.Json(200, Score { player = string(p.Get("player") ?? ""), points = query.GetLong("bonus", 0) + 10 })
+})
+r.Before(own (http.Request q) => if (q.headers.Has("X-Blocked")) router.JsonError(403, "blocked") else None)
+print(r.Handle(http.NewRequest("GET", "/scores/ada?bonus=5")).body)
+print(r.Handle(http.NewRequest("DELETE", "/scores/ada")).status)
+http.Request blocked = http.NewRequest("GET", "/scores/ada")
+blocked.headers.Add("X-Blocked", "1")
+print(r.Handle(blocked).body)
+```
+
+```output
+{"player":"ada","points":15}
+405
+{"error":"blocked"}
+```
+
+Cookies, a rate limit and the TypeScript form of a message:
+
+```okayscript run
+import okay.http
+import okay.http.cookie
+import okay.http.limit
+import okay.json
+import okay.json.typescript as ts
+
+struct Score : json.Fields {
+    public string player
+    public List<long> rounds
+    public bool? won
+}
+
+http.Headers h = http.Headers()
+h.Add("Cookie", "theme=dark; sid=abc")
+print(cookie.Read(h).Get("sid") ?? "none")
+cookie.SetCookie c = cookie.New("sid", "abc")
+c.httpOnly = true
+c.path = string("/")
+print(cookie.Text(c) catch string("refused"))
+
+limit.Limiter l = limit.Limiter(1.0, 2.0, 100)
+print($"{l.Allow("ada", 0)} {l.Allow("ada", 0)} {l.Allow("ada", 0)} {l.Allow("ada", 1000)}")
+
+ts.Contract contract = ts.Contract()
+ts.Declare<Score>(ref contract)
+print(contract.Text())
+```
+
+```output
+abc
+sid=abc; Path=/; HttpOnly
+true true false true
+// Generated from OkayScript types by okay.json.typescript. Do not edit; change the OkayScript types.
+export interface Score {
+  player: string;
+  rounds: number[];
+  won: boolean | null;
+}
+
+```
+
+The reference application that uses them all is `examples/okayscript_web/notes/` (an OkayScript REST server and static
+page, with a front end in HTML, CSS and type-checked JavaScript using the generated declarations).
 
 ## okay.net.dns
 

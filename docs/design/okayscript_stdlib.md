@@ -41,7 +41,7 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 
 | Capability | Status | What exists | Gaps |
 |---|---|---|---|
-| Mathematics | Tested and functional | `okay.math`: exact basics (0 ulp vs `<cmath>`), transcendentals within 1 ulp (Log10 2), Payne-Hanek reduction, `Expm1`...`Erf`, checked and saturating integers, float bits (L-44..L-49) | decimals (L-50; big integers: `okay.bigint`, 2026-12-12, Tested and functional); speed: about 6x the C library on some functions (rule 2b note); VM is float32 in the engine |
+| Mathematics | Tested and functional | `okay.math`: exact basics (0 ulp vs `<cmath>`), transcendentals within 1 ulp (Log10 2), Payne-Hanek reduction, `Expm1`...`Erf`, checked and saturating integers, float bits (L-44..L-49) | decimals (L-50; big integers: `okay.bigint`, 2026-12-12, Tested and functional); speed: some functions still 2-6x the C library (2026-12-12: the float Sinh, Cosh, Tanh, Asinh, Acosh, Atanh now compute in plain double instead of double-double, 1.5-4.5x faster, accuracy unchanged on 1,000,000 inputs each; Atanh float now faster than the C library; the float logarithm itself is still about 3x); VM is float32 in the engine |
 | Collections | Tested and functional | List, Map, Set, Deque, PriorityQueue, SortedMap/SortedSet, sorting (stable and partial), binary search, query adaptors (L-52..L-60) | hash not randomised (hash flooding); no custom allocators (L-68); no lazy zip/chunks |
 | Strings and text processing | Tested and functional | `string`, `string_view`, search, split, replace, trim, align, case (ASCII), parse and format numbers, hex and percent encoding (L-26..L-41, L-93) | no run-time format strings; Unicode case mapping waits on data tables (rule 19a) |
 | Regular expressions | Tested and functional | `okay.regex`, linear time (L-95) | back-references and look-arounds (impossible in linear time), named groups, flags, Unicode classes |
@@ -91,3 +91,19 @@ CLDR locale data (month names, separators, plural rules per language); proportio
 ## Progress
 
 Each row above is updated in the PR that changes it; the wiki page and LANGUAGE_COMPLETENESS's L-rows in the same PR.
+
+### Speed log (okay.math, `tests/math/run_math.sh --bench`, linux-x64, `--release`, ns per call, the same quiet machine)
+
+| Function (float) | Before | After | C library |
+|---|---|---|---|
+| Sinh | 63.9 | 21.9 | 18.3 |
+| Cosh | 53.1 | 16.1 | 9.4 |
+| Tanh | 51.9 | 18.2 | 14.7 |
+| Asinh | 71.8 | 35.7 | 7.2 |
+| Acosh | 67.8 | 43.3 | 7.6 |
+| Atanh | 63.3 | 15.0 | 16.4 |
+
+Each still within 1 ulp of the C library's answer and correctly rounded in every sampled case ("true-err ours 0.500"),
+1,000,000 inputs each, on linux-x64; the 20,000-input check also passes in the ARM64 simulator and the Windows stand-ins.
+Next: a faster float logarithm (Log2FloatCore's division; Asinh and Acosh spend most of their time there), and the same
+plain-double approach for the float Erf, Erfc, Gamma and LogGamma.

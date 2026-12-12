@@ -100,6 +100,7 @@ struct Options {
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
     bool noThreads = false;  // --no-threads: a wasm32 module with plain memory and no threads (WasmOptions::threads)
+    bool noJspi = false;  // --no-jspi: a wasm32 module that waits without JSPI (WasmOptions::unwind)
     bool freestanding = false;  // --freestanding (design note 123): no operating system layer
     std::string entry;          // --entry NAME: the function a --freestanding executable starts at
     bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 75)
@@ -118,7 +119,7 @@ int Usage(const std::string& why) {
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
                  " [--no-opt] [-O] [--release]\n"
                  "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
-                 "                        [--freestanding [--entry <function>]] [--no-threads (wasm32)]\n"
+                 "                        [--freestanding [--entry <function>]] [--no-threads] [--no-jspi] (wasm32)\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--freestanding [--entry <function>]]\n"
                  "                        build, check and run also take --warnings-as-errors, --no-warnings, --report json and\n"
                  "                        -D NAME=VALUE (sets the program's top-level `const NAME`)\n"
@@ -518,6 +519,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         wo.exports = WasmExports(*p);
         wo.imports = WasmImports(*p);
         wo.threads = !o.noThreads;
+        wo.unwind = o.noJspi;
         exe = okaycodegen::wasm::wasmModule(m, error, wo);
     } else {
         xo.entry = entrySymbol;
@@ -692,6 +694,8 @@ int NativeMain(int argc, char** argv) {
                 return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
         } else if (a == "--no-threads" && o.command == "build") {
             o.noThreads = true;
+        } else if (a == "--no-jspi" && o.command == "build") {
+            o.noJspi = true;
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
         } else if (a == "--freestanding" && (o.command == "build" || o.command == "check")) {
@@ -748,6 +752,8 @@ int NativeMain(int argc, char** argv) {
                      "--shared-runtime, --freestanding and --panic-hook are not done for it yet");
     if (o.noThreads && o.target != Target::Wasm32)
         return Usage("--no-threads is for --target wasm32 (a module for hosts without shared memory)");
+    if (o.noJspi && o.target != Target::Wasm32)
+        return Usage("--no-jspi is for --target wasm32 (a module that waits without WebAssembly.Suspending)");
     if ((o.command == "run" || o.command == "profile" || o.command == "debug") && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
                      TargetName(o.target) +

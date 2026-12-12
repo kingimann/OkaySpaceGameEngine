@@ -11,7 +11,7 @@ async function main() {
   const [loader, wasm, expect] = process.argv.slice(2);
   const { browser, page } = await programPage(loader, wasm);
   const got = await page.evaluate(async () => {
-    if (typeof WebAssembly.Suspending !== "function") return null;
+    if (typeof WebAssembly.Suspending !== "function" && !window.okayNoJspi) return null;
     const { loadOkayScript } = await import("/okay_loader.js");
     const lines = ["first\n", "second\n"];
     const later = (value, ms) => new Promise((done) => setTimeout(() => done(value), ms));

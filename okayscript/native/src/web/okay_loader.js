@@ -758,23 +758,71 @@ export async function loadOkayScript(source, options = {}) {
       return 0;
     }, () => -1);
   };
+  // Waiting without JSPI (`okayscript build --no-jspi`, docs/design/okayscript_wasm.md 4b): the module exports
+  // __okay_async_state (0 running, 1 unwinding, 2 rewinding). A call that waits starts its Promise, says "unwinding"
+  // and gives a zero; the module saves its functions' values as it returns to here (`drive`), which awaits the Promise,
+  // says "rewinding" and calls in again; the functions go back to where they were, and the call that waited now gives
+  // the Promise's result. Without that export, the waiting calls suspend through JSPI where the host has it.
+  const unwinds = WebAssembly.Module.exports(module).some((e) => e.name === "__okay_async_state");
+  const asyncState = () => instance.exports.__okay_async_state.value;
+  const setAsyncState = (v) => { instance.exports.__okay_async_state.value = v; };
+  let waitingFor = null;  // the Promise the module stopped for
+  let waitedResult;       // its result, for the call when the module goes on
+  const UNWIND_BUFFER = 1 << 20;  // bytes for the saved values of the functions that stopped
+  let unwindBuffer = 0;
+  function waitImport(start, zero) {  // `start` gives a result now, or a Promise
+    return (...args) => {
+      if (asyncState() === 2) {  // going on: the result of the wait this call started
+        setAsyncState(0);
+        const r = waitedResult;
+        waitedResult = undefined;
+        return r;
+      }
+      const r = start(...args);
+      if (!r || typeof r.then !== "function") return r;
+      waitingFor = r;
+      const v = new DataView(memory.buffer);
+      v.setUint32(992, unwindBuffer, true);  // the module's frames from the start of the buffer (kUnwindCur)
+      v.setUint32(996, unwindBuffer + UNWIND_BUFFER, true);  // kUnwindEnd
+      setAsyncState(1);
+      return zero;
+    };
+  }
+  // `call` run until it ends, through every stop to wait: its result, as a Promise
+  async function drive(call) {
+    let result = call();
+    while (asyncState() === 1) {
+      setAsyncState(0);
+      const wait = waitingFor;
+      waitingFor = null;
+      try {
+        waitedResult = await wait;
+      } catch (err) {
+        waitedResult = -5n;  // EIO; the loader's own Promises do not fail, so this is a host's error
+      }
+      setAsyncState(2);
+      result = call();
+    }
+    return result;
+  }
+  // the four imports that wait: with JSPI suspending, without it (unwinds) driven as above, else answered at once
+  const waiter = (start, zero) => (unwinds ? waitImport(start, zero) : canSuspend ? new WebAssembly.Suspending(start) : start);
+  const syscallWait = (n, a, b, c, d, e, f) => {
+    const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
+    return later || syscall(n, a, b, c, d, e, f);
+  };
+  const tlsStart = (fd, at, length) => {
+    if (!suspendable) return -38n;
+    return syscall.startTls(fd, new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
+  };
   const env = {
     syscall,
     ...(memory ? { memory, thread_start: () => -11n } : {}),
-    syscall_wait: !canSuspend ? syscall : new WebAssembly.Suspending((n, a, b, c, d, e, f) => {
-      const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
-      return later || syscall(n, a, b, c, d, e, f);
-    }),
-    okay_net_lookup_wait: canSuspend ? new WebAssembly.Suspending(lookup) : lookup,
-    okay_crypto_wait: canSuspend ? new WebAssembly.Suspending(cryptoCall) : cryptoCall,
+    syscall_wait: unwinds || canSuspend ? waiter(syscallWait, 0n) : syscall,
+    okay_net_lookup_wait: waiter(lookup, 0n),
+    okay_crypto_wait: waiter(cryptoCall, 0),
     // okay.tls's StartClient on wasm32 (okay/tls.okay): the host's TLS on the loader's socket (makeSockets.startTls)
-    okay_tls_start_wait: (() => {
-      const start = (fd, at, length) => {
-        if (!suspendable) return -38n;
-        return syscall.startTls(fd, new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
-      };
-      return canSuspend ? new WebAssembly.Suspending(start) : start;
-    })(),
+    okay_tls_start_wait: waiter(tlsStart, 0n),
     okay_net_lookup_take: (at) => {
       bytesAt(at, found.length).set(found);
       found = new Uint8Array(0);
@@ -822,6 +870,7 @@ export async function loadOkayScript(source, options = {}) {
   let instance = null;
   instance = await WebAssembly.instantiate(module, { env });
   if (!memory) memory = instance.exports.memory;
+  if (unwinds) unwindBuffer = Number(mapMemory(UNWIND_BUFFER));
 
   function guard(fn) {
     // a call that ends the program (exit or panic) becomes an OkayExit for the caller to see
@@ -841,8 +890,8 @@ export async function loadOkayScript(source, options = {}) {
   // An exported function for JavaScript: a string argument is copied into the program's heap for the call (UTF-8) and
   // freed after it; a string_view result (an address and a length) is read into a JavaScript string. `value` may give a
   // Promise (a function made `promising`): the result is read and the copies freed when it settles.
-  function exported(value, kinds) {
-    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) return value;
+  function exported(value, kinds, run = null) {
+    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) return run ? (...a) => run(() => value(...a)) : value;
     return (...args) => {
       const raw = [];
       const blocks = [];
@@ -867,7 +916,7 @@ export async function loadOkayScript(source, options = {}) {
           bytesAt(at, bytes.length).set(bytes);
           raw.push(at, bytes.length);
         }
-        got = value(...raw);
+        got = run ? run(() => value(...raw)) : value(...raw);
       } catch (err) {
         free();
         throw err;
@@ -901,9 +950,10 @@ export async function loadOkayScript(source, options = {}) {
     if (typeof value !== "function" || name === "_start") continue;
     const kinds = boundary.exports[name];
     exports[name] = guard(exported(value, kinds));
-    // with JSPI: the same function giving a Promise, able to sleep, read and use sockets while the page goes on
-    if (canSuspend && waits && !name.startsWith("__okay")) {
-      const call = exported(WebAssembly.promising(value), kinds);
+    // the same function giving a Promise, able to sleep, read and use sockets while the page goes on: driven through
+    // its stops (no JSPI), or with JSPI
+    if (waits && (unwinds || canSuspend) && !name.startsWith("__okay")) {
+      const call = unwinds ? exported(value, kinds, drive) : exported(WebAssembly.promising(value), kinds);
       waiting[name] = (...args) => inTurn(() => call(...args));
     }
   }
@@ -927,6 +977,7 @@ export async function loadOkayScript(source, options = {}) {
         throw err;
       };
       const args = processArgs();
+      if (unwinds && waits) return inTurn(() => drive(() => instance.exports._start(...args))).then(() => 0, ending);
       if (canSuspend && waits) return inTurn(() => WebAssembly.promising(instance.exports._start)(...args)).then(() => 0, ending);
       try {
         guard(instance.exports._start)(...args);

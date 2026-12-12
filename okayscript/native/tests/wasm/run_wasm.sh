@@ -220,5 +220,31 @@ if [[ -z "$FILTER" || "random" == *"$FILTER"* ]]; then
     echo "FAIL wasm random: $(head -c 300 "$W/build.txt") $(head -c 300 "$W/random.wasm.out" 2>/dev/null)"; fail=$((fail + 1))
   fi
 fi
+# the same page tests built for a host without JSPI and without shared memory (Supabase's Edge Runtime): --no-threads
+# --no-jspi, run on pages whose WebAssembly.Suspending and promising are removed (OKAY_TEST_NO_JSPI, browser_page.js)
+if [[ -z "$FILTER" || "nojspi" == *"$FILTER"* ]]; then
+  nojspi() {  # nojspi <name> <folder> <file.okay> <runner> [expect]
+    local n="$1" dir="$2" src="$3" runner="$4" exp="${5:-}"
+    if (cd "$HERE/$dir" && "$OK" build --target wasm32 --no-threads --no-jspi "$src" -o "$W/nj_$n.wasm" > "$W/build.txt" 2>&1) &&
+       "$CHECK" "$W/nj_$n.wasm" > /dev/null &&
+       OKAY_TEST_NO_JSPI=1 timeout 300 node "$HERE/$runner" "$W/nj_$n.js" "$W/nj_$n.wasm" ${exp:+"$HERE/$exp"}; then
+      pass=$((pass + 1))
+    else
+      echo "FAIL wasm nojspi/$n: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+    fi
+  }
+  nojspi wait wait wait.okay wait/run_wait.js wait/wait.expect
+  nojspi net net tcp.okay net/run_net.js net/tcp.expect
+  nojspi edge edge server.okay edge/run_edge.js
+  nojspi tls tls tls.okay tls/run_tls.js tls/tls.expect
+  if (cd "$HERE/crypto" && "$OK" build --target wasm32 --no-threads --no-jspi crypto.okay -o "$W/nj_crypto.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/nj_crypto.wasm" > /dev/null &&
+     timeout 300 node "$HERE/browser_run.js" "$W/nj_crypto.js" "$W/nj_crypto.wasm" &&
+     cmp -s "$W/nj_crypto.wasm.out" "$HERE/crypto/crypto.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm nojspi/crypto: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"
 [[ "$fail" == 0 ]]

@@ -17,7 +17,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | Capability | Status | Notes |
 |---|---|---|
 | `okayscript build --target wasm32` (a `.wasm` and its `.js` loader) | Tested and functional | Every IR operation; `--release` and `-O` as for native |
-| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 666 of the 700 native test programs give the native output; the 34 others are listed with their reason in `tests/wasm/expect_fail.txt` |
+| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 679 of the 713 native test programs give the native output; the 34 others are listed with their reason in `tests/wasm/expect_fail.txt` |
 | Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
 | Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
 | Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a timer with JSPI, else a busy wait), standard input given later as a Promise (JSPI), TCP sockets through a Deno-shaped provider (JSPI; section 7a), arguments and environment from the page; no files, processes, sockets or threads |
@@ -103,6 +103,39 @@ Promise. Only main suspends: a handler or an exported function called while main
 waiting calls the old way (a busy wait). Without JSPI, `env.syscall_wait` is `env.syscall`. In a thread worker it is
 always `env.syscall` (a worker may block). Test: `tests/wasm/wait/` (a sleep and two lines of input given 50 ms apart
 as Promises; the page's 10 ms timer must keep running).
+
+## 4b. Waiting without JSPI (`--no-jspi`)
+
+Supabase's Edge Runtime 1.79.1 (V8 11.6) has no JSPI, so a call that waits cannot suspend the module there. `okayscript
+build --target wasm32 --no-jspi` (WasmOptions::unwind) builds the module so that it can stop and go on by itself: the
+technique of Alon Zakai's "Asyncify" ("Pause and Resume WebAssembly with Binaryen's Asyncify", 2019), done in our own
+code on OkayCodegen's IR (no Binaryen).
+
+- **Which functions:** those that can reach a call that waits (a system call that can wait, a JavaScript import named
+  `..._wait`, one of these functions, or a call through a function value once a function in the table is one), found
+  by a fixed point over the call graph. Only these change; the rest are built as before.
+- **The rewrite** (`unwindable` in `wasm/module.cpp`): after each call that can wait, an unwind check; the rest of the
+  block in a block of its own; per such call a resume block (the call again, its check, then on); and a new entry
+  that, while rewinding, switches on the saved call number to the resume block. The structurer handles the new edges
+  (a graph made irreducible runs through the dispatch loop).
+- **Unwinding:** the module's global `__okay_async_state` is 0 running, 1 unwinding, 2 rewinding. A check that finds 1
+  puts the call's number in a local and branches out of a block around the body to the function's one save: every
+  value (each keeps its own wasm local in these functions), the frame base and saved stack pointer, then the call's
+  number, pushed onto the unwind buffer (`[kUnwindCur]` and `[kUnwindEnd]`, i32s at 992 and 996; a full buffer is a
+  trap); then it returns. The stack pointer is left as it is, so the frames' memory stays.
+- **Rewinding:** a function entered while the state is 2 pops its frame instead of running its prologue, and the entry
+  goes to the resume block, which calls on down. The call that waited is called again; the loader gives it the result
+  and sets the state to 0, and everything goes on.
+- **The loader:** a waiting import starts its Promise, sets 1 and returns a zero; `drive` runs main or a `waiting` export
+  again and again: after each return with state 1 it awaits the Promise, sets 2 and calls the same function again.
+  `_start` skips the initializers when rewinding; an export's string arguments are copied in once and freed at the
+  very end. The buffer is 1 MiB, taken from the loader's memory at load.
+- **Cost:** OpenWar's server: 1.13 MB instead of 0.69 MB (about 1.6 times; the published technique reports similar), the
+  waiting functions keep every value in its own local, and each call that can wait has a check after it.
+- **Tests:** `run_wasm.sh` `nojspi` builds wait, net, edge, tls and crypto with `--no-threads --no-jspi` and runs them on
+  pages whose WebAssembly.Suspending and promising are removed (`OKAY_TEST_NO_JSPI`, `browser_page.js`): all pass.
+  By hand: OpenWar's real server, built this way, on such a page, against a throwaway local PostgreSQL 16 with
+  SCRAM-SHA-256: /healthz 200, and 200 again after the database restarted. Not yet run on Supabase itself.
 
 ## 4a. Threads
 

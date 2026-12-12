@@ -53,6 +53,12 @@ struct WasmOptions {
     // False: one thread, plain memory (for hosts that refuse shared memory, such as Supabase's Edge Runtime); starting a
     // thread gives -11 (EAGAIN, as clone(2) says when it cannot), which the program sees as an error.
     bool threads = true;
+    // Waiting without JSPI (for hosts without WebAssembly.Suspending, such as Supabase's Edge Runtime 1.79.1): the
+    // functions that can reach a call that waits are built so that they can return to JavaScript in the middle (saving
+    // their values: "unwinding") and be called again to go on where they were ("rewinding"); the loader drives it. The
+    // technique of Alon Zakai's "Asyncify" (described in his 2019 article "Pause and Resume WebAssembly with Binaryen's
+    // Asyncify"), done here in our own code on OkayCodegen's IR. docs/design/okayscript_wasm.md section 4b.
+    bool unwind = false;
     // Functions the module calls but does not define that JavaScript provides, imported from the module "env" with
     // their JavaScript-facing type (an adapter of the IR's form calls each). One no call reaches is left out.
     std::vector<Boundary> imports;

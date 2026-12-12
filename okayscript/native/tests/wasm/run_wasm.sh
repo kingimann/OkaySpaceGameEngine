@@ -201,6 +201,19 @@ if [[ -z "$FILTER" || "hotreload" == *"$FILTER"* ]]; then
     echo "FAIL wasm hotreload"; fail=$((fail + 1))
   fi
 fi
+# source maps (sourcemap/, W13): web/counter.okay built with --source-map, the map read and checked against the module,
+# and the browser must find it through the module's sourceMappingURL section
+if [[ -z "$FILTER" || "sourcemap" == *"$FILTER"* ]]; then
+  mkdir -p "$W/sm"
+  if (cd "$HERE/web" && "$OK" build --target wasm32 --source-map counter.okay -o "$W/sm/prog.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/sm/prog.wasm" > /dev/null &&
+     timeout 300 node "$HERE/sourcemap/run_sourcemap.js" "$W/sm/prog.js" "$W/sm/prog.wasm" counter.okay \
+       'web.SetTitle("Counter")' 'web.Body().Append(button)' 'web.Store("clicks", "0")'; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm sourcemap: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 # the reference web application (examples/okayscript_web/todo) with its own page
 TODO="$(cd "$HERE/../../../../examples/okayscript_web/todo" && pwd)"
 page_test todo web/todo "$TODO" todo.okay todo "$HERE/web/run_todo.js" "$TODO/index.html"

@@ -109,6 +109,7 @@ struct Options {
     std::string site;
     bool package = false;
     std::string depsPath;
+    bool sourceMap = false;  // --source-map: <output>.map (Source Map revision 3) from the module's line table
     bool freestanding = false;  // --freestanding (design note 123): no operating system layer
     std::string entry;          // --entry NAME: the function a --freestanding executable starts at
     bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 75)
@@ -128,7 +129,7 @@ int Usage(const std::string& why) {
                  " [--no-opt] [-O] [--release]\n"
                  "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
                  "                        [--freestanding [--entry <function>]] [--deps <file>]\n"
-                 "                        [--no-threads] [--no-jspi] [--site <folder> [--package]] (wasm32)\n"
+                 "                        [--no-threads] [--no-jspi] [--source-map] [--site <folder> [--package]] (wasm32)\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--freestanding [--entry <function>]]\n"
                  "                        build, check and run also take --warnings-as-errors, --no-warnings, --report json and\n"
                  "                        -D NAME=VALUE (sets the program's top-level `const NAME`)\n"
@@ -150,7 +151,8 @@ int Help(bool asked) {
     std::ostream& o = asked ? std::cout : std::cerr;
     o << "usage: okayscript <command> <file.okay> ...\n"
          "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [-O] [--release] [--ir] [--asm]\n"
-         "                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])\n"
+         "                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook];\n"
+         "                       --target wasm32: [--site <folder> [--package]] [--source-map] [--no-threads] [--no-jspi])\n"
          "  run    <file.okay>   compile natively and run it ([args...])\n"
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
@@ -164,7 +166,8 @@ int Help(bool asked) {
          "  doc    <files|folder> internal reference pages (Markdown) from `///` comments on public declarations ([-o <folder>])\n"
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
          "  serve  <folder>      the development server: the folder on http://127.0.0.1:8000, pages reload on a change\n"
-         "                       ([--port N] [--api <server.okay>]: a back end rebuilt and restarted on a change, /api to it)\n"
+         "                       ([--port N] [--api <server.okay>]: a back end rebuilt and restarted on a change, /api to it;\n"
+         "                       [--app <client.okay>]: a front end built for wasm32 into the folder, again on a change)\n"
       << ProjectHelp() <<
          "build, check, run, profile and debug print every mistake they find and the warnings (codes OS3xxx):\n"
          "  --warnings-as-errors makes a warning stop the build (exit code 2), --no-warnings prints none,\n"
@@ -390,6 +393,96 @@ std::vector<okaycodegen::arm64::CEdge> PresentEdges(const okaycodegen::Module& m
 }
 
 // Compile one module file to executable bytes; 0, or the exit code after reporting a mistake.
+// One number of a source map's mappings: base64 VLQ (Source Map revision 3, "mappings"): the sign in the lowest bit,
+// then five bits a digit, lowest first, 32 set on every digit but the last.
+void Vlq(std::string& out, long long v) {
+    static const char* digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    unsigned long long u = v < 0 ? ((static_cast<unsigned long long>(-v)) << 1) | 1 : static_cast<unsigned long long>(v) << 1;
+    do {
+        unsigned d = static_cast<unsigned>(u & 31);
+        u >>= 5;
+        if (u != 0) d |= 32;
+        out += digits[d];
+    } while (u != 0);
+}
+
+// --source-map (W13, docs/design/okayscript_web.md): `<output>.map`, a source map of revision 3 for the module: one
+// generated line whose columns are byte offsets in the module (how browsers read a WebAssembly module's map), each
+// segment the offset, the source, its line and its column (0-based), from the back end's line table; the sources'
+// text inside it (sourcesContent), so the map works without the .okay files being served. The module gets a
+// "sourceMappingURL" custom section naming the map beside it.
+int WriteSourceMap(const std::string& output, const std::vector<std::string>& paths, const std::vector<SourceFile>& files,
+                   const std::vector<okaycodegen::wasm::LineRow>& rows, std::vector<unsigned char>& module) {
+    std::vector<int> used(paths.size(), -1);  // the file index -> its index in "sources"
+    std::vector<int> order;
+    for (const auto& r : rows)
+        if (r.file >= 0 && static_cast<std::size_t>(r.file) < paths.size() && used[static_cast<std::size_t>(r.file)] < 0) {
+            used[static_cast<std::size_t>(r.file)] = static_cast<int>(order.size());
+            order.push_back(r.file);
+        }
+    std::string mappings;
+    long long lastOffset = 0, lastSource = 0, lastLine = 0, lastCol = 0;
+    bool first = true;
+    for (const auto& r : rows) {
+        if (r.file < 0 || static_cast<std::size_t>(r.file) >= paths.size()) continue;
+        if (!first) mappings += ',';
+        first = false;
+        const long long source = used[static_cast<std::size_t>(r.file)], line = r.line - 1, col = r.col > 0 ? r.col - 1 : 0;
+        Vlq(mappings, static_cast<long long>(r.offset) - lastOffset);
+        Vlq(mappings, source - lastSource);
+        Vlq(mappings, line - lastLine);
+        Vlq(mappings, col - lastCol);
+        lastOffset = r.offset;
+        lastSource = source;
+        lastLine = line;
+        lastCol = col;
+    }
+    std::string name = output;
+    const std::size_t slash = name.find_last_of("/\\");
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    std::string json = "{\"version\":3,\"file\":" + JsonText(name) + ",\"sources\":[";
+    std::string contents;
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        const std::string& path = paths[static_cast<std::size_t>(order[i])];
+        json += (i ? "," : "") + JsonText(path);
+        std::string text;
+        bool found = false;
+        for (const SourceFile& f : files)
+            if (f.path == path) {
+                text = f.source;
+                found = true;
+            }
+        contents += (i ? "," : "") + (found ? JsonText(text) : std::string("null"));
+    }
+    json += "],\"sourcesContent\":[" + contents + "],\"names\":[],\"mappings\":\"" + mappings + "\"}\n";
+    std::ofstream mf(output + ".map", std::ios::binary);
+    mf << json;
+    mf.close();
+    if (!mf) {
+        std::cerr << "okayscript: can't write " << output << ".map\n";
+        return 73;
+    }
+    // the custom section (WebAssembly Core Specification 5.5.3): its name, then the map's URL, a name too
+    auto uleb = [](std::vector<unsigned char>& b, std::size_t v) {
+        do {
+            unsigned char c = static_cast<unsigned char>(v & 0x7f);
+            v >>= 7;
+            if (v) c |= 0x80;
+            b.push_back(c);
+        } while (v);
+    };
+    const std::string section = "sourceMappingURL", url = name + ".map";
+    std::vector<unsigned char> body;
+    uleb(body, section.size());
+    body.insert(body.end(), section.begin(), section.end());
+    uleb(body, url.size());
+    body.insert(body.end(), url.begin(), url.end());
+    module.push_back(0);
+    uleb(module, body.size());
+    module.insert(module.end(), body.begin(), body.end());
+    return 0;
+}
+
 int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& moduleName,
             std::vector<std::string>& moduleNames, std::vector<MapEntry>& map, std::vector<std::string>& kernel32,
             std::vector<unsigned char>& pdb) {
@@ -547,7 +640,11 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         wo.imports = WasmImports(*p);
         wo.threads = !o.noThreads;
         wo.unwind = o.noJspi;
+        std::vector<okaycodegen::wasm::LineRow> rows;
+        if (o.sourceMap) wo.lines = &rows;
         exe = okaycodegen::wasm::wasmModule(m, error, wo);
+        if (o.sourceMap && !exe.empty())
+            if (int rc = WriteSourceMap(o.output, m.files, r.files, rows, exe)) return rc;
     } else {
         xo.entry = entrySymbol;
         // A hosted program (Program::hosted, design note 60): dynamically linked with the C library. glibc 2.34 and
@@ -825,6 +922,8 @@ int NativeMain(int argc, char** argv) {
             o.site = argv[++i];
         } else if (a == "--package" && o.command == "build") {
             o.package = true;
+        } else if (a == "--source-map" && o.command == "build") {
+            o.sourceMap = true;
         } else if (a == "--deps" && o.command == "build") {
             if (i + 1 >= argc) return Usage("--deps needs a file name");
             o.depsPath = argv[++i];
@@ -890,6 +989,8 @@ int NativeMain(int argc, char** argv) {
         return Usage("--site is for --target wasm32 (a folder with the module, its loader and a page)");
     if (!o.site.empty() && !o.output.empty()) return Usage("--site names the files itself (app.wasm, app.js): leave out -o");
     if (o.package && o.site.empty()) return Usage("--package goes with --site <folder> (it packages that folder)");
+    if (o.sourceMap && o.target != Target::Wasm32)
+        return Usage("--source-map is for --target wasm32 (native programs carry DWARF or a PDB)");
     if (!o.site.empty()) o.output = SiteFile(o.site, "app.wasm");
     if ((o.command == "run" || o.command == "profile" || o.command == "debug") && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +

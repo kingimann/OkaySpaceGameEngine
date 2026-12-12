@@ -13989,3 +13989,30 @@ native output under `okayscript script` too (checked by hand, not in a harness).
 
 **Written from, and IP.** Our own okay/core.okay Event and the native checker's event rules. **Possible IP
 conflicts:** none found.
+
+## 233. okay.async in scripts; an import before a type declaration (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-77 (work order step 9). The native async tests were run under `okayscript script`:
+`run/async_basic` and `async_tasks` already agreed; `async_errors` stopped at "call to undefined function
+'async.Delay'"; `async_files`, `async_net`, `async_process` are module files (programs only); `async_values` needs
+okay.sync (not in scripts).
+
+**What changed.**
+- `import okay.async` is a library module in `okayscript script` (StdlibModules.cpp InstallAsync): `Delay(ms)` is the
+  VM's delay task, `Offload()` a task that ends at once (one thread: no blocking pool to move to). The engine's VM
+  keeps its built-in `import okay.async` (nothing to load).
+- `await F(x) catch v` catches the awaited task's error, as natively; the VM had put the `catch` on the call, which
+  gives a task and never fails.
+- An `import okay.x` line followed by an enum, struct or class declaration was dropped: the reader took its words for
+  the declaration's modifiers (`import okay.math` + `struct P` read as `import okay.math struct P`), so `math.Abs`
+  was "undefined". Modifiers are now only the words on the declaration's own line.
+
+**Not done.** okay.async's file tasks, okay.sync, a worker pool (scripts run tasks on one thread, so output that
+depends on two tasks' timing can differ where timers are close), and refusing `await` at the top level (OS2202
+natively): the engine's scripts, the CLI cases and examples use it, so that is a separate migration.
+
+**Tests.** `both/agree/async_library` (Delay, Offload, Done, Wait, `await .. catch`, `try await`, typed errors through
+tasks, an import before an enum); `both/refuse/async_delay_arguments`.
+
+**Written from, and IP.** Our own okay/async.okay and the native checker's async rules. **Possible IP conflicts:**
+none found.

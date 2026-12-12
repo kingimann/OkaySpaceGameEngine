@@ -1,0 +1,6 @@
+import okay.async
+async function F() -> long {
+    return 1
+}
+print(F().Wait())
+print(async.Delay())

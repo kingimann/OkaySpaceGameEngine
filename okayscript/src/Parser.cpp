@@ -1501,15 +1501,20 @@ public:
         }
     }
 
+    // The words before `enum`, `class` or `struct` are on its line: `import okay.math` on the line above is a
+    // statement of its own, not a modifier (design note 233: such an import was dropped).
     bool IsEnumAhead() const {
         std::size_t i = m_pos;
-        while (m_toks[i].type == Tok::Ident) { if (m_toks[i].text == "enum") return m_toks[i + 1].type == Tok::Ident; ++i; }
+        while (m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line) {
+            if (m_toks[i].text == "enum") return m_toks[i + 1].type == Tok::Ident;
+            ++i;
+        }
         return false;
     }
     // A run of identifiers containing "class" (e.g. `public class Foo`).
     bool IsClassAhead() const {
         std::size_t i = m_pos;
-        while (m_toks[i].type == Tok::Ident) {
+        while (m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line) {
             if (m_toks[i].text == "class" || m_toks[i].text == "struct") return m_toks[i + 1].type == Tok::Ident;
             ++i;
         }
@@ -2037,7 +2042,13 @@ private:
                               "runs the tasks until this one ends)", w.line, w.column);
         auto call = std::make_unique<CallExpr>("__await");
         call->line = w.line;
-        call->args.push_back(ParseUnary());
+        ExprPtr task = ParseUnary();
+        if (auto* c = dynamic_cast<CatchExpr*>(task.get())) {   // `await F(x) catch v`: v when the awaited task fails
+            call->args.push_back(std::move(c->e));               // (as natively; design note 233)
+            call->argNames.push_back("");
+            return std::make_unique<CatchExpr>(std::move(call), std::move(c->orElse));
+        }
+        call->args.push_back(std::move(task));
         call->argNames.push_back("");
         return call;
     }
@@ -3083,10 +3094,11 @@ private:
             }
             return st;
         }
-        // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load).
+        // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load); in
+        // `okayscript script` a library module too (Delay, Offload; design note 233).
         // `import okay.math` is a library module the VM has (below); its constraint names (math.Number, math.Integer,
         // math.Floating) for generics are read from the file before (design note 153).
-        if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
+        if (!m_scoped && Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
             m_toks[m_pos + 1].text == "okay.async" &&
             m_toks[m_pos + 1].line == Peek().line) {
             m_pos += 2;

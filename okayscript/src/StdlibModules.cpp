@@ -1529,6 +1529,21 @@ void InstallBase64(Interpreter& in) {
     }, Arity::Between(2, 4));
 }
 
+// okay.async's tasks in scripts (design note 233): Delay(ms), a task that ends that many milliseconds from now, and
+// Offload(), one that ends at once (the script VM has one thread: there is no blocking pool to move to). `await`,
+// Wait() and Done() are the VM's own (design note 73).
+void InstallAsync(Interpreter& in) {
+    ModuleBuilder m{in, "async"};
+    m.Fn("Delay", [](Args& a) {
+        std::vector<V> ms{a[0]};
+        return a.Rt().Delay(ms, a.Line());
+    }, Arity::Exactly(1));
+    m.Fn("Offload", [](Args& a) {
+        std::vector<V> ms{Int(0)};
+        return a.Rt().Delay(ms, a.Line());
+    }, Arity::Exactly(0));
+}
+
 } // namespace libmod
 
 void InstallLibraryModules(Interpreter& in) {
@@ -1536,6 +1551,7 @@ void InstallLibraryModules(Interpreter& in) {
     InstallMath(in);
     InstallText(in);
     InstallBase64(in);
+    InstallAsync(in);
     InstallRandom(in);
     InstallTime(in);
     InstallJson(in);

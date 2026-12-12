@@ -17,7 +17,7 @@ driver:
   startup 3.0 "user" "ann" "database" "game" "application_name" "test" "client_encoding" "UTF8" "bytea_output" "hex"
   p "open sesame"
   Q "SELECT 1 AS a; SELECT * FROM types"
-  P Parse "" "INSERT INTO t VALUES ($1, $2, $3, $4, $5, $6) RETURNING id -- '?'" types 0 0 0 0 17 0
+  P Parse "" "INSERT INTO t VALUES ($1, $2, $3, $4, $5, $6) RETURNING id -- '?'" types 0 701 0 0 17 0
   B Bind "" "" formats 0 0 0 0 1 0 values [7] [0.5] ['; DROP TABLE t; --] NULL [\x00\x01'] [1] result formats 0
   D Describe P ""
   E Execute "" max 0
@@ -27,7 +27,7 @@ driver:
   D Describe P ""
   E Execute "" max 0
   S Sync
-  P Parse "" "UPDATE t SET x = $1 WHERE y <> $2" types 0 0
+  P Parse "" "UPDATE t SET x = $1 WHERE y <> $2" types 701 701
   B Bind "" "" formats values [Infinity] [NaN] result formats 0
   D Describe P ""
   E Execute "" max 0
@@ -72,7 +72,7 @@ connection:
   Q "ROLLBACK TO SAVEPOINT okay_sp1"
   Q "RELEASE SAVEPOINT okay_sp1"
   Q "COMMIT"
-  P Parse "" "SELECT id, name, price FROM items WHERE price IS NULL OR price < $1" types 0
+  P Parse "" "SELECT id, name, price FROM items WHERE price IS NULL OR price < $1" types 701
   B Bind "" "" formats values [3.0] result formats 0
   D Describe P ""
   E Execute "" max 0

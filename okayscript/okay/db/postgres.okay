@@ -856,8 +856,10 @@ function ErrorFields(string_view m, ref string code, ref string text) {
 
 // ---- writing the client's messages
 
-// Parse: the statement's name ("" the unnamed one), its text, and the parameters' types (bytea for a Blob when
-// `typed`, else 0: the server works it out).
+// Parse: the statement's name ("" the unnamed one), its text, and the parameters' types: with `typed` (a statement run
+// once with its values) float8 for Real and bytea for Blob, 0 for the rest; without (a named prepared
+// statement, run later with any values) all 0, so the server gives each the type its place needs (write
+// CAST(? AS double precision) where the place says nothing, as in `? * 4`).
 function AppendParse(ref string out, string_view name, string_view sql, List<db.Value> params, bool typed) {
     string body = string("")
     PutText(ref body, name)
@@ -866,8 +868,13 @@ function AppendParse(ref string out, string_view name, string_view sql, List<db.
     for (unsigned long i = 0; i < params.Length(); i++) {
         unsigned long type = 0
         if (typed) {
+            // reals as float8, so `? * 4` with 2.5 is not read as an integer (an untyped parameter takes the type the
+            // server guesses from its place, and there it guesses integer: 22P02); whole numbers, text and NULL stay
+            // untyped (0), so each is read as the type its place needs (integer, bigint, boolean for db.Bool, numeric,
+            // dates, json ...); bytes are bytea
             match (params[i]) {
-                Blob(b) => type = 17
+                Real(_d) => type = 701
+                Blob(_b) => type = 17
                 _ => {}
             }
         }

@@ -194,6 +194,15 @@ function Main(unsigned short port) throws db.DbError {
     print($"by address: {db.Show(try u.Scalar("SELECT current_database()"))}")
     try u.Close()
 
+    // typed parameters: a real in arithmetic (untyped, the server would read 2.5 as an integer: 22P02), a whole number
+    // into double precision and integer columns, and compared with an integer column
+    var ty = db.Open(try pg.Connect(Options(port, "postgres", "")))
+    print($"2.5 * 4: {db.Show(try ty.Scalar("SELECT ? * 4", db.Args().Real(2.5)))}")
+    try ty.Script("CREATE TEMP TABLE typed (i integer, d double precision)")
+    try ty.Execute("INSERT INTO typed VALUES (?, ?)", db.Args().Int(7).Int(3))
+    print($"typed row: {db.Show(try ty.Scalar("SELECT i::text || ' ' || d::text FROM typed WHERE i = ?", db.Args().Int(7)))}")
+    try ty.Close()
+
     // TLS asked for: this test server has none, so "prefer" goes on without it and "require" is refused
     pg.Options pref = Options(port, "postgres", "")
     pref.sslmode = string("prefer")

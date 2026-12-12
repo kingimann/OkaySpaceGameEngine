@@ -307,10 +307,12 @@ long id = (try c.Query("INSERT INTO players (name) VALUES (?) RETURNING id", db.
 
 **Values are never put into the SQL text.** A statement with values goes through the extended query protocol: Parse
 (the text), Bind (the values, apart), Describe, Execute, Sync. Int and Real are sent as decimal text (`NaN`,
-`Infinity`, `-Infinity` for those doubles), Text as it is, Blob as binary bytes typed `bytea`, Null as NULL; the
-other parameters' types are left to the server, which works them out from where each `$n` stands (`SELECT ?` alone
-gives text). A statement with no values goes as one Query message, so several statements separated by `;` are allowed
-there (`Script`); the result is the last one's.
+`Infinity`, `-Infinity` for those doubles), Text as it is, Blob as binary bytes typed `bytea`, Null as NULL. A Real is
+typed `float8`, so `? * 4` with 2.5 is not read as an integer; the other values are left untyped and the server reads
+each as the type its place needs (integer, bigint, boolean for `db.Bool`, numeric, dates, json). A named prepared
+statement leaves every type to the server (one statement runs with any values): write `CAST(? AS double precision)`
+where the place says nothing, as in `? * 4`. `SELECT ?` alone gives text. A statement with no values goes as one Query message, so
+several statements separated by `;` are allowed there (`Script`); the result is the last one's.
 
 **`?` and `$n` marks.** Write `?` as for every okay.db driver; they become `$1`, `$2`... (`db.NumberMarks`) outside quotes
 and comments. A statement that already has PostgreSQL's own `$n` marks is sent as written and takes as many values as

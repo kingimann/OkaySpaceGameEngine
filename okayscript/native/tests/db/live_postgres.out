@@ -48,6 +48,8 @@ wrong password: cannot connect: 28P01: password authentication failed for user "
 no password: cannot connect: the server asks for a password and none was given
 scram: not supported: the server wants a SCRAM-SHA-256 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now
 by address: 'postgres'
+2.5 * 4: 10.0
+typed row: '7 3'
 sslmode=prefer: 1
 sslmode=require: cannot connect: the server does not offer TLS, and sslmode=require
 pooled: 0 on the server

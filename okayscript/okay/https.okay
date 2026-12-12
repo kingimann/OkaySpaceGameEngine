@@ -1,0 +1,117 @@
+module okay.https
+import okay.net as net
+import okay.http as http
+import okay.tls as tls
+
+// okay.https (design note 198): okay.http's messages over okay.tls, for https URLs and HTTPS servers. Everything about
+// the messages (limits, framing, the refused request-smuggling forms, streamed bodies) is okay.http's; this module only
+// makes the TLS connection. The client always verifies the server (okay.tls's rules: TLS 1.2 or newer, the system's CA
+// store or ClientConfig's, the host name checked); there is no option to turn that off.
+//
+//   http.Response r = try https.Get("https://example.com/", 10000)
+//   http.BodyReader b = try https.OpenGet("https://example.com/big.iso", 10000)     the body a part at a time
+//   tls.Server srv = try tls.NewServer("cert.pem", "key.pem")
+//   try https.Serve(listener, srv, (http.Request q) => http.NewResponse(200, "hi"), 0, 10000)
+//
+// Where: as okay.tls (Linux, with libssl; Windows not yet). Our own code, written from RFC 9110 section 4.2.2 (https
+// URIs, port 443) and okay.http's and okay.tls's notes.
+
+// The parts of an https URL: http.ParseUrl's, with the port 443 when the URL names none.
+public function ParseUrl(string_view text) -> http.Url throws http.HttpError {
+    long colon = text.Find("://")
+    if (colon < 0 || !http.SameNoCase(text[0..(colon as unsigned long)], "https")) {
+        throw http.HttpError.BadUrl("only https URLs")
+    }
+    string plain = string("http")
+    plain.Append(text[(colon as unsigned long)..text.Length()])
+    http.Url u = try http.ParseUrl(plain)
+    string_view a = u.authority.AsStr()
+    // no port written: the authority ends with the host (a name, an IPv4 address, or "[v6]")
+    bool hasPort = false
+    long last = a.FindLast(":")
+    if (last >= 0) {
+        long close = a.FindLast("]")
+        hasPort = close < last
+    }
+    if (!hasPort) {
+        u.port = 443
+    }
+    return u
+}
+
+// `r` sent to the https `url` on a new verified TLS connection, and the response (http.Send's rules). Each wait
+// (connecting, the handshake, each read and write) gives up after `ms` milliseconds.
+public function Send(string_view url, own http.Request r, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.Response throws http.HttpError {
+    http.Connection c = try SendHead(url, ref r, ms, cfg)
+    http.Response resp = try c.ReadResponse(r.method.AsStr())
+    c.Close()
+    return resp
+}
+
+// GET the https `url`.
+public function Get(string_view url, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.Response throws http.HttpError {
+    return try Send(url, http.NewRequest("GET", "/"), ms, cfg)
+}
+
+// POST `body` (of type `contentType`) to the https `url`.
+public function Post(string_view url, string_view contentType, string_view body, long ms = 10000,
+                     tls.ClientConfig cfg = tls.ClientConfig()) -> http.Response throws http.HttpError {
+    http.Request r = http.NewRequest("POST", "/")
+    r.headers.Add("Content-Type", contentType)
+    r.body = string(body)
+    return try Send(url, r, ms, cfg)
+}
+
+// `r` sent to the https `url`, and the response with its body still to read (http.BodyReader).
+public function Open(string_view url, own http.Request r, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.BodyReader throws http.HttpError {
+    http.Connection c = try SendHead(url, ref r, ms, cfg)
+    return try http.Stream(c, r.method.AsStr())
+}
+
+// GET the https `url` with the body to read a part at a time.
+public function OpenGet(string_view url, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.BodyReader throws http.HttpError {
+    return try Open(url, http.NewRequest("GET", "/"), ms, cfg)
+}
+
+function SendHead(string_view url, ref http.Request r, long ms, tls.ClientConfig cfg) -> http.Connection throws http.HttpError {
+    http.Url u = try ParseUrl(url)
+    http.PrepareRequest(ref r, u)
+    http.Connection c = http.Connection()
+    try {
+        c = http.Over(try tls.Connect(u.host.AsStr(), u.port, ms, cfg))
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+    c.SetTimeout(ms)
+    try c.WriteRequest(ref r)
+    return c
+}
+
+// Connections accepted from `listener`, made TLS with `server`'s certificate, and served in turn by
+// http.ServeConnection, each with a timeout of `ms` per read and write (the handshake too); it returns after
+// `connections` of them (0: never, but for an error of the listener). A client whose handshake fails is passed over
+// (it counts as a connection). The number of requests answered.
+public function Serve<F: (http.Request) => http.Response>(net.TcpListener listener, tls.Server server, F handler,
+                                                          unsigned long connections, long ms = 10000) -> unsigned long throws http.HttpError {
+    unsigned long done = 0
+    unsigned long served = 0
+    while (connections == 0 || done < connections) {
+        net.TcpStream s = net.TcpStream()
+        try {
+            s = try listener.Accept()
+        } catch (net.NetError e) {
+            throw http.HttpError.Net(e)
+        }
+        done++
+        s.SetTimeout(ms)
+        try {
+            try tls.StartServer(ref s, server)
+        } catch (net.NetError e) {
+            continue
+        }
+        http.Connection c = http.Over(s)
+        c.SetTimeout(ms)
+        served = served + http.ServeConnection(ref c, handler)
+    }
+    return served
+}

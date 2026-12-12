@@ -12,7 +12,8 @@
 #                                        installed), and the short comparison
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh), and
 #                                        okay.fs/okay.os against C++ (tests/compare/fs/run_fs_compare.sh), and the
-#                                        commands build/run/check/script (tests/commands.sh), `test` and `doc`
+#                                        commands build/run/check/script (tests/commands.sh), okay.tls and okay.https
+#                                        against real TLS (tests/tls/run_tls.sh: openssl makes a test CA), `test` and `doc`
 #                                        (tests/testcmd/run_testcmd.sh), and the programs run (native) and script
 #                                        (the VM) must agree on (tests/both/run_both.sh)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
@@ -198,6 +199,7 @@ if [[ "${1:-}" == "--test" ]]; then
   bash tests/testcmd/run_testcmd.sh "$BP/okayscript" || status=1  # `okayscript test` and `okayscript doc` (design note 114)
   bash tests/freestanding/run_freestanding.sh "$BP/okayscript" "$BP/arm64_run" || status=1  # --freestanding (note 123)
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)
+  bash tests/tls/run_tls.sh "$BP/okayscript" || status=1  # okay.tls and okay.https against real TLS (design note 198)
   bash tests/both/run_both.sh "$BP/okayscript" || status=1  # run and script agree: one language on both sides (U-18)
   bash tests/shipped_examples.sh "$BP/okayscript" || status=1  # examples/okayscript_native, what releases ship
   # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in

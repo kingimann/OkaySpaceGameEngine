@@ -2618,7 +2618,8 @@ compression), RFC 3596 (AAAA), RFC 4343 (case), and the man pages hosts(5) and r
 
 File: `okayscript/okay/web.okay`; `import okay.web`. **Experimental** (2026-12-12, branch `claude/okayscript-wasm`,
 **not merged yet**): only for `--target wasm32` (importing it for another target is OS2265); tested in headless
-Chromium (`okayscript/native/tests/wasm/web/`), not yet in Firefox, Safari or on a phone. The web page the program runs
+Chromium (`okayscript/native/tests/wasm/web/`, and the to-do application `examples/okayscript_web/todo/`), not yet in
+Firefox, Safari or on a phone. The web page the program runs
 in: its elements (the DOM), events, timers, a call every frame, the page's storage and the browser's console. The
 JavaScript loader `okayscript build --target wasm32` writes does the work; text crosses as UTF-8. Not in the script VM.
 
@@ -2652,6 +2653,7 @@ web.Run()
 | `Now` | `function Now() -> double` | milliseconds since the page started (`performance.now`) |
 | `After` | `function After(double ms, own () => void handler)` | the handler once, after `ms` milliseconds |
 | `EachFrame` | `function EachFrame(own () => void handler)` | the handler before every frame the browser draws |
+| `EventTarget`, `EventKey`, `PreventDefault` | `function EventTarget() -> Element`, `function EventKey() -> string`, `function PreventDefault()` | inside a handler of `On`: the element the event happened on (one handler on a list hears clicks on its items), a keyboard event's key (`"Enter"`; `""` otherwise), and stopping the browser's own action; outside a handler: no element, `""`, nothing |
 | `Log` | `function Log(string_view text)` | a line on the browser's console |
 | `Run` | `function Run()` | ends main here and leaves the program running for its handlers |
 

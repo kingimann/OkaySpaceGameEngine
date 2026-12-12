@@ -132,5 +132,16 @@ if [[ -z "$FILTER" || "web" == *"$FILTER"* ]]; then
     echo "FAIL wasm web/counter: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
+# the reference web application (examples/okayscript_web/todo) with its own page
+if [[ -z "$FILTER" || "todo" == *"$FILTER"* ]]; then
+  TODO="$(cd "$HERE/../../../../examples/okayscript_web/todo" && pwd)"
+  if (cd "$TODO" && "$OK" build --target wasm32 todo.okay -o "$W/todo.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/todo.wasm" > /dev/null &&
+     timeout 300 node "$HERE/web/run_todo.js" "$W/todo.js" "$W/todo.wasm" "$TODO/index.html"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm web/todo: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"
 [[ "$fail" == 0 ]]

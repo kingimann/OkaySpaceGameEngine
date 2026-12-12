@@ -32,7 +32,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | The page: DOM elements, events, timers, frame calls (`okay.web`) | Tested and functional | Section 5a; one page test in headless Chromium (clicks, typing, a timer, frame calls, classes, the title) |
 | Browser storage (`localStorage` through `okay.web`) | Tested and functional | Text under a key; the page test reads it back |
 | fetch, WebSockets, IndexedDB | Not implemented | fetch needs async mapped to promises first |
-| A reference website or web application (mandate section 16) | Not implemented | The page test is a small counter, not a reference application |
+| A reference web application (mandate section 16) | Tested and functional | `examples/okayscript_web/todo/`: a to-do list (add, done, delete, filters, kept across reloads), all OkayScript; its test clicks and types through it in headless Chromium. Client side only: no server part yet (a full-stack one needs fetch) |
 | Tree shaking | Partially implemented | Unreached functions are dropped (the native executable's pruning, with the exports as roots); unreached data is not yet |
 | Size and speed measured | Tested and functional | Section 7: modules about 60% of the native size; about 1.2x to 5x the native time, 1.8x in the middle |
 
@@ -116,7 +116,8 @@ JavaScript value the loader's `run()` catches: main ends there without its clean
 handlers use), and `run()` gives `null`. A panic or exit in a handler ends the program; the loader stops calling
 handlers and tells `options.onExit`.
 
-Not yet: events with their details (the key pressed, the mouse position), removing a handler, fetch and WebSockets
+Inside a handler, `EventTarget`, `EventKey` and `PreventDefault` read and stop the event (the loader keeps the event
+being handled). Not yet: the mouse position and other event details, removing a handler, fetch and WebSockets
 (need async as promises), drawing (canvas, WebGL), forms beyond `Value`.
 
 ## 6. Tests
@@ -131,6 +132,9 @@ Not yet: events with their details (the key pressed, the mouse position), removi
   loop with two ways in (the dispatch loop), a switch whose index wraps, the branch-free select, and every bit
   operation and overflow test (signed, unsigned, both rotate widths) against the IR's own constant folding (`foldBit`).
 - `tests/wasm/interop/run_interop.js`: the JavaScript interop test.
+- `tests/wasm/web/run_todo.js`: the reference application `examples/okayscript_web/todo/` with its own `index.html`:
+  items added with Enter and the button, HTML typed in staying text, one marked done, one deleted, the filters, then a
+  reload that brings everything back from the page's storage.
 - `tests/wasm/web/run_web.js`: `okay.web` on a page: three clicks, typing into a field, a timer, frame calls, a class,
   the title and the page's storage, all checked in the DOM after the program set them up and called `web.Run()`.
 - `okayscript/native/build.sh --test` runs both when `node` and the Playwright driver are there, and says it skipped

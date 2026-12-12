@@ -58,7 +58,9 @@ struct BodyBase {
     std::vector<ShapeTarget> targets;
     const ShapeTarget* Find(const std::string& name) const;
 };
-const BodyBase& BaseOf(BodyPlan plan);
+/// `low`: one round of smoothing fewer (about a quarter of the faces: a game character at crowd or mobile detail);
+/// the same loops, parts, skeleton and targets.
+const BodyBase& BaseOf(BodyPlan plan, bool low = false);
 
 /// The target weights that slider values give (sliders not named take their default). Unknown slider names and values
 /// out of range give false with `why` (nothing written).
@@ -74,7 +76,7 @@ struct Character {
     std::map<std::string, float> weights;
     float scale = 1;                      ///< the even scale applied after mixing
 };
-bool MakeCharacter(BodyPlan plan, const std::map<std::string, float>& sliders, Character& out, std::string* why = nullptr);
+bool MakeCharacter(BodyPlan plan, const std::map<std::string, float>& sliders, Character& out, std::string* why = nullptr, bool low = false);
 
 // ---- Clothing ----------------------------------------------------------------------------------------------------------
 

@@ -1,0 +1,32 @@
+module err_catch_none_takes
+
+// An error of a type no clause of the `try` block catches (OS2092, naming every clause's type).
+enum A {
+    One,
+}
+enum B {
+    Two,
+}
+enum C {
+    Three,
+}
+
+function GetA() -> int throws A {
+    throw A.One
+}
+function GetB() -> int throws B {
+    throw B.Two
+}
+function GetC() -> int throws C {
+    throw C.Three
+}
+
+function main() {
+    try {
+        print(try GetA() + try GetB() + try GetC())
+    } catch (A a) {
+        print(1)
+    } catch (B b) {
+        print(2)
+    }
+}

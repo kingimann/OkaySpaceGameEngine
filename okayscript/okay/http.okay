@@ -186,7 +186,7 @@ function TrimOws(string_view s) -> string_view {
     while (e > b && (s[e - 1] == 32 || s[e - 1] == 9)) {
         e--
     }
-    return s[b..e]
+    return s.ByteRange(b, e)
 }
 
 // ASCII letters in either case alike.
@@ -215,7 +215,7 @@ public function ListHas(string_view value, string_view token) -> bool {
     unsigned long start = 0
     for (unsigned long i = 0; i <= value.length; i++) {
         if (i == value.length || value[i] == 44) {
-            if (SameNoCase(TrimOws(value[start..i]), token)) {
+            if (SameNoCase(TrimOws(value.ByteRange(start, i)), token)) {
                 return true
             }
             start = i + 1
@@ -352,13 +352,13 @@ public struct Request {
     public function Path(this) -> string_view {
         string_view t = target.AsStr()
         long q = t.Find("?")
-        return if (q < 0) t else t[0..(q as unsigned long)]
+        return if (q < 0) t else t.ByteRange(0, (q as unsigned long))
     }
     // The target's query: after the first '?', or "".
     public function Query(this) -> string_view {
         string_view t = target.AsStr()
         long q = t.Find("?")
-        return if (q < 0) t[t.length..t.length] else t[((q as unsigned long) + 1)..t.length]
+        return if (q < 0) t.ByteRange(t.length, t.length) else t.ByteRange(((q as unsigned long) + 1), t.length)
     }
     // Does the client want the connection kept after this request (RFC 9112 9.3)?
     public function KeepAlive(this) -> bool {
@@ -413,7 +413,7 @@ function KeepsConnection(int version, Headers h) -> bool {
 // "HTTP/1.1" -> 11, "HTTP/1.0" -> 10 (RFC 9112 2.3: "HTTP" in capitals, one digit, ".", one digit); -1 when it is not a
 // version, -2 when its major number is not 1.
 function ParseVersion(string_view v) -> int {
-    if (v.length != 8 || v[0..5] != "HTTP/" || v[6] != 46 || v[5] < 48 || v[5] > 57 || v[7] < 48 || v[7] > 57) {
+    if (v.length != 8 || v.ByteRange(0, 5) != "HTTP/" || v[6] != 46 || v[5] < 48 || v[5] > 57 || v[7] < 48 || v[7] > 57) {
         return -1
     }
     if (v[5] != 49) {
@@ -451,7 +451,7 @@ public function ParseUrl(string_view text) -> Url throws HttpError {
     if (colon < 0) {
         throw HttpError.BadUrl("no scheme (http://...)")
     }
-    string_view scheme = text[0..(colon as unsigned long)]
+    string_view scheme = text.ByteRange(0, (colon as unsigned long))
     if (SameNoCase(scheme, "https")) {
         throw HttpError.Unsupported("https (okay.http has no TLS)")
     }
@@ -468,31 +468,31 @@ public function ParseUrl(string_view text) -> Url throws HttpError {
     while (end < text.length && text[end] != 47 && text[end] != 63 && text[end] != 35) {
         end++
     }
-    string_view auth = text[start..end]
+    string_view auth = text.ByteRange(start, end)
     if (auth.Find("@") >= 0) {
         throw HttpError.BadUrl("user information is not allowed in an http URL")
     }
     Url u = Url()
     u.authority = string(auth)
-    string_view portText = auth[auth.length..auth.length]
+    string_view portText = auth.ByteRange(auth.length, auth.length)
     if (auth.length > 0 && auth[0] == 91) {  // "[v6]"
         long close = auth.Find("]")
         if (close < 0) {
             throw HttpError.BadUrl("an IPv6 address without its ']'")
         }
         unsigned long c = close as unsigned long
-        u.host = string(auth[1..c])
+        u.host = string(auth.ByteRange(1, c))
         if (c + 1 < auth.length) {
             if (auth[c + 1] != 58) {
                 throw HttpError.BadUrl("text after an IPv6 address's ']'")
             }
-            portText = auth[(c + 2)..auth.length]
+            portText = auth.ByteRange((c + 2), auth.length)
         }
     } else {
         long pc = auth.FindLast(":")
         if (pc >= 0) {
-            u.host = string(auth[0..(pc as unsigned long)])
-            portText = auth[((pc as unsigned long) + 1)..auth.length]
+            u.host = string(auth.ByteRange(0, (pc as unsigned long)))
+            portText = auth.ByteRange(((pc as unsigned long) + 1), auth.length)
         } else {
             u.host = string(auth)
         }
@@ -521,7 +521,7 @@ public function ParseUrl(string_view text) -> Url throws HttpError {
     while (fragment < text.length && text[fragment] != 35) {
         fragment++
     }
-    string_view rest = text[end..fragment]
+    string_view rest = text.ByteRange(end, fragment)
     if (rest.length == 0) {
         u.target = string("/")
     } else if (rest[0] == 63) {
@@ -578,7 +578,7 @@ public struct Connection {
             buf.Clear()
             at = 0
         } else if (at > 65536 && at * 2 > buf.Length()) {
-            string rest = string(buf.AsStr()[at..buf.Length()])
+            string rest = string(buf.AsStr().ByteRange(at, buf.Length()))
             buf = rest
             at = 0
         }
@@ -623,7 +623,7 @@ public struct Connection {
                     }
                 }
                 line.Clear()
-                line.Append(b[at..stop])
+                line.Append(b.ByteRange(at, stop))
                 at = e + 1
                 return true
             }
@@ -653,7 +653,7 @@ public struct Connection {
             }
             unsigned long have = buf.Length() - at
             unsigned long k = if (have < left) have else left
-            out.Append(buf.AsStr()[at..(at + k)])
+            out.Append(buf.AsStr().ByteRange(at, (at + k)))
             at = at + k
             left = left - k
         }
@@ -692,14 +692,14 @@ public struct Connection {
             if (colon <= 0) {
                 throw HttpError.BadMessage("a field line without a name and ':'")
             }
-            string_view name = l[0..(colon as unsigned long)]
+            string_view name = l.ByteRange(0, (colon as unsigned long))
             if (!IsToken(name)) {
                 if (name[name.length - 1] == 32 || name[name.length - 1] == 9) {
                     throw HttpError.BadMessage("white space before a field's ':'")
                 }
                 throw HttpError.BadMessage("a field name that is not a token")
             }
-            string_view value = TrimOws(l[((colon as unsigned long) + 1)..l.length])
+            string_view value = TrimOws(l.ByteRange(((colon as unsigned long) + 1), l.length))
             if (!GoodValue(value)) {
                 throw HttpError.BadMessage("a control character in a field value")
             }
@@ -728,7 +728,7 @@ public struct Connection {
             string_view t = te.AsStr()
             for (unsigned long i = 0; i <= t.length; i++) {
                 if (i == t.length || t[i] == 44) {
-                    string_view c = TrimOws(t[start..i])
+                    string_view c = TrimOws(t.ByteRange(start, i))
                     if (c.length > 0) {
                         codings++
                         chunked = SameNoCase(c, "chunked")
@@ -752,7 +752,7 @@ public struct Connection {
             string_view t = all.AsStr()
             for (unsigned long i = 0; i <= t.length; i++) {
                 if (i == t.length || t[i] == 44) {
-                    string_view c = TrimOws(t[start..i])
+                    string_view c = TrimOws(t.ByteRange(start, i))
                     if (c.length == 0 || c.length > 18) {
                         throw HttpError.BadMessage("a bad Content-Length")
                     }
@@ -783,7 +783,7 @@ public struct Connection {
             if (buf.Length() - at > maxBody - body.Length()) {
                 throw HttpError.BodyTooLarge
             }
-            body.Append(buf.AsStr()[at..buf.Length()])
+            body.Append(buf.AsStr().ByteRange(at, buf.Length()))
             at = buf.Length()
             if (!try Fill()) {
                 return true
@@ -822,7 +822,7 @@ public struct Connection {
             if (i == 0) {
                 throw HttpError.BadMessage("a chunk without its size")
             }
-            string_view after = TrimOws(l[i..l.length])
+            string_view after = TrimOws(l.ByteRange(i, l.length))
             if (after.length > 0 && after[0] != 59) {
                 throw HttpError.BadMessage("text after a chunk's size")
             }
@@ -866,14 +866,14 @@ public struct Connection {
         if (sp1 <= 0) {
             throw HttpError.BadMessage("a bad request line")
         }
-        string_view method = l[0..(sp1 as unsigned long)]
-        string_view rest = l[((sp1 as unsigned long) + 1)..l.length]
+        string_view method = l.ByteRange(0, (sp1 as unsigned long))
+        string_view rest = l.ByteRange(((sp1 as unsigned long) + 1), l.length)
         long sp2 = rest.Find(" ")
         if (sp2 <= 0) {
             throw HttpError.BadMessage("a bad request line")
         }
-        string_view target = rest[0..(sp2 as unsigned long)]
-        string_view versionText = rest[((sp2 as unsigned long) + 1)..rest.length]
+        string_view target = rest.ByteRange(0, (sp2 as unsigned long))
+        string_view versionText = rest.ByteRange(((sp2 as unsigned long) + 1), rest.length)
         if (!IsToken(method)) {
             throw HttpError.BadMessage("a method that is not a token")
         }
@@ -919,7 +919,7 @@ public struct Connection {
             if (l.length < 12 || l[8] != 32) {
                 throw HttpError.BadMessage("a bad status line")
             }
-            int version = ParseVersion(l[0..8])
+            int version = ParseVersion(l.ByteRange(0, 8))
             if (version == -2) {
                 throw HttpError.BadVersion
             }
@@ -939,7 +939,7 @@ public struct Connection {
             if (l.length > 12 && l[12] != 32) {
                 throw HttpError.BadMessage("a bad status line")
             }
-            string_view reason = if (l.length > 13) l[13..l.length] else l[l.length..l.length]
+            string_view reason = if (l.length > 13) l.ByteRange(13, l.length) else l.ByteRange(l.length, l.length)
             if (!GoodValue(reason)) {
                 throw HttpError.BadMessage("a control character in the reason phrase")
             }

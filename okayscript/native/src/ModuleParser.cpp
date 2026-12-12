@@ -2430,6 +2430,21 @@ private:
         Expect(Tok::RParen);
         if (!Is(Tok::LBrace)) Expected("'{'");
         s->elseS = Block();
+        // `catch (A a) { .. } catch (B b) { .. }` (design note 211): one more clause per error type, kept in `body` as
+        // TryCatch nodes with declType, name and elseS (thenS empty); an error goes to the clause of its type
+        while (IsWord("catch") && Peek(1).type == Tok::LParen) {
+            StmtP c = NewStmt(StmtKind::TryCatch, Peek());
+            Next();
+            Expect(Tok::LParen);
+            c->declType = Type(false);
+            c->nameLine = Peek().line;
+            c->nameCol = Peek().column;
+            c->name = ExpectPlainIdent("a name for the error");
+            Expect(Tok::RParen);
+            if (!Is(Tok::LBrace)) Expected("'{'");
+            c->elseS = Block();
+            s->body.push_back(std::move(c));
+        }
         return s;
     }
 

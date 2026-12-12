@@ -1,3 +1,3 @@
-// `panic` takes a literal message (OS2002, design note 143).
+// `panic` takes text (OS2002 for a number; design notes 143 and 211).
 long n = 3
 panic(n)

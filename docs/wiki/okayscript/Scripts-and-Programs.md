@@ -158,7 +158,7 @@ explains it.
 | A program's own function or variable named like a library function (`var sum = ..`) | the program's | the program's since 2026-12-10 (design note 140; before, a variable lost to the script library's `sum`, `min`, `abs` ...); a native the host defines comes first | |
 | Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value; since 2026-12-10 (design note 182) also `throws E`, `try F(..)` (the error goes on), `F(..) catch v`, and `catch (E e)` gives the enum case | a script does not refuse a throwing call without `try` or `catch` (natively OS2090); `F(..) catch return v` is refused in a script |
 | `defer` | yes | yes since 2026-12-10 (design note 143), with OS2183, OS2184 and (for views and lambdas) OS2185 and OS2186 since design note 146; moves of what it uses (OS2185) and pattern names that point into a struct (OS2186) since design note 192 | [Memory Management](Memory-Management) |
-| `if (c) a else b` as a value, `panic("..")` | yes | yes since 2026-12-10 (design note 143) | |
+| `if (c) a else b` as a value, `panic(text)` | yes | yes since 2026-12-10 (design note 143); any text, not only a literal, on both sides since 2026-12-12 (design note 211) | |
 | `yield` generators | no | yes | |
 | `async function`, `await` | yes (worker threads) | yes (one thread, its own scheduler) | [Multithreading and Async](Multithreading-and-Async#async-and-await) |
 | Events `event`, `emit`, `+=`, `-=` | yes | yes | [Structures and Objects](Structures-and-Objects) |

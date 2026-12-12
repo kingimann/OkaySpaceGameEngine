@@ -13277,3 +13277,70 @@ okay.db.postgres reads float8 and numeric with), float printing, okay.math's Log
 
 **Written from, and IP.** Written from our own checker's slice and constant-array rules (design notes 82, 155) and the
 general idea of a read-only view, in our own words. **Possible IP conflicts:** none found.
+
+## 211. Gaps a real server found: `panic(text)`, `@test` functions that throw, several `catch` clauses, okay.http on broken UTF-8 (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` S-123, S-124, D-34, L-112, and T-69, M-42 below. OpenWar (a game server written in OkayScript) listed them
+(`docs/OKAYSCRIPT_GAPS.md` in its repository); each is done on both sides where both have it.
+
+**Existing code (rules 19c, 19d).** The one `panic` builtin (`Check.cpp`, `kPanic` in `Lower.cpp`, okay.core's
+`PanicSite` and its site records); `okayscript test`'s generated `main` (`Test.cpp` MainText) and okay.test's checks;
+the one try/catch path (`TryStatement`, `TryCtx`, `PassError`, `TryLabels`, `SendError`; the VM's `TryStmt` and typed
+catch); okay.text's `ByteRange` (design note 89). Each is extended in place; nothing is added beside them.
+
+**`panic(text)`.** A literal stays as it was (its text in the site record). Any other text (a `string_view`, a
+`string`, `$".."`; checked with the usual `Require`, so a number is "expected string_view, found long") is lowered as a
+site with an empty message and shape 7, the view's address and length in the two value words; `PanicSite` writes it
+after the site's message, the `--freestanding` handler gets it as `PanicInfo.message`, and the panic hook as its
+message. The VM took any value already; under the typed model a value whose known type is no text is OS2002 while
+reading, as natively. Speed: a panic site's code only; nothing on a path that does not panic.
+
+**`@test` functions that throw.** `throws E` is no longer refused on a test. The generated `main` runs such a test as
+`try { try T() } catch (E e) { test.EndedWithError("E.<case>") }`; `EndedWithError` writes "check failed: the test ended
+with the error E.Case" and ends with exit code 1, with no stack trace (the error has left where it came from), so the
+runner reports the test's own line.
+
+**Several `catch` clauses.** `try { .. } catch (A a) { .. } catch (B b) { .. }`. The module parser keeps the later
+clauses as TryCatch nodes in the statement's `body` (declType, name, elseS), so the generic tree walkers (clone, the
+language server, captures) see them. The checker's try context has every clause's type: an error goes to its own
+clause (a `throw` is checked against it), `Case(from E e)` may convert to any clause's type, an error no clause takes is
+OS2092 naming every clause, each clause's flow starts from the fails of its type, a clause no fail reaches is OS2094 at
+it, and the same type twice is OS2004. The lowering gives each clause its own label, error register and (for an error
+over 8 bytes or one that owns something) its own slot; `SendError` and `TargetSlot` pick by the error's type, which every
+caller knows. An error thrown inside a clause goes to the `try` around (the block's labels are gone by then). In the
+script VM the clauses become one typed catch of a hidden name whose block picks the clause with `__error_of(e, "A")`
+(the error's enum), binds the clause's name and runs its block; an error no clause takes is thrown on. Nothing changes
+for a `try` with one clause.
+
+**okay.http on bytes that are not UTF-8.** `s[a..b]` on a `string_view` checks that both ends start a character, which
+is right for text a program makes and wrong for bytes from the network: a response read whose buffer ended inside "é",
+or a field value starting with a continuation byte (`X-Odd:\x80`), stopped the program ("string slice not on a
+character boundary", in `Connection.ReadFields` and `Take`), which any peer could cause. Every cut in `http.okay` (28:
+buffers, lines, fields, the request line, the status line, URLs) is now `ByteRange`, which checks the range and not the
+characters. okay.https lives on the web branch and needs the same change there.
+
+**Two compiler bugs the web branch found (reduced and fixed here).**
+- *A constrained generic's nested lambdas failed to link* (T-69). A generic with an interface constraint is checked
+  once against its constraints as an instance that is never compiled (`templateCheck`, design note 71). The copies of
+  `Tasks.Start`, `Lasting` and `RunNothing` made for that instance's lambdas were compiled, and named a lambda that never
+  was ("missing symbol Serve<S>.lambda#2"): `InstFunc` reset `templateCheck` on any later call with a place, even one
+  from a body that is itself only checked. Now a copy made for a lambda inside a body that is only checked is only
+  checked too, and such a call does not reset it. Reduced to `run/generic_scope_lambdas` (an unconstrained generic, or
+  one lambda level, linked; the constraint and the Scope's lambda calling `Start` were both needed).
+- *OS2156 refused a struct of owning lambdas made from a class object* (M-42). A call given a class object was taken
+  to give a result that may look into the object's text whenever the result type "sees text", and a function value
+  does (a borrowing lambda may hold views). A lambda kept in a struct field is always an owning one (a borrowing lambda
+  is a local only), so a struct whose only such fields are functions holds the object, not a view
+  (`ViewsInsideFields`); a struct with a string_view or a slice from the object is still refused
+  (`bad/struct_view_from_object`).
+
+**Tests.** `panic/panic_text`, `bad/panic_needs_text` (a number; `panic_needs_literal` before), `both/panic/panic_text`,
+`both/refuse/panic_not_literal` (a number still refused); `run/generic_scope_lambdas`; `run/struct_of_lambdas_from_object`,
+`bad/struct_view_from_object`;
+`testcmd/errors_test` (with `bad.expected`'s new words); `run/err_several_catches`, `bad/err_catch_twice`,
+`err_catch_clause_unused`, `err_catch_none_takes`, `both/agree/catch_several`, `both/refuse/catch_same_type_twice`;
+`run/http_split_utf8` (it panicked before the change; linux-x64 and windows-x64).
+
+**Written from, and IP.** Written from our own checker, lowering, runtime and library code and RFC 9112's note that a
+message's bytes are octets (field values may hold any visible octet and obs-text), in our own words. **Possible IP
+conflicts:** none found.

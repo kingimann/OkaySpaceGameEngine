@@ -2603,17 +2603,78 @@ private:
             if (Check(Tok::Ident) && Peek().text == "catch") {
                 ++m_pos;
                 st->hasCatch = true;
-                BlockScope scope(*this);   // the name of `catch (e)` is seen in its block only
-                if (Match(Tok::LParen)) {            // optional `(e)` binding
-                    Match(Tok::Var);
-                    if (Check(Tok::Ident)) {
-                        st->catchVar = m_toks[m_pos++].text;
-                        if (Check(Tok::Ident)) { st->catchVar = m_toks[m_pos++].text; st->typedCatch = true; }   // typed
-                        DeclareName(st->catchVar, Prev().line, Prev().column);
+                std::string firstType;
+                const Token firstAt = Prev();
+                {
+                    BlockScope scope(*this);   // the name of `catch (e)` is seen in its block only
+                    if (Match(Tok::LParen)) {            // optional `(e)` binding
+                        Match(Tok::Var);
+                        if (Check(Tok::Ident)) {
+                            st->catchVar = m_toks[m_pos++].text;
+                            if (Check(Tok::Ident)) {   // typed
+                                firstType = st->catchVar;
+                                st->catchVar = m_toks[m_pos++].text;
+                                st->typedCatch = true;
+                            }
+                            DeclareName(st->catchVar, Prev().line, Prev().column);
+                        }
+                        Expect(Tok::RParen, "')'");
                     }
-                    Expect(Tok::RParen, "')'");
+                    st->catchB = ParseBlock();
                 }
-                st->catchB = ParseBlock();
+                // `catch (A a) { .. } catch (B b) { .. }` (design note 211, as natively): one clause per error type. The
+                // try keeps one typed catch of a hidden name; its block picks the clause by the error's enum
+                // (__error_of), and an error no clause takes goes on (`throw`)
+                if (st->typedCatch && Check(Tok::Ident) && Peek().text == "catch" && m_toks[m_pos + 1].type == Tok::LParen) {
+                    struct Clause { std::string type, name; StmtList body; int line; };
+                    std::vector<Clause> clauses;
+                    clauses.push_back({firstType, st->catchVar, std::move(st->catchB), firstAt.line});
+                    while (Check(Tok::Ident) && Peek().text == "catch" && m_toks[m_pos + 1].type == Tok::LParen) {
+                        const Token at = m_toks[m_pos++];
+                        Expect(Tok::LParen, "'('");
+                        BlockScope scope(*this);
+                        const Token typeTok = Expect(Tok::Ident, "the error type of the `catch`");
+                        const Token nameTok = Expect(Tok::Ident, "a name for the error");
+                        for (const Clause& c : clauses)
+                            if (c.type == typeTok.text && m_scoped)
+                                throw ScriptError("error OS2004: this `try` already has a `catch` for " + typeTok.text +
+                                                  ": one clause per error type", typeTok.line, typeTok.column);
+                        DeclareName(nameTok.text, nameTok.line, nameTok.column);
+                        Expect(Tok::RParen, "')'");
+                        StmtList body = ParseBlock();
+                        clauses.push_back({typeTok.text, nameTok.text, std::move(body), at.line});
+                    }
+                    static std::atomic<int> caughtIds{0};
+                    const std::string hidden = "__caught" + std::to_string(caughtIds.fetch_add(1));
+                    StmtList chain;
+                    {
+                        auto rethrow = std::make_unique<ThrowStmt>(std::make_unique<VarExpr>(hidden));
+                        rethrow->line = clauses.back().line;
+                        chain.push_back(std::move(rethrow));
+                    }
+                    for (std::size_t k = clauses.size(); k-- > 0;) {
+                        Clause& c = clauses[k];
+                        auto test = std::make_unique<CallExpr>("__error_of");
+                        test->line = c.line;
+                        test->args.push_back(std::make_unique<VarExpr>(hidden));
+                        test->args.push_back(std::make_unique<StringExpr>(m_enums.count(c.type) ? c.type : std::string()));
+                        auto pick = std::make_unique<IfStmt>();
+                        pick->line = c.line;
+                        pick->cond = std::move(test);
+                        auto bind = std::make_unique<VarDeclStmt>(c.name, std::make_unique<VarExpr>(hidden));
+                        bind->line = c.line;
+                        pick->thenB.push_back(std::move(bind));
+                        auto block = std::make_unique<BlockStmt>();
+                        block->line = c.line;
+                        block->body = std::move(c.body);
+                        pick->thenB.push_back(std::move(block));
+                        pick->elseB = std::move(chain);
+                        chain.clear();
+                        chain.push_back(std::move(pick));
+                    }
+                    st->catchVar = hidden;
+                    st->catchB = std::move(chain);
+                }
             }
             if (Check(Tok::Ident) && Peek().text == "finally") {
                 ++m_pos;
@@ -4879,9 +4940,19 @@ private:
                 const Token& firstArg = Peek();
                 ParseCallArguments(call->args, call->argNames, &refs, &starts);
                 Expect(Tok::RParen, "')'");
-                if (name == "panic" && (call->args.size() != 1 || !dynamic_cast<const StringExpr*>(call->args[0].get())))
-                    throw ScriptError("error OS2002: `panic` takes a literal \"...\": the message",   // as natively
-                                      firstArg.line, firstArg.column);
+                if (name == "panic") {   // the message: any text (design note 211), as natively
+                    if (call->args.size() != 1)
+                        throw ScriptError("error OS2005: `panic` takes 1 argument, got " + std::to_string(call->args.size()),
+                                          nameLine, nameCol);
+                    if (m_scoped && !dynamic_cast<const StringExpr*>(call->args[0].get())) {
+                        const KnownTy k = KnownType(call->args[0].get());
+                        const std::string found = !k.opt.empty() ? k.opt : !k.en.empty() ? k.en : !k.cls.empty() ? k.cls
+                                                  : k.wholeLit ? "int" : k.floatLit ? "double"
+                                                  : k.kind && k.kind != KString && k.kind != KAny ? KindWord(k.kind) : "";
+                        if (!found.empty())
+                            throw ScriptError("error OS2002: expected string_view, found " + found, firstArg.line, firstArg.column);
+                    }
+                }
                 NoteCallArguments(name, *call, refs, starts);
                 CheckMoves(name, *call, starts);   // `own` arguments and `defer` (design note 192)   // checked against the function once it is known (note 146)
                 if (const std::size_t dot = name.find('.'); m_scoped && dot != std::string::npos && call->args.size() == 1 &&

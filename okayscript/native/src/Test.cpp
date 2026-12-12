@@ -2,6 +2,7 @@
 // Microsoft C runtime documentation of fork/execv/waitpid/dup2 and _dup/_dup2/_spawnv.
 #include "Test.hpp"
 
+#include "DeclText.hpp"
 #include "Diag.hpp"
 #include "Format.hpp"
 #include "Frontend.hpp"
@@ -32,6 +33,7 @@ struct TestFunc {
     std::string name;
     int line = 0;
     int col = 0;
+    std::string error;  // `throws E` (design note 211): the error type; "" for a test that cannot fail with an error
 };
 
 // The name the file imports okay.test by ("" when it does not import it).
@@ -50,8 +52,16 @@ bool IsTestAttr(const Attributes& attrs, const std::string& alias) {
 // The added `main`: one `if` per test, after the file's last line, so every line and column of the file stays its own.
 std::string MainText(const std::string& alias, const std::vector<TestFunc>& tests) {
     std::string s = "\nfunction main() {\n";
-    for (const TestFunc& t : tests)
-        s += "    if (" + alias + ".RunnerPicked(\"" + t.name + "\")) {\n        " + t.name + "()\n    }\n";
+    for (const TestFunc& t : tests) {
+        s += "    if (" + alias + ".RunnerPicked(\"" + t.name + "\")) {\n";
+        if (t.error.empty()) {
+            s += "        " + t.name + "()\n";
+        } else {  // an error that leaves the test fails it, named (design note 211)
+            s += "        try {\n            try " + t.name + "()\n        } catch (" + t.error + " e) {\n            " + alias +
+                 ".EndedWithError($\"" + t.error + ".{e.Name()}\")\n        }\n";
+        }
+        s += "    }\n";
+    }
     return s + "}\n";
 }
 
@@ -224,13 +234,14 @@ int TestCommand(int argc, char** argv, const TestBuild& build) {
         bool bad = false;
         for (const FuncDecl& f : m.funcs) {
             if (!IsTestAttr(f.attrs, alias)) continue;
-            if (!f.params.empty() || f.result || f.errorType || !f.typeParams.empty() || f.isAsync) {
+            if (!f.params.empty() || f.result || !f.typeParams.empty() || f.isAsync) {
                 std::cerr << path << ":" << f.line << ":" << f.col << ": a test function takes no parameters and gives no "
-                          << "result: `@test function " << f.name << "()`\n";
+                          << "result: `@test function " << f.name << "()` (it may say `throws E`)\n";
                 bad = true;
                 continue;
             }
-            if (filter.empty() || f.name.find(filter) != std::string::npos) tests.push_back({f.name, f.line, f.col});
+            if (filter.empty() || f.name.find(filter) != std::string::npos)
+                tests.push_back({f.name, f.line, f.col, f.errorType ? TypeRefText(f.errorType.get()) : std::string()});
         }
         for (const FuncDecl& f : m.funcs)
             if (f.name == "main" && !f.generated) {

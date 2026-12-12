@@ -24,7 +24,11 @@ namespace {
 constexpr std::uint64_t kBase = 0x400000;
 constexpr std::size_t kHeader = 64;
 constexpr std::size_t kPhdr = 56;
-constexpr std::size_t kLoadOff = kHeader + kPhdr;
+// Room for 8 program headers between the ELF header and the payload (a hosted program has 6): the table is always
+// right after the ELF header, where `strip` and objcopy put it when they rewrite a file (with the table at the end of
+// the payload, strip wrote it over the first code bytes and the program crashed at its start).
+constexpr std::size_t kPhdrRoom = 8;
+constexpr std::size_t kLoadOff = kHeader + kPhdrRoom * kPhdr;
 
 struct StrTab {
     std::string bytes = std::string(1, '\0');
@@ -533,7 +537,10 @@ std::vector<unsigned char> withSections(std::vector<unsigned char> o, const std:
     shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     for (std::size_t i = 0; i < extras.size(); ++i) {
         const ElfExtraSection& e = extras[i];
-        if (e.addr != 0) shdr(headers, nameAt[i], e.type, 2, offsets[i], e.size, 0, 0, 4, 0, e.addr);  // SHF_ALLOC
+        std::uint32_t link = 0;
+        for (std::size_t k = 0; k < extras.size() && !e.link.empty(); ++k)
+            if (extras[k].name == e.link) link = static_cast<std::uint32_t>(k + 1);
+        if (e.addr != 0) shdr(headers, nameAt[i], e.type, e.flags, offsets[i], e.size, link, e.info, 4, e.entsize, e.addr);
         else shdr(headers, nameAt[i], e.type, 0, offsets[i], e.bytes.size(), 0, 0, 1, 0);           // not allocated
     }
     shdr(headers, shstrName, 3, 0, strOff, names.bytes.size(), 0, 0, 1, 0);              // SHT_STRTAB
@@ -580,6 +587,21 @@ std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entry
     }
     const bool hosted = !options.needed.empty();
     EhFrame eh;
+    // Every loaded byte in a section: `strip` and objcopy keep a segment's bytes only where a section covers them (they
+    // wrote zeros over the code of a program whose code and data had none, and it crashed at its start).
+    {
+        ElfExtraSection text, data;
+        text.name = ".text";
+        text.addr = executablePayloadAddress();
+        text.size = codeEnd;
+        text.flags = 6;  // SHF_ALLOC | SHF_EXECINSTR
+        data.name = ".data";
+        data.addr = executablePayloadAddress() + codeEnd;
+        data.size = im.bytes.size() - codeEnd;
+        data.flags = 3;  // SHF_ALLOC | SHF_WRITE (read-only data, the trace table and a hosted program's slots too)
+        extras.insert(extras.begin(), data);
+        extras.insert(extras.begin(), text);
+    }
     const bool unwind = options.unwindTables && !im.frames.empty() && (eh = ehFrame(im)).error.empty();
     if (!unwind && !hosted) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
     // The loaded tail after the code and data, then the program header table at its end (e_phoff points at it; it is
@@ -717,33 +739,70 @@ std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entry
         ds.addr = base + dynOff;
         ds.size = dynSize;
         ds.type = 6;  // SHT_DYNAMIC
+        ds.flags = 3;
+        ds.link = ".dynstr";
+        ds.entsize = 16;
+        ElfExtraSection str, sym, hash, rela;
+        str.name = ".dynstr";
+        str.addr = base + strOff;
+        str.size = dynstr.bytes.size();
+        str.type = 3;  // SHT_STRTAB
+        sym.name = ".dynsym";
+        sym.addr = base + symOff;
+        sym.size = 24 * static_cast<std::uint64_t>(nsyms);
+        sym.type = 11;  // SHT_DYNSYM; sh_info: the first global symbol
+        sym.link = ".dynstr";
+        sym.info = 1;
+        sym.entsize = 24;
+        hash.name = ".hash";
+        hash.addr = base + hashOff;
+        hash.size = 4 * (3 + static_cast<std::uint64_t>(nsyms));
+        hash.type = 5;  // SHT_HASH
+        hash.link = ".dynsym";
+        hash.entsize = 4;
         extras.push_back(is);
+        extras.push_back(str);
+        extras.push_back(sym);
+        extras.push_back(hash);
+        if (relaSize) {
+            rela.name = ".rela.dyn";
+            rela.addr = base + relaOff;
+            rela.size = relaSize;
+            rela.type = 4;  // SHT_RELA
+            rela.link = ".dynsym";
+            rela.entsize = 24;
+            rela.flags = 2;
+            extras.push_back(rela);
+        }
         extras.push_back(ds);
     }
     while (payload.size() % 8) payload.push_back(0);
-    const std::size_t phOff = payload.size();
     const std::size_t count = before.size() + after.size() + 1 + (hosted ? 1 : 0);
-    payload.resize(payload.size() + count * kPhdr, 0);
-    if (hosted) before.insert(before.begin(), Phdr{6, 4, phOff, count * kPhdr, 8});  // PT_PHDR: the table itself
+    // the table right after the ELF header (kPhdrRoom); its offsets below are file offsets
+    const auto fileOff = [&](std::size_t payloadOff) { return kLoadOff + payloadOff; };
+    if (hosted) before.insert(before.begin(), Phdr{6, 4, 0, count * kPhdr, 8});  // PT_PHDR: the table itself
     std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, std::vector<ElfExtraSection>(), im.arch);
-    std::size_t at = kLoadOff + phOff;
+    std::size_t at = kHeader;
     auto phdr = [&](const Phdr& p) {
+        const bool stack = p.type == 0x6474e551u;
+        const bool table = p.type == 6;
+        const std::uint64_t off = stack ? 0 : table ? kHeader : fileOff(p.off);
         put(o, at, p.type, 4);
         put(o, at + 4, p.flags, 4);
-        put(o, at + 8, p.type == 0x6474e551u ? 0 : kLoadOff + p.off, 8);
-        put(o, at + 16, p.type == 0x6474e551u ? 0 : base + p.off, 8);
-        put(o, at + 24, p.type == 0x6474e551u ? 0 : base + p.off, 8);
+        put(o, at + 8, off, 8);
+        put(o, at + 16, stack ? 0 : kBase + off, 8);
+        put(o, at + 24, stack ? 0 : kBase + off, 8);
         put(o, at + 32, p.size, 8);
         put(o, at + 40, p.size, 8);
         put(o, at + 48, p.align, 8);
         at += kPhdr;
     };
+    std::vector<unsigned char> load(o.begin() + kHeader, o.begin() + kHeader + kPhdr);  // the PT_LOAD, covering the tail
     for (const Phdr& p : before) phdr(p);
-    for (std::size_t i = 0; i < kPhdr; ++i) o[at + i] = o[kHeader + i];  // the PT_LOAD, now covering the tail
+    for (std::size_t i = 0; i < kPhdr; ++i) o[at + i] = load[i];
     at += kPhdr;
     for (const Phdr& p : after) phdr(p);
-    put(o, 32, kLoadOff + phOff, 8);  // e_phoff
-    put(o, 56, count, 2);             // e_phnum
+    put(o, 56, count, 2);  // e_phnum (e_phoff stays kHeader)
     return withSections(std::move(o), extras);
 }
 

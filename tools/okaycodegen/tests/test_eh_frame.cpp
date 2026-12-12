@@ -301,17 +301,19 @@ void executables() {
         check(tag + "written", !o.empty() && !plain.empty(), error);
         if (o.empty() || plain.empty()) return;
         const std::uint64_t base = executablePayloadAddress();
+        const std::size_t code = base - 0x400000;  // the payload starts after room for 8 program headers
         check(tag + "same entry and code", rd(o, 24, 8) == rd(plain, 24, 8) && rd(plain, 96, 8) <= o.size() &&
-                                               slice(o, 120, rd(plain, 96, 8) - 120) == slice(plain, 120, rd(plain, 96, 8) - 120));
+                                               slice(o, code, rd(plain, 96, 8) - code) == slice(plain, code, rd(plain, 96, 8) - code));
         check(tag + "plain: one program header, no .eh_frame", rd(plain, 56, 2) == 1 && rd(plain, 32, 8) == 64 &&
-                                                                   rd(plain, 40, 8) == 0);
+                                                                   section(plain, ".eh_frame").index == 0);
+        // the table stays right after the ELF header (where strip puts it): PT_LOAD over everything, then PT_GNU_EH_FRAME
         const std::size_t ph = rd(o, 32, 8);
-        check(tag + "two program headers", rd(o, 56, 2) == 2 && ph % 8 == 0 && ph + 112 <= rd(o, 96, 8));
-        check(tag + "PT_LOAD copied", slice(o, ph, 56) == slice(o, 64, 56) && rd(o, ph, 4) == 1 && rd(o, ph + 32, 8) == ph + 112);
+        check(tag + "two program headers", rd(o, 56, 2) == 2 && ph == 64 && ph + 112 <= code);
+        check(tag + "PT_LOAD covers the file", rd(o, ph, 4) == 1 && rd(o, ph + 8, 8) == 0 && rd(o, ph + 32, 8) >= rd(plain, 96, 8));
         Sec eh = section(o, ".eh_frame"), hdr = section(o, ".eh_frame_hdr");
         check(tag + ".eh_frame loaded", eh.index != 0 && eh.flags == 2 && eh.type == (a64 ? 1u : 0x70000001u) &&
                                             rd(o, rd(o, 40, 8) + 64 * eh.index + 16, 8) == 0x400000 + eh.off);
-        check(tag + ".eh_frame_hdr loaded", hdr.index != 0 && hdr.flags == 2 && hdr.type == 1 && hdr.off + hdr.size <= ph);
+        check(tag + ".eh_frame_hdr loaded", hdr.index != 0 && hdr.flags == 2 && hdr.type == 1 && hdr.off + hdr.size <= rd(o, ph + 32, 8));
         check(tag + "PT_GNU_EH_FRAME", rd(o, ph + 56, 4) == 0x6474e550u && rd(o, ph + 60, 4) == 4 &&
                                            rd(o, ph + 64, 8) == hdr.off && rd(o, ph + 72, 8) == 0x400000 + hdr.off &&
                                            rd(o, ph + 88, 8) == hdr.size);

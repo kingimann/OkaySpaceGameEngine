@@ -1225,7 +1225,10 @@ main.okay:11:20: error OS2062: Rock does not implement Shape, which AreaOf needs
 
 ## extend: adding methods and interfaces to a type
 
-**Status: Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, design note section 47).
+**Status: Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, design note section 47). In
+`okayscript script` since 2026-12-12 (design note 213) for a struct or class of the same file: its methods join the
+type's own (one written twice is OS2004 at the second) and its interfaces join the type's list; `extend` of a generic
+type, of a type of another module or of the language's (`List<T>`) is refused there with its place (native only).
 
 ```text
 extend Type : Iface1, Iface2 { methods }

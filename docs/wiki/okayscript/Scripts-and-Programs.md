@@ -163,7 +163,7 @@ explains it.
 | `async function`, `await` | yes (worker threads) | yes (one thread, its own scheduler) | [Multithreading and Async](Multithreading-and-Async#async-and-await) |
 | Events `event`, `emit`, `+=`, `-=` | yes | yes | [Structures and Objects](Structures-and-Objects) |
 | Threads `spawn`, `Mutex`, `Channel`, `thread.Gather` | yes | no | [Multithreading and Async](Multithreading-and-Async) |
-| `List<T>`, `Map<K, V>` | yes (`Push`, `Set`, `Length()`) | lists `[1, 2]` and maps `{"a": 1}` (`Add`, `Count`) | [Arrays and Collections](Arrays-and-Collections) |
+| `List<T>`, `Map<K, V>` | yes (`Push`, `Set`, `Length()`) | lists `[1, 2]` and maps `{"a": 1}`: every native List method (`Push`, `Pop`, `At`, `Insert`, `RemoveAt`, `Swap`, `Reserve`, `Resize`, `Fill`, `Reverse`, `Copy`, `IndexOf` as a `long?`; since 2026-12-12, design note 214), and `Add`, `Count` beside them | [Arrays and Collections](Arrays-and-Collections) |
 | Queries (`Keep`, `Convert`, `Total` ...) | yes | lists have `map`, `filter`, `reduce`, `find` | |
 | Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, `okay.csv`, `okay.ini`, `okay.toml`, and on the command line `okay.fs`, `okay.os`, `okay.os.cmdline`; the prelude's `Set<T>()`; the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
 | `okay.json`, `okay.binary` from a type's fields | yes | `json.Write` of numbers, text, lists and maps only | [Standard Library Reference](Standard-Library-Reference#okayjson) |

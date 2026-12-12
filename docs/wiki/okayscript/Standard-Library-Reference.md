@@ -250,7 +250,7 @@ File: `okayscript/okay/mem.okay`. The heap allocator, `Box<T>`, and the live cou
 ## okay.dylib
 
 File: `okayscript/okay/dylib.okay`. Libraries loaded while the program runs: a DLL on Windows, a shared object (`.so`)
-on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); linux-x64
+on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary, declared once in okay.os.layer's Windows file, which okay.window's Windows part uses too); linux-x64
 programs (**Tested and functional** since 2026-12-12: a program that imports okay.dylib is *hosted*, dynamically linked
 to the C library, which starts it, so dlopen, dlsym and dlclose work; its threads are started by the C library too);
 Linux x64 and ARM64 objects (`--emit obj`, through the C or C++ program's dlopen). A linux-arm64 program has no C
@@ -3104,24 +3104,41 @@ Options:
 
 File: `okayscript/okay/window.okay`; `import okay.window`. Windows for programs, without OkayEngine: a `Display` (one
 connection to the system's window server) makes `Window`s, gives their `Event`s, shows a `Canvas` of pixels and text in
-a window, and reads and writes the clipboard. **Incomplete**: on branch `local/okayscript-domains`, **not merged yet**.
+a window, and reads and writes the clipboard. **Incomplete**: on branches `local/okayscript-domains` and
+`local/okayscript-desktop`, **not merged yet**.
 Works on Linux with an X11 server that listens on TCP, tested against a private Xvfb display
-(`okayscript/native/tests/window/run_window.sh`, 6 checks); our own code speaks the X11 protocol (no Xlib or xcb).
+(`okayscript/native/tests/window/run_window.sh`, 12 checks with the controls and the reference text editor); our own
+code speaks the X11 protocol (no Xlib or xcb).
+**Windows: Experimental, unverified.** The same API over user32, gdi32 and comdlg32, which a program loads while it runs
+(okay.os.layer's loader, as okay.dylib does) and calls through C function pointers. A program cannot give Windows a
+function of its own to call, so the windows use user32's `DefWindowProcW` and the Display reads each message before it is
+dispatched: keys, the mouse and `WM_PAINT` become events; the close button, Alt+F4 and `RequestClose` give `Close` events
+and leave the window open; sizes and the focus are read after each message. `Show` draws into a DIB section with a
+fixed-pitch font (Consolas, or another fixed-pitch font) and copies it in at once; `ChooseFile` shows the system's Open
+and Save As dialogs. It is built for windows-x64 and its start runs through the kernel32 stand-ins, which have no
+user32 (`tests/run/window_windows.okay` stops there with that error); everything after that has **not run on Windows
+yet** (the same test's `window_windows.real.out` is for the real Windows run of `okaycodegen-run`). A window closed
+while `DefWindowProcW` runs (from the taskbar) is gone at once; its `Close` event comes after.
 **Not yet:** a local X server reached only through its Unix domain socket (`:0` on most desktops; okay.net has no Unix
-sockets yet, another branch adds them), Wayland, Windows (a Windows program reaches kernel32 only; `Open` throws
-`Unsupported` there), macOS (parked), screens whose pixels are not 32 bits, and text beyond Latin-1 (the server's
-`fixed` font draws it; other characters show as `?`). Not in the script VM.
+sockets yet, another branch adds them; the place is marked SEAM in `Connect`), Wayland, macOS (parked), screens whose
+pixels are not 32 bits, and characters above U+FFFF (shown as `?`). Not in the script VM.
+**Text on X11** is drawn by the server with a fixed-width font: the one `$OKAY_WINDOW_FONT` names (an X logical font
+description) when it is set and the server has it, else the misc-fixed 6x13 font with Unicode glyphs
+(`-misc-fixed-medium-r-semicondensed--13-120-75-75-c-60-iso10646-1`, on most desktops), else `fixed` (Latin-1, in
+every X server; other characters show as `?`). With a Unicode font, text is sent as 16-bit characters, so a character
+the font has is drawn with its glyph (`tests/window/unicode.okay`, with the server's Type1 Courier 10 Pitch).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
-| `Open` | `function Open() -> Display throws WindowError` | connects to the display named by `$DISPLAY` | `NoDisplay`, `Refused`, `Lost`, `Protocol`, `Unsupported` |
+| `Open` | `function Open() -> Display throws WindowError` | connects to the display named by `$DISPLAY` (Windows: loads user32, gdi32 and comdlg32) | `NoDisplay`, `Refused`, `Lost`, `Protocol`, `Unsupported` |
 | `OpenNamed` | `function OpenNamed(string_view name) -> Display throws WindowError` | connects to `host:N` (TCP port 6000 + N) or `:N` (tried at 127.0.0.1); sends the MIT-MAGIC-COOKIE-1 of `$XAUTHORITY` or `~/.Xauthority` when it has one | as `Open` |
 | `Display.NewWindow` | `function NewWindow(ref this, string_view title, int width, int height) -> Window throws WindowError` | a top-level window, shown at once; its close button gives a `Close` event | |
 | `Display.SetTitle` | `function SetTitle(ref this, Window w, string_view title) throws WindowError` | the title (UTF-8) | |
 | `Display.Place` | `function Place(ref this, ref Window w, int x, int y, int width, int height) throws WindowError` | moves and sizes it (a window manager may change both; a `Resize` event says the size it got) | |
 | `Display.CloseWindow` | `function CloseWindow(ref this, Window w) throws WindowError` | removes the window | |
-| `Display.Show` | `function Show(ref this, Window w, Canvas c) throws WindowError` | the canvas in the window, then its text | |
-| `Display.Capture` | `function Capture(ref this, Window w) -> Canvas throws WindowError` | what the window shows now, read back (for tests) | |
+| `Display.Show` | `function Show(ref this, Window w, Canvas c) throws WindowError` | the canvas in the window with its text: both are drawn into a pixmap of the window first and copied in at once, so the window never shows pixels without their text | |
+| `Display.Capture`, `CaptureScreen` | `function Capture(ref this, Window w) -> Canvas throws WindowError`, `function CaptureScreen(ref this) -> Canvas throws WindowError` | what the window (or the whole screen) shows now, read back (for tests and screenshots) | |
+| `Display.HasSystemFileDialog`, `ChooseFile` | `function ChooseFile(ref this, Window w, bool save, string_view title, string_view folder, string_view name, ref string path) -> bool throws WindowError` | the system's own Open or Save As dialog, where it has one (Windows: `GetOpenFileNameW`, `GetSaveFileNameW`); X11 has none (`Unsupported`): `okay.window.controls.FileDialog` draws one | `Unsupported` |
 | `Display.Wait` | `function Wait(ref this, ref Event e, long ms) -> bool throws WindowError` | the next event, or false after `ms` milliseconds (below 0: wait for one); answers other programs' clipboard requests meanwhile | `Lost` |
 | `Display.Sync` | `function Sync(ref this) throws WindowError` | waits until the server has done every request so far | |
 | `Display.SetClipboard` | `function SetClipboard(ref this, Window w, string_view text) throws WindowError` | offers `text` as the clipboard (UTF-8 and Latin-1) | |
@@ -3130,9 +3147,11 @@ sockets yet, another branch adds them), Wayland, Windows (a Windows program reac
 | `Display.SimulateKey`, `SimulateMove`, `SimulateButton`, `RequestClose` | | input as if a person typed, moved the mouse, clicked or pressed a window's close button (the server's XTEST extension), for tests and automation | `Unsupported` without XTEST |
 | `Display.Close` | `function Close(ref this)` | ends the connection; the server removes its windows | |
 | `Canvas` | `Canvas(int width, int height)` | pixels `0xRRGGBB`, all 0 at first; `width`, `height` | |
-| `Canvas.Fill`, `FillRect`, `Frame`, `SetPixel`, `Pixel` | `function FillRect(ref this, int x, int y, int w, int h, unsigned int color)` and so on | draw; everything outside the canvas is left out | |
+| `Canvas.Fill`, `FillRect`, `Frame`, `SetPixel`, `Pixel` | `function FillRect(ref this, int x, int y, int w, int h, unsigned int color)` and so on | draw; everything outside the canvas and its clip rectangle is left out | |
+| `Canvas.Clip`, `NoClip`, `ClipArea` | `function Clip(ref this, int x, int y, int w, int h)` | drawing (pixels and text) only inside a rectangle from now on; the whole canvas again; the rectangle now | |
+| `Canvas.Cover` | `function Cover(ref this, int x, int y, int w, int h)` | text drawn before it does not show inside the rectangle: for something laid over what is drawn (an open menu) | |
 | `Canvas.Text` | `function Text(ref this, int x, int y, string_view text, unsigned int color)` | text whose baseline starts at (x, y), drawn by the server when shown | |
-| `Event` | `kind`, `window`, `x`, `y`, `width`, `height`, `button`, `key`, `text`, `mods` | `EventKind`: `None`, `Redraw`, `KeyDown`, `KeyUp`, `MouseDown`, `MouseUp`, `MouseMove`, `Resize`, `Close`, `FocusIn`, `FocusOut`; `key` is the key's keysym (`'a'`, `KEY_ENTER`, `KEY_LEFT` ...), `text` what it types; `mods` has `MOD_SHIFT`, `MOD_CONTROL`, `MOD_ALT` | |
+| `Event` | `kind`, `window`, `x`, `y`, `width`, `height`, `button`, `key`, `text`, `mods`, `time` | `EventKind`: `None`, `Redraw`, `KeyDown`, `KeyUp`, `MouseDown`, `MouseUp`, `MouseMove`, `Resize`, `Close`, `FocusIn`, `FocusOut`; `key` is the key's keysym (`'a'`, `KEY_ENTER`, `KEY_LEFT`, `KEY_PAGE_UP`, `KEY_F1` + n ...), `text` what it types; `mods` has `MOD_SHIFT`, `MOD_CONTROL`, `MOD_ALT`; `time` is when (milliseconds of the window server's clock, for double clicks); button 4 and 5 are the wheel | |
 | `WindowError`, `ErrorText` | `NoDisplay(string why)`, `Refused(string why)`, `Lost`, `Protocol(string what)`, `Unsupported(string what)` | why, and the error in words | |
 
 A canvas needs no display (the window parts need a running X server, so this page only compiles them):
@@ -3179,25 +3198,49 @@ try {
 
 ## okay.window.controls
 
-File: `okayscript/okay/window/controls.okay`; `import okay.window.controls`. Buttons, labels, text fields and check
-boxes drawn into a `Form`'s canvas, in immediate mode: each frame the program calls the controls in order, and each call
-draws itself and says what happened to it. **Incomplete**: on branch `local/okayscript-domains`, **not merged yet**;
-tested on Linux against Xvfb with simulated clicks and keys (`tests/window/controls.okay`). Not yet: menus, lists,
-scroll areas, selecting text in a field, the clipboard in a field, keyboard focus moved with Tab, file dialogs.
-Layout: one control per line, or side by side between `Row` and `EndRow`; a text field with `columns` 0 reaches the
-window's right edge, so it follows the window's width. A control is known by its label (a text field by its name).
+File: `okayscript/okay/window/controls.okay`; `import okay.window.controls`. The controls of a window, drawn into a
+`Form`'s canvas in immediate mode: each frame the program calls the controls in order, and each call draws itself and
+says what happened to it. What a control must remember between frames (a text area's text, a list's selection, a scroll
+position, a file dialog) is a value the program keeps and passes with `ref`. **Incomplete**: on branches
+`local/okayscript-domains` and `local/okayscript-desktop`, **not merged yet**; tested on Linux against Xvfb with
+simulated clicks, the wheel and keys (`tests/window/controls.okay`, `tests/window/widgets.okay`), and in a whole
+program, the reference text editor `examples/okayscript_desktop/text_editor`, driven from outside
+(`tests/window/editor_driver.okay`). `TextEdit` is also tested without a display on every target
+(`tests/run/window_textedit.okay`). **Not yet:** a caret or selection in the one-line `TextField` (it adds and removes
+at its end), keyboard focus moved with Tab, menus opened from the keyboard (Alt), a horizontal scroll bar (a long line
+scrolls with the caret), right-to-left text, wide characters (each character is one cell wide; see okay.window for
+which characters show).
+Layout: one control per line, or side by side between `Row` and `EndRow`; a width of 0 reaches the right edge and a
+`TextArea`, `ListBox` or scroll area height of 0 reaches the bottom (above the status line), so they follow the window's
+size. A control is known by its label (a text field, text area, list or scroll area by its name).
 
 | Name | Signature | What it does |
 |---|---|---|
 | `Form` | `Form(window.Display d)` | a form for the display's font; `canvas` is what to show |
-| `Feed` | `function Feed(ref this, window.Event e)` | give it each event of its window (mouse and keys) |
-| `Begin`, `End` | `function Begin(ref this, int width, int height)`, `function End(ref this)` | start a frame (the canvas cleared at that size), end it (the input of the frame is used up) |
+| `Feed` | `function Feed(ref this, window.Event e)` | give it each event of its window (mouse, wheel and keys) |
+| `SyncClipboard` | `function SyncClipboard(ref this, ref window.Display d, window.Window w) throws window.WindowError` | after `Feed`, before `Begin`: offers what a text area copied or cut, and fetches the clipboard when Ctrl+V was pressed |
+| `Begin`, `End` | `function Begin(ref this, int width, int height)`, `function End(ref this)` | start a frame (the canvas cleared at that size), end it (open menus drawn on top; the input of the frame used up) |
 | `Label` | `function Label(ref this, string_view text)` | text on one line |
 | `Button` | `function Button(ref this, string_view label) -> bool` | true on the frame it was clicked (pressed and released on it) |
 | `Check` | `function Check(ref this, string_view label, ref bool on) -> bool` | a check box: a click turns `on` over; true on that frame |
 | `TextField` | `function TextField(ref this, string_view name, ref string value, int columns = 0) -> bool` | a one-line field: a click gives it the keys, typing adds at the end, Backspace removes the last character; true on the frame Enter was pressed in it |
-| `Row`, `EndRow` | `function Row(ref this)`, `function EndRow(ref this)` | the controls between them go side by side |
-| `Focused` | `function Focused(this) -> string_view` | the text field that has the keys, or `""` |
+| `TextArea` | `function TextArea(ref this, string_view name, ref TextEdit t, int width = 0, int height = 0, bool lineNumbers = false) -> bool` | multi-line text: a click puts the caret, dragging, Shift with a click or an arrow key and a double click (a word) select; arrows, Home, End (with Ctrl: the whole text), Page Up and Down move; Backspace, Delete, Enter (keeping the indentation) and Tab edit; Ctrl+A, C, X, V select all, copy, cut, paste; Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo; the wheel and its scroll bar scroll; true on a frame the text changed |
+| `ListBox` | `function ListBox(ref this, string_view name, List<string> items, ref ListState s, int width = 0, int rows = 0) -> ListAction` | a list: a click chooses (`Selected`), a double click or Enter opens (`Opened`), Up, Down, Home, End, Page Up and Down choose; the wheel and its scroll bar scroll |
+| `BeginScroll`, `EndScroll` | `function BeginScroll(ref this, string_view name, ref ScrollState s, int width = 0, int height = 0)`, `function EndScroll(ref this, ref ScrollState s)` | the controls between them go into an area that scrolls up and down (the wheel, its scroll bar) |
+| `MenuBar`, `Menu`, `EndMenuBar` | `function Menu(ref this, string_view label) -> bool` | a menu bar along the top; `Menu` is true while that menu is open (a click on its label opens and closes it) |
+| `ContextMenu` | `function ContextMenu(ref this, string_view name) -> bool` | a menu a right click on the control placed last opens at the mouse; true while open |
+| `MenuItem`, `MenuSeparator`, `EndMenu` | `function MenuItem(ref this, string_view label, string_view shortcut = "", bool enabled = true) -> bool` | the open menu's items: true on the frame one was chosen (the menu closes); a disabled item is grey and does nothing; a press outside the menu or Escape closes it, and that press goes no further |
+| `StatusLine` | `function StatusLine(ref this, string_view text)` | a line of text along the bottom of the window |
+| `Shortcut` | `function Shortcut(ref this, unsigned int key, unsigned int modifiers) -> bool` | true once for a key pressed on this frame with exactly these modifiers (`window.MOD_CONTROL` ...); no control sees the key afterwards |
+| `SetFocus`, `Focused` | `function SetFocus(ref this, string_view name)`, `function Focused(this) -> string_view` | the control that takes the keys |
+| `SetSpacing` | `function SetSpacing(ref this, int pixels)` | the gap between controls and around them (6 at first) |
+| `ShowFileDialog` | `function ShowFileDialog(ref this, ref FileDialog dlg) -> DialogResult` | the file dialog laid out in the whole window: its folders and files (folders first), Up, a name field, Open or Save, Cancel; `Waiting`, `Chosen` (`dlg.path`) or `Cancelled` (Cancel or Escape) |
+| `TextEdit` | `TextEdit()`; `SetText`, `Text`, `Saved`, `modified`, `LineCount`, `Line`, `LineStart`, `LineEnd`, `LineOf`, `CaretLine`, `CaretColumn`, `caret`, `anchor`, `Select`, `SelectAll`, `SelectWord`, `SelectedText`, `HasSelection`, `Insert`, `DeleteSelection`, `Undo`, `Redo`, `CanUndo`, `CanRedo`, `Find(what, matchCase = true)`, `Press(e, page, clipboard, ref copied)` | the text of a text area: places are byte offsets into its UTF-8 (the caret moves over whole characters); typing joins one undo step; `modified` comes back to false when undo reaches the saved text; `Find` selects the next match after the selection, from the start again when none is after it; a tab reaches the next multiple of `TAB_WIDTH` (4) columns |
+| `ListState`, `ListAction` | `selected` (-1 none), `top`; `None`, `Selected`, `Opened` | a list's state, and what it did |
+| `ScrollState` | `offset`, `content` | how far a scroll area is scrolled, and how tall its content was |
+| `FileDialog`, `DialogMode`, `DialogResult` | `function Start(ref this, ref window.Display d, window.Window w, DialogMode how, string_view startFolder, string_view startName) throws window.WindowError`; `Open`, `Save`; `Waiting`, `Chosen`, `Cancelled` | a file dialog: X11 has none of the system's, so the form draws one from the folder's listing (okay.fs); where the system has one (`Display.HasSystemFileDialog`), `Start` shows it |
+
+A form with a label, a field and a button:
 
 ```okayscript check
 import okay.window
@@ -3228,6 +3271,87 @@ try {
             greeting = $"Hello, {name}!"
         }
         f.Label(greeting.AsStr())
+        f.End()
+        try d.Show(w, f.canvas)
+    }
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}
+```
+
+A `TextEdit` needs no display: here keys are given to it as a text area gives them.
+
+```okayscript run
+import okay.window
+import okay.window.controls
+
+controls.TextEdit t = controls.TextEdit()
+t.SetText("one\ntwo")
+window.Event e = window.Event()
+e.kind = window.EventKind.KeyDown
+e.key = window.KEY_END
+string copied = string("")
+t.Press(e, 10, "", ref copied)
+e.key = 's' as unsigned int
+e.text = string("s")
+t.Press(e, 10, "", ref copied)
+print($"[{t.Line(0)}] line {t.CaretLine()} column {t.CaretColumn()} modified {t.modified}")
+print(t.Find("two"))
+print(t.SelectedText())
+t.Undo()
+print($"[{t.Text()}] modified {t.modified}")
+```
+
+```output
+[ones] line 0 column 4 modified true
+true
+two
+[one
+two] modified false
+```
+
+A small editor: a menu bar, a text area that fills the window, a context menu and a status line (the reference text
+editor, `examples/okayscript_desktop/text_editor/text_editor.okay`, adds files, find, more windows and the rest):
+
+```okayscript check
+import okay.window
+import okay.window.controls
+
+try {
+    window.Display d = try window.Open()
+    window.Window w = try d.NewWindow("Notes", 480, 320)
+    controls.Form f = controls.Form(d)
+    controls.TextEdit t = controls.TextEdit()
+    f.SetFocus("text")
+    window.Event e = window.Event()
+    bool open = true
+    while (open) {
+        while (try d.Wait(ref e, 30)) {
+            f.Feed(e)
+            open = e.kind != window.EventKind.Close
+        }
+        try f.SyncClipboard(ref d, w)
+        f.Begin(w.width, w.height)
+        f.MenuBar()
+        if (f.Menu("Edit")) {
+            if (f.MenuItem("Undo", "Ctrl+Z", t.CanUndo())) {
+                t.Undo()
+            }
+            if (f.MenuItem("Select all", "Ctrl+A")) {
+                t.SelectAll()
+            }
+            f.EndMenu()
+        }
+        f.EndMenuBar()
+        f.TextArea("text", ref t, 0, 0, true)
+        if (f.ContextMenu("text menu")) {
+            if (f.MenuItem("Select all")) {
+                t.SelectAll()
+            }
+            f.EndMenu()
+        }
+        f.StatusLine($"Line {t.CaretLine() + 1}, Column {t.CaretColumn() + 1}")
         f.End()
         try d.Show(w, f.canvas)
     }
@@ -4226,8 +4350,8 @@ file format and SQL engine), PostgreSQL (protocol 3.0) and Redis (RESP2/RESP3). 
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- Windows on Windows and macOS, Wayland, a local X server through its Unix socket, menus, lists, file dialogs,
-  notifications, a system tray icon, printing and accessibility for okay.window (the capability tracker's section 2).
+- Windows on macOS, Wayland, a local X server through its Unix socket, notifications, a system tray icon, printing,
+  drag and drop and accessibility for okay.window (the capability tracker's section 2).
 - TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
   no time-zone database, rule 19a).
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as

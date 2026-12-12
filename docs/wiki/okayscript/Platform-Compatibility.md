@@ -68,6 +68,8 @@ error byte for byte with the exit test's own expected files. The 36 programs:
 - `os_cmdline` (Windows command-line splitting and quoting), `os_clock`, `fs_files` (files and folders), `os_process`
   (the program starts itself with awkward arguments);
 - all 16 `thread_*` programs and a panic on another thread.
+- On branch `local/okayscript-desktop` (not merged, **not run on a real machine yet**): `window_windows`, okay.window's
+  Windows back end (a window shown, read back, sized and closed; its real-machine output is `window_windows.real.out`).
 
 Also on the real machines: the 11 C interop programs (OkayScript objects linked into C++ programs: MinGW's g++ for
 Windows, the ARM64 runner's own g++ for ARM64), and okay-cc's 509 C and C++ programs built for ARM64 (the same back

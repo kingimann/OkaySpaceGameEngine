@@ -1,0 +1,185 @@
+import okay.fs
+import okay.os
+import okay.window
+
+// Drives the reference text editor (examples/okayscript_desktop/text_editor) from outside, as a person would: keys
+// and clicks through the X server's XTEST extension, on its own connection; the editor runs as its own program on the
+// same display. run_window.sh starts the editor in folder $1 (which holds hello.txt: "Hello\nworld\n"), then this; the
+// files the editor saves are compared on disk. With $OKAY_SHOT_DIR set, four screenshots are written there as PPM.
+
+function Pause() {
+    os.SleepMs(350)
+}
+
+function Key(ref window.Display d, unsigned int key) throws window.WindowError {
+    try d.SimulateKey(key, true)
+    try d.SimulateKey(key, false)
+    try d.Sync()
+}
+
+// Ctrl (and Shift) held around a key.
+function Chord(ref window.Display d, unsigned int mods, unsigned int key) throws window.WindowError {
+    try d.SimulateKey(window.KEY_CONTROL, true)
+    if ((mods & window.MOD_SHIFT) != 0) {
+        try d.SimulateKey(window.KEY_SHIFT, true)
+    }
+    try d.SimulateKey(key, true)
+    try d.SimulateKey(key, false)
+    if ((mods & window.MOD_SHIFT) != 0) {
+        try d.SimulateKey(window.KEY_SHIFT, false)
+    }
+    try d.SimulateKey(window.KEY_CONTROL, false)
+    try d.Sync()
+    Pause()
+}
+
+function Type(ref window.Display d, string_view text) throws window.WindowError {
+    foreach (c in text) {
+        try Key(ref d, c as unsigned int)
+    }
+    Pause()
+}
+
+function Click(ref window.Display d, int x, int y, int button) throws window.WindowError {
+    try d.SimulateMove(x, y)
+    try d.SimulateButton(button, true)
+    try d.SimulateButton(button, false)
+    try d.Sync()
+}
+
+// The file's text once it is `want` (the editor saves on its own time), or what it is after 5 seconds.
+function WaitFor(string_view path, string_view want) -> bool {
+    for i in 0..50 {
+        try {
+            string got = try fs.ReadAll(path)
+            if (got.AsStr() == want) {
+                return true
+            }
+        } catch (os.IoError e) {
+        }
+        os.SleepMs(100)
+    }
+    return false
+}
+
+// The editor's window (640 x 400 at the top left) as a PPM picture in $OKAY_SHOT_DIR, when that is set.
+function Shot(ref window.Display d, string_view name) throws window.WindowError {
+    string dir = string("")
+    if (!os.Env("OKAY_SHOT_DIR", ref dir) || dir.Length() == 0) {
+        return
+    }
+    window.Canvas c = try d.CaptureScreen()
+    int w = if (c.width < 640) c.width else 640
+    int h = if (c.height < 400) c.height else 400
+    string ppm = $"P6\n{w} {h}\n255\n"
+    for y in 0..h {
+        for x in 0..w {
+            unsigned int p = c.Pixel(x as int, y as int)
+            ppm.PushByte(((p >> 16) & 255) as unsigned char)
+            ppm.PushByte(((p >> 8) & 255) as unsigned char)
+            ppm.PushByte((p & 255) as unsigned char)
+        }
+    }
+    try {
+        try fs.WriteAll(fs.Join(dir.AsStr(), $"{name}.ppm").AsStr(), ppm.AsStr())
+    } catch (os.IoError e) {
+        print($"screenshot {name}: {os.ErrorText(e)}")
+    }
+}
+
+function Drive(string_view folder) throws window.WindowError {
+    window.Display d = try window.Open()
+    // the editor is up when its menu bar is drawn (okay.window.controls.FACE at the top left)
+    bool up = false
+    for i in 0..100 {
+        window.Canvas c = try d.CaptureScreen()
+        if (c.Pixel(2, 2) == 0x3a4048) {
+            up = true
+            break
+        }
+        os.SleepMs(100)
+    }
+    print($"editor up {up}")
+    try d.SimulateMove(300, 200)
+    // the layout of okay.window.controls (its pad 4 and gap 6) with this server's font
+    int line = d.fontAscent + d.fontDescent
+    int bar = line + 8
+    int textX = 6 + 2 * d.charWidth + 4 + 4            // the text area's left, its gutter (one digit), its padding
+    int textY = bar + 6 + 2
+    // 1. open hello.txt through the file dialog (Ctrl+O, the name typed, Enter)
+    try Chord(ref d, window.MOD_CONTROL, 'o' as unsigned int)
+    try Type(ref d, "hello.txt")
+    try Key(ref d, window.KEY_ENTER)
+    Pause()
+    // 2. type at the end, save with Ctrl+S
+    try Chord(ref d, window.MOD_CONTROL, window.KEY_END)
+    try Type(ref d, "more text")
+    try Key(ref d, window.KEY_ENTER)
+    try Type(ref d, "line 3 typed")
+    try Chord(ref d, window.MOD_CONTROL, 's' as unsigned int)
+    string first = string("Hello\nworld\nmore text\nline 3 typed")
+    print($"saved hello.txt {WaitFor(fs.Join(folder, "hello.txt").AsStr(), first.AsStr())}")
+    // 3. typing undone with Ctrl+Z
+    try Type(ref d, "oops")
+    try Chord(ref d, window.MOD_CONTROL, 'z' as unsigned int)
+    // 4. a double click selects "world" (line 2), Ctrl+C copies it; at the end on a new line Ctrl+V pastes it
+    int worldY = textY + line + line / 2
+    try Click(ref d, textX + 2 * d.charWidth + 1, worldY, 1)
+    try Click(ref d, textX + 2 * d.charWidth + 1, worldY, 1)
+    Pause()
+    try Chord(ref d, window.MOD_CONTROL, 'c' as unsigned int)
+    try Chord(ref d, window.MOD_CONTROL, window.KEY_END)
+    try Key(ref d, window.KEY_ENTER)
+    try Chord(ref d, window.MOD_CONTROL, 'v' as unsigned int)
+    // 5. the context menu on the text, shown, then closed with Escape
+    try Click(ref d, textX + 60, textY + line / 2, 3)
+    Pause()
+    try Shot(ref d, "editor_context_menu")
+    try Key(ref d, window.KEY_ESCAPE)
+    Pause()
+    // 6. find "typed" (Ctrl+F, the word, Enter), leave the find bar with Escape, type over the found word
+    try Chord(ref d, window.MOD_CONTROL, 'f' as unsigned int)
+    try Type(ref d, "typed")
+    try Key(ref d, window.KEY_ENTER)
+    Pause()
+    try Shot(ref d, "editor_find")
+    try Key(ref d, window.KEY_ESCAPE)
+    Pause()
+    try Type(ref d, "TYPED")
+    // 7. Save as copy.txt: the name field holds "hello.txt"; nine Backspaces, the new name, Enter
+    try Chord(ref d, window.MOD_CONTROL | window.MOD_SHIFT, 's' as unsigned int)
+    Pause()
+    try Shot(ref d, "editor_save_as")
+    for i in 0..9 {
+        try Key(ref d, window.KEY_BACKSPACE)
+    }
+    try Type(ref d, "copy.txt")
+    try Key(ref d, window.KEY_ENTER)
+    string second = string("Hello\nworld\nmore text\nline 3 TYPED\nworld")
+    print($"saved copy.txt {WaitFor(fs.Join(folder, "copy.txt").AsStr(), second.AsStr())}")
+    // 8. File > New window with the mouse; type in it and save it as second.txt; close it with Ctrl+W
+    try Click(ref d, 12, bar / 2, 1)
+    Pause()
+    try Shot(ref d, "editor_file_menu")
+    try Click(ref d, 30, bar + 2 + (line + 8) / 2, 1)
+    Pause()
+    Pause()
+    try d.SimulateMove(300, 200)
+    try Type(ref d, "second window")
+    try Chord(ref d, window.MOD_CONTROL, 's' as unsigned int)
+    try Type(ref d, "second.txt")
+    try Key(ref d, window.KEY_ENTER)
+    print($"saved second.txt {WaitFor(fs.Join(folder, "second.txt").AsStr(), "second window")}")
+    try Chord(ref d, window.MOD_CONTROL, 'w' as unsigned int)
+    Pause()
+    // 9. the first window again: closing it ends the editor (it has no unsaved changes)
+    try Chord(ref d, window.MOD_CONTROL, 'w' as unsigned int)
+    print($"hello.txt kept {WaitFor(fs.Join(folder, "hello.txt").AsStr(), first.AsStr())}")
+    d.Close()
+}
+
+try {
+    try Drive(os.Args()[1].AsStr())
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}

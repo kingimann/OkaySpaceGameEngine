@@ -34,7 +34,11 @@ def check(name, ok, got=None):
 
 class Server:
     def __init__(self, exe):
-        self.p = subprocess.Popen([exe, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=HERE)
+        # the server finds the library's .okay files (go to definition into okay/) beside its own folder; a compiler
+        # built elsewhere (OKAYSCRIPT_OUT) is told where this checkout's library is
+        env = dict(os.environ)
+        env.setdefault("OKAYSCRIPT_LIBRARY", os.path.normpath(os.path.join(HERE, "../../../okay")))
+        self.p = subprocess.Popen([exe, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=HERE, env=env)
         self.next_id = 1
         self.notes = []
 

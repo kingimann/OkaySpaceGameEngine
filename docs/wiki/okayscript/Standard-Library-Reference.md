@@ -57,6 +57,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.os.layer (internal)](#okayoslayer-internal)
 - [okay.net.layer (internal)](#okaynetlayer-internal)
 - [okay.arch.linux_x64 (low level)](#okayarchlinux_x64-low-level)
+- [okay.zone](#okayzone)
 - [okay.geo](#okaygeo)
 - [okay.locale](#okaylocale)
 - [okay.config](#okayconfig)
@@ -1722,16 +1723,22 @@ true
 ## okay.time
 
 File: `okayscript/okay/time.okay`; `import okay.time`. **Implemented** (design note 120) on all three targets. Calendar
-dates and times in **UTC only**: a Unix time to a date and back, the weekday, the day of the year, and ISO 8601 text
-both ways. There are no time zones (the project adds no time-zone database, CLAUDE.md rule 19a): a parsed offset such
-as `+01:00` is turned into UTC, and a time with neither `Z` nor an offset is refused. The calendar is the Gregorian
-one carried back before 1582 (proleptic); years are numbered as ISO 8601 does (year 0 is 1 BC, `-0001` is 2 BC). Unix
-time has no leap seconds, so a second of 60 is refused. For the time now: `time.FromUnixNs(os.UnixTimeNs())` (okay.time
-does not import okay.os). The calendar part is the one engine.okayguard.backend uses (moved here; one copy).
+dates and times in **UTC**: a Unix time to a date and back, the weekday, the day of the year, ISO 8601 / RFC 3339 text
+both ways (also with an offset such as `+02:00`), lengths of time (`Duration`), adding them and months and years to a
+time, ISO 8601 week dates, and reading text by a `Format` pattern. Time zones and local time are
+[okay.zone](#okayzone), a module of its own so that a program that only needs UTC carries no file reading (okay.time
+imports nothing). The calendar is the Gregorian one carried back before 1582 (proleptic); years are numbered as ISO 8601
+does (year 0 is 1 BC, `-0001` is 2 BC). Unix time has no leap seconds, so a second of 60 is refused, and a day is
+always 86400 seconds here. For the time now: `time.FromUnixNs(os.UnixTimeNs())` (okay.time does not import okay.os).
+The calendar part is the one engine.okayguard.backend uses (moved here; one copy).
+
+**Months and years** (`AddMonths`, `AddYears`): the day of the month stays, and when the new month is shorter it is cut
+to that month's last day: 2024-01-31 plus 1 month is 2024-02-29, plus 13 months 2025-02-28; 2024-02-29 plus 1 year is
+2025-02-28. So adding a month and taking it away again can end on an earlier day.
 
 | Name | Signature | What it does |
 |---|---|---|
-| `DateTime` | `public struct DateTime : Equality, Copying` | `year` (long), `month` 1 to 12, `day`, `hour`, `minute`, `second`, `nanosecond` (int); the default is 1970-01-01T00:00:00Z; fields may be set directly (`time.DateTime { year = 2024, month = 2, day = 29 }`) |
+| `DateTime` | `public struct DateTime : Equality, Ordered, Copying` | `year` (long), `month` 1 to 12, `day`, `hour`, `minute`, `second`, `nanosecond` (int); the default is 1970-01-01T00:00:00Z; fields may be set directly (`time.DateTime { year = 2024, month = 2, day = 29 }`); `a < b` and `Compare` put valid times in time order |
 | `UnixSeconds` | `function UnixSeconds(this) -> long` | seconds since 1970-01-01T00:00:00Z (negative before), without the nanoseconds |
 | `UnixNs` | `function UnixNs(this) -> long` | nanoseconds since then; a `long` holds the years 1678 to 2262 |
 | `Weekday` | `function Weekday(this) -> int` | ISO 8601's: 1 Monday to 7 Sunday |
@@ -1740,6 +1747,18 @@ does not import okay.os). The calendar part is the one engine.okayguard.backend 
 | `Format` | `function Format(this, string_view pattern) -> string` | design note 184, **Implemented**: the time by a pattern: `%Y` year, `%m` month, `%d` day, `%H` hour (00-23), `%I` hour (01-12), `%p` AM/PM, `%M` minute, `%S` second, `%L` milliseconds, `%j` day of the year, `%a`/`%A` weekday (`Tue`/`Tuesday`), `%b`/`%B` month (`Nov`/`November`), `%%` a `%`; anything else as written; English names, UTC: `t.Format("%a %d %b %Y %H:%M")` is `Tue 14 Nov 2023 22:13`. Also in `okayscript script` |
 | `HttpDate` | `function HttpDate(this) -> string` | HTTP's date text (RFC 9110 5.6.7, IMF-fixdate): `Sun, 06 Nov 1994 08:49:37 GMT`, the nanoseconds left out (since 2026-12-10, design note 124) |
 | `Iso` | `function Iso(this) -> string` | `2023-11-14T22:13:20Z`; with nanoseconds a fraction of 3, 6 or 9 digits; a year outside 0000 to 9999 with a sign (`+10000`, `-0001`) |
+| `IsoOffset` | `function IsoOffset(this, int offsetSeconds) -> string` | RFC 3339 text of the moment as seen `offsetSeconds` east of UTC: 12:00 UTC with 7200 is `2024-07-01T14:00:00+02:00`; 0 is `+00:00`; an offset with seconds gets them after another colon (`+00:53:28`, ISO 8601 but not RFC 3339) |
+| `Add`, `Subtract` | `function Add(this, Duration d) -> DateTime` | the moment moved by a `Duration` (back for `Subtract`, or a negative one) |
+| `AddSeconds`, `AddDays` | `function AddDays(this, long n) -> DateTime` | `n` seconds or `n` days of 86400 seconds later (earlier when negative) |
+| `AddMonths`, `AddYears` | `function AddMonths(this, long n) -> DateTime` | the same day and time of day `n` months (years) later or earlier, the day cut to the month's last day (above) |
+| `Since` | `function Since(this, DateTime earlier) -> Duration` | how long after `earlier` this is (negative when before): `b.Since(a)` is b - a |
+| `IsoWeek` | `function IsoWeek(this) -> WeekDate` | the ISO 8601 week date: weeks start on Monday, week 1 has the year's first Thursday; 2021-01-03 is 2020-W53-7, 2024-12-30 is 2025-W01-1 |
+| `Duration` | `public struct Duration : Equality, Ordered, Copying` | a length of time: `seconds` (long) plus `nanosecond` 0 to 999999999 (half a second back is -1 and 500000000); `Plus`, `Minus`, `Negated`, `IsNegative`, `TotalNanoseconds` (a long holds about 292 years), `Iso` (`PT26H3M4.500S`, `PT0S`, `-PT0.500S`; hours, minutes and seconds only, so a day is `PT24H`) |
+| `Nanoseconds`, `Milliseconds`, `Seconds`, `Minutes`, `Hours`, `Days` | `function Hours(long n) -> Duration` | a `Duration` from a whole number (a day is 86400 seconds) |
+| `WeekDate` | `public struct WeekDate : Equality, Ordered, Copying` | `year` (the week-numbering year), `week` 1 to 53, `weekday` 1 Monday to 7 Sunday; `Iso()` is `2020-W53-4` |
+| `WeeksInYear` | `function WeeksInYear(long year) -> int` | 52 or 53: the week of 28 December |
+| `FromWeekDate` | `function FromWeekDate(long year, int week, int weekday, ref DateTime out) -> bool` | the date of a week date, at midnight; `false` (and `out` unchanged) for a week outside 1 to `WeeksInYear(year)` or a weekday outside 1 to 7 |
+| `AppendOffset` | `function AppendOffset(ref string o, long offsetSeconds, bool colon)` | an offset as `+02:00` / `-05:30` (`colon`) or `+0200` / `-0530`, seconds added when there are any |
 | `FromUnix` | `function FromUnix(long seconds, long nanosecond = 0) -> DateTime` | the date and time `seconds` after 1970-01-01T00:00:00Z |
 | `FromUnixNs` | `function FromUnixNs(long ns) -> DateTime` | the same from nanoseconds |
 | `FromDays` | `function FromDays(long days) -> DateTime` | the date `days` days after 1970-01-01, at midnight |
@@ -1747,6 +1766,8 @@ does not import okay.os). The calendar part is the one engine.okayguard.backend 
 | `IsLeapYear` | `function IsLeapYear(long year) -> bool` | every 4th year, not every 100th, but every 400th |
 | `DaysInMonth` | `function DaysInMonth(long year, int month) -> int` | 28 to 31; 0 for a month outside 1 to 12 |
 | `ParseIso` | `function ParseIso(string_view s, ref DateTime out) -> bool` | reads `2023-11-14` (midnight) or `2023-11-14T22:13:20Z` with an optional fraction (up to 9 digits kept), `t` or a space for `T`, `z`, or an offset `+HH:MM` / `-HH:MM`; `false` (and `out` unchanged) for anything else |
+| `ParseIsoOffset` | `function ParseIsoOffset(string_view s, ref DateTime out, ref int offsetSeconds) -> bool` | `ParseIso` that also gives the text's offset east of UTC (0 for `Z` and a date alone); `out.IsoOffset(offsetSeconds)` writes it back |
+| `ParseFormat` | `function ParseFormat(string_view s, string_view pattern, ref DateTime out) -> bool` | the counterpart of `Format` for `%Y %m %d %H %I %p %M %S %L %j %a %A %b %B %%`; other pattern characters must be in the text as they are; `%m %d %H %I %M %S` take 2 digits, `%L` and `%j` 3, `%Y` 4 after an optional `-`, or 4 to 12 when no digit mark follows straight away (`%Y%m%d` reads `20240229`); English names, case counts; a field the pattern lacks keeps 1970-01-01 00:00:00. `false` (and `out` unchanged) for text that does not fit, a field out of range, `%I` without `%p`, `%p` not agreeing with `%H`, `%j` or a weekday not agreeing with the date, or text left over |
 | `NS_PER_SECOND`, `SECONDS_PER_DAY` | `public const long` | 1000000000 and 86400 |
 
 ```okayscript run
@@ -1760,6 +1781,13 @@ if (time.ParseIso("2024-02-29T08:30:00.25+02:00", ref p)) {
 }
 print(time.ParseIso("2023-02-29", ref p))
 print(time.FromUnixNs(-1).Iso())
+time.DateTime jan31 = time.DateTime { year = 2024, month = 1, day = 31, hour = 9 }
+print($"{jan31.AddMonths(1).Iso()} {jan31.AddDays(1).Add(time.Minutes(90)).Iso()}")
+print($"{time.DateTime { year = 2024, month = 3, day = 1 }.Since(jan31).Iso()} {jan31.IsoWeek().Iso()}")
+print(time.FromUnix(1719835200).IsoOffset(7200))
+if (time.ParseFormat("Tue 14 Nov 2023 22:13", "%a %d %b %Y %H:%M", ref p)) {
+    print(p.Iso())
+}
 ```
 
 ```output
@@ -1767,6 +1795,10 @@ print(time.FromUnixNs(-1).Iso())
 2024-02-29T06:30:00.250Z = 1709188200 s, 250000000 ns
 false
 1969-12-31T23:59:59.999999999Z
+2024-02-29T09:00:00Z 2024-02-01T10:30:00Z
+PT711H 2024-W05-3
+2024-07-01T14:00:00+02:00
+2023-11-14T22:13:00Z
 ```
 
 ## okay.test
@@ -3111,6 +3143,91 @@ try {
 not connected
 ```
 
+## okay.zone
+
+File: `okayscript/okay/zone.okay`; `import okay.zone`. **Implemented** (design note 120) on linux-x64 and linux-arm64;
+on Windows only POSIX rules work (below). Time zones and local time, read from **the operating system's own zone
+files** at run time: TZif files (RFC 8536, versions 1, 2 and 3) and POSIX TZ rules (POSIX XBD 8.3). Nothing of a
+time-zone database is bundled with OkayScript (CLAUDE.md rule 19a): the answers are those of the files the machine
+has, and they change when the machine's files are updated. A module of its own so that programs which only need UTC
+([okay.time](#okaytime)) carry no file reading.
+
+- **Where zones come from.** `Load(name)` reads `<folder>/<name>`, the folder named by the `TZDIR` environment variable or
+  `/usr/share/zoneinfo`. `Local()` follows the `TZ` variable: empty is UTC; `:name` is `Load(name)`, or the file itself
+  when the name starts with `/`; any other text is read as a POSIX rule (`EST5EDT,M3.2.0,M11.1.0`) and, when it is not
+  one, loaded as a zone name. With no `TZ`, the file `/etc/localtime` (UTC when it is missing, as POSIX systems do).
+- **Files.** Version 1 files are read from their 32-bit data, later ones from their 64-bit data and their footer, the
+  POSIX rule for every time after the last transition (an empty footer keeps the last transition's type). Before the
+  first transition the file's first type holds (RFC 8536 3.2). Every rule RFC 8536 gives for the layout is checked
+  (counts, lengths, increasing times, type indexes, abbreviations ending in a 0 byte, the footer between two newlines
+  with nothing after it); a file that breaks one is `Damaged`. Not checked: that the footer agrees with the last
+  transition. Files with leap seconds (the `right/` zones) are `NotSupported`: their times count leap seconds, which
+  Unix time does not.
+- **Rules.** `std offset [dst [offset] [,start[/time],end[/time]]]` as POSIX describes it: names of 3 or more letters or
+  `<...>` (letters, digits, `+`, `-`); offsets count hours **west** (`EST5` is UTC-5), the daylight offset one hour
+  ahead of standard time when not given; days `Jn` (29 February never counted), `n` (counted) or `Mm.w.d` (weekday d,
+  0 Sunday, of week w, 5 the last, of month m); times of day default 02:00 and may be -167 to 167 hours (RFC 8536 3.3.1).
+  A daylight name without its start and end days is refused (POSIX leaves those days to each system). A start and an
+  end at the same moment means daylight time all year (`EST5EDT,0/0,J365/25`).
+- **Local to UTC.** A clock time can be skipped (clocks jump forward) or shown twice (clocks go back). `ToUtc` uses the
+  offset in force **just before the change** in both cases: a repeated time is the first of the two moments, a skipped
+  time lands as far after the jump as it was into the gap (02:30 on New York's spring morning is 03:30 daylight time).
+  `Resolve` gives both answers and how many there are.
+- **Windows** keeps its zones in the registry and has no TZif files: `Load`, `TZ=:name` and `Local()` with no `TZ` throw
+  `NotSupported` there; a `TZ` holding a POSIX rule works. Windows zone support is listed under
+  [Not in the library](#not-in-the-library).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Load` | `function Load(string_view name) -> Zone throws ZoneError` | the zone `Europe/Berlin`, `America/New_York`, `UTC` from the system's file; `NotFound`, `BadName` (empty, absolute, `.` or `..` parts, other characters than letters, digits, `_ - + .` and `/`), `Damaged`, `NotSupported` (Windows) |
+| `Local` | `function Local() -> Zone throws ZoneError` | the local zone (above) |
+| `FromRule` | `function FromRule(string_view rule) -> Zone throws ZoneError` | the zone of a POSIX TZ rule; `BadRule` with what is wrong |
+| `FromBytes` | `function FromBytes(string_view name, string_view bytes) -> Zone throws ZoneError` | a TZif file already in memory |
+| `Utc` | `function Utc() -> Zone` | UTC: offset 0, `UTC` |
+| `Zone` | `public struct Zone` | a zone's transitions, types and rule |
+| `Name` | `function Name(this) -> string` | the name it was loaded by (the rule text for `FromRule`) |
+| `OffsetAt` | `function OffsetAt(this, long unixSeconds) -> Offset` | the offset in force at a moment |
+| `ToLocal` | `function ToLocal(this, time.DateTime utc) -> LocalTime` | a UTC moment as the zone's clock shows it |
+| `ToUtc` | `function ToUtc(this, time.DateTime local) -> time.DateTime` | the UTC moment of a wall-clock time (the choice above) |
+| `Resolve` | `function Resolve(this, time.DateTime local, ref time.DateTime earlier, ref time.DateTime later) -> int` | 1 (both the one moment), 2 or more (shown twice: the first and the last), 0 (skipped: `earlier` read with the offset after the jump, `later` with the one before) |
+| `NextChange` | `function NextChange(this, long after, ref long at) -> bool` | the next moment after `after` at which the offset, abbreviation or daylight flag changes; `false` when there is none |
+| `Offset` | `public struct Offset : Equality, Copying` | `seconds` east of UTC, `daylight` (bool), `abbreviation` (`CEST`, `EST`, `+03`) |
+| `LocalTime` | `public struct LocalTime : Equality, Copying` | `clock` (the wall-clock fields, a `time.DateTime`) and `offset`; `Iso()` is `2024-07-01T14:00:00+02:00`, `Utc()` the moment in UTC, `Format(pattern)` is `time.DateTime.Format` with `%z` (`+0200`) and `%Z` (`CEST`) |
+| `ZoneError` | `public enum ZoneError` | `NotFound`, `BadName`, `Damaged(reason)`, `BadRule(reason)`, `NotSupported(reason)`, `Unreadable(os.IoError)`; `Describe(e)` says it in words |
+
+```okayscript run
+import okay.time
+import okay.zone
+
+try {
+    zone.Zone ny = try zone.FromRule("EST5EDT,M3.2.0,M11.1.0")
+    zone.LocalTime l = ny.ToLocal(time.FromUnix(1720108800))
+    print($"{l.Iso()} {l.offset.abbreviation} {l.offset.daylight}")
+    print(l.Format("%a %d %b %Y %H:%M %Z (%z)"))
+    time.DateTime a = time.DateTime()
+    time.DateTime b = time.DateTime()
+    int n = ny.Resolve(time.DateTime { year = 2024, month = 11, day = 3, hour = 1, minute = 30 }, ref a, ref b)
+    print($"{n}: {a.Iso()} or {b.Iso()}")
+    print(ny.ToUtc(time.DateTime { year = 2024, month = 3, day = 10, hour = 2, minute = 30 }).Iso())
+    long at = 0
+    if (ny.NextChange(time.FromUnix(1720108800).UnixSeconds(), ref at)) {
+        print(time.FromUnix(at).Iso())
+    }
+    zone.Zone bad = try zone.FromRule("EST5EDT")
+} catch (zone.ZoneError e) {
+    print(zone.Describe(e))
+}
+```
+
+```output
+2024-07-04T12:00:00-04:00 EDT true
+Thu 04 Jul 2024 12:00 EDT (-0400)
+2: 2024-11-03T05:30:00Z or 2024-11-03T06:30:00Z
+2024-03-10T07:30:00Z
+2024-11-03T06:00:00Z
+bad TZ rule: daylight saving time without the days it starts and ends
+```
+
 ## okay.geo
 
 File: `okayscript/okay/geo.okay`; `import okay.geo`. **Implemented** on all three targets. Positions on the Earth:
@@ -3305,10 +3422,11 @@ server.timeout is not set (looked in: defaults, app.toml, environment variable D
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http and no STARTTLS or SMTPS in
-  okay.smtp; reading mail (POP3, IMAP); compressed PDF streams (FlateDecode) and proportional widths of the standard PDF
-  fonts (Adobe's AFM metrics are a third-party data table: an owner decision); HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
-  no time-zone database, rule 19a).
+- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http.
+- Time zones on Windows: okay.zone reads the TZif files Linux and other POSIX systems keep; Windows keeps its zones in
+  the registry, which nothing reads yet, so there only a TZ variable holding a POSIX rule works. No time-zone database
+  is bundled anywhere (rule 19a). Also not there: leap-second zone files (the `right/` zones), local names of months
+  and weekdays (English only), and reading `%z`/`%Z` back in `ParseFormat`.
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
 - File permissions, symbolic links, file locks.
@@ -3352,7 +3470,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `config.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
@@ -3362,4 +3480,4 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   (okay.sync, okay.thread), 35 (IoError), 43 (`float` math), 62 (okay.dynamic), 67 (okay.meta), 68 (okay.json,
   okay.binary).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
-  `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).
+  `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`, `time_dates`, `time_calendar`, `time_zone`), `okayscript/native/tests/math/` (the comparison with the C library).

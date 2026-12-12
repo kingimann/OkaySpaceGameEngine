@@ -53,6 +53,9 @@ constexpr unsigned char kOptionalItems = 0x80;
 /// In a list's or map's item byte (and in the kind given to CollectionItems): its items are a `T?` of that kind
 /// (`List<long?>`, `Map<string, P?>`; design note 192, bytecode format 1.6).
 constexpr unsigned char kOptionalListItems = 0x10;
+/// The item byte of a `dynamic` declaration, parameter, field or result (design note 236): the value given becomes a
+/// dynamic (dyn::From). The optional bit and the list bit together, which no other type gives.
+constexpr unsigned char kDynamicValue = 0xC0;
 inline unsigned char CollectionItems(unsigned char kind, bool isMap) {
     return (kind == 0 && !isMap) ? (unsigned char)0 : (unsigned char)(0x40 | (isMap ? 0x20 : 0) | (kind & 0x1F));
 }

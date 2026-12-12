@@ -1,0 +1,126 @@
+module image_gif_spec
+import okay.image
+
+// GIF files written byte by byte from the GIF89a specification, every LZW code and every expected pixel worked out by
+// hand here (image_gif.okay checks the reader against an LZW encoder of our own; these do not depend on it).
+//
+// LZW (section 22, Appendix F) with minimum code size m: the clear code is 2^m, the end code 2^m + 1, the first free
+// entry 2^m + 2; codes start m + 1 bits wide and are packed from the lowest bit of each byte up. The reader adds one
+// entry for every code after the first that follows a clear code, and once the entry it has just made is the last that
+// fits in the current width (the next free entry is 2^width), the next code is one bit wider.
+
+function H(ref string out, string_view hex) {
+    string compact = string()
+    foreach (ch in hex) {
+        if (ch != ' ') { compact.PushByte((ch as unsigned int) as unsigned char) }
+    }
+    if (!HexDecode(compact.AsStr(), ref out)) { panic("bad hex in the test") }
+}
+
+function Px(image.Image img) -> string {
+    string out = string()
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) {
+            image.Color c = img.Get(x, y)
+            out.Append($" {c.r},{c.g},{c.b},{c.a}")
+        }
+        if (y + 1 < img.height) { out.Append(" /") }
+    }
+    return out
+}
+
+function main() {
+    // ---- 1. interlaced, 1 x 8, eight greys: colour i = (30 i, 30 i, 30 i), and row y should show colour y.
+    // An interlaced image stores its rows in four passes (section 20, Appendix E): every 8th row from 0 (row 0), every
+    // 8th from 4 (row 4), every 4th from 2 (rows 2, 6), every 2nd from 1 (rows 1, 3, 5, 7). So the indexes stored are
+    // 0 4 2 6 1 3 5 7.
+    // LZW with m = 3: clear 8, end 9, first free 10, 4-bit codes. No two indexes repeat, so every code is a single
+    // index: 8 (clear), 0, 4 (the reader makes entry 10), 2 (11), 6 (12), 1 (13), 3 (14), 5 (15: the next free entry is
+    // now 16 = 2^4, so the codes after this one are 5 bits), 7 (5 bits), 9 (end, 5 bits).
+    // Packed from the low bits: 8 | 0 << 4 = 0x08; 4 | 2 << 4 = 0x24; 6 | 1 << 4 = 0x16; 3 | 5 << 4 = 0x53; then 7 in
+    // 5 bits (00111) and the low 3 bits of 9 (001) above it: 7 | 1 << 5 = 0x27; then the top 2 bits of 9 (01) = 0x01.
+    string il = string()
+    H(ref il, "47 49 46 38 39 61")            // GIF89a
+    H(ref il, "01 00 08 00 82 00 00")         // screen 1 x 8; global table, 2^(2+1) = 8 entries; background 0; aspect 0
+    H(ref il, "00 00 00 1E 1E 1E 3C 3C 3C 5A 5A 5A 78 78 78 96 96 96 B4 B4 B4 D2 D2 D2")   // the eight greys
+    H(ref il, "2C 00 00 00 00 01 00 08 00 40")   // Image Descriptor: at 0, 0, 1 x 8, interlaced (0x40), no local table
+    H(ref il, "03 06 08 24 16 53 27 01 00")      // minimum code size 3; one 6-byte sub-block; the end of the blocks
+    H(ref il, "3B")                              // trailer
+    // Expected (row by row): 0, 30, 60, 90, 120, 150, 180, 210, all opaque.
+    Show("interlaced", il.AsStr())
+
+    // ---- 2. transparency: 2 x 1, colours 0 red and 1 blue, indexes 0 1.
+    // LZW with m = 2: clear 4, end 5, 3-bit codes: 4, 0, 1 (the reader makes entry 6; the next free is 7, below 8, so
+    // the width stays 3), 5. Bits from the lowest: 4 = 001 (bits 0-2), 0 = 000 (3-5), 1 = 100 (6-8), 5 = 101 (9-11):
+    // byte 0 = bits 0-7 = 0,0,1,0,0,0,1,0 = 4 + 64 = 0x44; byte 1 = bits 8-11 = 0,1,0,1 = 2 + 8 = 0x0A.
+    // With a Graphic Control Extension giving transparent index 1 (section 23: packed 0x01, delay 0, index 1), pixel 1
+    // is not drawn and the canvas stays transparent there: 255,0,0,255 then 0,0,0,0. Without it: 255,0,0,255 0,0,255,255.
+    string head = string()
+    H(ref head, "47 49 46 38 39 61 02 00 01 00 80 00 00")   // GIF89a, 2 x 1, a global table of 2 entries
+    H(ref head, "FF 00 00 00 00 FF")                        // red, blue
+    string tr = Copy(head.AsStr())
+    H(ref tr, "21 F9 04 01 00 00 01 00")                    // GCE: transparent flag, delay 0, transparent index 1
+    string opaque = Copy(head.AsStr())
+    TwoPixels(ref tr)
+    TwoPixels(ref opaque)
+    Show("transparent", tr.AsStr())
+    Show("no GCE", opaque.AsStr())
+
+    // ---- 3. disposal methods on a 3 x 1 canvas; colours 0 red, 1 green, 2 blue, 3 white.
+    // Frame 1: GCE disposal 1 (leave it; packed 1 << 2 = 0x04), delay 10; 3 x 1 at x 0: indexes 0 0 0.
+    //   LZW (m = 2): 4 (clear), 0, then the pair 0 0 is entry 6, which the reader is just making (code = the next free
+    //   entry: its string is the previous code's, 0, and that string's first index, 0), then 5. Codes 4, 0, 6, 5:
+    //   bits 001 000 011 101 -> byte 0 = 0,0,1,0,0,0,0,1 = 4 + 128 = 0x84; byte 1 = 1,1,0,1 = 1 + 2 + 8 = 0x0B.
+    //   Canvas after it: R R R.
+    // Frame 2: GCE disposal 3 (put back; 0x0C), delay 20; 1 x 1 at x 1: index 1. Codes 4, 1, 5: bits 001 100 101 ->
+    //   byte 0 = 0,0,1,1,0,0,1,0 = 4 + 8 + 64 = 0x4C; byte 1 = 1 = 0x01. Canvas: R G R; afterwards back to R R R.
+    // Frame 3: GCE disposal 2 (clear; 0x08), delay 30; 2 x 1 at x 1: indexes 2 3. Codes 4, 2, 3, 5: bits 001 010 110 101
+    //   -> byte 0 = 0,0,1,0,1,0,1,1 = 4 + 16 + 64 + 128 = 0xD4; byte 1 = 0,1,0,1 = 0x0A. Canvas: R B W; afterwards
+    //   x 1 and 2 cleared to transparent: R T T.
+    // Frame 4: no GCE (delay 0, disposal 0); 1 x 1 at x 0: index 1, the same bytes as frame 2. Canvas: G T T.
+    string a = string()
+    H(ref a, "47 49 46 38 39 61 03 00 01 00 81 00 00")   // 3 x 1, a global table of 2^(1+1) = 4 entries
+    H(ref a, "FF 00 00 00 FF 00 00 00 FF FF FF FF")       // red, green, blue, white
+    H(ref a, "21 F9 04 04 0A 00 00 00")                   // frame 1: GCE disposal 1, delay 10
+    H(ref a, "2C 00 00 00 00 03 00 01 00 00  02 02 84 0B 00")
+    H(ref a, "21 F9 04 0C 14 00 00 00")                   // frame 2: GCE disposal 3, delay 20
+    H(ref a, "2C 01 00 00 00 01 00 01 00 00  02 02 4C 01 00")
+    H(ref a, "21 F9 04 08 1E 00 00 00")                   // frame 3: GCE disposal 2, delay 30
+    H(ref a, "2C 01 00 00 00 02 00 01 00 00  02 02 D4 0A 00")
+    H(ref a, "2C 00 00 00 00 01 00 01 00 00  02 02 4C 01 00")   // frame 4
+    H(ref a, "3B")
+    // Expected, with R = 255,0,0,255, G = 0,255,0,255, B = 0,0,255,255, W = 255,255,255,255, T = 0,0,0,0:
+    //   frame 1 (delay 10, disposal 1): R R R
+    //   frame 2 (delay 20, disposal 3): R G R
+    //   frame 3 (delay 30, disposal 2): R B W
+    //   frame 4 (delay 0, disposal 0):  G T T
+    try {
+        List<image.GifFrame> frames = try image.ReadGifFrames(a.AsStr())
+        foreach (i, f in frames.Items()) {
+            print($"frame {i + 1} (delay {f.delay}, disposal {f.disposal}):{Px(f.image)}")
+        }
+    } catch (image.ImageError e) {
+        print($"disposal: {image.Describe(e)}")
+    }
+}
+
+// The Image Descriptor and data of the 2 x 1 picture, and the trailer.
+function TwoPixels(ref string f) {
+    H(ref f, "2C 00 00 00 00 02 00 01 00 00")   // Image Descriptor: 2 x 1, no local table
+    H(ref f, "02 02 44 0A 00 3B")               // m = 2; the 2-byte sub-block; end of blocks; trailer
+}
+
+function Show(string_view label, string_view bytes) {
+    try {
+        var img = try image.ReadGif(bytes)
+        print($"{label}:{Px(img)}")
+    } catch (image.ImageError e) {
+        print($"{label}: {image.Describe(e)}")
+    }
+}
+
+function Copy(string_view s) -> string {
+    string out = string()
+    for (unsigned long i = 0; i < s.length; i++) { out.PushByte(s[i]) }
+    return out
+}

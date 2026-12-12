@@ -93,7 +93,7 @@ and changing that is the owner's decision. Where the two ways still differ:
 | `1.0 / 0.0` | `inf` | `inf` | `0` |
 | `print(0.1 + 0.2)` | `0.30000000000000004` | `0.30000000000000004` | `0.3` |
 | mixing types (`int` with `unsigned int`, an `int` variable with a `double`) | refused while compiling (OS2012) | not checked yet: the wider type or a double | floats |
-| a top-level variable | a local variable of the program; functions cannot see it (OS2112) | a global; every function sees it | a global |
+| a top-level variable | a local variable of the program; functions cannot see it (OS2112) | the same since 2026-12-12 (OS2112 while reading, design note 237); a file `import "file.okay"` loads keeps its variables for its functions | a global; every function sees it |
 | a name nobody declared | refused while compiling (OS2001) | an error with its line and column | reads as `0` (null) |
 | `a[99]` outside a list | a panic: index out of range | reads as `0` | reads as `0` |
 | `"HP " + 3` | refused: `+` does not join text; write `$"HP {3}"` | `"HP 3"` | `"HP 3"` |
@@ -167,8 +167,9 @@ explains it.
 | Threads `spawn`, `Mutex`, `Channel`, `thread.Gather` | yes | no | [Multithreading and Async](Multithreading-and-Async) |
 | `List<T>`, `Map<K, V>` | yes (`Push`, `Set`, `Length()`) | lists `[1, 2]` and maps `{"a": 1}`: every native List method (`Push`, `Pop`, `At`, `Insert`, `RemoveAt`, `Swap`, `Reserve`, `Resize`, `Fill`, `Reverse`, `Copy`, `IndexOf` as a `long?`; since 2026-12-12, design note 214), and `Add`, `Count` beside them | [Arrays and Collections](Arrays-and-Collections) |
 | Queries (`Keep`, `Convert`, `Total` ...) | yes | lists have `map`, `filter`, `reduce`, `find` | |
-| Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.base64` (the whole-text functions, since 2026-12-12), `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, `okay.csv`, `okay.ini`, `okay.toml`, and on the command line `okay.fs`, `okay.os`, `okay.os.cmdline`; the prelude's `Set<T>()`; the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
+| Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.base64` (the whole-text functions, since 2026-12-12), `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, `okay.sync` (`Atomic`, since 2026-12-12), `okay.csv`, `okay.ini`, `okay.toml`, and on the command line `okay.fs`, `okay.os`, `okay.os.cmdline`; the prelude's `Set<T>()`; the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
 | `okay.json`, `okay.binary` from a type's fields | yes | `json.Write` of numbers, text, lists and maps only | [Standard Library Reference](Standard-Library-Reference#okayjson) |
+| `dynamic`, `ParseJson`, `JsonError` | yes | `okayscript script` since 2026-12-12 (design note 236): the same kinds, operators, methods, JSON text and `ParseJson` mistakes (line, column, words); no ownership checks on a dynamic | [Data Types and Variables](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) |
 | Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only (`import okay.fs`, `okay.os` since 2026-12-10, without File handles or processes); never in the engine | |
 | Network | yes (`okay.net`) | no | [Standard Library Reference](Standard-Library-Reference#okaynet) |
 | C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
@@ -252,6 +253,7 @@ each function):
 | `okay.random` | `random.Rng(seed, stream)` and its methods: `Seed`, `NextUInt32`, `NextUInt64`, `Value`, `ValueDouble`, `RangeF32`, `RangeF64`, `RangeI32`, `RangeI64`, `Between`, `Below`, `Below64`, `Bool`, `Chance`, `Gaussian`, `Pick`, `Shuffle`, `ShuffleList`, `WeightedIndex`, `Fork`, `ForkNamed`, `Equals`, `GetState`, `SetState` (on a list of bytes: `buf.Items()`): the same numbers for the same seed |
 | `okay.time` | `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `FromDays`, `FromUnix`, `FromUnixNs`, `DateTime()`, the fields (`t.year` ...) and `UnixSeconds`, `UnixNs`, `Weekday`, `DayOfYear`, `Valid`, `Iso`, `HttpDate`, `Format(pattern)`; `ParseIso(s, ref t)` |
 | `okay.json` | `Write` of `bool`, numbers, text, lists and `Map<string, T>` (a script's map writes its keys in text order) |
+| `okay.sync` | `Order`, `Fence`, `Atomic<T>(v)` and its `Load`, `Store`, `Exchange`, `CompareExchange`, `Add`, `Sub`, `And`, `Or`, `Xor` (since 2026-12-12, design note 239); not the kinds that need threads (`Mutex`, `Channel` ...) |
 | `okay.log` | `log.Level`, `LevelName`, `log.Logger(level)` and `SetLevel`, `WithTimes`, `ToStdout`, `Enabled`, `Line`, `Log`, `Debug`, `Info`, `Warning`, `Error`; on the command line `ToFile(file, rotateAtBytes, keepFiles)` |
 | `okay.csv`, `okay.ini`, `okay.toml` | csv `Read`, `Write`, `AppendField`, `AppendRow`; ini `Read`, `ini.Ini()` and `Set`, `Has`, `Get`, `Remove`, `Sections`, `Keys`, `Write`; toml `Read` (the document as maps and lists: `cfg["window"]["size"][0] as long`) and `Write` (keys in sorted order); each `Describe(e)` of its `ReadError`, with the same line, column and reason |
 | `okay.fs`, `okay.os`, `okay.os.cmdline` (command line only) | fs `ReadAll`, `WriteAll`, `Append`, `Stat`, `Exists`, `IsDir`, `MakeDir`, `MakeDirs`, `Remove`, `RemoveAll`, `Rename`, `ListDir`, `Copy`, `TempDir`, `MakeTempDir`, `Walk`, `Join`, `FileName`, `Parent`, `Extension`, `IsSeparator`, `IsAbsolute`, `Normalize`, `Absolute`, `Relative`; os `Args`, `Env`, `MonotonicNs`, `UnixTimeNs`, `CurrentDir`, `SetCurrentDir`, `ErrorText`, `IoError`; cmdline `Split`, `Join`, `AppendArgument`, `ParseIntStrict`, `ParseFloatStrict` and `CommandLine` with all its methods |
@@ -263,10 +265,12 @@ Where they still differ:
 - A `Rng`, a `DateTime` and an `fs.Info` are copied where they are assigned, as natively (since design note 182). A
   `Logger`, a `Set`, an `Ini` and a `CommandLine` stay shared in a script; natively they move where they are assigned,
   so no program the compiler accepts can tell the difference.
-- `okay.math`'s functions in a script are the C++ library's, worked out in `long double` and rounded once: the exact
-  ones (`Sqrt`, `Floor`, `Fma`, `Ldexp` ...) give the same bits; the others agree with okay.math on nearly every input
-  and are never more than 1 ulp apart (on 3,000 random inputs, `Sin`, `Cos` and `Tan` differed in the last bit on 1.5
-  to 2% of them, and the script's was the correctly rounded one each time; the rest on under 0.4%).
+- `okay.math`'s functions in a script give a program's bits: the exact ones (`Sqrt`, `Floor`, `Fma`, `Ldexp` ...) are
+  the C++ library's, which rounds them correctly, and the others run okay.math's own compiled code (design note 235).
+  A build that cannot make that code (MSVC, macOS, the web) uses the C++ library for them, which can be 1 ulp apart.
+- A plain `Map<K, V>` is walked in its keys' sorted order in a script and in the order of its table's slots in a
+  program (design note 236): a program that prints a Map's keys sorts them first. A `dynamic` map keeps the order its
+  keys were added in on both sides.
 - `json.Read<T>` is not in scripts: a script has no explicit type arguments yet.
 - A TOML document's maps give their keys sorted in a script; okay.dynamic keeps the order they were written in.
 - okay.fs's `File` handles, `CreateTemp`, `os.Run` and the processes are not in scripts. Any other module (`okay.hash`,
@@ -371,7 +375,8 @@ print(Both().Wait())
 ```
 
 In a script, tasks take turns on the script's own thread. `delay(ms)` needs no import, and `await` may stand inside an
-expression.
+expression. The top level waits with `t.Wait()`, as a program does (`await` there is OS2202 since 2026-12-12, design
+note 238; the engine's game scripts keep `await` at their top level).
 
 ```okayscript vm
 async function Slow(x) {
@@ -383,7 +388,7 @@ async function Both() {
     var b = Slow(2)
     return await a + await b
 }
-print(await Both())
+print(Both().Wait())
 ```
 
 ```output

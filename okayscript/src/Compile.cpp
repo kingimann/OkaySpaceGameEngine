@@ -144,6 +144,15 @@ private:
         end.d = lineNow;
         if (!method.empty()) end.c = Str(method);
     }
+    // `d["a"]["b"] = v`: the `[ ]` reads on the way to the place are the places' own (a dynamic adds a missing key as
+    // null there and makes a null a map, as natively AtKey does; design note 236). Index op a = 1 marks them.
+    std::unordered_set<const Expr*> placeIndexes;
+    void PlaceIndexes(const Expr* e) {
+        while (e && e->kind == ExprKind::Index) {
+            placeIndexes.insert(e);
+            e = static_cast<const IndexExpr*>(e)->arr.get();
+        }
+    }
     void GuardStep(const Expr& ex) {
         if (guardSteps.empty() || !guardSteps.count(&ex)) return;
         c.code[Emit(Op::PlaceGuard, 2)].d = lineNow;
@@ -471,7 +480,7 @@ private:
                 const bool simple = SimpleIndex(*e.index);
                 if (!simple) { skip = Emit(Op::SkipUnlessIndexable); c.code[skip].b = 1; c.code[skip].c = 0; }
                 Expression(*e.index);
-                Emit(Op::Index);
+                Emit(Op::Index, placeIndexes.count(&ex) ? 1 : 0);   // 1: the object of an assignment (design note 236)
                 Drop();
                 const int end = Here();
                 if (!simple) PatchTo(skip, end);
@@ -481,6 +490,7 @@ private:
             }
             case ExprKind::IndexAssign: {
                 auto& e = static_cast<const IndexAssignExpr&>(ex);
+                PlaceIndexes(e.arr.get());
                 GuardedObject(*e.arr);
                 Kept(*e.value);
                 const bool simple = SimpleIndex(*e.index);
@@ -494,6 +504,7 @@ private:
             }
             case ExprKind::IndexCompoundAssign: {
                 auto& e = static_cast<const IndexCompoundAssignExpr&>(ex);
+                PlaceIndexes(e.arr.get());
                 GuardedObject(*e.arr);
                 Expression(*e.value);
                 const std::size_t skip = Emit(Op::SkipUnlessIndexable);

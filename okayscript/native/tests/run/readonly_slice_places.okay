@@ -1,0 +1,30 @@
+module readonly_slice_places
+
+// `const T[]` wherever a type is written (design note 212): a field, a result, and a part of one; a local takes it
+// with `var` (a local `const` is a constant, worked out while compiling).
+const double[5] kTable = [1.0, 2.0, 4.0, 8.0, 16.0]
+
+struct Window {
+    public const double[] items
+    public unsigned long at
+}
+
+function Middle(const double[] c) -> const double[] {
+    return c[1..c.length - 1]
+}
+
+function Sum(const double[] c) -> double {
+    double s = 0.0
+    foreach (x in c) {
+        s += x
+    }
+    return s
+}
+
+function main() {
+    var mid = Middle(kTable)
+    print(Sum(mid))
+    var w = Window { items = kTable[0..3], at = 2 }
+    print(w.items[w.at])
+    print(Sum(w.items))
+}

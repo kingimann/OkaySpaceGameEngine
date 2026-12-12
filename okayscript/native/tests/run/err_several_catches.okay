@@ -1,0 +1,78 @@
+module err_several_catches
+
+// Several `catch` clauses (design note 211): each error goes to the clause of its type, with errors of every size (a
+// plain enum, one with data in a register, one over 8 bytes in a slot), a `throw` of each type, a `Case(from E e)`
+// conversion, and an error thrown from a clause, which goes to the `try` around (not to a sibling clause).
+enum Small {
+    Gone,
+}
+enum Sized {
+    Short(int have),
+}
+enum Big {
+    Many(long a, long b, long c),
+}
+enum Wrapped {
+    Low(from Small s),
+    Plain,
+}
+
+function Pick(int k) -> long throws Small {
+    if (k == 0) {
+        throw Small.Gone
+    }
+    return 1
+}
+function Size(int k) -> long throws Sized {
+    if (k == 1) {
+        throw Sized.Short(7)
+    }
+    return 2
+}
+function Wide(int k) -> long throws Big {
+    if (k == 2) {
+        throw Big.Many(1, 2, 3)
+    }
+    return 3
+}
+
+function Run(int k) -> long throws Wrapped {
+    try {
+        long v = try Pick(k) + try Size(k) + try Wide(k)
+        if (k == 3) {
+            throw Sized.Short(9)
+        }
+        return v
+    } catch (Sized e) {
+        match (e) {
+            Short(n) => print($"short {n}")
+        }
+        return -1
+    } catch (Big e) {
+        match (e) {
+            Many(a, b, c) => print($"many {a + b + c}")
+        }
+        return -2
+    } catch (Small e) {
+        throw Wrapped.Low(e)
+    }
+}
+
+function main() {
+    for (int k = 0; k < 5; k++) {
+        long r = Run(k) catch -9
+        print(r)
+    }
+    try {
+        try {
+            print(try Run(0) + try Size(1))
+        } catch (Sized e) {
+            print("sized")
+        } catch (Wrapped e) {
+            print("wrapped")
+            throw e
+        }
+    } catch (Wrapped e) {
+        print("outer")
+    }
+}

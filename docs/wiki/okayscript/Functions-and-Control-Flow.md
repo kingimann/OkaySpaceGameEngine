@@ -1504,6 +1504,7 @@ A function that can fail says so with `throws E`, where `E` is an **error enum**
 | `try F(args)` | call F; if it fails, pass the error on the same way as `throw` |
 | `F(args) catch value` | call F; if it fails, use `value` instead (worked out only then) |
 | `try { .. } catch (E name) { .. }` | an error from a `try` call or `throw` in the first block runs the second, with the error in `name` |
+| `try { .. } catch (A a) { .. } catch (B b) { .. }` | several clauses, one per error type: an error goes to the clause of its type (since 2026-12-12, design note 211) |
 
 Rules:
 
@@ -1691,6 +1692,95 @@ try {
 no such slot
 ```
 
+### finally
+
+Status: **Implemented** (2026-12-12, design note 212) in compiled programs; the script VM has always had it.
+
+`try { .. } finally { .. }` (with or without `catch` clauses before `finally`) runs the `finally` block however the
+`try` block is left: at its end, by an error a clause takes or one that goes on, by `return`, `break` or `continue`. In
+compiled programs it is exactly a `defer` of the block (`{ defer { .. }; try { .. } catch .. }`), so a `finally` block
+may not leave itself (`return`, or `break` out of it, OS2184), as a `defer` may not; `okayscript script` refuses the
+same.
+
+```okayscript run
+function Early(long n) -> long {
+    try {
+        if (n > 0) {
+            return n * 10
+        }
+    } finally {
+        print("left")
+    }
+    return 0
+}
+
+print(Early(4))
+```
+
+```output
+left
+40
+```
+
+### Several catch clauses
+
+Status: **Implemented** (2026-12-12, design note 211), in compiled programs and `okayscript script`.
+
+A `try` block may have one `catch` clause per error type: an error goes to the clause of its type, and an error thrown
+inside a clause goes on to the `try` around it (not to another clause of the same block). Each clause needs something
+in the block that can fail with its type (OS2094, at that clause); the same type twice is OS2004; an error of a type no
+clause takes is OS2092 ("this `try` block catches A, B").
+
+```okayscript run
+enum ReadError {
+    Missing,
+    TooLong(long length),
+}
+enum ParseError {
+    NotANumber,
+}
+
+function Read(long n) -> long throws ReadError {
+    if (n == 0) {
+        throw ReadError.Missing
+    }
+    if (n > 100) {
+        throw ReadError.TooLong(n)
+    }
+    return n
+}
+
+function Parse(long n) -> long throws ParseError {
+    if (n % 2 == 1) {
+        throw ParseError.NotANumber
+    }
+    return n / 2
+}
+
+function Load(long n) {
+    try {
+        long v = try Read(n)
+        print(try Parse(v))
+    } catch (ReadError e) {
+        print($"read: {e.Name()}")
+    } catch (ParseError e) {
+        print($"parse: {e.Name()}")
+    }
+}
+
+Load(8)
+Load(0)
+Load(500)
+Load(7)
+```
+
+```output
+4
+read: Missing
+read: TooLong
+parse: NotANumber
+```
+
 ### Leaving on an error: catch return, catch continue, catch break
 
 Status: **Implemented** in the native compiler (all three targets), expressiveness round E1 (2026-12-05). Not in the
@@ -1806,7 +1896,27 @@ A panic is a bug found while the program runs. The program writes `panic: <messa
 `  at function (file:line:col)` line per call, innermost first (functions are named with their module,
 `trace.Pick`; `main` is plain `main`), at most 20, then `  ... N more frames`) to standard
 error and ends with exit code 70. On another thread the first line is `panic in thread N: <message>`. Panics cannot be
-caught. `panic("message")` makes one by hand (the message must be a string literal); a function may end with it.
+caught. `panic(message)` makes one by hand; a function may end with it. The message is any text: a literal, a
+`string_view` or `string` variable, or `$".."` worked out when the panic happens (since 2026-12-12, design note 211;
+before, only a literal). A number or another type is OS2002 ("expected string_view, found long"). The same in
+`okayscript script`.
+
+```okayscript panic
+function Check(long id, long limit) {
+    if (id > limit) {
+        panic($"id {id} is over the limit {limit}")
+    }
+}
+
+Check(3, 10)
+Check(12, 10)
+```
+
+```text
+panic: id 12 is over the limit 10
+  at limits.Check (limits.okay:3:9)
+  at main (limits.okay:8:1)
+```
 
 ```okayscript panic
 function Pick(int[3] a, int i) -> int {

@@ -17,5 +17,9 @@ const std::vector<StdFile>& StdFiles();
 // file imports, for `--windows-stand-ins` builds only (Driver.cpp, AddStandIns; design note 28).
 const char* StandInSource();
 
+// okayscript/native/src/web/okay_loader.js: the JavaScript loader `okayscript build --target wasm32` writes beside the
+// .wasm (docs/design/okayscript_wasm.md).
+const char* WebLoaderSource();
+
 }  // namespace native
 }  // namespace okayscript

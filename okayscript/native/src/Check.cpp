@@ -494,7 +494,7 @@ public:
             ms.file = static_cast<int>(i);
             mods.push_back(ms);
         }
-        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { LoaderNeedsC(*P.files[i]); });
+        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ImportsTheTargetLacks(*P.files[i]); });
         // Design note 117: each pass over the declarations goes on after a mistake in one item (Item); the next pass
         // runs only when this one found none (PassEnd), since it builds on what this one made.
         for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
@@ -2804,7 +2804,15 @@ private:
     // library's dlopen on Linux. A linux-x64 program that imports it is hosted (Program::hosted: it starts through the C
     // library). A linux-arm64 program OkayScript writes has no C library (it is static, design note 8), so there
     // okay.dylib is for objects (`--emit obj`) linked into a C or C++ program; the import says so, at its line.
-    void LoaderNeedsC(const ModuleFile& file) {
+    // Library modules a target cannot have, refused at the import: okay.web is the web page of a wasm32 program
+    // (OS2265); okay.dylib needs a system loader (below).
+    void ImportsTheTargetLacks(const ModuleFile& file) {
+        if (target != native::Target::Wasm32)
+            for (const ImportDecl& im : file.imports)
+                if (im.path == "okay.web")
+                    Fail("OS2265", im.line, im.col,
+                         "okay.web is the web page a program built with `--target wasm32` runs in; this build is for " +
+                             std::string(TargetName(target)) + " (docs/design/okayscript_wasm.md)");
         if (target == native::Target::WindowsX64 || P.objectMode || P.hosted) return;
         for (const ImportDecl& im : file.imports)
             if (im.path == "okay.dylib")
@@ -2929,7 +2937,8 @@ private:
                                   fd.name.compare(0, 11, "okayscript_") != 0;
             // A hosted program (Program::hosted): the standard library's `extern "C"` functions are the C library's.
             const bool libc = fd.cExtern && P.hosted && IsLibraryModule(ms.name);
-            if (fd.cExtern && !CObject() && !kernel32 && !libc)
+            // wasm32: an `extern "C"` function is a JavaScript function the page gives the loader (options.imports)
+            if (fd.cExtern && !CObject() && !kernel32 && !libc && target != Target::Wasm32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
             // windows-x64 and linux-arm64: objects only (sections 33 and 37: the Microsoft x64 convention, or AAPCS64's
@@ -3015,10 +3024,22 @@ private:
             fi.symbol = ms.name + "." + fd.name;
             return;
         }
-        if (!kernel32 && target != Target::LinuxX64 && !CObject())
+        // wasm32: the program's `export "C"` functions are the module's exports for JavaScript, its `extern "C"` ones
+        // JavaScript functions it imports (docs/design/okayscript_wasm.md, "JavaScript interop")
+        if (!kernel32 && target != Target::LinuxX64 && target != Target::Wasm32 && !CObject())
             Fail("OS2040", fd.line, fd.col,
-                 "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
-                 "(`--emit obj`) (sections 21, 33 and 37)");
+                 "`export \"C\"` and `extern \"C\"` are for linux-x64 and wasm32, and for linux-arm64 and windows-x64 "
+                 "objects (`--emit obj`) (sections 21, 33 and 37)");
+        if (target == Target::Wasm32) {
+            const std::size_t count = fd.params.size();
+            if (fd.variadic)
+                Fail("OS2264", fd.line, fd.col,
+                     "a JavaScript function on wasm32 takes a fixed list of values: no C `...` at the JavaScript boundary");
+            if (count > 6)
+                Fail("OS2264", fd.line, fd.col,
+                     "a function at the JavaScript boundary on wasm32 takes at most 6 parameters (it has " +
+                         std::to_string(count) + "); pass a pointer to a struct of them");
+        }
         auto prev = cSymbols.find(fd.name);
         if (prev != cSymbols.end())
             Fail("OS2042", fd.line, fd.col, "the C name `" + fd.name + "` is already used (" + prev->second + ")");
@@ -4694,6 +4715,14 @@ private:
         }
     }
     void NeedCType(const Type* t, int line, int col) {
+        // wasm32: a string_view crosses to JavaScript as its address and length, which the loader turns into a
+        // JavaScript string (and back)
+        if (target == Target::Wasm32 && t->kind == Type::Kind::Str) return;
+        // wasm32: what crosses to JavaScript is one number each (the loader's wrapper gives it a JavaScript type)
+        if (target == Target::Wasm32 && (t->IsAggregate() || t->isClass))
+            Fail("OS2264", line, col,
+                 "on wasm32 only numbers, bool, char, plain enums, pointers and string_view cross to JavaScript (" +
+                     t->name + " does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)");
         bool ok = CLayout(t, false);
         if (t->isClass)
             Fail("OS2041", line, col,
@@ -4784,6 +4813,11 @@ private:
         f.refResult = f.decl->refResult;
         if (f.refResult && f.cAbi)
             Fail("OS2040", f.decl->line, f.decl->col, "a `ref` result cannot cross the C boundary: return a pointer");
+        // wasm32: a JavaScript function may not give back a string_view: nothing would own its bytes
+        if (f.cAbi && f.isExtern && target == Target::Wasm32 && f.result->kind == Type::Kind::Str)
+            Fail("OS2264", f.decl->result->line, f.decl->result->col,
+                 "a JavaScript function (`extern \"C\"` on wasm32) cannot give back a string_view: nothing would own its "
+                 "bytes; take a buffer and a length and fill it, or give the length first");
         if (f.cAbi && f.result != voidT) NeedCType(f.result, f.decl->result->line, f.decl->result->col);
         if (ContainsSlice(f.result) && f.cAbi)  // round E6 (X22): a slice result is a view, checked by the view rule
             Fail("OS2041", f.decl->result->line, f.decl->result->col,
@@ -7340,8 +7374,7 @@ private:
                 if (e.text == "None") return NoneValue(e, want);  // round E1 (X13)
                 if (e.text == "os" || e.text == "arch") {  // design note 157 (C-18): the build values as text
                     e.kind = ExprKind::Str;
-                    e.text = e.text == "os" ? (target == Target::WindowsX64 ? "windows" : "linux")
-                                            : (target == Target::LinuxArm64 ? "arm64" : "x64");
+                    e.text = e.text == "os" ? TargetOs(target) : TargetArch(target);
                     e.qual.clear();
                     return strT;
                 }

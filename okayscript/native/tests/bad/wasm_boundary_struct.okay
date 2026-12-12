@@ -1,0 +1,9 @@
+// wasm32: only one-value types cross to JavaScript (OS2264, docs/design/okayscript_wasm.md section 5).
+struct Point {
+    double x
+    double y
+}
+
+export "C" function Length(Point p) -> double {
+    return p.x + p.y
+}

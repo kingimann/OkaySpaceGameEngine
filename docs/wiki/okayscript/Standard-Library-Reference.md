@@ -46,6 +46,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.async](#okayasync)
 - [okay.process](#okayprocess)
 - [okay.jobs](#okayjobs)
+- [okay.metrics](#okaymetrics)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
 - [okay.net.dns](#okaynetdns)
@@ -3028,6 +3029,79 @@ hour: a value outside 0-23
 job 4: 3 attempts, four never works
 ```
 
+## okay.metrics
+
+File: `okayscript/okay/metrics.okay`; `import okay.metrics`. Status: **Implemented**, tested on all three targets
+(`run/metrics_prometheus`). Counters, gauges and histograms with labels that many threads update at once (atomic
+operations, no lock on the update path), a `Registry` that writes them in the Prometheus text exposition format 0.0.4
+(written from its public description), and a `Health` registry of named checks. The program serves both on its own
+router: `/metrics` with content type `text/plain; version=0.0.4` and `reg.Text()`, `/health` with
+`report.HttpStatus()` and `report.Json()`.
+
+Format: per family `# HELP name text` (`\` and line breaks escaped as `\\` and `\n`), `# TYPE name counter|gauge|histogram`,
+then `name{label="value",...} number` per sample (in label values `\`, `"` and line breaks escaped); a histogram writes
+`name_bucket{...,le="bound"}` with cumulative counts, then `le="+Inf"` (the count), `name_sum` and `name_count`. Special
+values are `+Inf`, `-Inf`, `NaN`. Families in the order registered, samples in the order first used. Metric names are
+`[a-zA-Z_:][a-zA-Z0-9_:]*`; label names `[a-zA-Z_][a-zA-Z0-9_]*`, not starting with `__`, and not `le` on a histogram.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Registry` | `public struct Registry`, `constructor()` | the metrics of a program; safe from any thread | |
+| `Counter`, `Gauge` | `function Counter(this, string_view name, string_view help) -> Counter throws MetricError` | registers a metric without labels | `BadName`, `Duplicate` |
+| `Histogram` | `function Histogram(this, string_view name, string_view help, double[] bounds) -> Histogram throws MetricError` | registers a histogram with these upper bounds (`+Inf` is added by itself) | `BadName`, `Duplicate`, `BadBuckets` (not finite and strictly increasing, or none) |
+| `CounterFamily`, `GaugeFamily`, `HistogramFamily` | `function CounterFamily(this, string_view name, string_view help, string_view[] labels) -> CounterFamily throws MetricError` (`HistogramFamily` also takes `double[] bounds`) | a metric with labels | as above, `BadLabelName` |
+| `...Family.With` | `function With(this, string_view[] values) -> Counter` | the sample of one set of label values (in the order of the names), made on first use | panic when the number of values is not the number of names |
+| `Text` | `function Text(this) -> string` | every metric in the text format | |
+| `Counter` | `Inc()`, `Add(unsigned long n)`, `Value() -> unsigned long`, `Clone()` | a whole number that only goes up; copies (`Clone`) are the same counter, to hand to threads | |
+| `Gauge` | `Set(double)`, `Add(double)`, `Inc()`, `Dec()`, `Value() -> double`, `Clone()` | a number that goes up and down (`Add` is a compare-and-exchange loop) | |
+| `Histogram` | `Observe(double v)`, `Count()`, `Sum()`, `Clone()` | counts `v` in the first bucket whose bound is at or above it (a value equal to a bound is in that bucket) | |
+| `MetricError`, `MetricErrorText` | `public enum MetricError { BadName, BadLabelName, Duplicate, BadBuckets }` | what is wrong, and in words | |
+| `Health` | `public struct Health`, `constructor()` | named checks; belongs to the thread that serves `/health` | |
+| `Health.Add` | `function Add(ref this, string_view name, own () => CheckResult check)` | adds a check (a function value that keeps what it uses); a name already there is replaced | |
+| `Ok`, `Fail`, `CheckResult` | `function Ok(string_view message = "") -> CheckResult` | what a check says: `{ ok, message }` | |
+| `Health.Run` | `function Run(this) -> HealthReport` | runs every check in the order added; the report is ok only when all are | |
+| `HealthReport.HttpStatus`, `Json` | `function Json(this) -> string` | 200 or 503; `{"status":"ok"\|"fail","checks":{"name":{"status":..,"message":..},..}}` (RFC 8259 escaping) | |
+
+```okayscript run
+module metrics_example
+import okay.metrics
+
+function main() {
+    var reg = metrics.Registry()
+    try {
+        var reqs = try reg.CounterFamily("http_requests_total", "Requests served.", ["code"])
+        reqs.With(["200"]).Add(2)
+        var lat = try reg.Histogram("latency_seconds", "Time to answer.", [0.5, 1.0])
+        lat.Observe(0.5)
+        lat.Observe(3.0)
+    } catch (metrics.MetricError e) {
+        print(metrics.MetricErrorText(e))
+    }
+    print(reg.Text().AsStr())
+    var health = metrics.Health()
+    health.Add("database", own () => metrics.Fail("no connection"))
+    var report = health.Run()
+    print(report.HttpStatus())
+    print(report.Json())
+}
+```
+
+```output
+# HELP http_requests_total Requests served.
+# TYPE http_requests_total counter
+http_requests_total{code="200"} 2
+# HELP latency_seconds Time to answer.
+# TYPE latency_seconds histogram
+latency_seconds_bucket{le="0.5"} 1
+latency_seconds_bucket{le="1.0"} 1
+latency_seconds_bucket{le="+Inf"} 2
+latency_seconds_sum 3.5
+latency_seconds_count 2
+
+503
+{"status":"fail","checks":{"database":{"status":"fail","message":"no connection"}}}
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3072,6 +3146,9 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 - `okayscript/okay/log.okay` fields (2026-12-12): RFC 8259 section 7 (string escaping, through okay.json's
   `AppendQuoted`); the plain `key=value` form is our own design.
+- `okayscript/okay/metrics.okay` (okay.metrics): the Prometheus text exposition format 0.0.4 (its public description:
+  HELP and TYPE lines, sample lines, label value and help text escaping, histogram buckets, +Inf, NaN); the health
+  registry is our own design.
 - `okayscript/okay/jobs.okay` (okay.jobs): the POSIX crontab description (XCU "crontab", the five fields and the rule
   for the two day fields); the job queue and scheduler are our own design.
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,

@@ -117,7 +117,7 @@ module is kept in the table below.
 | `okay.jobs` | Tested and functional (all three targets) | `run/jobs_cron`, `run/jobs_queue` | POSIX crontab field syntax; queue and scheduler our design |
 | `okay.os` signals | Tested and functional (linux-x64; arm64 built, not run: the test simulator lacks these calls; Windows: NotSupported, tested) | `run/os_signals`, `run/os_signals_windows` | Linux man pages signal(7), signalfd(2), rt_sigprocmask(2), kill(2) |
 | `okay.log` fields | Tested and functional (all three targets) | `run/log_fields` | our design (JSON lines per RFC 8259) |
-| `okay.metrics` | Not implemented | — | Prometheus text exposition format 0.0.4 |
+| `okay.metrics` | Tested and functional (all three targets) | `run/metrics_prometheus` | Prometheus text exposition format 0.0.4; health registry our design |
 | `okay.cache` | Not implemented | — | our design (LRU with expiry) |
 | `okay.decimal` | Not implemented | — | IEEE 754-2008 rounding directions for decimal; our design |
 | `okay.bigint` | Not implemented | — | Knuth TAOCP vol. 2, 4.3.1 (algorithms A, S, M, D) |

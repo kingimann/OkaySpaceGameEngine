@@ -1,0 +1,110 @@
+module okay.http.limit
+
+// okay.http.limit: a rate limit per key (a client address, an account, an API key), as token buckets. For a server:
+// `limit.Limiter l = limit.Limiter(10.0, 20.0, 10000)` (10 requests a second, bursts of 20, at most 10,000 keys
+// remembered), then `if (!l.Allow(key, os.MonotonicNs() / 1000000)) { answer 429 with a Retry-After of
+// l.RetryAfterMs(key, now) / 1000 + 1 seconds }`.
+//
+// How it works: each key has a bucket of `burst` tokens that refills at `perSecond` tokens a second; a request takes
+// one token and is refused when there is less than one. The clock is passed in (milliseconds, any start), so tests and
+// programs with their own clock use it the same way, and nothing here reads the time. Memory is bounded: when
+// `maxKeys` keys are remembered, buckets that have refilled to full (they hold nothing a new bucket would not) are
+// dropped; if none has, the new key is refused (a flood of new addresses cannot grow memory without end, and cannot
+// push out the buckets of clients that are being limited).
+//
+// Our own code, written from the general token-bucket idea (a counter refilled at a fixed rate up to a cap) and RFC
+// 6585 section 4 (429 Too Many Requests) and RFC 9110 section 10.2.3 (Retry-After). No other project's code was read or
+// followed.
+
+struct Bucket {
+    public double tokens
+    public long lastMs
+}
+
+public struct Limiter {
+    internal Map<string, Bucket> buckets
+    internal double perSecond
+    internal double burst
+    internal unsigned long maxKeys
+    // How many requests were refused because the table was full of buckets that are not full.
+    public unsigned long refusedFull
+
+    // `perSecond` tokens a second (more than 0), up to `burst` (at least 1), for at most `maxKeys` keys (at least 1).
+    public constructor(double perSecond0, double burst0, unsigned long maxKeys0) {
+        buckets = Map<string, Bucket>()
+        perSecond = if (perSecond0 > 0.0) perSecond0 else 1.0
+        burst = if (burst0 >= 1.0) burst0 else 1.0
+        maxKeys = if (maxKeys0 >= 1) maxKeys0 else 1
+        refusedFull = 0
+    }
+
+    // How many keys are remembered.
+    public function Keys(this) -> unsigned long {
+        return buckets.Length()
+    }
+
+
+    // May a request for `key` go ahead at `nowMs`? Takes a token when it may.
+    public function Allow(ref this, string_view key, long nowMs) -> bool {
+        string k = string(key)
+        if (!buckets.Has(k)) {
+            if (buckets.Length() >= maxKeys) {
+                DropFull(nowMs)
+                if (buckets.Length() >= maxKeys) {
+                    refusedFull++
+                    return false
+                }
+            }
+            buckets.Set(string(key), Bucket { tokens = burst, lastMs = nowMs })
+        }
+        ref Bucket b = buckets.At(k)
+        Refill(ref b, nowMs, perSecond, burst)
+        if (b.tokens < 1.0) {
+            return false
+        }
+        b.tokens = b.tokens - 1.0
+        return true
+    }
+
+    // How many milliseconds until `key` may make a request (0: now).
+    public function RetryAfterMs(ref this, string_view key, long nowMs) -> long {
+        string k = string(key)
+        if (!buckets.Has(k)) {
+            return 0
+        }
+        ref Bucket b = buckets.At(k)
+        Refill(ref b, nowMs, perSecond, burst)
+        if (b.tokens >= 1.0) {
+            return 0
+        }
+        double ms = (1.0 - b.tokens) * 1000.0 / perSecond
+        long whole = ms as long
+        return if ((whole as double) < ms) whole + 1 else whole
+    }
+
+    // Buckets that are full again at `nowMs` forgotten.
+    public function DropFull(ref this, long nowMs) {
+        List<string> gone = List<string>()
+        for (unsigned long s = 0; s < buckets.Slots(); s++) {
+            if (buckets.Filled(s)) {
+                ref Bucket b = buckets.ValueAt(s)
+                Refill(ref b, nowMs, perSecond, burst)
+                if (b.tokens >= burst) {
+                    gone.Push(string(buckets.KeyAt(s).AsStr()))
+                }
+            }
+        }
+        foreach (g in gone) {
+            buckets.Remove(g)
+        }
+    }
+}
+
+// A bucket brought up to `nowMs`.
+function Refill(ref Bucket b, long nowMs, double perSecond, double burst) {
+    if (nowMs > b.lastMs) {
+        double add = (nowMs - b.lastMs) as double * perSecond / 1000.0
+        b.tokens = if (b.tokens + add > burst) burst else b.tokens + add
+        b.lastMs = nowMs
+    }
+}

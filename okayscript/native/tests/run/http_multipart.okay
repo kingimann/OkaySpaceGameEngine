@@ -1,0 +1,44 @@
+module http_multipart
+import okay.http
+import okay.http.multipart
+
+// okay.http.multipart: an upload as a browser sends it (RFC 7578; the boundary and layout of RFC 2046 5.1.1), the
+// broken ones refused, and Content-Disposition for downloads (RFC 6266, RFC 8187). Expected output by hand.
+
+function Upload(string_view type, string_view body) {
+    http.Request q = http.NewRequest("POST", "/upload")
+    q.headers.Add("Content-Type", type)
+    q.body = string(body)
+    try {
+        multipart.Form f = try multipart.Read(q)
+        foreach (p in f.parts) {
+            print($"[{p.name.AsStr()}] file {p.isFile} [{p.filename.AsStr()}] {p.contentType.AsStr()} {p.body.Length()} bytes [{p.body.AsStr()}]")
+        }
+        print($"title = {f.Value("title", "none").AsStr()}, missing = {f.Value("nope", "none").AsStr()}")
+        multipart.Part? photo = f.Get("photo")
+        print($"photo found {!(photo is None)}")
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+}
+
+function main() {
+    string body = string("preamble to ignore\r\n")
+    body.Append("--XyZ\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHello, world\r\n")
+    body.Append("--XyZ\r\ncontent-disposition: form-data; name=\"photo\"; filename=\"C:\\\\Users\\\\ada\\\\cat \\\"1\\\".png\"\r\n")
+    body.Append("Content-Type: image/png\r\n\r\n\x89PNG\r\n--XyZnot-a-boundary\r\n--XyZ\r\n")
+    body.Append("Content-Disposition: form-data; name=\"empty\"; filename=\"\"\r\n\r\n\r\n--XyZ--\r\nepilogue")
+    Upload("multipart/form-data; boundary=XyZ", body.AsStr())
+    Upload("Multipart/Form-Data; boundary=\"XyZ\"; charset=utf-8", body.AsStr())
+    Upload("application/json", "{}")
+    Upload("multipart/form-data", body.AsStr())
+    Upload("multipart/form-data; boundary=Other", body.AsStr())
+    Upload("multipart/form-data; boundary=XyZ", "--XyZ\r\nContent-Type: text/plain\r\n\r\nx\r\n--XyZ--")
+    Upload("multipart/form-data; boundary=XyZ", "--XyZ\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nno end")
+    Upload("multipart/form-data; boundary=XyZ", "--XyZ\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n\r\n--XyZ--")
+
+    print(multipart.Attachment("report.pdf").AsStr())
+    print(multipart.Attachment("../../etc/ra\"p port é.pdf").AsStr())
+    print(multipart.Parameter("form-data; name=\"a;b\"; filename=x.txt", "filename") ?? string("none"))
+    print(multipart.Parameter("form-data; name=\"a;b\"; filename=x.txt", "name") ?? string("none"))
+}

@@ -1,0 +1,27 @@
+abc.DEF-123~_+/==
+none
+none
+none
+true Aladdin / open sesame
+two fields: false
+no colon: false
+401 Bearer realm="notes"
+bad message: a realm with a quote, backslash or control character
+short id: false
+quote id: false
+ada: true
+same id: false
+bob: true
+full: false
+ada at 900: Ada 3
+put: true
+bob at 1800 (idle): true count 1
+cy now: true
+ada at 2700: Ada 4
+ada at 3600: Ada 4
+ada at 4500: Ada 4
+ada at 5400: ended -1
+swept 1 count 0 remove false
+sid=AAAAAAAAAAAAAAAAAAAAAAAA; Max-Age=1800; Path=/; Secure; HttpOnly; SameSite=Lax
+401 {"error":"sign in first"} /me 401
+200 me /me 200

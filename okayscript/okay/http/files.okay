@@ -1,0 +1,186 @@
+module okay.http.files
+import okay.http
+import okay.http.form
+import okay.fs
+import okay.os
+import okay.time
+
+// okay.http.files: files from a folder served over HTTP, with no way out of the folder. For a server:
+// `r.Add("GET", "/static/*rest", (http.Request q, router.Params p) => files.Serve("site", p.Get("rest") ?? "", q))`,
+// or `files.Serve("site", q.Path(), q)` for a whole site.
+//
+// What it does: the path is split into percent-decoded segments (form.Segments) and refused (404) when a segment is
+// "." or "..", holds '/', '\', ':' or a NUL, or starts with '.' (hidden files such as ".env" are never served); the
+// file is read from `root` joined with the segments, so no path can leave `root` (a symbolic link inside `root` that
+// points out of it is followed: do not put one there). A folder is served by its index.html. Only GET and HEAD (405
+// otherwise, with "Allow: GET, HEAD"). Each answer has a Content-Type from the file's extension, a Last-Modified and an
+// ETag (the size and change time, in hex: a weak validator, RFC 9110 8.8.3), and a request whose If-None-Match holds
+// that ETag is answered 304 with no body (RFC 9110 13.1.2). Files over kMaxFile bytes are refused (413) because bodies
+// are sent whole (okay.http has no streaming of responses yet).
+//
+// Our own code, written from RFC 9110 (sections 8.3 Content-Type, 8.8.2 Last-Modified, 8.8.3 ETag, 13.1.2
+// If-None-Match, 15.4.5 304) and the media type names of the IANA media types registry (RFC 6838) and the
+// WebAssembly Web API specification (application/wasm). No other project's code was read or followed.
+
+public const long kMaxFile = 67108864   // 64 MiB
+
+// The media type for a file name's extension (any case), "application/octet-stream" for one not known.
+public function TypeFor(string_view name) -> string_view {
+    string ext = string("")
+    string_view e = fs.Extension(name)
+    for (unsigned long i = 0; i < e.length; i++) {
+        unsigned char c = e[i]
+        ext.PushByte(if (c >= 65 && c <= 90) (c + 32) as unsigned char else c)
+    }
+    string_view x = ext.AsStr()
+    if (x == ".html" || x == ".htm") { return "text/html; charset=utf-8" }
+    if (x == ".css") { return "text/css; charset=utf-8" }
+    if (x == ".js" || x == ".mjs") { return "text/javascript; charset=utf-8" }
+    if (x == ".json" || x == ".map") { return "application/json" }
+    if (x == ".wasm") { return "application/wasm" }
+    if (x == ".txt") { return "text/plain; charset=utf-8" }
+    if (x == ".xml") { return "application/xml" }
+    if (x == ".svg") { return "image/svg+xml" }
+    if (x == ".png") { return "image/png" }
+    if (x == ".jpg" || x == ".jpeg") { return "image/jpeg" }
+    if (x == ".gif") { return "image/gif" }
+    if (x == ".webp") { return "image/webp" }
+    if (x == ".ico") { return "image/vnd.microsoft.icon" }
+    if (x == ".woff") { return "font/woff" }
+    if (x == ".woff2") { return "font/woff2" }
+    if (x == ".ttf") { return "font/ttf" }
+    if (x == ".otf") { return "font/otf" }
+    if (x == ".mp3") { return "audio/mpeg" }
+    if (x == ".ogg") { return "audio/ogg" }
+    if (x == ".wav") { return "audio/wav" }
+    if (x == ".mp4") { return "video/mp4" }
+    if (x == ".webm") { return "video/webm" }
+    return "application/octet-stream"
+}
+
+// The file `urlPath` names under `root`, into `out`; false when the path may not be served (see the top of the file).
+public function SafePath(string_view root, string_view urlPath, ref string out) -> bool {
+    List<string> segs = List<string>()
+    if (!form.Segments(urlPath, ref segs)) {
+        return false
+    }
+    string p = string(root)
+    foreach (s in segs) {
+        string_view v = s.AsStr()
+        if (v[0] == 46) {
+            return false
+        }
+        for (unsigned long k = 0; k < v.length; k++) {
+            if (v[k] == 92 || v[k] == 58) {
+                return false
+            }
+        }
+        p = fs.Join(p.AsStr(), v)
+    }
+    out = p
+    return true
+}
+
+// The ETag of a file of `size` bytes changed at `modifiedNs`: W/"<size hex>-<time hex>".
+public function ETagFor(long size, long modifiedNs) -> string {
+    string o = string("W/\"")
+    AppendHex(ref o, size as unsigned long)
+    o.Append("-")
+    AppendHex(ref o, modifiedNs as unsigned long)
+    o.Append("\"")
+    return o
+}
+
+function AppendHex(ref string o, unsigned long v) {
+    string_view digits = "0123456789abcdef"
+    string rev = string("")
+    unsigned long n = v
+    while (true) {
+        rev.PushByte(digits[n & 15])
+        n = n >> 4
+        if (n == 0) {
+            break
+        }
+    }
+    for (unsigned long i = rev.Length(); i > 0; i--) {
+        o.PushByte(rev.AsStr()[i - 1])
+    }
+}
+
+// Does an If-None-Match value (a list of entity tags, or "*") hold `etag`? Weak comparison (RFC 9110 8.8.3.2): the
+// "W/" is ignored on both sides.
+public function NoneMatchHas(string_view list, string_view etag) -> bool {
+    string_view mine = if (etag.length > 2 && etag[0] == 87 && etag[1] == 47) etag[2..etag.length] else etag
+    unsigned long start = 0
+    while (start < list.length) {
+        unsigned long end = start
+        while (end < list.length && list[end] != 44) {
+            end++
+        }
+        unsigned long a = start
+        unsigned long b = end
+        while (a < b && (list[a] == 32 || list[a] == 9)) { a++ }
+        while (b > a && (list[b - 1] == 32 || list[b - 1] == 9)) { b-- }
+        string_view t = list[a..b]
+        if (t == "*") {
+            return true
+        }
+        if (t.length > 2 && t[0] == 87 && t[1] == 47) {
+            t = t[2..t.length]
+        }
+        if (t == mine) {
+            return true
+        }
+        start = end + 1
+    }
+    return false
+}
+
+// The answer to `q` for the file `urlPath` names under `root`.
+public function Serve(string_view root, string_view urlPath, http.Request q) -> http.Response {
+    string_view m = q.method.AsStr()
+    if (m != "GET" && m != "HEAD") {
+        http.Response r = http.NewResponse(405, "method not allowed")
+        r.headers.Add("Allow", "GET, HEAD")
+        return r
+    }
+    string path = string("")
+    if (!SafePath(root, urlPath, ref path)) {
+        return http.NewResponse(404, "not found")
+    }
+    fs.Info info = fs.Info { size = 0, isDir = false, modifiedNs = 0 }
+    try {
+        info = try fs.Stat(path.AsStr())
+        if (info.isDir) {
+            path = fs.Join(path.AsStr(), "index.html")
+            info = try fs.Stat(path.AsStr())
+            if (info.isDir) {
+                return http.NewResponse(404, "not found")
+            }
+        }
+    } catch (os.IoError e) {
+        return http.NewResponse(404, "not found")
+    }
+    if (info.size > kMaxFile) {
+        return http.NewResponse(413, "the file is too large to send")
+    }
+    string etag = ETagFor(info.size, info.modifiedNs)
+    string_view? inm = q.headers.Get("If-None-Match")
+    if (!(inm is None) && NoneMatchHas(inm ?? "", etag.AsStr())) {
+        http.Response r = http.NewResponse(304, "")
+        r.headers.Add("ETag", etag.AsStr())
+        return r
+    }
+    string body = string("")
+    try {
+        body = try fs.ReadAll(path.AsStr())
+    } catch (os.IoError e) {
+        return http.NewResponse(404, "not found")
+    }
+    http.Response r = http.NewResponse(200, "")
+    r.body = body
+    r.headers.Add("Content-Type", TypeFor(path.AsStr()))
+    r.headers.Add("ETag", etag.AsStr())
+    r.headers.Add("Last-Modified", time.FromUnixNs(info.modifiedNs).HttpDate().AsStr())
+    return r
+}

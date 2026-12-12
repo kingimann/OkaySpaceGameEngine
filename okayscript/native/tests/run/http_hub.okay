@@ -1,0 +1,97 @@
+module http_hub
+import okay.net
+import okay.os
+import okay.http
+import okay.http.router
+import okay.http.sse
+import okay.sync
+import okay.thread
+
+// sse.Hub with router.ServeThreads: 300 browsers keep event streams open while 2 worker threads serve them all (each
+// stream is handed to the hub, so no thread waits on it); a publisher thread then sends 3 events to every stream, and
+// every client must see all 3. Then the hub ends the streams. Counts only (the order of clients varies).
+
+shareable class Live : router.Site {
+    public sse.Hub hub
+    public sync.Atomic<long> adopted
+    public constructor() {
+        hub = sse.Hub(2000)
+        adopted = sync.Atomic<long>(0)
+    }
+    public function Routes(this, ref router.Router out) {
+        out = router.Router()
+    }
+    public function StreamTopic(this, http.Request q) -> string? {
+        return if (q.Path() == "/events") string("game") else None
+    }
+    public function Adopt(this, http.Request q, own http.Connection c, own http.Stream s, string_view topic) {
+        adopted.Add(1, sync.Order.SeqCst)
+        hub.Add(c, s, topic)
+    }
+}
+
+const long kClients = 300
+
+// One browser: opens the stream and reads until the third event (or the end); how many events it saw.
+function Browser(unsigned short port) -> long {
+    try {
+        net.TcpStream t = try net.Connect(net.Loopback4(port))
+        t.SetTimeout(20000)
+        try t.Write("GET /events HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n\r\n")
+        string got = string("")
+        while (got.AsStr().Find("data: e3") < 0) {
+            unsigned long n = try t.Read(ref got, 4096)
+            if (n == 0) {
+                break
+            }
+        }
+        long seen = 0
+        if (got.AsStr().Find("data: e1") >= 0) { seen++ }
+        if (got.AsStr().Find("data: e2") >= 0) { seen++ }
+        if (got.AsStr().Find("data: e3") >= 0) { seen++ }
+        return seen
+    } catch (net.NetError e) {
+        return -1
+    }
+}
+
+function Publish(own Live live) -> unsigned long {
+    long waited = 0
+    while (live.hub.Count() < kClients as unsigned long && waited < 30000) {
+        os.SleepMs(10)
+        waited += 10
+    }
+    unsigned long total = 0
+    total += live.hub.Publish("game", sse.Message("e1")) catch 0
+    total += live.hub.Publish("other", sse.Message("not for these")) catch 0
+    total += live.hub.Publish("game", sse.Message("e2")) catch 0
+    total += live.hub.Publish("", sse.Message("e3")) catch 0
+    return total
+}
+
+function main() {
+    Live live = Live()
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short port = (l.LocalAddress() catch net.Any4(0)).port
+    List<thread.Handle<long>> browsers = List<thread.Handle<long>>()
+    for (long i = 0; i < kClients; i++) {
+        browsers.Push(spawn () => Browser(port))
+    }
+    var publisher = spawn () => Publish(live)
+    unsigned long served = router.ServeThreads(l, live, 2, kClients as unsigned long, 20000) catch 0
+    unsigned long delivered = publisher.Join()
+    long all = 0
+    long full = 0
+    while (browsers.Length() > 0) {
+        var b = browsers.Pop()
+        long seen = b.Join()
+        all += seen
+        if (seen == 3) {
+            full++
+        }
+    }
+    print($"streams opened {served}, adopted {live.adopted.Load(sync.Order.SeqCst)}, kept by the hub {live.hub.Count()}")
+    print($"events written {delivered}, browsers with all 3 events {full} of {kClients}, events seen {all}")
+    live.hub.CloseAll()
+    print($"after CloseAll {live.hub.Count()}")
+}

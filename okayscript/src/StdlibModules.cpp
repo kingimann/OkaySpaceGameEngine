@@ -423,8 +423,9 @@ void InstallText(Interpreter& in) {
     m.Fn("LowerChar", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return CharValue(c >= 'A' && c <= 'Z' ? c + 32 : c); }, Arity::Exactly(1));
     m.Fn("DigitOf", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return Int(c >= '0' && c <= '9' ? (std::int64_t)(c - '0') : -1); }, Arity::Exactly(1));
     m.Fn("HexDigitOf", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return Int(c < 128 ? detail::HexDigit((char)c) : -1); }, Arity::Exactly(1));
-    // HexDecode(text, ref out) and PercentDecode(text, ref out, plusIsSpace = false): the bytes added to out; false,
-    // and out as it was, for broken text (okay.text's strict rules, not the lenient hex_decode and url_decode)
+    // HexDecode(text, ref out) and PercentDecode(text, ref out, plusIsSpace = false, keepBad = false): the bytes added to
+    // out; false, and out as it was, for broken text (okay.text's strict rules, not the lenient hex_decode and
+    // url_decode); with keepBad a '%' without two hex digits is kept as it is (WHATWG URL's percent-decode), as natively
     m.Fn("HexDecode", [](Args& a) {
         V out = RefIn(a, 1);
         const std::string t = a.String(0);
@@ -436,13 +437,19 @@ void InstallText(Interpreter& in) {
         V out = RefIn(a, 1);
         const std::string t = a.String(0);
         const bool plus = a.Size() > 2 && a.Bool(2);
+        const bool keepBad = a.Size() > 3 && a.Bool(3);
         std::string got;
         bool ok = true;
         for (std::size_t i = 0; ok && i < t.size();) {
             const char c = t[i];
             if (c == '%') {
                 const int hi = i + 2 < t.size() ? detail::HexDigit(t[i + 1]) : -1, lo = i + 2 < t.size() ? detail::HexDigit(t[i + 2]) : -1;
-                if (hi < 0 || lo < 0) { ok = false; break; }
+                if (hi < 0 || lo < 0) {
+                    if (!keepBad) { ok = false; break; }
+                    got += c;
+                    ++i;
+                    continue;
+                }
                 got += (char)(hi * 16 + lo);
                 i += 3;
                 continue;
@@ -451,7 +458,7 @@ void InstallText(Interpreter& in) {
             ++i;
         }
         return RefReturn(a, V{ok}, {{1, ok ? V{out.AsString() + got} : out}});
-    }, Arity::Between(2, 3));
+    }, Arity::Between(2, 4));
     auto S = [](Args& a, std::size_t i) { return a.String(i); };
     m.Fn("Find", [S](Args& a) { const std::size_t at = S(a, 0).find(S(a, 1)); return Long(at == std::string::npos ? -1 : (std::int64_t)at); }, Arity::Exactly(2));
     m.Fn("FindLast", [S](Args& a) { return Long(FindLast(S(a, 0), S(a, 1))); }, Arity::Exactly(2));

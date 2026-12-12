@@ -7,6 +7,8 @@ the one place its status is kept. Claim: `claude/okayscript-wasm` on #422.
 
 ## 1. Status per capability
 
+The one capability tracker is [okayscript_capabilities.md](okayscript_capabilities.md) (CLAUDE.md rule 5c); it is being
+written on another branch, and these rows move into it when it lands (this page then keeps the detail and links there).
 Levels as the mandate asks: Not implemented, Partially implemented, Implemented but untested, Tested and functional,
 Production-ready. "Tested" means: built by `okayscript build --target wasm32`, checked by our own validator, run in the
 pre-installed headless Chromium and compared with the native program's output (`okayscript/native/tests/wasm/`).

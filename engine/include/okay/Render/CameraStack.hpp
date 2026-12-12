@@ -12,6 +12,7 @@
 // The first camera always clears, whatever its flag says.
 #include "okay/Components/Camera.hpp"
 #include "okay/Graphics/Image.hpp"
+#include "okay/Render/Visibility.hpp"
 #include "okay/Scene/Scene.hpp"
 #include <algorithm>
 #include <cmath>
@@ -187,7 +188,12 @@ bool CompositeCameraStack(const CameraStackPlan& plan, RenderFn&& renderOne,
                           std::vector<std::uint32_t>& out) {
     out.assign((std::size_t)plan.width * plan.height, 0u);
     bool any = false;
+    // Each camera of the stack is a view of its own for the LOD Groups' remembered levels (visibility::ViewId), inside
+    // the host's view (the editor's Scene or Game view, the player).
+    const int hostView = visibility::RenderViewId();
+    int passIndex = 0;
     for (const CameraPass& p : plan.passes) {
+        const visibility::ViewIdScope viewScope(visibility::kViewStack + hostView * 16 + passIndex++);
         const std::uint32_t* src = renderOne(p);
         if (!src) continue;
         any = true;

@@ -39,7 +39,28 @@ void LODGroup::Generate(const Mesh& src, const std::vector<float>& ratios) {
     cullScreen = std::max(0.0f, levels.back().screenSize * 0.45f);
     useScreenSize = false;
     forceLevel = -1;
-    lodState = -1;
+    ForgetLevels();
+}
+
+LODGroup::ViewLevel& LODGroup::LevelFor(int view) {
+    static unsigned uses = 0;   // only orders the entries by age: a race between threads costs at most one memory
+    ++uses;
+    std::size_t oldest = 0;
+    for (std::size_t i = 0; i < viewLevels.size(); ++i) {
+        if (viewLevels[i].view == view) { viewLevels[i].used = uses; return viewLevels[i]; }
+        if (viewLevels[i].used < viewLevels[oldest].used) oldest = i;
+    }
+    if ((int)viewLevels.size() >= kMaxViews) viewLevels.erase(viewLevels.begin() + (std::ptrdiff_t)oldest);
+    ViewLevel v;
+    v.view = view;
+    v.used = uses;
+    viewLevels.push_back(v);
+    return viewLevels.back();
+}
+
+int LODGroup::ActiveLevelFor(int view) const {
+    for (const ViewLevel& v : viewLevels) if (v.view == view) return v.level;
+    return -1;
 }
 
 void LODGroup::RebuildFromRatios(const Mesh& src) {

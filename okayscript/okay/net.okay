@@ -1155,8 +1155,42 @@ public function Lookup(string_view name) -> List<Address> throws NetError {
             throw NetError.NotFound
         }
         return out
+    } else when os == web {
+        return try LookupWeb(name)
     } else {
         return try LookupLinux(name)
+    }
+}
+
+// wasm32: the host looks the name up (the loader's okay_net_lookup: Deno.resolveDns for A and AAAA records, while the
+// module waits; docs/design/okayscript_wasm.md 7a) and gives the addresses as text, one a line, IPv4 first; 0 bytes
+// when it found none, less than 0 when it cannot look names up (a browser).
+when os == web {
+    extern "C" function okay_net_lookup(ptr<unsigned char> name, unsigned long length) -> long
+    extern "C" function okay_net_lookup_take(ptr<unsigned char> into)
+
+    function LookupWeb(string_view name) -> List<Address> throws NetError {
+        List<Address> out = List<Address>()
+        long n = 0
+        string text = string("")
+        unsafe {
+            n = okay_net_lookup(name.Data(), name.length)
+            if (n > 0) {
+                text.Reserve(n as unsigned long)
+                okay_net_lookup_take(text.AsStr().Data())
+                text.AppendBytes(text.AsStr().Data(), n as unsigned long)  // the bytes are in place already: this counts them
+            }
+        }
+        foreach (line in text.AsStr().Lines()) {
+            try {
+                AddOnce(ref out, try ParseHost(line, 0))
+            } catch (NetError e) {
+            }
+        }
+        if (out.Length() == 0) {
+            throw NetError.NotFound
+        }
+        return out
     }
 }
 

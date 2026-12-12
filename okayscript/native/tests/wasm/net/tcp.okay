@@ -4,8 +4,9 @@ import okay.os
 
 // TCP sockets on the wasm32 target (docs/design/okayscript_wasm.md 7a), run by run_net.js: the loader answers the
 // socket calls through a provider shaped like Deno's API. main is a client of the test's echo server (ECHO_PORT: it
-// sends back each line in capitals), tries a port nobody listens on (CLOSED_PORT), then serves one connection on
-// SERVE_PORT. Ask is an exported function that waits on a socket (the loader's `waiting` exports).
+// sends back each line in capitals), looks names up (echo.test is the echo server, nobody.test is no name), tries a
+// port nobody listens on (CLOSED_PORT), then serves one connection on SERVE_PORT. Ask is an exported function that
+// waits on a socket (the loader's `waiting` exports).
 
 function Port(string_view name) -> unsigned short {
     string text = string("")
@@ -62,6 +63,24 @@ function main() {
         try s.Close()
     } catch (net.NetError e) {
         print($"client failed: {net.ErrorText(e)}")
+    }
+    try {
+        List<net.Address> found = try net.Lookup("echo.test")
+        print($"echo.test: {found.Get(0).HostText().AsStr()} and {found.Length() - 1} more")
+        net.TcpStream s = try net.ConnectHost("echo.test", Port("ECHO_PORT"), 2000)
+        try s.Write("by name\n")
+        string line = string("")
+        try ReadLine(ref s, ref line)
+        print($"echo: {line.AsStr()}")
+        try s.Close()
+    } catch (net.NetError e) {
+        print($"by name failed: {net.ErrorText(e)}")
+    }
+    try {
+        List<net.Address> none = try net.Lookup("nobody.test")
+        print("nobody.test was found?")
+    } catch (net.NetError e) {
+        print($"nobody.test: {net.ErrorText(e)}")
     }
     try {
         net.TcpStream s = try net.Connect(try net.ParseHost("127.0.0.1", Port("CLOSED_PORT")))

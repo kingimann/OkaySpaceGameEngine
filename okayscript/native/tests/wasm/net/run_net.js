@@ -2,7 +2,7 @@
 // answered by the loader through `options.net`, a provider shaped like Deno's API (Deno.connect, Deno.listen) whose
 // sockets are real TCP sockets of this Node process (node:net), reached from the page through Playwright's
 // exposeFunction. The test runs an echo server (each line back in capitals), gives main a port nobody listens on, and
-// connects to main's own server once it says "listening". Then it calls the exported Ask through `waiting` (a
+// connects to main's own server once it says "listening", and answers name lookups (echo.test). Then it calls the exported Ask through `waiting` (a
 // Promise). Prints "ok" or what went wrong; "skip" without JSPI.
 //   node run_net.js <loader.js> <tcp.wasm> <tcp.expect>
 // Our own code.
@@ -143,6 +143,13 @@ async function main() {
       remoteAddr: { hostname: "127.0.0.1", port: remote },
     });
     const provider = {
+      // Deno.resolveDns's shape: the addresses of a record kind, or a NotFound error
+      async resolveDns(name, kind) {
+        if (name === "echo.test") return kind === "A" ? ["127.0.0.1"] : ["::1"];
+        const e = new Error("no such name");
+        e.name = "NotFound";
+        throw e;
+      },
       connect: ({ hostname, port }) => window.tcpConnect(hostname, port).then(conn, (err) => { throw named(err); }),
       listen({ hostname, port }) {
         const made = window.tcpListen(port);

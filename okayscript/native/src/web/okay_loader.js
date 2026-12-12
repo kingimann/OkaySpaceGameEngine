@@ -630,6 +630,9 @@ export async function loadOkayScript(source, options = {}) {
     return [BigInt(args.length), BigInt(base)];
   }
 
+  // the host's sockets and name lookup: options.net, shaped like Deno's API, else Deno's own when the loader runs under
+  // Deno (a browser has neither)
+  const net = options.net || (typeof Deno !== "undefined" && typeof Deno.connect === "function" ? Deno : null);
   const syscall = makeSyscall({
     memory: () => memory,
     write(fd, data) {
@@ -638,8 +641,7 @@ export async function loadOkayScript(source, options = {}) {
       else (fd === 1 ? stdout : stderr).bytes(data);
     },
     stdin: options.stdin,
-    // sockets: options.net (shaped like Deno's API, makeSockets), else Deno's own when the loader runs under Deno
-    net: options.net || (typeof Deno !== "undefined" && typeof Deno.connect === "function" ? Deno : null),
+    net,  // sockets (makeSockets)
     mapMemory,
     futex: (op) => (op === 0 ? EAGAIN : 0n),  // one thread: a wake finds nobody, a wait would never end
     sleepMs(ms) {  // a page cannot block, so the time passes in a wait loop
@@ -687,6 +689,19 @@ export async function loadOkayScript(source, options = {}) {
   }
   // env.syscall_wait: with JSPI, a call that waits suspends main (only main: a handler or an export runs to its end)
   let suspendable = false;
+  // okay.net's name lookup on wasm32 (okay/net.okay LookupWeb): the provider's resolveDns (Deno.resolveDns: A and AAAA
+  // records) while main waits, the addresses as text one a line (IPv4 first), taken by okay_net_lookup_take; -38
+  // (ENOSYS) without a provider that looks names up or when main cannot wait.
+  let found = new Uint8Array(0);
+  const lookup = (at, length) => {
+    if (!suspendable || !net || typeof net.resolveDns !== "function") return -38n;
+    const name = new TextDecoder("utf-8").decode(bytesAt(at, length).slice());
+    const ask = (kind) => Promise.resolve().then(() => net.resolveDns(name, kind)).catch(() => []);
+    return Promise.all([ask("A"), ask("AAAA")]).then(([v4, v6]) => {
+      found = new TextEncoder().encode(v4.concat(v6).join("\n"));
+      return BigInt(found.length);
+    });
+  };
   const env = {
     syscall,
     ...(memory ? { memory, thread_start: () => -11n } : {}),
@@ -694,6 +709,11 @@ export async function loadOkayScript(source, options = {}) {
       const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
       return later || syscall(n, a, b, c, d, e, f);
     }),
+    okay_net_lookup: canSuspend ? new WebAssembly.Suspending(lookup) : lookup,
+    okay_net_lookup_take: (at) => {
+      bytesAt(at, found.length).set(found);
+      found = new Uint8Array(0);
+    },
     ...webImports({
       readString: (at, length) => new TextDecoder("utf-8").decode(bytesAt(at, length).slice()),
       bytesAt,
@@ -1002,7 +1022,11 @@ export async function serveOkayScript(source, options = {}) {
   const base = options.net || (typeof Deno !== "undefined" ? Deno : null);
   const prog = await loadOkayScript(source, {
     ...options,
-    net: { connect: (a) => (base ? base.connect(a) : Promise.reject(new Error("no sockets here"))), listen: http.listen },
+    net: {
+      connect: (a) => (base ? base.connect(a) : Promise.reject(new Error("no sockets here"))),
+      resolveDns: (name, kind) => (base && base.resolveDns ? base.resolveDns(name, kind) : Promise.resolve([])),
+      listen: http.listen,
+    },
   });
   Promise.resolve(prog.run()).then((code) => {
     if (options.onExit) options.onExit(code);

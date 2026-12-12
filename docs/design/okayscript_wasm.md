@@ -236,8 +236,10 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
     setsockopt (accepted), getsockname, getpeername, shutdown, close. They go through a provider shaped like Deno's own
     API (`connect`, `listen`, a connection's `read`, `write`, `closeWrite`, `close`); `options.net` gives one, and under
     Deno the loader uses `Deno` itself. Writes are queued and sent in order, like a kernel's send buffer (a failure is
-    reported by the next call). No UDP (EPROTONOSUPPORT), no epoll yet (`net.Poller` and the async reactor), and no
-    DNS (`net.Lookup` sends UDP): give an address.
+    reported by the next call). No UDP (EPROTONOSUPPORT) and no epoll yet (`net.Poller` and the async reactor).
+  - **Name lookup:** `net.Lookup` (and `ConnectHost`) on wasm32 calls the loader's `okay_net_lookup`, which asks the
+    provider's `resolveDns` (Deno.resolveDns) for A and AAAA records while main waits (a suspending import) and gives
+    the addresses as text; a browser has no lookup (NotFound). Tested in `tests/wasm/net/` with a test provider.
   - **Exports that wait:** `prog.waiting.Name(...)` calls an exported function through `WebAssembly.promising`, so it
     may sleep and use sockets; it gives a Promise. Such calls and main take turns (one stack), so a server handles one
     request at a time per module instance.
@@ -258,9 +260,10 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
     Requests are answered one at a time. Test: `tests/wasm/edge/` in Chromium (a GET with a query, a POST body and a
     response field, a 404, three requests at once).
 - **Left for OpenWar:** a one-thread way to run its server (its `main` hands connections to worker threads; here
-  starting a thread fails, so it needs `http.Serve`-style serving when it has no workers: OpenWar-side), TLS
-  (`Deno.connectTls`/`Deno.startTls`; OpenWar's database gateway does its own TLS today, so not needed first), name
-  lookup through `Deno.resolveDns` (or give the database's address), and a first run on Deno itself.
+  starting a thread fails, so it needs `http.Serve`-style serving when it has no workers: OpenWar-side), and wasm32
+  backends for `okay.crypto` (Web Crypto: SHA-256, HMAC, PBKDF2 for SCRAM) and `okay.tls` (`Deno.startTls`) once those
+  modules are merged (PR #1757), Argon2id for passwords (libsodium only: the coordinator decides), and a first run on
+  Deno itself.
 - **Order (a follow-up PR after #1753):**
   1. random numbers (done: getrandom through `crypto.getRandomValues`);
   2. `async` as promises (the waiting half is done: `env.syscall_wait`);

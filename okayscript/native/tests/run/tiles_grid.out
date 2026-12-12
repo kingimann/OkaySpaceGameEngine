@@ -1,0 +1,62 @@
+1/1/1
+0/0/0
+10/286/373 10/286/373
+286.198898 373.713936
+-8836897.40 5411930.00
+-79.383200000 43.653200000
+10/286/373
+W -79.453125 S 43.580391 E -79.101562 N 43.834527
+W -8844681.42 S 5400734.67 E -8805545.66 N 5439870.43
+W -180.000000 S -85.051129 E 180.000000 N 85.051129
+W -20037508.34 S -20037508.34 E 20037508.34 N 20037508.34
+85.0511287798 20037508.342789
+20037508.342789 20037508.342789
+(815, 2924)
+(0, 0) (4096, 4096)
+(-546, -1058)
+-79.3832 43.6532
+(0, 0) (4096, 4096)
+213
+3/3/5
+[] 0/0/0
+0302231312
+9/143/186 3/2/2 10/286/373
+4/6/10 4/7/10 4/6/11 4/7/11
+2130 2133
+1/0/0 1/1/1 2/3/3
+30/1073741823/1073741823 30/0/0
+30/536870912/536870912
+8.0 0.0
+1073741824 1
+W 180.000000 S 85.051129 E 180.000000 N 85.051129
+15/9156/11966 0/0/0
+16 0 0 3 3
+1 2 2 2 2
+42 12/1142/1491 12/1148/1496
+point box: 17/36633/47835
+tile's own box: 1 286 373
+at zoom 12: 16 1144 1492 1147 1495
+zoom 31: zoom 31 is outside 0 to 30, or past the top or bottom of the tile tree
+zoom -1: zoom -1 is outside 0 to 30, or past the top or bottom of the tile tree
+NaN: a coordinate is NaN or infinite
+inf: a coordinate is NaN or infinite
+x 4 at zoom 2: tile 2/4/0 is outside the grid of zoom 2
+y -1: tile 2/0/-1 is outside the grid of zoom 2
+zoom 40 quadkey: zoom 40 is outside 0 to 30, or past the top or bottom of the tile tree
+quadkey 2104: quadkey: character 3 is not 0, 1, 2 or 3 (or there are more than 30)
+31 digits: quadkey: character 30 is not 0, 1, 2 or 3 (or there are more than 30)
+parent of 0/0/0: zoom -1 is outside 0 to 30, or past the top or bottom of the tile tree
+children at 30: zoom 31 is outside 0 to 30, or past the top or bottom of the tile tree
+ancestor below: zoom 4 is outside 0 to 30, or past the top or bottom of the tile tree
+key 15/9156: tile key: byte 7 is not where z/x/y expects it
+key a/1/1: tile key: byte 0 is not where z/x/y expects it
+key 1/1/1/: tile key: byte 5 is not where z/x/y expects it
+key 31/0/0: zoom 31 is outside 0 to 30, or past the top or bottom of the tile tree
+key 2/4/0: tile 2/4/0 is outside the grid of zoom 2
+key huge: tile key: byte 14 is not where z/x/y expects it
+empty key: tile key: byte 0 is not where z/x/y expects it
+cap 10: 16 tiles, more than the cap of 10
+west > east: the bounds have west > east or south > north
+NaN box: a coordinate is NaN or infinite
+extent 0: extent 0 is not 1 to 2^20
+random points, failures: 0

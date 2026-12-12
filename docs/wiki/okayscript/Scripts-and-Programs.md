@@ -172,7 +172,7 @@ explains it.
 | C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
 | `unsafe`, pointers | yes | no (the word is ignored, with a note) | |
 | `when` blocks per OS or build | yes | no | |
-| `import` | `import okay.math`, other module files | `import "file.okay" as name`, and the library modules [below](#library-modules-in-scripts); not in the engine | a script accepts `import okay.async` (nothing to load: async is built in); a library module the VM does not have (`import okay.fs`) stops the script at the import, naming the ones it has; any other `import name` is refused |
+| `import` | `import okay.math`, other module files | `import "file.okay" as name` (beside the importing file, then on `OKAYSCRIPT_PATH`: [Projects and Packages](Projects-and-Packages#libraries-outside-the-programs-folder-okayscript_path-and-library_paths)), and the library modules [below](#library-modules-in-scripts); not in the engine | a script accepts `import okay.async` (nothing to load: async is built in); a library module the VM does not have (`import okay.fs`) stops the script at the import, naming the ones it has; any other `import name` is refused |
 | Engine calls (`Okay.Transform`, `on_update` ...) | no | yes, in the engine | `docs/scripting/okay_api.md` |
 | Hot reload while the game runs | no | yes | |
 | Debugger | gdb can follow the stack | breakpoints and stepping in the editor and `--debug` | |

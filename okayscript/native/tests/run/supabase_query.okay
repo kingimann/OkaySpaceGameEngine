@@ -1,0 +1,82 @@
+// okay.supabase's PostgREST query building, with no network. Each expected string was worked out by hand from the
+// PostgREST documentation's examples ("Tables and Views": operators, logical operators, ordering, vertical filtering;
+// "Pagination and Count"; "URL Grammar": reserved characters , . : * ( ) in double quotes, " and \ after a backslash)
+// and RFC 3986 section 2.1 (percent-encoding with upper-case hex; unreserved letters, digits, - . _ ~ kept, and the
+// PostgREST syntax characters ( ) , : * ! kept). Also the client's URL checks: https is refused (okay.http has no TLS
+// yet), and Content-Range totals.
+import okay.supabase
+
+function Show(supabase.Query q) {
+    print(q.Path().AsStr())
+}
+
+function Url(string_view url) {
+    try {
+        supabase.Client c = try supabase.NewClient(url, "key")
+        print($"{url} -> {c.url.AsStr()}")
+    } catch (supabase.SupabaseError e) {
+        print($"{url} -> {supabase.Describe(e).AsStr()}")
+    }
+}
+
+function main() {
+    print("-- operators")
+    Show(supabase.From("people").Lt("age", "13"))
+    Show(supabase.From("people").Gte("age", "18").Is("student", "true"))
+    Show(supabase.From("t").Eq("a", "1").Neq("b", "2").Gt("c", "3").Lte("d", "4"))
+    Show(supabase.From("people").Like("last_name", "O*").ILike("first_name", "*ann*"))
+    Show(supabase.From("t").Is("deleted_at", "null").Not("x", "is", "null"))
+    Show(supabase.From("t").In("id", ["1", "2", "3"]))
+    Show(supabase.From("t").Not("a", "eq", "2"))
+    Show(supabase.From("t").Contains("tags", ["example", "new"]))
+    Show(supabase.From("t").ContainedBy("values", ["1", "2", "3"]))
+    Show(supabase.From("t").Filter("my_tsv", "fts(french)", "amusant").Filter("period", "ov", "[2017-01-01,2017-06-30]"))
+
+    print("-- logic")
+    Show(supabase.From("people").Or([supabase.Condition("age", "lt", "18").AsStr(), supabase.Condition("age", "gt", "21").AsStr()]))
+    string inner = supabase.Negate(supabase.AllOf([supabase.Condition("age", "gte", "11").AsStr(), supabase.Condition("age", "lte", "17").AsStr()]).AsStr())
+    Show(supabase.From("people").Gte("grade", "90").Is("student", "true").Or([supabase.Condition("age", "eq", "14").AsStr(), inner.AsStr()]))
+    Show(supabase.From("t").NotAnd([supabase.Condition("a", "gte", "0").AsStr(), supabase.Condition("a", "lte", "100").AsStr()]))
+    Show(supabase.From("t").And([supabase.ConditionIn("id", ["1", "x,y"]).AsStr(), supabase.AnyOf([supabase.Condition("n", "is", "null").AsStr(), supabase.Condition("s", "like", "*a b*").AsStr(), supabase.Condition("s", "ilike", "O*").AsStr(), supabase.Condition("s", "eq", "O*").AsStr()]).AsStr()]))
+    Show(supabase.From("t").NotOr([supabase.Condition("name", "eq", "Hebdon, John").AsStr()]))
+
+    print("-- select, order, pages")
+    Show(supabase.From("people").Select("first_name,age"))
+    Show(supabase.From("people").Select("fullName:full_name,birthDate:birth_date"))
+    Show(supabase.From("films").Select("title,directors(id,last_name),actors!inner(*)"))
+    Show(supabase.From("people").Select("id,json_data->>blood_type").Eq("json_data->>blood_type", "A-"))
+    Show(supabase.From("people").Order("age", true).Order("height"))
+    Show(supabase.From("people").Order("age", false, supabase.NULLS_FIRST).Order("age", true, supabase.NULLS_LAST))
+    Show(supabase.From("people").Limit(15).Offset(30))
+    Show(supabase.From("employees").OnConflict("name").Columns("source,figure"))
+    Show(supabase.From("people").Select("*").Eq("id", "7").Order("id").Limit(1).Offset(0))
+    Show(supabase.From("Order Items").Lt("Unit Price", "200"))
+    print($"range {supabase.From("t").Range(0, 19).RangeText().AsStr()} | {supabase.From("t").Range(10, -1).RangeText().AsStr()} | {supabase.From("t").RangeText().AsStr()}|")
+    print($"empty query: {supabase.From("t").Path().AsStr()}")
+
+    print("-- encoding")
+    Show(supabase.From("employees").In("name", ["Hebdon,John", "Williams,Mary"]))
+    Show(supabase.From("marks").In("name", ["Quote:\"", "Backslash:\\"]))
+    Show(supabase.From("t").In("v", ["", "null", "NULL", "a b", "(x)", "1.5", "plain", "*"]))
+    Show(supabase.From("t").Eq("name", "a b&c=d+e#f%g?h/i"))
+    Show(supabase.From("t").Eq("q", "it's \"x\" {y} <z> [w] a,b.c:d(e)*!~"))
+    Show(supabase.From("t").Eq("city", "Zürich").Eq("emoji", "😀"))
+    Show(supabase.From("t").Contains("tags", ["a,b", "c}d", "e\\f", "Hello world"]))
+    Show(supabase.From("موارد").Eq("x", "1"))
+    print(supabase.Quote("a\tb").AsStr())
+    print(supabase.Encode("é \u{0}\r\n").AsStr())
+
+    print("-- Content-Range")
+    print($"{supabase.TotalOf("0-24/3573458")} {supabase.TotalOf("0-14/*")} {supabase.TotalOf("*/0")} {supabase.TotalOf("")} {supabase.TotalOf("0-1/x9")} {supabase.TotalOf("0-1/")}")
+
+    print("-- client URLs")
+    Url("http://127.0.0.1:54321")
+    Url("http://localhost:8000/")
+    Url("http://example.com/sb//")
+    Url("https://abcdefgh.supabase.co")
+    Url("HTTPS://abcdefgh.supabase.co")
+    Url("ftp://example.com")
+    Url("http://example.com/?x=1")
+    Url("http://user@example.com")
+    Url("127.0.0.1:54321")
+}

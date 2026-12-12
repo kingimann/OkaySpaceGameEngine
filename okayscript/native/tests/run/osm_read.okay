@@ -1,0 +1,237 @@
+module osm_read
+import okay.osm
+import okay.protobuf
+
+// okay.osm: writing and reading back. Three files, each checked value by value.
+// A: osm.Writer with the default granularity (100 nanodegrees, offsets 0): four dense nodes (negative ids and
+//    coordinates, -90 / 180, a UTF-8 key and value, an empty value), two ways (one with no refs or tags, one with a
+//    UTF-8 value), two relations (members of all three types, an empty role, one with no members). Every coordinate is a
+//    whole number of 100 nanodegrees, so latNano and lonNano come back exactly as given (51.5007 degrees = 51500700000).
+// B: granularity 1000 with lat_offset 123456 and lon_offset -654321: 10000123456 is the offset plus 10000000 steps and
+//    comes back exactly; 128955 is the offset plus 5499 (5.499 steps, rounded to 5: 128456); 120956 is the offset minus
+//    2500 (-2.5 steps, rounded half away from zero to -3: 120456); -20000654321 is the offset minus 20000000 steps.
+// C: a file made by hand with okay.protobuf.Writer and osm.AppendBlob, with what the Writer does not write: a header
+//    with a bbox, the three required features this reader knows, an optional feature, source and the replication fields;
+//    an "OSMIndex" block (an unknown type, skipped); a block with granularity left out (100), a plain Node with Info
+//    (sint64 id -3, lat 515007000 and lon -1246000 steps = 51500700000 and -124600000 nanodegrees; timestamp 1700000000
+//    times date_granularity 1000 = 1700000000000 ms; user_sid 3 = "alice"; visible false), DenseNodes whose lists are
+//    the differences (ids 10, +1, +2 = 10, 11, 13; lat 100, -50, -100 = 100, 50, -50 steps = 10000, 5000, -5000 nano;
+//    lon 0, 7, -7 = 0, 700, 0 nano; keys_vals 6 7 0 | 0 | 1 2 6 7 0; DenseInfo version 1 2 3 (not differences),
+//    timestamp 1000 +1 +1 = 1000000, 1001000, 1002000 ms; changeset 5 +0 +1; uid 7 -7 +8 = 7, 0, 8; user_sid 3 +1 -1 =
+//    alice, bob, alice; visible 1 0 1), a Way with LocationsOnWays (refs and lat/lon as the dense lists above), a
+//    changesets group (skipped) and an unknown field 99 in the block (skipped).
+
+function Line(osm.Element e) -> string {
+    string out = string()
+    match (e.kind) {
+        Node => out.Append($"node {e.id} {e.latNano} {e.lonNano} {e.lat:.9} {e.lon:.9}")
+        Way => {
+            out.Append($"way {e.id} refs")
+            foreach (r in e.refs) {
+                out.Append($" {r}")
+            }
+            for i in 0..e.refLatNano.Length() {
+                out.Append($" @{e.refLatNano[i]},{e.refLonNano[i]}")
+            }
+        }
+        Relation => {
+            out.Append($"relation {e.id} members")
+            foreach (m in e.members) {
+                out.Append($" {m.type}:{m.id}:'{m.role}'")
+            }
+        }
+    }
+    foreach (t in e.tags) {
+        out.Append($" [{t.key}={t.value}]")
+    }
+    if (e.info.present) {
+        out.Append($" info v{e.info.version} t{e.info.timestamp} c{e.info.changeset} u{e.info.uid} '{e.info.user}'")
+        out.Append($" visible {e.info.visible}")
+    }
+    return out
+}
+
+function ReadAll(string_view bytes) throws osm.Error {
+    osm.Reader r = try osm.FromBytes(bytes)
+    ref osm.Header h = r.header
+    print($"header program '{h.writingProgram}' source '{h.source}' required {h.required} optional {h.optional}")
+    if (h.hasBBox) {
+        print($"bbox {h.left} {h.right} {h.top} {h.bottom}")
+    }
+    if (h.replicationSequence != 0) {
+        print($"replication {h.replicationTimestamp} {h.replicationSequence} {h.replicationBaseUrl}")
+    }
+    long n = 0
+    while (try r.Next()) {
+        print(Line(r.element))
+        n++
+    }
+    print($"{n} elements")
+    print(try r.Next())  // still the end
+}
+
+function FileA() -> string {
+    var w = osm.Writer()
+    w.AddOptionalFeature("Sort.Type_then_ID")
+    w.WriteHeader("osm_read test")
+    osm.Tag[2] t1 = [osm.Tag { key = "name", value = "Big Ben" }, osm.Tag { key = "tourism", value = "attraction" }]
+    w.AddNode(1, 51500700000, -124600000, t1)
+    osm.Tag[1] t2 = [osm.Tag { key = "name", value = "Sydney Opera House" }]
+    w.AddNode(-5, -33856800000, 151215300000, t2)
+    List<osm.Tag> none = List<osm.Tag>()
+    w.AddNode(7, 0, 0, none.Items())
+    osm.Tag[2] t3 = [osm.Tag { key = "name:ja", value = "東京" }, osm.Tag { key = "note", value = "" }]
+    w.AddNode(8, -90000000000, 180000000000, t3)
+    long[4] refs = [1, -5, 7, 8]
+    osm.Tag[2] t4 = [osm.Tag { key = "highway", value = "residential" }, osm.Tag { key = "name", value = "Straße" }]
+    w.AddWay(100, refs, t4)
+    List<long> noRefs = List<long>()
+    w.AddWay(101, noRefs.Items(), none.Items())
+    osm.Member[3] members = [
+        osm.Member { type = osm.MemberType.Node, id = 1, role = "label" },
+        osm.Member { type = osm.MemberType.Way, id = 100, role = "outer" },
+        osm.Member { type = osm.MemberType.Relation, id = 201, role = "" }
+    ]
+    osm.Tag[1] t5 = [osm.Tag { key = "type", value = "multipolygon" }]
+    w.AddRelation(200, members, t5)
+    List<osm.Member> noMembers = List<osm.Member>()
+    osm.Tag[1] t6 = [osm.Tag { key = "type", value = "collection" }]
+    w.AddRelation(201, noMembers.Items(), t6)
+    w.Flush()
+    return string(w.AsStr())
+}
+
+function FileB() -> string {
+    var w = osm.Writer(1000, 123456, -654321)
+    w.WriteHeader("osm_read test B")
+    List<osm.Tag> none = List<osm.Tag>()
+    w.AddNode(1, 10000123456, -20000654321, none.Items())
+    w.AddNode(2, 128955, -654321, none.Items())
+    w.AddNode(3, 120956, -654321, none.Items())
+    w.Flush()
+    w.Flush()  // nothing more to write: no empty block
+    return string(w.AsStr())
+}
+
+function FileC() -> string {
+    string file = string()
+    protobuf.Writer h = protobuf.Writer()
+    h.BeginMessage(1)
+    h.SInt64(1, -10000000000)
+    h.SInt64(2, 20000000000)
+    h.SInt64(3, 55000000000)
+    h.SInt64(4, -5000000000)
+    h.EndMessage()
+    h.String(4, "OsmSchema-V0.6")
+    h.String(4, "DenseNodes")
+    h.String(4, "HistoricalInformation")
+    h.String(5, "Has_Metadata")
+    h.String(16, "hand")
+    h.String(17, "made by hand")
+    h.Int64(32, 1700000123)
+    h.Int64(33, 4242)
+    h.String(34, "https://example.org/replication")
+    osm.AppendBlob(ref file, "OSMHeader", h.AsStr())
+    osm.AppendBlob(ref file, "OSMIndex", "anything at all")
+
+    protobuf.Writer b = protobuf.Writer()
+    b.BeginMessage(1)
+    string_view[8] table = ["", "amenity", "cafe", "alice", "bob", "role", "name", "Café"]
+    foreach (s in table) {
+        b.Bytes(1, s)
+    }
+    b.EndMessage()
+    b.UInt64(99, 12345)
+    // a group of plain nodes
+    b.BeginMessage(2)
+    b.BeginMessage(1)
+    b.SInt64(1, -3)
+    unsigned int[1] k1 = [1]
+    unsigned int[1] v1 = [2]
+    b.PackedUInt32(2, k1)
+    b.PackedUInt32(3, v1)
+    b.BeginMessage(4)
+    b.Int32(1, 3)
+    b.Int64(2, 1700000000)
+    b.Int64(3, 42)
+    b.Int32(4, 7)
+    b.UInt32(5, 3)
+    b.Bool(6, false)
+    b.EndMessage()
+    b.SInt64(8, 515007000)
+    b.SInt64(9, -1246000)
+    b.EndMessage()
+    b.EndMessage()
+    // a group of dense nodes
+    b.BeginMessage(2)
+    b.BeginMessage(2)
+    long[3] ids = [10, 1, 2]
+    long[3] lats = [100, -50, -100]
+    long[3] lons = [0, 7, -7]
+    b.PackedSInt64(1, ids)
+    b.BeginMessage(5)
+    int[3] versions = [1, 2, 3]
+    long[3] times = [1000, 1, 1]
+    long[3] changesets = [5, 0, 1]
+    int[3] uids = [7, -7, 8]
+    int[3] users = [3, 1, -1]
+    int[3] visible = [1, 0, 1]
+    b.PackedInt32(1, versions)
+    b.PackedSInt64(2, times)
+    b.PackedSInt64(3, changesets)
+    b.PackedSInt32(4, uids)
+    b.PackedSInt32(5, users)
+    b.PackedInt32(6, visible)
+    b.EndMessage()
+    b.PackedSInt64(8, lats)
+    b.PackedSInt64(9, lons)
+    unsigned int[9] kv = [6, 7, 0, 0, 1, 2, 6, 7, 0]
+    b.PackedUInt32(10, kv)
+    b.EndMessage()
+    b.EndMessage()
+    // a group with a way that has its nodes' places
+    b.BeginMessage(2)
+    b.BeginMessage(3)
+    b.Int64(1, 300)
+    unsigned int[1] k2 = [6]
+    unsigned int[1] v2 = [7]
+    b.PackedUInt32(2, k2)
+    b.PackedUInt32(3, v2)
+    b.PackedSInt64(8, ids)
+    b.PackedSInt64(9, lats)
+    b.PackedSInt64(10, lons)
+    b.EndMessage()
+    b.EndMessage()
+    // a changesets group (not read)
+    b.BeginMessage(2)
+    b.BeginMessage(5)
+    b.Int64(1, 77)
+    b.EndMessage()
+    b.EndMessage()
+    osm.AppendBlob(ref file, "OSMData", b.AsStr())
+    return file
+}
+
+function main() {
+    string a = FileA()
+    string b = FileB()
+    string c = FileC()
+    foreach (bytes in [a.AsStr(), b.AsStr(), c.AsStr()]) {
+        try {
+            try ReadAll(bytes)
+        } catch (osm.Error e) {
+            print(osm.Describe(e))
+        }
+    }
+    // Element.Get, and the views of a tag kept as a copy past Next
+    try {
+        osm.Reader r = try osm.FromBytes(a.AsStr())
+        try r.Next()
+        string kept = string(r.element.Get("tourism") ?? "none")
+        print(r.element.Get("missing") ?? "none")
+        try r.Next()
+        print($"{kept} then {r.element.Get("name") ?? "none"}")
+    } catch (osm.Error e) {
+        print(osm.Describe(e))
+    }
+}

@@ -1,0 +1,33 @@
+u4pruydqqvj
+u
+u4
+ezs42
+ezs42e44yx96
+s
+7
+zzz
+000
+[0.0, 0.0, 45.0, 45.0] centre (22.500000, 22.500000)
+[-180.0, -90.0, -135.0, -45.0] centre (-157.500000, -67.500000)
+[0.0, 0.0, 45.0, 45.0] centre (22.500000, 22.500000)
+[-5.625, 42.5830078125, -5.5810546875, 42.626953125] centre (-5.603027, 42.604980)
+[10.407439023256302, 57.649109959602356, 10.40744036436081, 57.64911130070686] centre (10.407440, 57.649111)
+contains the example point: true
+around s: [u, v, t, m, k, 7, e, g]
+around 0: [2, 3, 1, p, r]
+ezs42: east ezs43 north ezs48 west ezefr back ezs42
+s: 8 east (wraps to itself) s, 3 west 9, 2 north none, 1 north of the top row none
+error: latitude or longitude out of range
+error: latitude or longitude out of range
+error: latitude or longitude out of range
+error: precision 0 is outside 1 to 12
+error: precision 13 is outside 1 to 12
+error: empty geohash
+error: character 5 is not a geohash digit
+error: character 5 is not a geohash digit
+error: character 1 is not a geohash digit
+error: character 5 is not a geohash digit
+error: geohash of 13 characters is longer than 12
+error: character 3 is not a geohash digit
+error: empty geohash
+round trips that failed: 0

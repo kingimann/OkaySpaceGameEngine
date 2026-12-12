@@ -913,4 +913,22 @@ void InstallDataModules(Interpreter& in) {
     libmod::InstallToml(in);
 }
 
+bool ReadTomlDocument(const std::string& text, Value& out, std::string& error) {
+    try {
+        out = libmod::TomlRead(text);
+        return true;
+    } catch (const ThrownError<Value>& e) {
+        auto m = e.value.AsMap();
+        error.clear();
+        if (m) {
+            if (m->count("line")) error = "line " + (*m)["line"].AsString();
+            if (m->count("column")) error += ", column " + (*m)["column"].AsString();
+            error += ": " + (*m)["reason"].AsString();
+        } else {
+            error = e.what();
+        }
+        return false;
+    }
+}
+
 } // namespace okayscript

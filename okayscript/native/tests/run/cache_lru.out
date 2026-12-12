@@ -1,0 +1,33 @@
+c b a
+1
+a c b
+true
+d a c
+false
+c d a
+30
+true
+e c d
+-1
+true
+false
+e c
+g f e
+hits 2 misses 1 evictions 3 length 3 of 3
+true
+g f e
+0
+
+h
+one
+gone
+false
+three again
+two
+2
+2
+1
+expirations 4 hits 3 misses 1
+49
+false
+64

@@ -3,7 +3,9 @@
 //   - Semantic Versioning 2.0.0 (semver.org) for MAJOR.MINOR.PATCH and its order (pre-release tags are not taken yet);
 //   - IEEE Std 1003.1 (POSIX), the pax/ustar interchange format, for the package archive (header fields, octal numbers,
 //     the checksum of the header with its own field as spaces, the 512-byte blocks and the two zero blocks at the end);
-//   - CRC-32 is okayscript's own (BytecodeFile.hpp).
+//   - CRC-32 is okayscript's own (BytecodeFile.hpp); SHA-256 is libsodium's crypto_hash_sha256, loaded while the command
+//     runs (libsodium's documentation, "Hashing" / "SHA-2"; the dlopen(3) and LoadLibraryA manual pages), the way okay.crypto
+//     loads it: no cryptography of our own (CLAUDE.md rule 18).
 #include "Project.hpp"
 
 #include "Format.hpp"
@@ -24,6 +26,12 @@
 #include <set>
 #include <sstream>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 namespace okayscript {
 namespace native {
 namespace {
@@ -37,6 +45,58 @@ const char kPathSeparator = ';';
 #else
 const char kPathSeparator = ':';
 #endif
+
+// ---- SHA-256 from libsodium -----------------------------------------------------------------------------------------
+
+// The SHA-256 of `data` as 64 lower-case hex digits, from libsodium loaded on first use (Linux libsodium.so.26, .so.23,
+// libsodium.so; Windows libsodium.dll), as okay.crypto finds it. False with `why` when libsodium cannot be loaded.
+bool Sha256Hex(const std::string& data, std::string& hex, std::string& why) {
+    using InitFn = int (*)();
+    using HashFn = int (*)(unsigned char*, const unsigned char*, unsigned long long);
+    static HashFn hash = nullptr;
+    static std::string failure;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        void* init = nullptr;
+        void* fn = nullptr;
+#ifdef _WIN32
+        if (HMODULE lib = LoadLibraryA("libsodium.dll")) {
+            init = reinterpret_cast<void*>(GetProcAddress(lib, "sodium_init"));
+            fn = reinterpret_cast<void*>(GetProcAddress(lib, "crypto_hash_sha256"));
+        }
+        const char* names = "libsodium.dll";
+#else
+        for (const char* name : {"libsodium.so.26", "libsodium.so.23", "libsodium.so"})
+            if (void* lib = dlopen(name, RTLD_NOW | RTLD_LOCAL)) {
+                init = dlsym(lib, "sodium_init");
+                fn = dlsym(lib, "crypto_hash_sha256");
+                break;
+            }
+        const char* names = "libsodium.so.26, libsodium.so.23 or libsodium.so";
+#endif
+        if (!init || !fn) {
+            failure = std::string("libsodium is not installed (looked for ") + names + ")";
+        } else if (reinterpret_cast<InitFn>(init)() < 0) {
+            failure = "libsodium did not start (sodium_init)";
+        } else {
+            hash = reinterpret_cast<HashFn>(fn);
+        }
+    }
+    if (!hash) {
+        why = failure;
+        return false;
+    }
+    unsigned char out[32];
+    hash(out, reinterpret_cast<const unsigned char*>(data.data()), data.size());
+    static const char* digits = "0123456789abcdef";
+    hex.clear();
+    for (unsigned char b : out) {
+        hex += digits[b >> 4];
+        hex += digits[b & 15];
+    }
+    return true;
+}
 
 // ---- small helpers --------------------------------------------------------------------------------------------------
 
@@ -624,6 +684,7 @@ struct Locked {
     std::string name, version, source;
     unsigned long long size = 0;
     std::string crc32;
+    std::string sha256;
 };
 
 struct Resolved {
@@ -653,7 +714,8 @@ bool LoadLock(const fs::path& root, std::map<std::string, Locked>& lock, std::st
         Locked l;
         std::string size;
         if (!TakeString(t, "name", l.name, why, "package") || !TakeString(t, "version", l.version, why, "package") ||
-            !TakeString(t, "source", l.source, why, "package") || !TakeString(t, "crc32", l.crc32, why, "package")) {
+            !TakeString(t, "source", l.source, why, "package") || !TakeString(t, "crc32", l.crc32, why, "package") ||
+            !TakeString(t, "sha256", l.sha256, why, "package")) {
             error = std::string(kLockFile) + ": " + why;
             return false;
         }
@@ -666,16 +728,21 @@ bool LoadLock(const fs::path& root, std::map<std::string, Locked>& lock, std::st
 
 std::string LockText(const std::map<std::string, Resolved>& packages) {
     std::string s = "# Written by `okayscript fetch`; keep it with the project so every build gets the same packages.\n"
-                    "# crc32 catches an archive that changed by accident; it is not a security check (SHA-256 waits on\n"
-                    "# the cryptography module).\nversion = 1\n";
+                    "# sha256 (libsodium) is each archive's checksum; crc32, written only where libsodium was missing,\n"
+                    "# catches an archive that changed by accident and is not a security check.\nversion = 1\n";
     for (const auto& kv : packages) {
         const Resolved& r = kv.second;
         s += "\n[[package]]\nname = " + Quoted(r.name) + "\nversion = " + Quoted(r.version) + "\nsource = " +
              Quoted(r.source) + "\n";
-        if (!r.archiveBytes.empty())
-            s += "size = " + std::to_string(r.archiveBytes.size()) + "\ncrc32 = " +
-                 Quoted(Hex32(Crc32(reinterpret_cast<const unsigned char*>(r.archiveBytes.data()), r.archiveBytes.size()))) +
-                 "\n";
+        if (!r.archiveBytes.empty()) {
+            s += "size = " + std::to_string(r.archiveBytes.size()) + "\n";
+            std::string hex, why;
+            if (Sha256Hex(r.archiveBytes, hex, why))
+                s += "sha256 = " + Quoted(hex) + "\n";
+            else
+                s += "crc32 = " + Quoted(Hex32(Crc32(reinterpret_cast<const unsigned char*>(r.archiveBytes.data()),
+                                                     r.archiveBytes.size()))) + "\n";
+        }
         if (!r.needs.empty()) {
             s += "dependencies = [";
             for (std::size_t i = 0; i < r.needs.size(); ++i) s += (i ? ", " : "") + Quoted(r.needs[i]);
@@ -850,12 +917,28 @@ private:
             }
             // the lock: the same version from the same place must have the same bytes
             auto l = lock_.find(d.name);
-            if (l != lock_.end() && l->second.source == r.source && l->second.version == dp.version && !l->second.crc32.empty()) {
-                const std::string crc = Hex32(Crc32(reinterpret_cast<const unsigned char*>(r.archiveBytes.data()), r.archiveBytes.size()));
-                if (crc != l->second.crc32 || l->second.size != r.archiveBytes.size()) {
+            if (l != lock_.end() && l->second.source == r.source && l->second.version == dp.version) {
+                // a recorded SHA-256 is checked with SHA-256 only (never with something weaker); an older CRC-32 lock with
+                // CRC-32 until the lock is written again
+                std::string got, want, kind;
+                if (!l->second.sha256.empty()) {
+                    kind = "sha256";
+                    want = l->second.sha256;
+                    std::string why;
+                    if (!Sha256Hex(r.archiveBytes, got, why)) {
+                        error = "package " + d.name + ": okayscript.lock records its SHA-256, and " + why +
+                                ", so it cannot be checked (install libsodium)";
+                        return false;
+                    }
+                } else if (!l->second.crc32.empty()) {
+                    kind = "crc32";
+                    want = l->second.crc32;
+                    got = Hex32(Crc32(reinterpret_cast<const unsigned char*>(r.archiveBytes.data()), r.archiveBytes.size()));
+                }
+                if (!kind.empty() && (got != want || l->second.size != r.archiveBytes.size())) {
                     error = "package " + d.name + " " + dp.version + " is not the archive okayscript.lock recorded (" + file +
-                            " changed: size " + std::to_string(r.archiveBytes.size()) + ", crc32 " + crc + "; locked size " +
-                            std::to_string(l->second.size) + ", crc32 " + l->second.crc32 + ")";
+                            " changed: size " + std::to_string(r.archiveBytes.size()) + ", " + kind + " " + got +
+                            "; locked size " + std::to_string(l->second.size) + ", " + kind + " " + want + ")";
                     return false;
                 }
             }
@@ -964,9 +1047,15 @@ bool PrepareProject(const Project& p, bool update, bool verbose, std::string& er
         const std::string text = LockText(packages);
         std::string old;
         const bool had = ReadBytes(p.root / kLockFile, old);
-        if ((had || !p.deps.empty()) && old != text && !WriteBytes(p.root / kLockFile, text)) {
-            error = "can't write " + (p.root / kLockFile).generic_string();
-            return false;
+        if ((had || !p.deps.empty()) && old != text) {
+            if (!WriteBytes(p.root / kLockFile, text)) {
+                error = "can't write " + (p.root / kLockFile).generic_string();
+                return false;
+            }
+            std::string hex, why;
+            if (text.find("\ncrc32 = ") != std::string::npos && !Sha256Hex(std::string(), hex, why))
+                std::cerr << "okayscript: warning: " << why << ", so okayscript.lock records CRC-32 (an accident check, not a "
+                             "security check) instead of SHA-256\n";
         }
     }
     if (verbose) {

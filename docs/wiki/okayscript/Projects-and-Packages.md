@@ -15,7 +15,7 @@ Status of each part (the full list with the reasons is in the repository's `docs
 | Templates `webapp`, `desktop`, `mobile`, `game`, `system` | **Planned**: each waits on a capability (below) |
 | The project file and the project commands | **Implemented** (Linux x86-64 tested; Windows unverified) |
 | `okayscript bench` and `okay.bench` | **Implemented** (Linux x86-64 tested; Windows unverified) |
-| Dependencies by path, by archive and from a folder registry; versions; `okayscript.lock` | **Experimental**: tested, but the lock's checksum is CRC-32 (an accident check, not a security check) until SHA-256 comes with the cryptography module |
+| Dependencies by path, by archive and from a folder registry; versions; `okayscript.lock` with SHA-256 | **Implemented** (Linux x86-64 tested; Windows unverified). SHA-256 comes from libsodium, loaded while the command runs; without libsodium the lock falls back to CRC-32, which is not a security check |
 | A hosted registry | **Planned**: our own storage (never GitHub); waits on the owner's go-ahead |
 | `okayscript repl` | **Experimental**: on the script VM, not the native compiler |
 
@@ -251,8 +251,8 @@ $ okayscript add geometry --version "^0.1"
 added geometry = "^0.1"
 $ cat okayscript.lock
 # Written by `okayscript fetch`; keep it with the project so every build gets the same packages.
-# crc32 catches an archive that changed by accident; it is not a security check (SHA-256 waits on
-# the cryptography module).
+# sha256 (libsodium) is each archive's checksum; crc32, written only where libsodium was missing,
+# catches an archive that changed by accident and is not a security check.
 version = 1
 
 [[package]]
@@ -260,7 +260,7 @@ name = "geometry"
 version = "0.1.0"
 source = "registry:../registry"
 size = 4096
-crc32 = "d1740290"
+sha256 = "63c4cd4e53a4add3d14ac7a126115749b7d32b364704708f0775c5bf2a71c569"
 $ okayscript fetch
 shapes 0.1.0
   geometry 0.1.0  registry:../registry
@@ -268,16 +268,20 @@ shapes 0.1.0
 
 Keep `okayscript.lock` with the project. While a locked version still meets the requirement it is used again, even
 when the registry has a newer one; `okayscript fetch --update` picks the newest allowed versions. An archive whose size
-or CRC-32 is not what the lock recorded is refused:
+or SHA-256 is not what the lock recorded is refused:
 
 ```text
-okayscript: package geometry 0.2.0 is not the archive okayscript.lock recorded (... changed: size 4097, crc32 ...;
-locked size 4096, crc32 ...)
+okayscript: package geometry 0.2.0 is not the archive okayscript.lock recorded (... changed: size 4097, sha256 ...;
+locked size 4096, sha256 ...)
 ```
 
-CRC-32 catches an archive that changed by accident. It does **not** protect against someone who changes an archive on
-purpose: that needs SHA-256, which waits on the cryptography module (our own cryptography is not allowed; libsodium will
-be used). Use registries and archives you trust.
+The SHA-256 comes from libsodium (the vetted library the engine uses too), loaded while the command runs, the way
+[okay.crypto](Standard-Library-Reference) loads it; OkayScript has no cryptography of its own. Where libsodium is not
+installed (Linux: `libsodium.so.26` or `.so.23`; Windows: `libsodium.dll` beside the program or on `PATH`), the lock
+records CRC-32 instead and the command warns: CRC-32 catches an archive that changed by accident, but **not** one changed
+on purpose. A lock that records a SHA-256 is never checked with anything weaker: without libsodium such a project's
+command stops and says to install it. A lock written with CRC-32 is checked with CRC-32 and gets SHA-256 the next time it
+is written with libsodium present. Packages are not signed yet, so use registries and archives you trust.
 
 A package that comes from a registry or an archive may only depend on registry packages (a path in it would mean
 nothing on another machine). The same package asked for by path in one place and from the registry in another is
@@ -373,7 +377,7 @@ Programs](Scripts-and-Programs#what-works-where).
 
 ## Not done yet
 
-- SHA-256 in the lock file and signed packages (waits on the cryptography module, libsodium).
+- Signed packages (libsodium signatures, after a hosted registry).
 - A hosted registry (waits on the owner's go-ahead), and with it `okayscript search`.
 - Pre-release versions (`1.0.0-beta.1`), workspaces with several projects.
 - The templates in the second table above.

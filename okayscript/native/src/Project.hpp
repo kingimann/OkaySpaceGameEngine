@@ -20,9 +20,10 @@
 //   okayscript publish [--registry folder]   pack, then put it in a folder registry (a version is never replaced)
 //
 // The lock file `okayscript.lock` records each package's version, where it came from, and for an archive its size and
-// CRC-32. The CRC-32 catches an archive that changed by accident; it is NOT a security check: SHA-256 waits on the
-// cryptography module (CLAUDE.md rule 18: no cryptography of our own). The hosted registry (our own Supabase storage,
-// rule 19b) waits on the owner's go-ahead; registries are folders today.
+// SHA-256, from libsodium loaded while the command runs, as okay.crypto loads it (CLAUDE.md rule 18: no cryptography of
+// our own). Where libsodium is not installed it records CRC-32 instead, with a warning: that catches an archive that
+// changed by accident and is NOT a security check. A lock with a SHA-256 is only ever checked with SHA-256. The hosted
+// registry (our own Supabase storage, rule 19b) waits on the owner's go-ahead; registries are folders today.
 #include <functional>
 #include <string>
 #include <vector>

@@ -167,7 +167,8 @@ here=app
 run "add --version ^0.1" 0 'added p_library = "^0.1"' "$OK" add p_library --version "^0.1"
 run "the registry's 0.1.0" 0 'version = "0.1.0"' cat okayscript.lock
 run "a registry dependency runs" 0 "3.0" "$OK" run
-run "the lock has a crc32" 0 'crc32 = "' cat okayscript.lock
+run "the lock has a SHA-256 (libsodium)" 0 'sha256 = "' cat okayscript.lock
+grep -Eq '^sha256 = "[0-9a-f]{64}"$' "$tmp/app/okayscript.lock" && ok || bad "the lock's sha256 is not 64 hex digits"
 run "add --version >=0.1 keeps the locked 0.1.0" 0 "added" "$OK" add p_library --version ">=0.1"
 run "still 0.1.0" 0 'version = "0.1.0"' cat okayscript.lock
 run "fetch --update takes 0.2.0" 0 "p_library 0.2.0" "$OK" fetch --update
@@ -178,6 +179,7 @@ cp reg/p_library/p_library-0.2.0.tar saved.tar
 printf 'x' >> reg/p_library/p_library-0.2.0.tar
 here=app
 run "a changed archive is refused" 2 "is not the archive okayscript.lock recorded" "$OK" build
+run "it is refused by its SHA-256" 2 ", sha256 " "$OK" build
 here=.
 cp saved.tar reg/p_library/p_library-0.2.0.tar
 # a dependency of a dependency, through the registry; and requirements no version meets

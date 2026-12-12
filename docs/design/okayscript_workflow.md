@@ -25,8 +25,8 @@ What existed, and was reused rather than written again:
 | The engine's export and packaging | `editor/BuildGame.cpp` and the launcher's publishing | games made in OkayEngine; not used for OkayScript programs |
 
 Not there at all: a project file, templates, a project-wide build, a benchmark runner, packages of any kind, a lock
-file, a registry, a REPL. No SHA-256 is reachable from the `okayscript` command (the engine's comes from libsodium or
-`okay::crypto`, neither linked into it; rule 18 forbids writing our own).
+file, a registry, a REPL. No SHA-256 was reachable from the `okayscript` command (the engine's comes from libsodium or
+`okay::crypto`, neither linked into it; rule 18 forbids writing our own); it now loads libsodium at run time.
 
 ## 2. Decisions
 
@@ -42,8 +42,9 @@ file, a registry, a REPL. No SHA-256 is reachable from the `okayscript` command 
   (`src/x.okay`, `module p.x`). The import search gained a project step (`SetPackagePaths`).
 - **Archives are POSIX ustar**, written deterministically (no times, no owners, sorted), read with path checks (no
   absolute paths, no `..`, files and folders only).
-- **The lock file records size and CRC-32**, clearly labelled as not a security check. SHA-256 replaces it when the
-  cryptography module (libsodium, the systems session) is linked into the command.
+- **The lock file records size and SHA-256**, from libsodium loaded while the command runs (the same design as
+  okay.crypto, PR #1757: nothing linked, rule 18). Without libsodium it records CRC-32 and warns; a SHA-256 lock is never
+  checked with anything weaker. (The first version had CRC-32 only, before okay.crypto showed the way to load libsodium.)
 - **Registries are folders now.** A hosted registry must be our own storage (rule 19b: never GitHub), like the
   engine's downloads; it needs the owner's go-ahead (cost, accounts, moderation of what is published).
 - **Templates are real files** in `okayscript/templates/<name>/`, embedded into the compiler by `build.sh` (like the
@@ -81,7 +82,7 @@ x86-64. Nothing here was run on Windows or macOS.
 | Package manager: path dependencies (11) | Tested and functional | `add --path`, transitive dependencies, conflicts reported |
 | Package manager: archive dependencies (11) | Tested and functional | ustar archives, path checks, `add --archive` |
 | Package manager: versions and resolution (11) | Tested and functional | semver requirements `^ ~ = >= > <= < *`, one version per package, the newest allowed, the lock kept until `--update` |
-| Lock file (11) | Partially implemented | versions and sources recorded and kept; integrity is CRC-32 only (an accident check); SHA-256 waits on the crypto module |
+| Lock file (11) | Tested and functional | versions, sources, size and SHA-256 (libsodium); refuses a changed archive; CRC-32 fallback with a warning where libsodium is missing (that fallback is not tested: libsodium is installed here) |
 | Package registry: client and folder registries (11) | Tested and functional | `publish` (immutable versions), `fetch` from a folder |
 | Package registry: hosted (11) | Not implemented | our own Supabase storage; needs the owner's go-ahead |
 | Package signatures (11) | Not implemented | libsodium signatures, after SHA-256 |
@@ -94,7 +95,7 @@ x86-64. Nothing here was run on Windows or macOS.
 
 ## 4. Next steps, in order
 
-1. SHA-256 in the lock file once the crypto module is linked into `okayscript` (replace `crc32`, keep `size`).
+1. Signed packages (libsodium signatures), with the hosted registry.
 2. The waiting templates, each when its library lands (webapp, desktop, game, mobile), with tests in `run_project.sh`.
 3. A hosted registry on our own storage, after the owner's go-ahead; then `okayscript search`.
 4. Workspaces, pre-release versions.

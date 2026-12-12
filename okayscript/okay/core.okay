@@ -1351,6 +1351,12 @@ unsafe function PanicStart() {
 // the engine logs them and writes its crash report. The hook gets the failed check's message, file, line and column
 // (the full text with its numbers has already gone to standard error). If the hook returns, the process ends as
 // without it; it may also end the process itself.
+// wasm32 (docs/design/okayscript_wasm.md): a module has no trace table, but the JavaScript engine knows the stack;
+// the loader prints its WebAssembly frames, the module's own function names, as "  at <function>" lines.
+when arch == wasm32 {
+    extern "C" function okay_wasm_trace()
+}
+
 when panic_hook {
     extern "C" function okayscript_panic(ptr<unsigned char> message, unsigned long messageLength, ptr<unsigned char> file,
                                      unsigned long fileLength, long line, long column)
@@ -1456,6 +1462,9 @@ when freestanding {
                 ErrStr(":")
                 ErrNumber(site[5] as long, true)
                 ErrStr("\n")
+                when arch == wasm32 {
+                    okay_wasm_trace()
+                }
                 when panic_hook {
                     if (shape == 7) {
                         okayscript_panic(a as ptr<unsigned char>, b as unsigned long, site[2] as ptr<unsigned char>, site[3],

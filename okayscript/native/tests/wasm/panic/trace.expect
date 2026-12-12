@@ -1,0 +1,5 @@
+panic: index out of bounds (index 6, length 3)
+  at trace.okay:8:13
+  at tracer.Inner
+  at tracer.Outer
+  at main

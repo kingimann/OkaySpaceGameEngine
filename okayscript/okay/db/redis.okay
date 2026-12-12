@@ -1,0 +1,1213 @@
+module okay.db.redis
+import okay.db
+import okay.net
+
+// okay.db.redis: a client for Redis (and servers that speak its protocol). Redis is not an SQL database, so this is not
+// a db.Driver: it is its own Client in the okay.db family, and its failures are db.DbError (an error reply is
+// db.DbError.Query with the error's first word as the code: "ERR", "WRONGTYPE", "NOAUTH" ...).
+// A command is sent as an array of bulk strings, each with its byte count before it, so a key or a value is never put
+// into command text: any bytes (spaces, line breaks, zeros) go through as they are, and a value cannot turn into
+// another command. Replies are read by Reader, which takes the bytes as they come (any split, one byte at a time is
+// fine) and gives each reply once all of it has come: RESP2 (simple strings, errors, integers, bulk strings, arrays,
+// the two nulls) and RESP3 (null, double, boolean, big number, blob error, verbatim string, map, set, push, attributes,
+// which are read and dropped, and the streamed strings and aggregates).
+// On top: typed calls for the common commands, pipelines (many commands sent at once, the replies read after),
+// MULTI/EXEC transactions, and publish/subscribe with NextMessage.
+// AUTH sends the password as it is, as the protocol does (no hashing, so no cryptography here); use it only on a network
+// you trust, as Redis's own documentation says (TLS waits for the crypto module).
+// Our own code, written from the "Redis serialization protocol specification" (RESP2 and RESP3, redis.io) and the
+// command pages of redis.io for each command wrapped here (GET, SET, DEL, EXISTS, INCR, INCRBY, EXPIRE, TTL, HSET, HGET,
+// HGETALL, LPUSH, RPUSH, LPOP, RPOP, LRANGE, SADD, SMEMBERS, SISMEMBER, PUBLISH, SUBSCRIBE, PSUBSCRIBE, UNSUBSCRIBE,
+// PUNSUBSCRIBE, PING, SELECT, AUTH, HELLO, MULTI, EXEC, DISCARD, WATCH, UNWATCH) and "Redis Pub/Sub".
+
+// The protocol's limits: a bulk string holds at most 512 MB; deeper nesting than kMaxDepth is refused (a reply that deep
+// is broken or hostile); a header line longer than kMaxLine without its CRLF is refused.
+public const unsigned long kMaxBulk = 536870912
+public const unsigned long kMaxDepth = 256
+public const unsigned long kMaxLine = 1048576
+
+// ---- replies
+
+// One reply of the server. Error keeps the error's first word (its kind, "ERR", "WRONGTYPE") apart from the rest. Map
+// keeps keys and values one after the other (key, value, key, value), in the order the server sent them. Null is
+// RESP2's null bulk string and null array and RESP3's null.
+public enum Reply {
+    Simple(string text),
+    Error(string code, string message),
+    Integer(long v),
+    Bulk(string bytes),
+    Null,
+    Array(List<Reply> items),
+    Map(List<Reply> pairs),
+    Set(List<Reply> items),
+    Double(double v),
+    Boolean(bool v),
+    BigNumber(string digits),
+    Verbatim(string format, string text),
+    Push(List<Reply> items)
+}
+
+// The text of a simple string, bulk string, verbatim string or big number; None for Null and every other kind.
+public function TextOf(Reply r) -> string? {
+    match (r) {
+        Simple(t) => return Optional<string>.Has(t.Copy())
+        Bulk(b) => return Optional<string>.Has(b.Copy())
+        Verbatim(f, t) => return Optional<string>.Has(t.Copy())
+        BigNumber(d) => return Optional<string>.Has(d.Copy())
+        _ => return Optional<string>.None
+    }
+}
+
+public function IsNullReply(Reply r) -> bool {
+    match (r) {
+        Null => return true
+        _ => return false
+    }
+}
+
+// The reply as text for messages, logs and tests: +OK, -ERR message, :12, "bytes" (with \r \n \t \" \\ and \xNN for the
+// other bytes outside 32..126), (nil), [a, b], {k: v}, ~[set], ,1.5, #t, (123 big, =txt:"text", >[push].
+public function Show(Reply r) -> string {
+    string out = string("")
+    AppendShown(ref out, r)
+    return out
+}
+
+public function AppendShown(ref string out, Reply r) {
+    match (r) {
+        Simple(t) => {
+            out.Append("+")
+            out.Append(t.AsStr())
+        }
+        Error(c, m) => {
+            out.Append("-")
+            out.Append(c.AsStr())
+            if (m.Length() > 0) {
+                out.Append(" ")
+                out.Append(m.AsStr())
+            }
+        }
+        Integer(n) => {
+            out.Append(":")
+            out.AppendI64(n)
+        }
+        Bulk(b) => AppendQuoted(ref out, b.AsStr())
+        Null => out.Append("(nil)")
+        Array(items) => AppendItems(ref out, "[", items, "]", false)
+        Map(pairs) => AppendItems(ref out, "{", pairs, "}", true)
+        Set(items) => AppendItems(ref out, "~[", items, "]", false)
+        Double(d) => {
+            out.Append(",")
+            out.AppendF64(d)
+        }
+        Boolean(b) => out.Append(if (b) "#t" else "#f")
+        BigNumber(d) => {
+            out.Append("(")
+            out.Append(d.AsStr())
+        }
+        Verbatim(f, t) => {
+            out.Append("=")
+            out.Append(f.AsStr())
+            out.Append(":")
+            AppendQuoted(ref out, t.AsStr())
+        }
+        Push(items) => AppendItems(ref out, ">[", items, "]", false)
+    }
+}
+
+function AppendItems(ref string out, string_view open, List<Reply> items, string_view close, bool pairs) {
+    out.Append(open)
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        if (i > 0) {
+            out.Append(if (pairs && i % 2 == 1) ": " else ", ")
+        }
+        AppendShown(ref out, items.Get(i))
+    }
+    out.Append(close)
+}
+
+function AppendQuoted(ref string out, string_view b) {
+    out.PushByte(34)
+    for (unsigned long i = 0; i < b.length; i++) {
+        unsigned char c = b[i]
+        if (c == 13) {
+            out.Append("\\r")
+        } else if (c == 10) {
+            out.Append("\\n")
+        } else if (c == 9) {
+            out.Append("\\t")
+        } else if (c == 34 || c == 92) {
+            out.PushByte(92)
+            out.PushByte(c)
+        } else if (c < 32 || c > 126) {
+            out.Append("\\x")
+            out.AppendHex(c as unsigned long, 2, false)
+        } else {
+            out.PushByte(c)
+        }
+    }
+    out.PushByte(34)
+}
+
+// ---- writing commands
+
+// A command as RESP sends it: *<count>CRLF, then each argument as $<bytes>CRLF<the bytes>CRLF. Any bytes may be in an
+// argument; nothing is escaped or looked at.
+public function AppendCommand(ref string out, string_view[] args) {
+    AppendCount(ref out, args.length)
+    foreach (a in args) {
+        AppendBulk(ref out, a)
+    }
+}
+
+// The same for arguments in a List<string>.
+public function AppendCommandList(ref string out, List<string> args) {
+    AppendCount(ref out, args.Length())
+    for (unsigned long i = 0; i < args.Length(); i++) {
+        AppendBulk(ref out, args.Get(i).AsStr())
+    }
+}
+
+function AppendCount(ref string out, unsigned long n) {
+    out.Append("*")
+    out.AppendU64(n)
+    out.Append("\r\n")
+}
+
+function AppendBulk(ref string out, string_view a) {
+    out.Append("$")
+    out.AppendU64(a.length)
+    out.Append("\r\n")
+    out.Append(a)
+    out.Append("\r\n")
+}
+
+// ---- reading replies
+
+// The kinds of an aggregate that is still being read.
+const int kArray = 0
+const int kMap = 1
+const int kSet = 2
+const int kPush = 3
+const int kAttribute = 4
+const int kStreamText = 5
+
+// An aggregate being read: its kind, how many items are still to come (-1: a streamed one, ended by "."), and where its
+// items start on the Reader's stack of finished values.
+struct Frame {
+    internal int kind
+    internal long left
+    internal unsigned long first
+}
+
+// Reads replies from bytes as they come. Feed gives it bytes (any amount, split anywhere); Next gives the next whole
+// reply, or None when its bytes have not all come yet (what came is kept, and an aggregate's finished items are not
+// read again). A reply that breaks the protocol throws db.DbError.Protocol; after that the Reader is not usable.
+public struct Reader {
+    internal string buf      // bytes not yet read are buf[at..]
+    internal unsigned long at
+    List<Frame> frames       // the aggregates being read, the innermost last
+    List<Reply> done         // finished items of those aggregates, in order
+    string streamed          // a streamed string's chunks so far
+
+    public constructor() {
+        buf = string("")
+        at = 0
+        frames = List<Frame>()
+        done = List<Reply>()
+        streamed = string("")
+    }
+
+    public function Feed(ref this, string_view bytes) {
+        buf.Append(bytes)
+    }
+    // How many bytes have come and are not part of a reply given yet.
+    public function Buffered(this) -> unsigned long {
+        return buf.Length() - at
+    }
+    // Whether a reply is partly read (an aggregate's items, or bytes of the next reply, are waiting).
+    public function InReply(this) -> bool {
+        return frames.Length() > 0 || buf.Length() > at
+    }
+
+    public function Next(ref this) -> Reply? throws db.DbError {
+        while (true) {
+            if (at >= buf.Length()) {
+                this.Compact()
+                return Optional<Reply>.None
+            }
+            unsigned long eol = 0
+            if (!LineEnd(buf.AsStr(), at, ref eol)) {
+                if (buf.Length() - at > kMaxLine) {
+                    throw db.DbError.Protocol(string("a reply line is longer than the limit"))
+                }
+                this.Compact()
+                return Optional<Reply>.None
+            }
+            unsigned char type = buf.AsStr()[at]
+            unsigned long lineStart = at + 1
+            unsigned long next = eol + 2
+            Reply value = Reply.Null
+            bool streamedText = frames.Length() > 0 && frames.Get(frames.Length() - 1).kind == kStreamText
+            if (streamedText) {
+                // RESP3 streamed string: ;<count>CRLF<bytes>CRLF chunks, ;0 at the end
+                if (type != 59) {
+                    throw db.DbError.Protocol(string("a streamed string's chunk does not start with ';'"))
+                }
+                long n = try LengthOf(buf.AsStr(), lineStart, eol, false)
+                if (n == 0) {
+                    frames.Pop()
+                    value = Reply.Bulk(streamed.Copy())
+                    streamed.Clear()
+                    at = next
+                } else {
+                    if (!try this.HasBytes(next, n as unsigned long)) {
+                        this.Compact()
+                        return Optional<Reply>.None
+                    }
+                    if (streamed.Length() + n as unsigned long > kMaxBulk) {
+                        throw db.DbError.Protocol(string("a streamed string is longer than 512 MB"))
+                    }
+                    streamed.Append(ByteRange(buf.AsStr(), next, next + n as unsigned long))
+                    at = next + n as unsigned long + 2
+                    continue
+                }
+            } else if (type == 43) {
+                // + simple string
+                value = Reply.Simple(string(ByteRange(buf.AsStr(), lineStart, eol)))
+                at = next
+            } else if (type == 45) {
+                // - error
+                value = ErrorReply(ByteRange(buf.AsStr(), lineStart, eol))
+                at = next
+            } else if (type == 58) {
+                // : integer
+                long n = 0
+                if (!ParseI64(ByteRange(buf.AsStr(), lineStart, eol), ref n)) {
+                    throw db.DbError.Protocol(string("an integer reply that is not a whole number"))
+                }
+                value = Reply.Integer(n)
+                at = next
+            } else if (type == 36 || type == 33 || type == 61) {
+                // $ bulk string, ! blob error, = verbatim string
+                if (type == 36 && ByteRange(buf.AsStr(), lineStart, eol) == "?") {
+                    try this.Open(kStreamText, -1)
+                    at = next
+                    continue
+                }
+                long n = try LengthOf(buf.AsStr(), lineStart, eol, type == 36)
+                if (n < 0) {
+                    value = Reply.Null
+                    at = next
+                } else {
+                    if (n as unsigned long > kMaxBulk) {
+                        throw db.DbError.Protocol(string("a bulk string is longer than 512 MB"))
+                    }
+                    if (!try this.HasBytes(next, n as unsigned long)) {
+                        this.Compact()
+                        return Optional<Reply>.None
+                    }
+                    string_view bytes = ByteRange(buf.AsStr(), next, next + n as unsigned long)
+                    if (type == 36) {
+                        value = Reply.Bulk(string(bytes))
+                    } else if (type == 33) {
+                        value = ErrorReply(bytes)
+                    } else {
+                        if (bytes.length < 4 || bytes[3] != 58) {
+                            throw db.DbError.Protocol(string("a verbatim string without its three-letter format and ':'"))
+                        }
+                        value = Reply.Verbatim(string(ByteRange(bytes, 0, 3)), string(ByteRange(bytes, 4, bytes.length)))
+                    }
+                    at = next + n as unsigned long + 2
+                }
+            } else if (type == 42 || type == 37 || type == 126 || type == 62 || type == 124) {
+                // * array, % map, ~ set, > push, | attribute
+                int kind = kArray
+                if (type == 37) {
+                    kind = kMap
+                } else if (type == 126) {
+                    kind = kSet
+                } else if (type == 62) {
+                    kind = kPush
+                } else if (type == 124) {
+                    kind = kAttribute
+                }
+                if (type != 124 && ByteRange(buf.AsStr(), lineStart, eol) == "?") {
+                    try this.Open(kind, -1)
+                    at = next
+                    continue
+                }
+                long n = try LengthOf(buf.AsStr(), lineStart, eol, type == 42)
+                at = next
+                if (n < 0) {
+                    value = Reply.Null  // *-1: RESP2's null array
+                } else {
+                    if (n > 2147483647) {
+                        throw db.DbError.Protocol(string("an aggregate with too many items"))
+                    }
+                    if (kind == kMap || kind == kAttribute) {
+                        n = n * 2
+                    }
+                    if (n > 0) {
+                        try this.Open(kind, n)
+                        continue
+                    }
+                    if (kind == kAttribute) {
+                        continue  // an empty attribute: nothing to drop
+                    }
+                    value = MakeAggregate(kind, List<Reply>())
+                }
+            } else if (type == 95) {
+                // _ null
+                if (eol != lineStart) {
+                    throw db.DbError.Protocol(string("a null with something after '_'"))
+                }
+                value = Reply.Null
+                at = next
+            } else if (type == 44) {
+                // , double
+                value = Reply.Double(try DoubleOf(ByteRange(buf.AsStr(), lineStart, eol)))
+                at = next
+            } else if (type == 35) {
+                // # boolean
+                string_view b = ByteRange(buf.AsStr(), lineStart, eol)
+                if (b == "t") {
+                    value = Reply.Boolean(true)
+                } else if (b == "f") {
+                    value = Reply.Boolean(false)
+                } else {
+                    throw db.DbError.Protocol(string("a boolean that is not 't' or 'f'"))
+                }
+                at = next
+            } else if (type == 40) {
+                // ( big number, kept as its digits
+                string_view d = ByteRange(buf.AsStr(), lineStart, eol)
+                if (!IsBigNumber(d)) {
+                    throw db.DbError.Protocol(string("a big number that is not digits"))
+                }
+                value = Reply.BigNumber(string(d))
+                at = next
+            } else if (type == 46) {
+                // . the end of a streamed aggregate
+                if (frames.Length() == 0 || frames.Get(frames.Length() - 1).left != -1 || eol != lineStart) {
+                    throw db.DbError.Protocol(string("'.' outside a streamed aggregate"))
+                }
+                at = next
+                Frame f = frames.Pop()
+                unsigned long count = done.Length() - f.first
+                if ((f.kind == kMap) && count % 2 != 0) {
+                    throw db.DbError.Protocol(string("a streamed map with a key and no value"))
+                }
+                value = MakeAggregate(f.kind, this.TakeItems(f.first))
+            } else {
+                throw db.DbError.Protocol($"a reply of unknown type byte {type as unsigned long}")
+            }
+            // the value is finished: into the aggregate around it, which may finish too
+            while (true) {
+                if (frames.Length() == 0) {
+                    this.Compact()
+                    return Optional<Reply>.Has(value)
+                }
+                done.Push(value)
+                ref Frame top = frames.At(frames.Length() - 1)
+                if (top.left < 0) {
+                    break  // streamed: "." ends it
+                }
+                top.left--
+                if (top.left > 0) {
+                    break
+                }
+                Frame f = frames.Pop()
+                List<Reply> items = this.TakeItems(f.first)
+                if (f.kind == kAttribute) {
+                    break  // attributes describe the reply after them; dropped
+                }
+                value = MakeAggregate(f.kind, items)
+            }
+        }
+    }
+
+    // Whether `n` bytes and their CRLF have come from `from` on; Protocol when the CRLF is something else.
+    function HasBytes(this, unsigned long from, unsigned long n) -> bool throws db.DbError {
+        if (buf.Length() < from + n + 2) {
+            return false
+        }
+        if (buf.AsStr()[from + n] != 13 || buf.AsStr()[from + n + 1] != 10) {
+            throw db.DbError.Protocol(string("a bulk string not followed by CRLF"))
+        }
+        return true
+    }
+
+    function Open(ref this, int kind, long left) throws db.DbError {
+        if (frames.Length() >= kMaxDepth) {
+            throw db.DbError.Protocol(string("a reply nested deeper than the limit"))
+        }
+        frames.Push(Frame { kind = kind, left = left, first = done.Length() })
+    }
+
+    // The finished items from `first` on, in order, taken off the stack.
+    function TakeItems(ref this, unsigned long first) -> List<Reply> {
+        unsigned long n = done.Length() - first
+        List<Reply> items = List<Reply>()
+        items.Reserve(n)
+        for (unsigned long i = 0; i < n; i++) {
+            items.Push(done.Pop())
+        }
+        for (unsigned long i = 0; i < n / 2; i++) {
+            items.Swap(i, n - 1 - i)
+        }
+        return items
+    }
+
+    // Drops the bytes already read once they are most of the buffer, so a long-lived Reader does not grow.
+    function Compact(ref this) {
+        if (at == 0) {
+            return
+        }
+        if (at >= buf.Length()) {
+            buf.Clear()
+            at = 0
+        } else if (at >= 65536 && at * 2 >= buf.Length()) {
+            string rest = string(ByteRange(buf.AsStr(), at, buf.Length()))
+            buf = rest
+            at = 0
+        }
+    }
+}
+
+// Where the CRLF after the header at `from` is (`eol` at its CR); false when it has not come yet.
+function LineEnd(string_view s, unsigned long from, ref unsigned long eol) -> bool {
+    for (unsigned long i = from; i + 1 < s.length; i++) {
+        if (s[i] == 13 && s[i + 1] == 10) {
+            eol = i
+            return true
+        }
+    }
+    return false
+}
+
+// The length or count on a header line; -1 only where `nullable` (RESP2's $-1 and *-1).
+function LengthOf(string_view s, unsigned long from, unsigned long to, bool nullable) -> long throws db.DbError {
+    string_view digits = ByteRange(s, from, to)
+    long n = 0
+    if (digits.length == 0 || !ParseI64(digits, ref n) || (n < 0 && !(nullable && n == -1))) {
+        throw db.DbError.Protocol(string("a length that is not a count"))
+    }
+    return n
+}
+
+// An error reply: its first word (up to a space) is its kind, the rest the message.
+function ErrorReply(string_view line) -> Reply {
+    long space = line.Find(" ")
+    if (space < 0) {
+        return Reply.Error(string(line), string(""))
+    }
+    unsigned long sp = space as unsigned long
+    return Reply.Error(string(ByteRange(line, 0, sp)), string(ByteRange(line, sp + 1, line.length)))
+}
+
+function DoubleOf(string_view t) -> double throws db.DbError {
+    if (t == "inf" || t == "+inf") {
+        return 1.0 / 0.0
+    }
+    if (t == "-inf") {
+        return -1.0 / 0.0
+    }
+    if (t == "nan" || t == "-nan") {
+        return 0.0 / 0.0
+    }
+    double d = 0.0
+    if (!ParseF64(t, ref d)) {
+        throw db.DbError.Protocol(string("a double that is not a number"))
+    }
+    return d
+}
+
+function IsBigNumber(string_view d) -> bool {
+    unsigned long i = 0
+    if (d.length > 0 && (d[0] == 45 || d[0] == 43)) {
+        i = 1
+    }
+    if (i >= d.length) {
+        return false
+    }
+    for (; i < d.length; i++) {
+        if (d[i] < 48 || d[i] > 57) {
+            return false
+        }
+    }
+    return true
+}
+
+function MakeAggregate(int kind, own List<Reply> items) -> Reply {
+    if (kind == kMap) {
+        return Reply.Map(items)
+    }
+    if (kind == kSet) {
+        return Reply.Set(items)
+    }
+    if (kind == kPush) {
+        return Reply.Push(items)
+    }
+    return Reply.Array(items)
+}
+
+// ---- the client
+
+// One message that came to a subscribed client: kind "message" (from a channel), "pmessage" (from a pattern: `pattern`
+// is the pattern that matched) or "smessage" (a shard channel).
+public struct Message {
+    public string kind
+    public string pattern
+    public string channel
+    public string payload
+}
+
+// A hash's field and its value (HGetAll).
+public struct Field {
+    public string name
+    public string value
+}
+
+// Commands to send together: their bytes are kept until Client.Run sends them all in one write and reads every reply.
+public struct Pipeline {
+    internal string bytes
+    internal unsigned long count
+
+    public constructor() {
+        bytes = string("")
+        count = 0
+    }
+    public function Add(ref this, string_view[] args) {
+        AppendCommand(ref bytes, args)
+        count++
+    }
+    public function AddList(ref this, List<string> args) {
+        AppendCommandList(ref bytes, args)
+        count++
+    }
+    public function Count(this) -> unsigned long {
+        return count
+    }
+    public function Clear(ref this) {
+        bytes.Clear()
+        count = 0
+    }
+}
+
+// A connection to one Redis server. Connect makes one (Over wraps a TcpStream already open). Call and Command send a
+// command and give its reply, throwing db.DbError.Query for an error reply; the typed calls (Get, Set, ...) read the
+// reply as the command's page says it comes. After an input/output or protocol failure the connection is closed and
+// every later call throws db.DbError.Closed.
+public struct Client {
+    internal net.TcpStream stream
+    Reader reader
+    long protocol            // 2, or 3 after Hello(3)
+    long timeoutMs           // for each read and write; less than 0: as long as it takes
+    List<Reply> waiting      // pushes and pub/sub messages that came while a command's reply was awaited
+    long channelCount        // subscribed channels and patterns, as the server's counts say
+    long patternCount
+    long subscribed          // the server's last count of both
+    bool timedOut            // the last read ran out of time (the connection stays usable)
+
+    public constructor() {
+        stream = net.TcpStream()
+        reader = Reader()
+        protocol = 2
+        timeoutMs = -1
+        waiting = List<Reply>()
+        channelCount = 0
+        patternCount = 0
+        subscribed = 0
+        timedOut = false
+    }
+
+    public function IsOpen(this) -> bool {
+        return stream.IsOpen()
+    }
+    // 2 (RESP2) or 3 (RESP3, after Hello(3)).
+    public function Protocol(this) -> long {
+        return protocol
+    }
+    // How long a read or a write waits before db.DbError.Io ("timed out"); less than 0: as long as it takes. Blocking
+    // commands (BLPOP ...) need one longer than their own timeout.
+    public function SetTimeout(ref this, long ms) {
+        timeoutMs = ms
+        stream.SetTimeout(ms)
+    }
+    public function Close(ref this) {
+        try {
+            try stream.Close()
+        } catch (net.NetError e) {
+        }
+    }
+
+    // ---- sending and reading
+
+    // A command; its reply. An error reply throws db.DbError.Query(kind, message).
+    public function Call(ref this, string_view[] args) -> Reply throws db.DbError {
+        string bytes = string("")
+        AppendCommand(ref bytes, args)
+        return try this.Exchange(bytes.AsStr())
+    }
+    public function Command(ref this, List<string> args) -> Reply throws db.DbError {
+        string bytes = string("")
+        AppendCommandList(ref bytes, args)
+        return try this.Exchange(bytes.AsStr())
+    }
+    // Sends every command of the pipeline in one write, then reads all their replies, in order. An error reply stays
+    // in the list as Reply.Error (the other commands ran); the pipeline is emptied.
+    public function Run(ref this, ref Pipeline p) -> List<Reply> throws db.DbError {
+        try this.Send(p.bytes.AsStr())
+        List<Reply> out = List<Reply>()
+        out.Reserve(p.count)
+        for (unsigned long i = 0; i < p.count; i++) {
+            out.Push(try this.ReadAnswer())
+        }
+        p.Clear()
+        return out
+    }
+
+    function Exchange(ref this, string_view bytes) -> Reply throws db.DbError {
+        try this.Send(bytes)
+        Reply r = try this.ReadAnswer()
+        try ThrowIfError(r)
+        return r
+    }
+
+    function Send(ref this, string_view bytes) throws db.DbError {
+        if (!stream.IsOpen()) {
+            throw db.DbError.Closed
+        }
+        try {
+            try stream.Write(bytes)
+        } catch (net.NetError e) {
+            this.Close()
+            throw db.DbError.Io(string(net.ErrorText(e)))
+        }
+    }
+
+    // The next reply that answers a command: RESP3 pushes, and pub/sub messages, that come first are kept for
+    // NextMessage.
+    function ReadAnswer(ref this) -> Reply throws db.DbError {
+        while (true) {
+            Reply r = try this.ReadReply()
+            if (this.IsOutOfBand(r)) {
+                waiting.Push(r)
+                continue
+            }
+            return r
+        }
+    }
+
+    function IsOutOfBand(this, Reply r) -> bool {
+        match (r) {
+            Push(items) => return true
+            Array(items) => {
+                // RESP2 has no push type: while subscribed, a message is an array that starts with its kind
+                return subscribed > 0 && items.Length() >= 3 && IsMessageKind(items.Get(0))
+            }
+            _ => return false
+        }
+    }
+
+    // The next reply of any kind, reading from the socket until it has all come.
+    function ReadReply(ref this) -> Reply throws db.DbError {
+        if (!stream.IsOpen()) {
+            throw db.DbError.Closed
+        }
+        timedOut = false
+        while (true) {
+            Reply? r = Optional<Reply>.None
+            try {
+                r = try reader.Next()
+            } catch (db.DbError e) {
+                this.Close()
+                throw e
+            }
+            if (!(r is None)) {
+                return r ?? Reply.Null  // moves the reply out (no copy)
+            }
+            unsigned long n = 0
+            try {
+                n = try stream.Read(ref reader.buf, 65536)
+            } catch (net.NetError e) {
+                if (e == net.NetError.TimedOut) {
+                    // the connection stays usable: what came is kept in the reader
+                    timedOut = true
+                    throw db.DbError.Io(string(net.ErrorText(e)))
+                }
+                this.Close()
+                throw db.DbError.Io(string(net.ErrorText(e)))
+            }
+            if (n == 0) {
+                this.Close()
+                throw db.DbError.Io(string("the server closed the connection"))
+            }
+        }
+    }
+
+    // ---- typed calls
+
+    // PING; the server's answer ("PONG").
+    public function Ping(ref this) -> string throws db.DbError {
+        return try Text(try this.Call(["PING"]), "PING")
+    }
+    // GET: the value, or None when there is no such key.
+    public function Get(ref this, string_view key) -> string? throws db.DbError {
+        return try TextOrNull(try this.Call(["GET", key]), "GET")
+    }
+    // SET; with `expireSeconds` above 0 the key also expires after that many seconds (EX).
+    public function Set(ref this, string_view key, string_view value, long expireSeconds = 0) throws db.DbError {
+        if (expireSeconds > 0) {
+            string ex = $"{expireSeconds}"
+            try Ok(try this.Call(["SET", key, value, "EX", ex.AsStr()]), "SET")
+        } else {
+            try Ok(try this.Call(["SET", key, value]), "SET")
+        }
+    }
+    // DEL: how many of the keys there were (and are removed now).
+    public function Del(ref this, string_view key) -> long throws db.DbError {
+        return try Whole(try this.Call(["DEL", key]), "DEL")
+    }
+    public function Exists(ref this, string_view key) -> bool throws db.DbError {
+        return try Whole(try this.Call(["EXISTS", key]), "EXISTS") > 0
+    }
+    // INCR and INCRBY: the number after adding.
+    public function Incr(ref this, string_view key) -> long throws db.DbError {
+        return try Whole(try this.Call(["INCR", key]), "INCR")
+    }
+    public function IncrBy(ref this, string_view key, long by) -> long throws db.DbError {
+        string n = $"{by}"
+        return try Whole(try this.Call(["INCRBY", key, n.AsStr()]), "INCRBY")
+    }
+    // EXPIRE: false when there is no such key.
+    public function Expire(ref this, string_view key, long seconds) -> bool throws db.DbError {
+        string n = $"{seconds}"
+        return try Whole(try this.Call(["EXPIRE", key, n.AsStr()]), "EXPIRE") == 1
+    }
+    // TTL: seconds left; -1 when the key does not expire, -2 when there is no such key.
+    public function Ttl(ref this, string_view key) -> long throws db.DbError {
+        return try Whole(try this.Call(["TTL", key]), "TTL")
+    }
+    // HSET of one field: true when the field is new.
+    public function HSet(ref this, string_view key, string_view field, string_view value) -> bool throws db.DbError {
+        return try Whole(try this.Call(["HSET", key, field, value]), "HSET") == 1
+    }
+    public function HGet(ref this, string_view key, string_view field) -> string? throws db.DbError {
+        return try TextOrNull(try this.Call(["HGET", key, field]), "HGET")
+    }
+    // HGETALL: every field and value, in the server's order (a flat array in RESP2, a map in RESP3).
+    public function HGetAll(ref this, string_view key) -> List<Field> throws db.DbError {
+        List<string> flat = try Texts(try this.Call(["HGETALL", key]), "HGETALL")
+        if (flat.Length() % 2 != 0) {
+            throw db.DbError.Protocol(string("HGETALL gave a field without a value"))
+        }
+        List<Field> out = List<Field>()
+        for (unsigned long i = 0; i + 1 < flat.Length(); i = i + 2) {
+            out.Push(Field { name = flat.Get(i).Copy(), value = flat.Get(i + 1).Copy() })
+        }
+        return out
+    }
+    // LPUSH and RPUSH of one value: the list's length after.
+    public function LPush(ref this, string_view key, string_view value) -> long throws db.DbError {
+        return try Whole(try this.Call(["LPUSH", key, value]), "LPUSH")
+    }
+    public function RPush(ref this, string_view key, string_view value) -> long throws db.DbError {
+        return try Whole(try this.Call(["RPUSH", key, value]), "RPUSH")
+    }
+    // LPOP and RPOP: the value, or None when the list is empty or missing.
+    public function LPop(ref this, string_view key) -> string? throws db.DbError {
+        return try TextOrNull(try this.Call(["LPOP", key]), "LPOP")
+    }
+    public function RPop(ref this, string_view key) -> string? throws db.DbError {
+        return try TextOrNull(try this.Call(["RPOP", key]), "RPOP")
+    }
+    // LRANGE: the items from `start` to `stop`, both included; negative counts from the end (-1 is the last).
+    public function LRange(ref this, string_view key, long start, long stop) -> List<string> throws db.DbError {
+        string a = $"{start}"
+        string b = $"{stop}"
+        return try Texts(try this.Call(["LRANGE", key, a.AsStr(), b.AsStr()]), "LRANGE")
+    }
+    // SADD of one member: true when it was not in the set.
+    public function SAdd(ref this, string_view key, string_view member) -> bool throws db.DbError {
+        return try Whole(try this.Call(["SADD", key, member]), "SADD") == 1
+    }
+    // SMEMBERS: in the server's order, which a set does not fix.
+    public function SMembers(ref this, string_view key) -> List<string> throws db.DbError {
+        return try Texts(try this.Call(["SMEMBERS", key]), "SMEMBERS")
+    }
+    public function SIsMember(ref this, string_view key, string_view member) -> bool throws db.DbError {
+        return try Whole(try this.Call(["SISMEMBER", key, member]), "SISMEMBER") == 1
+    }
+    // PUBLISH: how many subscribers got the message.
+    public function Publish(ref this, string_view channel, string_view message) -> long throws db.DbError {
+        return try Whole(try this.Call(["PUBLISH", channel, message]), "PUBLISH")
+    }
+    // SELECT: use database number `index` (0 to 15 on a default server).
+    public function Select(ref this, long index) throws db.DbError {
+        string n = $"{index}"
+        try Ok(try this.Call(["SELECT", n.AsStr()]), "SELECT")
+    }
+    // AUTH with the server's password (requirepass), or with a user and password (ACL users, Redis 6 and later).
+    public function Auth(ref this, string_view password) throws db.DbError {
+        try Ok(try this.Call(["AUTH", password]), "AUTH")
+    }
+    public function AuthUser(ref this, string_view user, string_view password) throws db.DbError {
+        try Ok(try this.Call(["AUTH", user, password]), "AUTH")
+    }
+    // HELLO `version` (2 or 3): switches the connection's protocol; the server's description (a map). With 3, replies
+    // come in RESP3's types (maps, sets, doubles ...) and pub/sub messages as pushes. Servers before Redis 6 answer
+    // with an error (db.DbError.Query) and stay on RESP2.
+    public function Hello(ref this, long version) -> Reply throws db.DbError {
+        string n = $"{version}"
+        Reply r = try this.Call(["HELLO", n.AsStr()])
+        protocol = version
+        return r
+    }
+
+    // ---- transactions
+
+    // MULTI: the commands after it are queued (each Call gives +QUEUED) until Exec or Discard.
+    public function Multi(ref this) throws db.DbError {
+        try Ok(try this.Call(["MULTI"]), "MULTI")
+    }
+    // EXEC: the replies of the queued commands, in order (an error reply of one stays in the list as Reply.Error); None
+    // when a key given to Watch changed, so nothing ran.
+    public function Exec(ref this) -> List<Reply>? throws db.DbError {
+        Reply r = try this.Call(["EXEC"])
+        match (r) {
+            Null => return Optional<List<Reply>>.None
+            Array(items) => return Optional<List<Reply>>.Has(items.Copy())
+            _ => throw Unexpected("EXEC", r)
+        }
+    }
+    public function Discard(ref this) throws db.DbError {
+        try Ok(try this.Call(["DISCARD"]), "DISCARD")
+    }
+    // WATCH: the next Exec runs nothing (gives None) if one of these keys changes before it.
+    public function Watch(ref this, string_view[] keys) throws db.DbError {
+        string bytes = string("")
+        AppendCount(ref bytes, keys.length + 1)
+        AppendBulk(ref bytes, "WATCH")
+        foreach (k in keys) {
+            AppendBulk(ref bytes, k)
+        }
+        try Ok(try this.Exchange(bytes.AsStr()), "WATCH")
+    }
+    public function Unwatch(ref this) throws db.DbError {
+        try Ok(try this.Call(["UNWATCH"]), "UNWATCH")
+    }
+
+    // ---- publish and subscribe
+
+    // SUBSCRIBE to channels; returns when the server has confirmed each. While subscribed in RESP2 only the subscribe
+    // commands and PING may be sent (the server's rule); in RESP3 any command may.
+    public function Subscribe(ref this, string_view[] channels) throws db.DbError {
+        try this.SubscribeCommand("SUBSCRIBE", channels)
+    }
+    // PSUBSCRIBE to glob-style patterns ("news.*").
+    public function PSubscribe(ref this, string_view[] patterns) throws db.DbError {
+        try this.SubscribeCommand("PSUBSCRIBE", patterns)
+    }
+    // UNSUBSCRIBE from channels (PUNSUBSCRIBE from patterns).
+    public function Unsubscribe(ref this, string_view[] channels) throws db.DbError {
+        try this.SubscribeCommand("UNSUBSCRIBE", channels)
+    }
+    public function PUnsubscribe(ref this, string_view[] patterns) throws db.DbError {
+        try this.SubscribeCommand("PUNSUBSCRIBE", patterns)
+    }
+    // UNSUBSCRIBE with no channel: from every channel (PUNSUBSCRIBE: every pattern).
+    public function UnsubscribeAll(ref this) throws db.DbError {
+        string_view[1] none = [""]
+        try this.SubscribeCommand("UNSUBSCRIBE", none[0..0])
+    }
+    public function PUnsubscribeAll(ref this) throws db.DbError {
+        string_view[1] none = [""]
+        try this.SubscribeCommand("PUNSUBSCRIBE", none[0..0])
+    }
+    // How many channels and patterns the connection is subscribed to (the server's count).
+    public function Subscriptions(this) -> long {
+        return subscribed
+    }
+
+    // The next message from a subscribed channel or pattern, waiting at most `ms` milliseconds (less than 0: as long as
+    // it takes); None when none came in that time. Other pushes (RESP3's client-side caching ones) are skipped.
+    public function NextMessage(ref this, long ms) -> Message? throws db.DbError {
+        while (true) {
+            if (waiting.Length() > 0) {
+                Reply r = waiting.RemoveAt(0)
+                Message? m = MessageOf(r)
+                if (m is None) {
+                    continue
+                }
+                return m
+            }
+            stream.SetTimeout(ms)
+            Reply? got = Optional<Reply>.None
+            try {
+                got = Optional<Reply>.Has(try this.ReadReply())
+            } catch (db.DbError e) {
+                stream.SetTimeout(timeoutMs)
+                if (timedOut && stream.IsOpen()) {
+                    return Optional<Message>.None
+                }
+                throw e
+            }
+            stream.SetTimeout(timeoutMs)
+            match (got) {
+                Has(r) => {
+                    if (this.CountConfirmation(r) == 0) {
+                        Message? m = MessageOf(r)
+                        if (!(m is None)) {
+                            return m
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    function SubscribeCommand(ref this, string_view name, string_view[] targets) throws db.DbError {
+        string bytes = string("")
+        AppendCount(ref bytes, targets.length + 1)
+        AppendBulk(ref bytes, name)
+        foreach (t in targets) {
+            AppendBulk(ref bytes, t)
+        }
+        try this.Send(bytes.AsStr())
+        // one confirmation per target; with none given (unsubscribe from all), one per subscription that is ended,
+        // or one when there was none
+        string kind = ToLower(name)
+        bool all = targets.length == 0
+        bool pattern = name == "PUNSUBSCRIBE"
+        unsigned long want = targets.length
+        unsigned long seen = 0
+        while (true) {
+            Reply r = try this.ReadReply()
+            try ThrowIfError(r)
+            string got = ConfirmationKind(r)
+            if (got.AsStr() == kind.AsStr()) {
+                this.CountConfirmation(r)
+                seen++
+                if (!all && seen >= want) {
+                    return
+                }
+                if (all && (if (pattern) patternCount else channelCount) == 0) {
+                    return
+                }
+            } else {
+                waiting.Push(r)  // a message that came between the confirmations
+            }
+        }
+    }
+
+    // A subscribe or unsubscribe confirmation: the server's new count, with the channel and pattern counts kept apart
+    // (each confirmation changes the count by one or by nothing). 1 when `r` was one, else 0.
+    function CountConfirmation(ref this, Reply r) -> long {
+        string kind = ConfirmationKind(r)
+        if (kind.Length() == 0) {
+            return 0
+        }
+        long count = subscribed
+        match (r) {
+            Array(items) => count = CountItem(items)
+            Push(items) => count = CountItem(items)
+            _ => {}
+        }
+        long change = count - subscribed
+        if (kind.AsStr() == "subscribe" || kind.AsStr() == "unsubscribe" || kind.AsStr() == "ssubscribe" || kind.AsStr() == "sunsubscribe") {
+            channelCount = channelCount + change
+        } else {
+            patternCount = patternCount + change
+        }
+        subscribed = count
+        return 1
+    }
+}
+
+// A connection to `host` (a name or an address) on `port`, each attempt waiting at most `timeoutMs` milliseconds, which
+// is also the timeout of every read and write after (less than 0: as long as it takes).
+public function Connect(string_view host, unsigned short port, long timeoutMs) -> Client throws db.DbError {
+    try {
+        net.TcpStream s = try net.ConnectHost(host, port, timeoutMs)
+        try s.SetNoDelay(true)
+        Client c = Over(s)
+        c.SetTimeout(timeoutMs)
+        return c
+    } catch (net.NetError e) {
+        throw db.DbError.Connect($"{host}:{port}: {net.ErrorText(e)}")
+    }
+}
+
+// A Client over a connection already open (a test's, or one made another way).
+public function Over(own net.TcpStream s) -> Client {
+    Client c = Client()
+    c.stream = s
+    return c
+}
+
+// ---- reading replies as types
+
+// An error reply as db.DbError.Query(kind, message).
+public function ThrowIfError(Reply r) throws db.DbError {
+    match (r) {
+        Error(c, m) => throw db.DbError.Query(c.Copy(), m.Copy())
+        _ => {}
+    }
+}
+
+function Unexpected(string_view command, Reply r) -> db.DbError {
+    string shown = Show(r)
+    return db.DbError.Protocol($"{command} gave an unexpected reply: {shown}")
+}
+
+function Ok(Reply r, string_view command) throws db.DbError {
+    match (r) {
+        Simple(t) => {
+            if (t.AsStr() == "OK") {
+                return
+            }
+        }
+        _ => {}
+    }
+    throw Unexpected(command, r)
+}
+
+function Whole(Reply r, string_view command) -> long throws db.DbError {
+    match (r) {
+        Integer(n) => return n
+        _ => throw Unexpected(command, r)
+    }
+}
+
+function Text(Reply r, string_view command) -> string throws db.DbError {
+    match (r) {
+        Simple(t) => return t.Copy()
+        Bulk(b) => return b.Copy()
+        Verbatim(f, t) => return t.Copy()
+        _ => throw Unexpected(command, r)
+    }
+}
+
+function TextOrNull(Reply r, string_view command) -> string? throws db.DbError {
+    if (IsNullReply(r)) {
+        return Optional<string>.None
+    }
+    return Optional<string>.Has(try Text(r, command))
+}
+
+// The items of an array, set or map (keys and values one after the other) as text.
+function Texts(Reply r, string_view command) -> List<string> throws db.DbError {
+    List<string> out = List<string>()
+    match (r) {
+        Array(items) => try AddTexts(ref out, items, command)
+        Set(items) => try AddTexts(ref out, items, command)
+        Map(items) => try AddTexts(ref out, items, command)
+        Null => {}
+        _ => throw Unexpected(command, r)
+    }
+    return out
+}
+
+function AddTexts(ref List<string> out, List<Reply> items, string_view command) throws db.DbError {
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        out.Push(try Text(items.Get(i), command))
+    }
+}
+
+// ---- pub/sub replies
+
+function ItemText(List<Reply> items, unsigned long i) -> string {
+    if (i >= items.Length()) {
+        return string("")
+    }
+    match (items.Get(i)) {
+        Bulk(b) => return b.Copy()
+        Simple(t) => return t.Copy()
+        _ => return string("")
+    }
+}
+
+function IsMessageKind(Reply r) -> bool {
+    match (r) {
+        Bulk(b) => return b.AsStr() == "message" || b.AsStr() == "pmessage" || b.AsStr() == "smessage"
+        _ => return false
+    }
+}
+
+// "subscribe", "unsubscribe", "psubscribe", "punsubscribe", "ssubscribe", "sunsubscribe" when `r` confirms one of them
+// (an array or push of three: the kind, the channel, the new count), else "".
+function ConfirmationKind(Reply r) -> string {
+    match (r) {
+        Array(items) => return KindOfItems(items)
+        Push(items) => return KindOfItems(items)
+        _ => return string("")
+    }
+}
+
+function KindOfItems(List<Reply> items) -> string {
+    if (items.Length() != 3) {
+        return string("")
+    }
+    match (items.Get(2)) {
+        Integer(n) => {}
+        _ => return string("")
+    }
+    match (items.Get(0)) {
+        Bulk(b) => {
+            string_view k = b.AsStr()
+            if (k == "subscribe") {
+                return string("subscribe")
+            }
+            if (k == "unsubscribe") {
+                return string("unsubscribe")
+            }
+            if (k == "psubscribe") {
+                return string("psubscribe")
+            }
+            if (k == "punsubscribe") {
+                return string("punsubscribe")
+            }
+            if (k == "ssubscribe") {
+                return string("ssubscribe")
+            }
+            if (k == "sunsubscribe") {
+                return string("sunsubscribe")
+            }
+            return string("")
+        }
+        _ => return string("")
+    }
+}
+
+function CountItem(List<Reply> items) -> long {
+    match (items.Get(2)) {
+        Integer(n) => return n
+        _ => return 0
+    }
+}
+
+// A message push or array ([message, channel, payload], [pmessage, pattern, channel, payload]); None for anything else.
+function MessageOf(Reply r) -> Message? {
+    match (r) {
+        Array(items) => return MessageOfItems(items)
+        Push(items) => return MessageOfItems(items)
+        _ => return Optional<Message>.None
+    }
+}
+
+function MessageOfItems(List<Reply> items) -> Message? {
+    if (items.Length() == 0) {
+        return Optional<Message>.None
+    }
+    string kind = ItemText(items, 0)
+    if ((kind.AsStr() == "message" || kind.AsStr() == "smessage") && items.Length() == 3) {
+        return Optional<Message>.Has(Message { kind = kind, pattern = string(""), channel = ItemText(items, 1), payload = ItemText(items, 2) })
+    }
+    if (kind.AsStr() == "pmessage" && items.Length() == 4) {
+        return Optional<Message>.Has(Message { kind = kind, pattern = ItemText(items, 1), channel = ItemText(items, 2), payload = ItemText(items, 3) })
+    }
+    return Optional<Message>.None
+}

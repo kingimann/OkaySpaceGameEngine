@@ -62,6 +62,7 @@ and `when` on a file's `const bool` flags, and `when` in the VM (design note 157
 - [What merged most recently (2026-12-05 to 10)](#what-merged-most-recently-2026-12-05-to-10)
 - [Coming next (not merged)](#coming-next-not-merged)
 - [Tools](#tools)
+- [Every kind of development (2026-12-12)](#every-kind-of-development-2026-12-12)
 - [Planned and not started](#planned-and-not-started)
 - [Decisions already taken](#decisions-already-taken)
 - [Rules that decide what is built next](#rules-that-decide-what-is-built-next)
@@ -338,6 +339,7 @@ page shows them as working code. Each moves into the tables above when it merges
 | Branch | What it adds |
 |---|---|
 | `claude/okayscript-openwar-needs` (in progress) | **Planned.** Library modules a map-based multiplayer game server needs (`docs/design/okayscript_openwar_needs.md`): `okay.protobuf` (wire format), `okay.tiles` (Web Mercator, tiles, quadkeys), `okay.geometry` (simplification, clipping, point-in-polygon, area, ring assembly), `okay.mvt` (Vector Tile 2.1), `okay.spatial` (R-tree, geohash), `okay.osm` (PBF reader), a pull reader in `okay.xml`, topics in `okay.sync`, signals in `okay.os`, `okay.jobs` (cron, retries), fields in `okay.log`, `okay.metrics`, `okay.cache`, `okay.bigint`, `okay.decimal`, `okay.jwt`, `okay.supabase` |
+| `claude/okayscript-db` (in progress) | **Planned.** Databases (owner's mandate, section 6): `okay.db` (one interface: `?` parameters sent apart from the SQL, prepared statements, transactions with savepoints, rows into structs, a query builder, migrations, a pool), `okay.db.sqlite` (our own SQLite file format reader and writer with a rollback journal, and a SQL engine), `okay.db.postgres` (protocol 3.0; trust and clear-text sign-in), `okay.db.redis` (RESP2/RESP3, pipelines, transactions, pub/sub); a constraint in a function signature checked after the compiler knows each struct's interfaces. Not in it: MySQL, SQL Server, document and geospatial databases, TLS and hashed sign-in (crypto module) |
 | `claude/okayscript-lang-11` (in progress) | **Planned.** Types and compile time, design notes 153 to 157: in the script VM generics (functions, structs, classes, methods, constraints), enums whose cases carry values with `match`, `E.Count`/`Cases()`/`FromValue`/`T[E]`, `const assert`, constants refused as natively, interfaces, `when`; natively constant arrays inside functions, a generic function value from the function type it goes to, `os`/`arch` as values, `-D NAME=VALUE` build flags; a method's field read is never a caller's local in `okayscript script`; a thrown error may not hold a view of a string that ends first (OS2157, design note 194); `okayscript script -D NAME=VALUE` (design note 195); locals and fields of a function type and a function as a value in `okayscript script` (design note 196); `x[i]` through `Get` and the OS2065 operator shape checks in `okayscript script` (design note 197) |
 | `claude/okayscript-library-more` (in progress) | **Planned.** In `okayscript script`: the library's throwing and `ref` functions with `F(..) catch v`, `try F(..)` and `catch (E e)`, okay.csv, okay.ini, okay.toml (read and write), and on the command line okay.fs, okay.os, okay.os.cmdline and a Logger's `ToFile` (design note 182); `math.LogGamma` within 1.4 ulp below 0 too and `Erfc`'s subnormal answers rounded once (183); `text.AlignLeft`/`AlignRight`/`AlignCenter`, `GroupDigits`, `List.PartialSort`/`PartialSortBy`/`Reverse`, `DateTime.Format`, and `Deque`, `PriorityQueue`, binary search in scripts (184); `toml.Write` and okay.xml, an XML 1.0 reader without a DTD (185). Not in it: `json.Read<T>` and `SortedMap` in scripts, an XML writer |
 | `claude/okayscript-lang-10` (in progress) | **Planned.** The first steps of one type checker for game scripts and programs: `okayscript script` knows the type of a call, a field, a list item and a `var`'s value before the script runs and refuses what the native compiler refuses (design note 190); `print(a, b)`, `for x in xs`, the operator methods `Plus` .. `Compare` and `return n` as the exit code on both sides (191); a bare `{ .. }` block, `List<T?>`, and `defer`'s move and pattern-name checks in the script VM (192); `as string`/`as bool` from numbers, `int(x)`, enum cases in arithmetic and function-type parameters as natively (193) |
@@ -364,6 +366,29 @@ The plan for the `okayscript` command (design note 10):
 | `okayscript profile` | **Done (simple)** 2026-12-05: a sampling profiler on Linux x86-64 (ptrace, the main thread, 1 ms), the busiest functions and lines |
 | `okayscript pkg` (packages on our own server, signatures with libsodium) | **Planned** |
 | The engine's Script Editor with checker errors for module files | **Experimental** 2026-12-08 (`claude/script-editor-both`, not merged yet): programs and module files get the compiler's errors, completion and hover from `okayscript lsp`; game scripts keep the VM's; not yet tried in the real editor window |
+
+## Every kind of development (2026-12-12)
+
+The owner asked for OkayScript to become a general-purpose language for every kind of software. The audit and the one
+capability tracker are the internal record `docs/design/okayscript_capabilities.md`: one row per capability of the
+owner's request (250 rows), each with one of the statuses Not implemented, Partially implemented, Implemented but
+untested, Tested and functional or Production-ready, and the test that proves it. On 2026-12-12: 55 rows Tested and
+functional (command-line tools, automation, concurrency, files, networking, HTTP/1.1, the data formats, the test
+runner, the formatter, the debugger, C interop on linux-x64), none Production-ready (no reference application is
+finished), 120 Not implemented (most of web, mobile, databases, AI and science).
+
+Foundations, each unlocking several kinds of software. All are **Planned** (none is on main):
+
+| Foundation | Unlocks | State |
+|---|---|---|
+| Packages and projects: a project file, dependencies with versions, `okayscript new <template>`, build/run/test/publish | every kind | **Planned**: in progress on `claude/okayscript-workflow` (not merged) |
+| Calling C from programs, `okay.dylib` on Linux, Unix domain sockets, TLS, cryptography over libsodium, HTTP streaming | desktop on Linux, systems, databases, servers | **Planned**: in progress on `local/okayscript-systems` (not merged) |
+| WebAssembly, JavaScript interop, browser and DOM bindings, WebSocket | web | **Planned**: in progress on `local/okayscript-web` (not merged) |
+| One language for game scripts and programs | games, mobile games | **Planned**: in progress (not merged) |
+| Database clients (SQLite file format, PostgreSQL, MySQL, SQL Server, Redis) | databases, backends | **Planned**: in progress on `claude/okayscript-db` (not merged) |
+| `okay.window`: windows, events, pixels, text, clipboard for programs without the engine; then controls and layouts | desktop applications | **Planned**: in progress on `local/okayscript-domains` (not merged) |
+| New targets: android-arm64, windows-arm64 | mobile, Windows on ARM | **Planned**, not started |
+| Freestanding runtime: a heap over a given block, `volatile`, sections, inline assembly | embedded, kernels | **Planned**: `--freestanding` is Experimental; the rest not started |
 
 ## Planned and not started
 

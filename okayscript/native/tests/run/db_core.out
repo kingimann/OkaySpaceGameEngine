@@ -1,0 +1,20 @@
+2
+'Bob'
+1 Ann false
+2 Bob true
+2.5
+1
+2
+INSERT INTO `players` (`id`, `Name`, `score`) VALUES (?, ?, ?)
+2.5
+wrong value: the statement has 1 parameters, 0 values were given
+42000: refused
+a = $1 AND b = '?' AND c = $2 -- ?
+SELECT "id", "name" FROM "users" WHERE "age" >= ? OR "name" LIKE ? ORDER BY "name" DESC LIMIT 10 OFFSET 5
+2
+UPDATE "players" SET "name" = ? WHERE "id" = ?
+DELETE FROM "players" WHERE "id" < ?
+SELECT * FROM "players" ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 3 ROWS ONLY
+true
+false
+false

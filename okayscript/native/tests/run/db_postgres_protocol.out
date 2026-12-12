@@ -1,0 +1,116 @@
+driver:
+  started: pid 4242, secret 4 bytes, server_version 16.0, status I
+  columns: i f n b y t s o r; affected 3; lastId 0
+  row: -5 2.5 1.2345678901234567e19 1 X'00FF41' NULL 7 4000000000 -inf
+  row: 9223372036854775807 nan nan 0 X'' 'hé' -32768 0 0.001
+  row: '99999999999999999999' inf 'not a number' 1 X'726177' 'x' NULL NULL NULL
+  columns: id; affected 1; lastId 41
+  row: 41
+  constraint failed (23505): duplicate key value violates unique constraint "t_pkey" (Key (id)=(1) already exists.)
+  columns:; affected 3; lastId 0
+  after BEGIN: T
+  42P01: relation "nope" does not exist; status E
+  after ROLLBACK: I
+  empty: 0 columns
+  not supported: COPY ... FROM STDIN is not supported by okay.db.postgres
+  sent:
+  startup 3.0 "user" "ann" "database" "game" "application_name" "test" "client_encoding" "UTF8" "bytea_output" "hex"
+  p "open sesame"
+  Q "SELECT 1 AS a; SELECT * FROM types"
+  P Parse "" "INSERT INTO t VALUES ($1, $2, $3, $4, $5, $6) RETURNING id -- '?'" types 0 701 0 0 17 0
+  B Bind "" "" formats 0 0 0 0 1 0 values [7] [0.5] ['; DROP TABLE t; --] NULL [\x00\x01'] [1] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  P Parse "" "INSERT INTO t (id) VALUES ($1)" types 0
+  B Bind "" "" formats values [1] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  P Parse "" "UPDATE t SET x = $1 WHERE y <> $2" types 701 701
+  B Bind "" "" formats values [Infinity] [NaN] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  Q "BEGIN"
+  Q "SELECT * FROM nope"
+  Q "ROLLBACK"
+  Q ""
+  Q "COPY t FROM STDIN"
+  f "COPY FROM STDIN is not supported by this client"
+  X Terminate
+connection:
+  columns: id name price; affected 1; lastId 0
+  row: 1 'cup' 2.5
+  columns: id name price; affected 1; lastId 0
+  row: 2 'mug' NULL
+  inserted 1, depth 2
+  item 1 cup 2.5
+  item 2 mug -1.0
+  the connection is closed
+  sent:
+  startup 3.0 "user" "ann" "database" "game" "application_name" "test" "client_encoding" "UTF8" "bytea_output" "hex"
+  P Parse "okay_s1" "SELECT id, name, price FROM items WHERE id = $1" types
+  S Sync
+  B Bind "" "okay_s1" formats values [1] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  B Bind "" "okay_s1" formats values [2] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  C Close S "okay_s1"
+  S Sync
+  Q "BEGIN"
+  Q "SAVEPOINT okay_sp1"
+  P Parse "" "INSERT INTO items (name) VALUES ($1)" types 0
+  B Bind "" "" formats values [bowl] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  Q "ROLLBACK TO SAVEPOINT okay_sp1"
+  Q "RELEASE SAVEPOINT okay_sp1"
+  Q "COMMIT"
+  P Parse "" "SELECT id, name, price FROM items WHERE price IS NULL OR price < $1" types 701
+  B Bind "" "" formats values [3.0] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  X Terminate
+failures:
+  not supported: the server wants an MD5 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now
+  not supported: the server wants a SCRAM-SHA-256 password, which needs the crypto module (not yet in okay); use trust or a clear-text password for now
+  cannot connect: 3D000: database "game" does not exist
+  cannot connect: the server asks for a password and none was given
+  not supported: the server asks for an authentication method okay.db.postgres does not have (number 7: Kerberos, GSSAPI or SSPI)
+  protocol error: unexpected message '?'
+  protocol error: the connection was left out of step by an earlier protocol error; open a new one
+  input/output error: the server closed the connection
+  cannot connect: no user name was given
+tls request:
+  S: true
+  sent 0000000804D2162F
+  N: false
+  sent 0000000804D2162F
+  X: protocol error: the answer to the TLS request is not S or N (a server older than protocol 3?)
+  sent 0000000804D2162F
+pooled:
+  columns: n; affected 1; lastId 0
+  row: 1
+  columns: n; affected 1; lastId 0
+  row: 2
+  26000: prepared statement "okay_s1" does not exist
+  sent:
+  startup 3.0 "user" "ann" "database" "game" "application_name" "test" "client_encoding" "UTF8" "bytea_output" "hex"
+  P Parse "" "SELECT $1 AS n" types 0
+  B Bind "" "" formats values [1] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  P Parse "" "SELECT $1 AS n" types 0
+  B Bind "" "" formats values [2] result formats 0
+  D Describe P ""
+  E Execute "" max 0
+  S Sync
+  X Terminate

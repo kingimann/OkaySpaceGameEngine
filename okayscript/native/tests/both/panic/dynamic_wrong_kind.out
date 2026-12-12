@@ -1,0 +1,2 @@
+"seven"
+panic: the dynamic value is a string, not the kind this needs

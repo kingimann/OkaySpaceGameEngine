@@ -287,12 +287,19 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
             std::cout.flush();
             return code;
         }
+        int mainCode = 0;
         if (in.HasFunction("main")) {
             std::vector<okayscript::Value> mainArgs;
             if (!in.FunctionParams("main").empty()) mainArgs.push_back(args);
-            in.Call("main", mainArgs);
+            const okayscript::Value r = in.Call("main", mainArgs);
+            // `function main() -> int`: its result is the exit code, as natively (design note 242)
+            if (const std::int64_t* n = r.IntPtr()) mainCode = (int)(*n & 255);
         }
         in.RunTasks(true);   // the program ends once its tasks and delays have (design note 73)
+        if (mainCode != 0) {
+            std::cout.flush();
+            return mainCode;
+        }
     } catch (const okayscript::ExitRequest& e) {
         std::cout.flush();
         return e.code;

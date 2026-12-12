@@ -1,0 +1,23 @@
+// The server's side of the keyed list test: a page made with okay.html whose <ul> is the keyed list "shelf"
+// (Page.KeyedList), each item drawn by keyed_view.Draw, and the Shelf as the page's state block. Prints the body.
+import keyed_view as view
+import okay.html
+import okay.json
+
+view.Shelf shelf = view.Shelf { items = List<view.Item>() }
+shelf.items.Push(view.Make("a", "Apples & <pears>", 1))
+shelf.items.Push(view.Make("b", "Bread", 2))
+shelf.items.Push(view.Make("c", "Cheese", 3))
+shelf.items.Push(view.Make("d", "Dates", 4))
+shelf.items.Push(view.Make("e", "Eggs", 5))
+html.Page p = html.Page()
+long body = p.Add(p.Root(), "body")
+long list = p.Add(body, "ul")
+p.KeyedList(list, "shelf")
+foreach (it in shelf.items) {
+    long _root = view.Draw(ref p, list, it)
+}
+long step = p.AddText(body, "button", "step")
+p.Set(step, "id", "step")
+long _state = p.State(body, "okay-state", json.Write(shelf).AsStr())
+print(p.RenderNode(body))

@@ -1,0 +1,1368 @@
+module okay.imap
+import okay.base64
+import okay.http
+import okay.mime
+import okay.net
+import okay.sasl
+import okay.unicode
+
+// okay.imap: reading mail with IMAP, a client on okay.net's TCP for IMAP4rev2 (RFC 9051) servers and IMAP4rev1 (RFC
+// 3501) ones.
+//
+//   imap.Client c = imap.Client()
+//   try c.Open("mail.example.com", 143, 30000)            greeting and CAPABILITY
+//   try imaps.StartTls(ref c, "mail.example.com")          okay.imaps: STARTTLS (or imaps.OpenTls on port 993)
+//   try c.Login("ann", "secret")
+//   imap.MailboxInfo box = try c.Select("INBOX")          box.exists, box.uidValidity, box.flags ...
+//   imap.Criteria q = imap.Criteria()
+//   q.Unseen()
+//   q.From("bob@example.com")
+//   List<unsigned long> uids = try c.Search(q, true)      UID SEARCH
+//   List<imap.FetchResult> got = try c.Fetch("1:5", imap.FLAGS | imap.HEADER, true)
+//   mime.ParsedMessage m = try c.FetchMessage(uids.Get(0)) the whole message by UID, read by okay.mime
+//   try c.Logout()
+//
+// What it does: tagged commands and the server's tagged, untagged and continuation responses (RFC 9051 sections 2.2,
+// 7 and 9); literals `{n}` CRLF bytes in both directions, the client waiting for the server's "+" before each one it
+// sends unless the server offers LITERAL+ (RFC 7888); CAPABILITY, LOGIN (refused unencrypted, as okay.smtp), AUTHENTICATE
+// PLAIN (RFC 4616 through okay.sasl, with SASL-IR's initial response when offered, RFC 4959), ENABLE UTF8=ACCEPT (RFC
+// 6855), SELECT and EXAMINE (EXISTS, RECENT, FLAGS, UIDVALIDITY, UIDNEXT, PERMANENTFLAGS, READ-ONLY), LIST, SEARCH and
+// UID SEARCH with a small typed builder (ALL, UNSEEN, FROM, SUBJECT, SINCE; answered with SEARCH or ESEARCH's ALL),
+// FETCH and UID FETCH of FLAGS, RFC822.SIZE, BODY.PEEK[] and BODY.PEEK[HEADER], STORE (FLAGS.SILENT, +FLAGS.SILENT,
+// -FLAGS.SILENT), COPY, EXPUNGE, CLOSE, NOOP and LOGOUT (RFC 9051 sections 6.1 to 6.4). Responses are read by a small
+// tokenizer (atoms, quoted strings, literals, parenthesised lists, NIL; RFC 9051 sections 4 and 9), never by searching
+// the text. Mailbox names are written and read in modified UTF-7 (RFC 3501 section 5.1.3, RFC 2152 for the base64
+// part; EncodeMailboxName, DecodeMailboxName) unless the server is in UTF8=ACCEPT mode or has IMAP4rev2 enabled, when
+// they are UTF-8 (RFC 6855 section 3, RFC 9051 section 5.1).
+//
+// Limits, so a server cannot make the client use all its memory: one response line is at most 65536 bytes (BadReply
+// past that), and everything one command gets back (its lines and literals together) at most `maxResponse` bytes (64
+// MiB at the start); a literal that would go past it is TooLarge before any of it is read, and the connection is then
+// closed. A search result has at most 1000000 numbers. Every read and write has the timeout given to Open. Nothing a
+// server sends makes the program panic: a response that is not IMAP is BadReply.
+//
+// Encryption is okay.imaps's (the TLS handshake, through okay.tls): imaps.StartTls upgrades a plain connection with
+// STARTTLS (RFC 9051 section 6.2.1) and imaps.OpenTls connects with TLS from the first byte (port 993, RFC 8314 section
+// 3.3), a module of its own, as okay.smtps is. Login refuses to send a password over a connection that is not encrypted
+// (NeedsEncryption) unless the program sets `allowPlainAuth` (for a server on this machine or a test).
+//
+// Not there: IDLE, APPEND, MOVE, NAMESPACE, STATUS, BODYSTRUCTURE and ENVELOPE (skipped when a server sends them),
+// partial fetches, CONDSTORE, COMPRESS, other SASL mechanisms than PLAIN.
+//
+// Our own code, written from RFC 9051 (sections 2.2, 4, 5.1, 6.1 to 6.4, 7.1 to 7.5 and 9), RFC 3501 (sections 5.1.3,
+// 6.4.4 and 7.2.5, for IMAP4rev1 servers), RFC 2152 (UTF-7's base64), RFC 7888 (LITERAL+), RFC 4959 (SASL-IR), RFC
+// 6855 section 3 (UTF8=ACCEPT), RFC 4731 section 3.1 (ESEARCH's ALL), RFC 4616 section 2 and RFC 8314 section 3.3. No
+// other project's code was read or followed.
+
+// What went wrong.
+public enum ImapError {
+    Net(net.NetError e)  // the connection failed, closed or timed out
+    BadReply             // what the server sent is not IMAP (or a line over 65536 bytes)
+    No                   // the server answered NO (the command failed); its text in lastText
+    Bad                  // the server answered BAD (it did not understand the command); its text in lastText
+    Bye                  // the server said BYE and closed the connection; its text in lastText
+    TooLarge             // the responses to one command would pass maxResponse (the connection is closed)
+    NeedsEncryption      // Login on an unencrypted connection without allowPlainAuth
+    NoMechanism          // the server allows neither LOGIN nor AUTHENTICATE PLAIN
+    BadArgument          // a sequence set, flag, date or command text that cannot be sent
+    BadMessage           // FetchMessage: okay.mime could not read the message
+    NotOpen              // no connection (Open first)
+    NoStartTls           // StartTls on a server that does not offer STARTTLS, or a second time
+}
+
+public function ErrorText(ImapError e) -> string {
+    string o = string("")
+    match (e) {
+        Net(n) => {
+            o.Append("network: ")
+            o.Append(net.ErrorText(n))
+        }
+        BadReply => o.Append("the server's response is not IMAP")
+        No => o.Append("the server answered NO")
+        Bad => o.Append("the server answered BAD")
+        Bye => o.Append("the server said BYE")
+        TooLarge => o.Append("the server's responses are larger than maxResponse")
+        NeedsEncryption => o.Append("a password would be sent unencrypted (StartTls or OpenTls first, or set allowPlainAuth for a local server)")
+        NoMechanism => o.Append("the server allows neither LOGIN nor AUTHENTICATE PLAIN")
+        BadArgument => o.Append("a sequence set, flag, date or command text that cannot be sent")
+        BadMessage => o.Append("the message is not one okay.mime can read")
+        NotOpen => o.Append("not connected")
+        NoStartTls => o.Append("the server does not offer STARTTLS (or the connection is already encrypted)")
+    }
+    return o
+}
+
+const unsigned long MAX_LINE = 65536
+const unsigned long MAX_NUMBERS = 1000000
+
+// ---- tokens (RFC 9051 sections 4 and 9)
+
+// A token's kind.
+public const int ATOM = 0    // an atom or number ("EXISTS", "23", "\Seen", "BODY[HEADER]")
+public const int STRING = 1  // a quoted string or a literal, its text without quotes or escapes
+public const int NIL = 2     // NIL
+public const int OPEN = 3    // (
+public const int CLOSE = 4   // )
+
+public struct Token : Copying {
+    public int kind
+    public string text
+
+    public constructor(int k = 0, string_view t = "") {
+        kind = k
+        text = string(t)
+    }
+}
+
+// The tokens of `parts` (lines of one response, each but the last followed by the literal of the same index in `lits`)
+// appended to `out`; false when the text breaks the grammar (an unended quoted string, a bad escape, an unmatched '[',
+// a '{' that is not a literal at a line's end).
+function Tokenize(List<string> parts, List<string> lits, ref List<Token> out) -> bool {
+    for (unsigned long k = 0; k < parts.Length(); k++) {
+        string_view t = parts.Get(k).AsStr()
+        unsigned long i = 0
+        while (i < t.length) {
+            unsigned char c = t[i]
+            if (c == 32) {
+                i++
+            } else if (c == 40) {
+                out.Push(Token(OPEN))
+                i++
+            } else if (c == 41) {
+                out.Push(Token(CLOSE))
+                i++
+            } else if (c == 34) {
+                string s = string("")
+                i++
+                bool ended = false
+                while (i < t.length) {
+                    unsigned char d = t[i]
+                    if (d == 34) {
+                        ended = true
+                        i++
+                        break
+                    }
+                    if (d == 92) {
+                        if (i + 1 >= t.length || (t[i + 1] != 92 && t[i + 1] != 34)) {
+                            return false
+                        }
+                        i++
+                        d = t[i]
+                    }
+                    s.PushByte(d)
+                    i++
+                }
+                if (!ended) {
+                    return false
+                }
+                out.Push(Token(STRING, s.AsStr()))
+            } else if (c == 123 || c < 32 || c == 127) {
+                return false
+            } else {
+                unsigned long start = i
+                int depth = 0
+                while (i < t.length) {
+                    unsigned char d = t[i]
+                    if (d == 91) {
+                        depth++
+                    } else if (d == 93 && depth > 0) {
+                        depth--
+                    } else if (depth == 0 && (d == 32 || d == 40 || d == 41 || d == 34 || d == 123)) {
+                        break
+                    } else if (d < 32 || d == 127) {
+                        return false
+                    }
+                    i++
+                }
+                if (depth != 0) {
+                    return false
+                }
+                string_view a = t.ByteRange(start, i)
+                out.Push(Token(if (http.SameNoCase(a, "NIL")) NIL else ATOM, a))
+            }
+        }
+        if (k < lits.Length()) {
+            out.Push(Token(STRING, lits.Get(k).AsStr()))
+        }
+    }
+    return true
+}
+
+// One response from the server.
+public struct Response {
+    public string tag        // "*" (untagged), "+" (a continuation request) or the tag of the command it ends
+    public string status     // "OK", "NO", "BAD", "PREAUTH" or "BYE" (upper case); "" for a data response
+    public List<Token> code  // a status response's code: the tokens inside "[...]" ("UIDVALIDITY", "3")
+    public string text       // a status response's or continuation request's text
+    public List<Token> data  // a data response's tokens after "*" ("23", "EXISTS"; "LIST", "(", ...)
+
+    public constructor() {
+        tag = string("")
+        status = string("")
+        code = List<Token>()
+        text = string("")
+        data = List<Token>()
+    }
+    // Whether the data response starts with the word `name` ("CAPABILITY", "LIST") or, with `numbered`, with a number
+    // and then `name` ("EXISTS", "FETCH").
+    public function Is(this, string_view name, bool numbered = false) -> bool {
+        unsigned long at = if (numbered) 1 else 0
+        if (data.Length() <= at || data.Get(at).kind != ATOM || !http.SameNoCase(data.Get(at).text.AsStr(), name)) {
+            return false
+        }
+        return !numbered || data.Get(0).kind == ATOM
+    }
+    // Whether the code is `name` ("UIDVALIDITY", "READ-ONLY").
+    public function HasCode(this, string_view name) -> bool {
+        return code.Length() > 0 && code.Get(0).kind == ATOM && http.SameNoCase(code.Get(0).text.AsStr(), name)
+    }
+}
+
+// The number a token holds (an atom of digits); BadReply otherwise.
+function NumberOf(Token t) -> unsigned long throws ImapError {
+    if (t.kind != ATOM) {
+        throw ImapError.BadReply
+    }
+    try {
+        return try ParseDigits(t.text.AsStr())
+    } catch (ParseError e) {
+        throw ImapError.BadReply
+    }
+}
+
+// The atoms of the parenthesised list that starts at tokens[at] (a flag list, attributes); `at` is moved past its ")".
+function AtomList(List<Token> tokens, ref unsigned long at) -> List<string> throws ImapError {
+    List<string> out = List<string>()
+    if (at >= tokens.Length() || tokens.Get(at).kind != OPEN) {
+        throw ImapError.BadReply
+    }
+    at++
+    while (at < tokens.Length()) {
+        Token t = tokens.Get(at).Copy()
+        at++
+        if (t.kind == CLOSE) {
+            return out
+        }
+        if (t.kind != ATOM) {
+            throw ImapError.BadReply
+        }
+        out.Push(t.text.Copy())
+    }
+    throw ImapError.BadReply
+}
+
+// `at` moved past one value: a token, or a whole parenthesised list.
+function SkipValue(List<Token> tokens, ref unsigned long at) throws ImapError {
+    if (at >= tokens.Length() || tokens.Get(at).kind == CLOSE) {
+        throw ImapError.BadReply
+    }
+    long depth = 0
+    while (at < tokens.Length()) {
+        int k = tokens.Get(at).kind
+        at++
+        if (k == OPEN) {
+            depth++
+        } else if (k == CLOSE) {
+            depth--
+        }
+        if (depth == 0) {
+            return
+        }
+    }
+    throw ImapError.BadReply
+}
+
+// The numbers of a sequence set as a server sends it ("1:3,5,9:7"), appended to `out`; at most MAX_NUMBERS in all.
+function SetNumbers(string_view s, ref List<unsigned long> out) throws ImapError {
+    foreach (piece in Split(s, ",")) {
+        long colon = piece.Find(":")
+        unsigned long a = 0
+        unsigned long b = 0
+        try {
+            if (colon < 0) {
+                a = try ParseDigits(piece)
+                b = a
+            } else {
+                a = try ParseDigits(piece.ByteRange(0, colon as unsigned long))
+                b = try ParseDigits(piece.ByteRange((colon + 1) as unsigned long, piece.length))
+            }
+        } catch (ParseError e) {
+            throw ImapError.BadReply
+        }
+        unsigned long lo = if (a < b) a else b
+        unsigned long hi = if (a < b) b else a
+        if (hi - lo >= MAX_NUMBERS - out.Length()) {
+            throw ImapError.BadReply
+        }
+        for (unsigned long k = 0; k <= hi - lo; k++) {
+            out.Push(lo + k)  // counted from lo, so a range ending at the largest number cannot wrap
+        }
+    }
+}
+
+// ---- modified UTF-7 (RFC 3501 section 5.1.3)
+
+// `name` (UTF-8) in modified UTF-7: the printable ASCII characters 0x20 to 0x7E as they are, '&' as "&-", every run of
+// other characters as '&', the base64 of its UTF-16 (big-endian, surrogate pairs for characters past U+FFFF) with ','
+// for '/' and no '=', and '-'.
+public function EncodeMailboxName(string_view name) -> string {
+    string out = string("")
+    unsigned long i = 0
+    while (i < name.length) {
+        unsigned char c = name[i]
+        if (c >= 32 && c <= 126) {
+            out.PushByte(c)
+            if (c == 38) {
+                out.PushByte(45)
+            }
+            i++
+            continue
+        }
+        unsigned long start = i
+        while (i < name.length && (name[i] < 32 || name[i] > 126)) {
+            i++
+        }
+        string wide = unicode.EncodeUtf16(name.ByteRange(start, i), true)
+        string b = base64.EncodeText(wide.AsStr(), base64.STANDARD, false)
+        out.PushByte(38)
+        out.Append(b.AsStr().Replace("/", ",").AsStr())
+        out.PushByte(45)
+    }
+    return out
+}
+
+// The UTF-8 name of the modified UTF-7 `encoded` into `out`. False (out unchanged) when it is not modified UTF-7: a
+// byte outside 0x20 to 0x7E, a '&' run with no '-', a base64 part that is broken, has '/' or left-over bits, an odd
+// number of bytes, a lone surrogate, a printable ASCII character that should have been written as itself, or a base64
+// run right after another (RFC 3501 5.1.3's "superfluous shift").
+public function DecodeMailboxName(string_view encoded, ref string out) -> bool {
+    string got = string("")
+    unsigned long i = 0
+    unsigned long runEnd = 0  // where the last base64 run ended (+1), to refuse a second one right after it
+    while (i < encoded.length) {
+        unsigned char c = encoded[i]
+        if (c < 32 || c > 126) {
+            return false
+        }
+        if (c != 38) {
+            got.PushByte(c)
+            i++
+            continue
+        }
+        unsigned long start = i + 1
+        unsigned long end = start
+        while (end < encoded.length && encoded[end] != 45) {
+            end++
+        }
+        if (end >= encoded.length) {
+            return false
+        }
+        if (end == start) {
+            got.PushByte(38)
+            i = end + 1
+            continue
+        }
+        string_view part = encoded.ByteRange(start, end)
+        if (part.Find("/") >= 0 || (runEnd > 0 && runEnd == i)) {
+            return false
+        }
+        string wide = string("")
+        if (!base64.DecodeText(part.Replace(",", "/").AsStr(), ref wide, base64.STANDARD, false)) {
+            return false
+        }
+        if (wide.Length() == 0 || wide.Length() % 2 != 0) {
+            return false
+        }
+        string text = unicode.DecodeUtf16(wide.AsStr(), true)
+        string back = unicode.EncodeUtf16(text.AsStr(), true)
+        if (back.AsStr() != wide.AsStr()) {
+            return false  // a lone surrogate became U+FFFD
+        }
+        foreach (ch in text.AsStr()) {
+            if ((ch as unsigned int) >= 32 && (ch as unsigned int) <= 126) {
+                return false
+            }
+        }
+        got.Append(text.AsStr())
+        i = end + 1
+        runEnd = i
+    }
+    out = got
+    return true
+}
+
+// ---- what commands give back
+
+// What SELECT or EXAMINE said about a mailbox (RFC 9051 section 6.3.2).
+public struct MailboxInfo {
+    public unsigned long exists = 0       // how many messages
+    public unsigned long recent = 0       // RECENT (IMAP4rev1 servers only)
+    public unsigned long uidValidity = 0  // UIDs stay the same while this does
+    public unsigned long uidNext = 0      // the UID the next message will get (0: not said)
+    public List<string> flags             // the flags of this mailbox ("\Seen", ...)
+    public List<string> permanentFlags    // the flags that can be stored for good ("\*": new keywords too)
+    public bool readOnly = false
+
+    public constructor() {
+        flags = List<string>()
+        permanentFlags = List<string>()
+    }
+}
+
+// One mailbox of a LIST reply (RFC 9051 section 7.3.1).
+public struct MailboxEntry {
+    public string name              // UTF-8 (decoded from modified UTF-7 when needed; as it came when that fails)
+    public string delimiter         // the hierarchy delimiter ("/", "."); "" for NIL (a flat name)
+    public List<string> attributes  // "\HasNoChildren", "\Noselect", "\Sent" ...
+
+    public constructor() {
+        name = string("")
+        delimiter = string("")
+        attributes = List<string>()
+    }
+}
+
+// What to fetch: FLAGS | SIZE | BODY | HEADER.
+public const int FLAGS = 1   // FLAGS
+public const int SIZE = 2    // RFC822.SIZE
+public const int BODY = 4    // BODY.PEEK[]: the whole message (\Seen is not set)
+public const int HEADER = 8  // BODY.PEEK[HEADER]: its header and the empty line
+
+// One message of a FETCH reply (RFC 9051 section 7.5.2).
+public struct FetchResult {
+    public unsigned long number = 0  // its sequence number
+    public unsigned long uid = 0     // its UID (0 when the server did not send it)
+    public List<string> flags
+    public bool hasFlags = false
+    public unsigned long size = 0
+    public string body               // BODY[]: the whole message
+    public bool hasBody = false
+    public string header             // BODY[HEADER]
+    public bool hasHeader = false
+
+    public constructor() {
+        flags = List<string>()
+        body = string("")
+        header = string("")
+    }
+}
+
+// How Store changes the flags.
+public const int ADD = 0      // +FLAGS
+public const int REMOVE = 1   // -FLAGS
+public const int REPLACE = 2  // FLAGS
+
+// A search (RFC 9051 section 6.4.4): every key added must match (AND).
+public struct Criteria {
+    internal List<string> keys
+    internal List<string> values  // "" when the key has no argument
+    internal bool bad = false
+
+    public constructor() {
+        keys = List<string>()
+        values = List<string>()
+    }
+    // Every message.
+    public function All(ref this) {
+        Add("ALL", "")
+    }
+    // Messages without \Seen.
+    public function Unseen(ref this) {
+        Add("UNSEEN", "")
+    }
+    // Messages whose From contains `text`.
+    public function From(ref this, string_view text) {
+        Add("FROM", text)
+    }
+    // Messages whose Subject contains `text`.
+    public function Subject(ref this, string_view text) {
+        Add("SUBJECT", text)
+    }
+    // Messages whose internal date is on or after the day (month 1 to 12).
+    public function Since(ref this, int year, int month, int day) {
+        if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) {
+            bad = true
+            return
+        }
+        string_view[12] names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        Add("SINCE", $"{day}-{names[(month - 1) as unsigned long]}-{year:04}".AsStr())
+    }
+    function Add(ref this, string_view key, string_view value) {
+        keys.Push(string(key))
+        values.Push(string(value))
+    }
+}
+
+// One command being put together: raw text (keywords, numbers, sets) and strings, which go as an atom, a quoted string
+// or a literal, whichever can hold them. For commands this client lacks (Client.Command).
+public struct CommandLine {
+    internal List<string> texts     // texts[0], literals[0], texts[1], ...
+    internal List<string> literals
+    internal bool bad = false
+
+    public constructor(string_view words = "") {
+        texts = List<string>()
+        literals = List<string>()
+        texts.Push(string(""))
+        Raw(words)
+    }
+    // `words` as they are (a space before them unless the line is empty). CR, LF or NUL make the command BadArgument.
+    public function Raw(ref this, string_view words) {
+        if (words.length == 0) {
+            return
+        }
+        for (unsigned long i = 0; i < words.length; i++) {
+            if (words[i] == 13 || words[i] == 10 || words[i] == 0) {
+                bad = true
+            }
+        }
+        Space()
+        Last().Append(words)
+    }
+    // `s` as an astring (RFC 9051 section 9): an atom when it is one, a quoted string when it can be (ASCII, or UTF-8 when
+    // `utf8`, without CR, LF or NUL, at most 1000 bytes), else a literal.
+    public function Text(ref this, string_view s, bool utf8 = false) {
+        Space()
+        if (IsAtom(s)) {
+            Last().Append(s)
+            return
+        }
+        bool quotable = s.length <= 1000
+        for (unsigned long i = 0; i < s.length && quotable; i++) {
+            unsigned char c = s[i]
+            if (c == 0 || c == 13 || c == 10 || (c >= 128 && !utf8)) {
+                quotable = false
+            }
+        }
+        if (quotable) {
+            ref string l = Last()
+            l.PushByte(34)
+            for (unsigned long i = 0; i < s.length; i++) {
+                if (s[i] == 34 || s[i] == 92) {
+                    l.PushByte(92)
+                }
+                l.PushByte(s[i])
+            }
+            l.PushByte(34)
+            return
+        }
+        literals.Push(string(s))
+        texts.Push(string(""))
+    }
+    function Space(ref this) {
+        ref string l = Last()
+        if (l.Length() > 0 && !l.AsStr().EndsWith(" ") && !l.AsStr().EndsWith("(")) {
+            l.PushByte(32)
+        } else if (l.Length() == 0 && texts.Length() > 1) {
+            l.PushByte(32)  // after a literal
+        }
+    }
+    function Last(ref this) -> ref string {
+        return texts[texts.Length() - 1]
+    }
+}
+
+// Whether `s` can go as an atom: 1 to 1000 bytes of 0x21 to 0x7E other than ( ) { " \ % * ] and not NIL.
+function IsAtom(string_view s) -> bool {
+    if (s.length == 0 || s.length > 1000 || http.SameNoCase(s, "NIL")) {
+        return false
+    }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c <= 32 || c >= 127 || c == 40 || c == 41 || c == 123 || c == 34 || c == 92 || c == 37 || c == 42 || c == 93) {
+            return false
+        }
+    }
+    return true
+}
+
+// A sequence set the caller gives ("1", "2:4,7", "1:*"): digits, ':', ',' and '*' only.
+function GoodSet(string_view s) -> bool {
+    if (s.length == 0) {
+        return false
+    }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (!((c >= 48 && c <= 57) || c == 58 || c == 44 || c == 42)) {
+            return false
+        }
+    }
+    return true
+}
+
+// A flag the caller gives ("\Seen", "$Forwarded", "Junk"): an atom, with a '\' allowed first.
+function GoodFlag(string_view f) -> bool {
+    if (f.length > 1 && f[0] == 92) {
+        return IsAtom(f.ByteRange(1, f.length))
+    }
+    return IsAtom(f)
+}
+
+// ---- the client
+
+// An IMAP connection. After each command: lastStatus ("OK", "NO", "BAD") and lastText are its tagged response's, and
+// responses holds the untagged responses that came with it.
+public struct Client {
+    internal net.TcpStream stream  // okay.imaps does the TLS handshake on it
+    net.LineBuffer lines
+    unsigned long tagNumber = 0
+    unsigned long used = 0          // bytes the current command got back
+    bool bye = false                // the server said BYE
+    public string lastStatus
+    public string lastText
+    public List<Token> lastCode     // the tagged response's code ("READ-ONLY", "TRYCREATE" ...)
+    public List<Response> responses
+    public List<string> capabilities
+    public bool allowPlainAuth = false
+    public bool preauth = false     // the greeting was PREAUTH: logged in already
+    public bool utf8 = false        // UTF8=ACCEPT or IMAP4rev2 is enabled: mailbox names and strings go as UTF-8
+    public unsigned long exists = 0 // the selected mailbox's EXISTS, kept up to date by every response
+    public unsigned long maxResponse = 67108864
+
+    public constructor() {
+        stream = net.TcpStream()
+        lines = net.LineBuffer()
+        lastStatus = string("")
+        lastText = string("")
+        lastCode = List<Token>()
+        responses = List<Response>()
+        capabilities = List<string>()
+    }
+
+    // Connect to `host` on `port` (143), read the greeting and learn the capabilities (from the greeting, or with
+    // CAPABILITY). `ms` is the timeout of the connection and of every read and write after it.
+    public function Open(ref this, string_view host, unsigned short port, long ms) throws ImapError {
+        net.TcpStream s = net.TcpStream()
+        try {
+            s = try net.ConnectHost(host, port, ms)
+        } catch (net.NetError e) {
+            throw ImapError.Net(e)
+        }
+        try Start(s, ms)
+    }
+    // The same on a TCP connection made by the caller (it moves into the client).
+    public function Start(ref this, own net.TcpStream s, long ms) throws ImapError {
+        stream = s
+        stream.SetTimeout(ms)
+        lines = net.LineBuffer()
+        capabilities = List<string>()
+        utf8 = false
+        bye = false
+        used = 0
+        Response g = try ReadResponse()
+        if (g.tag.AsStr() != "*" || g.status.Length() == 0) {
+            Close()
+            throw ImapError.BadReply
+        }
+        lastStatus = g.status.Copy()
+        lastText = g.text.Copy()
+        if (g.status.AsStr() == "BYE") {
+            Close()
+            throw ImapError.Bye
+        }
+        if (g.status.AsStr() != "OK" && g.status.AsStr() != "PREAUTH") {
+            Close()
+            throw ImapError.BadReply
+        }
+        preauth = g.status.AsStr() == "PREAUTH"
+        try Absorb(ref g)
+        if (capabilities.Length() == 0) {
+            try Capability()
+        }
+    }
+
+    public function IsOpen(this) -> bool {
+        return stream.IsOpen()
+    }
+    // Whether the connection is encrypted (okay.imaps's StartTls or OpenTls).
+    public function IsEncrypted(this) -> bool {
+        return stream.IsTls()
+    }
+    // Does the server list the capability `name` (without case: "IMAP4rev2", "STARTTLS", "AUTH=PLAIN")?
+    public function HasCapability(this, string_view name) -> bool {
+        foreach (c in capabilities) {
+            if (http.SameNoCase(c.AsStr(), name)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // CAPABILITY: the server's capabilities, anew.
+    public function Capability(ref this) throws ImapError {
+        try Run(CommandLine("CAPABILITY"))
+    }
+    // ENABLE UTF8=ACCEPT (RFC 6855) when the server offers it: then mailbox names and strings go as UTF-8. Whether it
+    // is on.
+    public function EnableUtf8(ref this) -> bool throws ImapError {
+        if (!utf8 && HasCapability("UTF8=ACCEPT")) {
+            try Run(CommandLine("ENABLE UTF8=ACCEPT"))
+        }
+        return utf8
+    }
+
+    // The plain-text half of STARTTLS (RFC 9051 section 6.2.1), for okay.imaps.StartTls: STARTTLS and its OK. Bytes the
+    // server sent after its OK are refused (BadReply, the connection closed): read after the handshake, they would pass
+    // for encrypted ones.
+    internal function BeginStartTls(ref this) throws ImapError {
+        if (!stream.IsOpen()) {
+            throw ImapError.NotOpen
+        }
+        if (stream.IsTls() || !HasCapability("STARTTLS")) {
+            throw ImapError.NoStartTls
+        }
+        try Run(CommandLine("STARTTLS"))
+        if (lines.Buffered() != 0) {
+            Close()
+            throw ImapError.BadReply
+        }
+    }
+    // After okay.imaps's handshake: CAPABILITY again, since what the server said before it is forgotten (RFC 9051
+    // section 6.2.1).
+    internal function EndStartTls(ref this) throws ImapError {
+        lines.Clear()
+        capabilities = List<string>()
+        try Capability()
+    }
+
+    // Log in: AUTHENTICATE PLAIN when the server offers AUTH=PLAIN, else LOGIN (RFC 9051 sections 6.2.2 and 6.2.3;
+    // NoMechanism when LOGINDISABLED is listed too). Refused with NeedsEncryption on a connection that is not
+    // encrypted unless `allowPlainAuth` is set: the password would cross the network as it is. The capabilities are
+    // learnt anew afterwards.
+    public function Login(ref this, string_view user, string_view password) throws ImapError {
+        if (!stream.IsOpen()) {
+            throw ImapError.NotOpen
+        }
+        if (!stream.IsTls() && !allowPlainAuth) {
+            throw ImapError.NeedsEncryption
+        }
+        if (!sasl.PlainAllowed(user, password)) {
+            throw ImapError.BadArgument
+        }
+        if (HasCapability("AUTH=PLAIN")) {
+            string token = sasl.PlainResponse(user, password)
+            if (HasCapability("SASL-IR")) {
+                CommandLine a = CommandLine("AUTHENTICATE PLAIN")
+                a.Raw(token.AsStr())
+                try Run(a)
+            } else {
+                string tag = NextTag()
+                used = 0
+                responses = List<Response>()
+                try Write($"{tag.AsStr()} AUTHENTICATE PLAIN\r\n".AsStr())
+                if (try AwaitContinuation(tag.AsStr())) {
+                    try Write($"{token.AsStr()}\r\n".AsStr())
+                    try Finish(tag.AsStr())
+                }
+                try Check()
+            }
+        } else if (HasCapability("LOGINDISABLED")) {
+            throw ImapError.NoMechanism
+        } else {
+            CommandLine a = CommandLine("LOGIN")
+            a.Text(user, utf8)
+            a.Text(password, utf8)
+            try Run(a)
+        }
+        bool told = false
+        if (lastCode.Length() > 0 && lastCode.Get(0).kind == ATOM && http.SameNoCase(lastCode.Get(0).text.AsStr(), "CAPABILITY")) {
+            told = true
+        }
+        if (!told) {
+            try Capability()
+        }
+    }
+
+    // SELECT `mailbox` (UTF-8): open it to read and change.
+    public function Select(ref this, string_view mailbox) -> MailboxInfo throws ImapError {
+        return try OpenMailbox("SELECT", mailbox)
+    }
+    // EXAMINE `mailbox`: open it to read only.
+    public function Examine(ref this, string_view mailbox) -> MailboxInfo throws ImapError {
+        return try OpenMailbox("EXAMINE", mailbox)
+    }
+    function OpenMailbox(ref this, string_view verb, string_view mailbox) -> MailboxInfo throws ImapError {
+        CommandLine a = CommandLine(verb)
+        try Mailbox(ref a, mailbox)
+        exists = 0
+        try Run(a)
+        MailboxInfo info = MailboxInfo()
+        info.exists = exists
+        foreach (r in responses) {
+            if (r.Is("RECENT", true)) {
+                info.recent = try NumberOf(r.data.Get(0))
+            } else if (r.Is("FLAGS")) {
+                unsigned long at = 1
+                info.flags = try AtomList(r.data, ref at)
+            } else if (r.HasCode("UIDVALIDITY") && r.code.Length() >= 2) {
+                info.uidValidity = try NumberOf(r.code.Get(1))
+            } else if (r.HasCode("UIDNEXT") && r.code.Length() >= 2) {
+                info.uidNext = try NumberOf(r.code.Get(1))
+            } else if (r.HasCode("PERMANENTFLAGS")) {
+                unsigned long at = 1
+                info.permanentFlags = try AtomList(r.code, ref at)
+            }
+        }
+        info.readOnly = lastCode.Length() > 0 && lastCode.Get(0).kind == ATOM && http.SameNoCase(lastCode.Get(0).text.AsStr(), "READ-ONLY")
+        return info
+    }
+
+    // LIST `reference` `pattern` ("" and "*": every mailbox; '%' matches within one level).
+    public function ListMailboxes(ref this, string_view reference, string_view pattern) -> List<MailboxEntry> throws ImapError {
+        CommandLine a = CommandLine("LIST")
+        try Mailbox(ref a, reference)
+        try Mailbox(ref a, pattern)
+        try Run(a)
+        List<MailboxEntry> out = List<MailboxEntry>()
+        foreach (r in responses) {
+            if (!r.Is("LIST")) {
+                continue
+            }
+            MailboxEntry e = MailboxEntry()
+            unsigned long at = 1
+            e.attributes = try AtomList(r.data, ref at)
+            if (at + 2 > r.data.Length()) {
+                throw ImapError.BadReply
+            }
+            Token d = r.data.Get(at).Copy()
+            if (d.kind == STRING) {
+                e.delimiter = d.text.Copy()
+            } else if (d.kind != NIL) {
+                throw ImapError.BadReply
+            }
+            Token n = r.data.Get(at + 1).Copy()
+            if (n.kind == OPEN || n.kind == CLOSE) {
+                throw ImapError.BadReply
+            }
+            string name = string("")
+            if (utf8 || !DecodeMailboxName(n.text.AsStr(), ref name)) {
+                name = n.text.Copy()
+            }
+            e.name = name
+            out.Push(e)
+        }
+        return out
+    }
+
+    // SEARCH (or UID SEARCH when `uid`) for messages matching every key of `q`: their sequence numbers (or UIDs).
+    public function Search(ref this, Criteria q, bool uid = false) -> List<unsigned long> throws ImapError {
+        if (q.bad) {
+            throw ImapError.BadArgument
+        }
+        CommandLine a = CommandLine(if (uid) "UID SEARCH" else "SEARCH")
+        bool wide = false
+        foreach (v in q.values) {
+            for (unsigned long i = 0; i < v.Length(); i++) {
+                if (v.AsStr()[i] >= 128) {
+                    wide = true
+                }
+            }
+        }
+        if (wide && !utf8) {
+            a.Raw("CHARSET UTF-8")
+        }
+        if (q.keys.Length() == 0) {
+            a.Raw("ALL")
+        }
+        for (unsigned long k = 0; k < q.keys.Length(); k++) {
+            a.Raw(q.keys.Get(k).AsStr())
+            if (q.values.Get(k).Length() > 0) {
+                a.Text(q.values.Get(k).AsStr(), utf8)
+            }
+        }
+        try Run(a)
+        List<unsigned long> out = List<unsigned long>()
+        foreach (r in responses) {
+            if (r.Is("SEARCH")) {
+                for (unsigned long i = 1; i < r.data.Length(); i++) {
+                    if (r.data.Get(i).kind == OPEN) {
+                        break  // "(MODSEQ n)" after the numbers (RFC 7162)
+                    }
+                    if (out.Length() >= MAX_NUMBERS) {
+                        throw ImapError.BadReply
+                    }
+                    out.Push(try NumberOf(r.data.Get(i)))
+                }
+            } else if (r.Is("ESEARCH")) {
+                unsigned long at = 1
+                if (at < r.data.Length() && r.data.Get(at).kind == OPEN) {
+                    try SkipValue(r.data, ref at)  // (TAG "A1")
+                }
+                while (at < r.data.Length()) {
+                    Token name = r.data.Get(at).Copy()
+                    at++
+                    if (name.kind != ATOM) {
+                        throw ImapError.BadReply
+                    }
+                    if (http.SameNoCase(name.text.AsStr(), "UID")) {
+                        continue
+                    }
+                    if (at >= r.data.Length()) {
+                        throw ImapError.BadReply
+                    }
+                    if (http.SameNoCase(name.text.AsStr(), "ALL")) {
+                        Token set = r.data.Get(at).Copy()
+                        if (set.kind != ATOM) {
+                            throw ImapError.BadReply
+                        }
+                        try SetNumbers(set.text.AsStr(), ref out)
+                        at++
+                    } else {
+                        try SkipValue(r.data, ref at)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // FETCH (or UID FETCH when `uid`) of the messages `set` ("1", "2:4", "1:*"): what `items` asks for (FLAGS | SIZE |
+    // BODY | HEADER), and always the UID. The bodies are fetched with BODY.PEEK, so \Seen is not set.
+    public function Fetch(ref this, string_view set, int items, bool uid = false) -> List<FetchResult> throws ImapError {
+        if (!GoodSet(set)) {
+            throw ImapError.BadArgument
+        }
+        string what = string("UID")
+        if ((items & FLAGS) != 0) {
+            what.Append(" FLAGS")
+        }
+        if ((items & SIZE) != 0) {
+            what.Append(" RFC822.SIZE")
+        }
+        if ((items & BODY) != 0) {
+            what.Append(" BODY.PEEK[]")
+        }
+        if ((items & HEADER) != 0) {
+            what.Append(" BODY.PEEK[HEADER]")
+        }
+        try Run(CommandLine($"{if (uid) "UID FETCH" else "FETCH"} {set} ({what.AsStr()})".AsStr()))
+        List<FetchResult> out = List<FetchResult>()
+        foreach (r in responses) {
+            if (!r.Is("FETCH", true)) {
+                continue
+            }
+            FetchResult f = FetchResult()
+            f.number = try NumberOf(r.data.Get(0))
+            unsigned long at = 2
+            if (at >= r.data.Length() || r.data.Get(at).kind != OPEN) {
+                throw ImapError.BadReply
+            }
+            at++
+            while (true) {
+                if (at >= r.data.Length()) {
+                    throw ImapError.BadReply
+                }
+                Token name = r.data.Get(at).Copy()
+                at++
+                if (name.kind == CLOSE) {
+                    break
+                }
+                if (name.kind != ATOM || at >= r.data.Length()) {
+                    throw ImapError.BadReply
+                }
+                string_view n = name.text.AsStr()
+                if (http.SameNoCase(n, "UID")) {
+                    f.uid = try NumberOf(r.data.Get(at))
+                    at++
+                } else if (http.SameNoCase(n, "RFC822.SIZE")) {
+                    f.size = try NumberOf(r.data.Get(at))
+                    at++
+                } else if (http.SameNoCase(n, "FLAGS")) {
+                    f.flags = try AtomList(r.data, ref at)
+                    f.hasFlags = true
+                } else if (n.StartsWith("BODY[]") || n.StartsWith("body[]")) {
+                    f.body = try NString(r.data.Get(at))
+                    f.hasBody = true
+                    at++
+                } else if (http.SameNoCase(n, "BODY[HEADER]")) {
+                    f.header = try NString(r.data.Get(at))
+                    f.hasHeader = true
+                    at++
+                } else {
+                    try SkipValue(r.data, ref at)
+                }
+            }
+            if (at != r.data.Length()) {
+                throw ImapError.BadReply
+            }
+            out.Push(f)
+        }
+        return out
+    }
+    // The whole message with UID `uid` (UID FETCH BODY.PEEK[]), read by okay.mime (mime.Parse). No when there is no
+    // such message; BadMessage when okay.mime cannot read it.
+    public function FetchMessage(ref this, unsigned long uid) -> mime.ParsedMessage throws ImapError {
+        List<FetchResult> got = try Fetch($"{uid}".AsStr(), BODY, true)
+        foreach (f in got) {
+            if (f.uid == uid && f.hasBody) {
+                try {
+                    return try mime.Parse(f.body.AsStr())
+                } catch (mime.MimeError e) {
+                    throw ImapError.BadMessage
+                }
+            }
+        }
+        throw ImapError.No
+    }
+
+    // STORE (or UID STORE) the flags of the messages `set`: ADD, REMOVE or REPLACE them with `flags` ("\Seen",
+    // "\Deleted", "$Forwarded" ...). The .SILENT form: the server does not send the new flags back.
+    public function Store(ref this, string_view set, int how, List<string> flags, bool uid = false) throws ImapError {
+        if (!GoodSet(set) || how < ADD || how > REPLACE) {
+            throw ImapError.BadArgument
+        }
+        string list = string("")
+        foreach (f in flags) {
+            if (!GoodFlag(f.AsStr())) {
+                throw ImapError.BadArgument
+            }
+            if (list.Length() > 0) {
+                list.PushByte(32)
+            }
+            list.Append(f.AsStr())
+        }
+        string_view op = if (how == ADD) "+FLAGS.SILENT" else if (how == REMOVE) "-FLAGS.SILENT" else "FLAGS.SILENT"
+        try Run(CommandLine($"{if (uid) "UID STORE" else "STORE"} {set} {op} ({list.AsStr()})".AsStr()))
+    }
+    // COPY (or UID COPY) the messages `set` into `mailbox`.
+    public function Copy(ref this, string_view set, string_view mailbox, bool uid = false) throws ImapError {
+        if (!GoodSet(set)) {
+            throw ImapError.BadArgument
+        }
+        CommandLine a = CommandLine($"{if (uid) "UID COPY" else "COPY"} {set}".AsStr())
+        try Mailbox(ref a, mailbox)
+        try Run(a)
+    }
+    // EXPUNGE: remove the messages with \Deleted; the sequence numbers the server gave for them, in its order (each
+    // counted after the ones before it were removed, RFC 9051 section 7.5.1).
+    public function Expunge(ref this) -> List<unsigned long> throws ImapError {
+        try Run(CommandLine("EXPUNGE"))
+        List<unsigned long> out = List<unsigned long>()
+        foreach (r in responses) {
+            if (r.Is("EXPUNGE", true)) {
+                out.Push(try NumberOf(r.data.Get(0)))
+            }
+        }
+        return out
+    }
+    // CLOSE: leave the selected mailbox, removing its messages with \Deleted (silently).
+    public function CloseMailbox(ref this) throws ImapError {
+        try Run(CommandLine("CLOSE"))
+    }
+    // NOOP: nothing, but the server can tell what changed (new messages: `exists`).
+    public function Noop(ref this) throws ImapError {
+        try Run(CommandLine("NOOP"))
+    }
+    // LOGOUT: the server's BYE and OK, and the connection closed (closed whatever the server answers).
+    public function Logout(ref this) throws ImapError {
+        if (!stream.IsOpen()) {
+            return
+        }
+        try {
+            try Command(CommandLine("LOGOUT"))
+        } catch (ImapError e) {
+            Close()
+            if (bye) {
+                return  // the BYE came, then the server closed without its OK
+            }
+            throw e
+        }
+        Close()
+        try Check()
+    }
+    // Close the connection without LOGOUT.
+    public function Close(ref this) {
+        try {
+            try stream.Close()
+        } catch (net.NetError e) {
+            // closing anyway: nothing more to do
+        }
+    }
+
+    // `name` (UTF-8) as a mailbox argument: modified UTF-7 unless in UTF-8 mode.
+    function Mailbox(ref this, ref CommandLine a, string_view name) throws ImapError {
+        if (utf8) {
+            a.Text(name, true)
+        } else {
+            string e = EncodeMailboxName(name)
+            a.Text(e.AsStr())
+        }
+    }
+
+    // A command and every response to it, up to its tagged one, into lastStatus, lastText, lastCode and responses; NO
+    // and BAD are not thrown (Check does that). For commands this client lacks.
+    public function Command(ref this, CommandLine a) throws ImapError {
+        if (a.bad) {
+            throw ImapError.BadArgument
+        }
+        if (!stream.IsOpen()) {
+            throw ImapError.NotOpen
+        }
+        string tag = NextTag()
+        used = 0
+        responses = List<Response>()
+        string first = string(tag.AsStr())
+        first.Append(" ")
+        first.Append(a.texts.Get(0).AsStr())
+        bool plus = HasCapability("LITERAL+")
+        for (unsigned long k = 0; k < a.literals.Length(); k++) {
+            string_view lit = a.literals.Get(k).AsStr()
+            string line = if (k == 0) first.Copy() else a.texts.Get(k).Copy()
+            string mark = if (plus) $"{{{lit.length}+}}\r\n" else $"{{{lit.length}}}\r\n"
+            line.Append(mark.AsStr())
+            try Write(line.AsStr())
+            if (!plus && !try AwaitContinuation(tag.AsStr())) {
+                return  // the server ended the command instead
+            }
+            try Write(lit)
+        }
+        string last = if (a.literals.Length() == 0) first.Copy() else a.texts.Get(a.literals.Length()).Copy()
+        last.Append("\r\n")
+        try Write(last.AsStr())
+        try Finish(tag.AsStr())
+    }
+    // Command, then No or Bad when the server answered so.
+    function Run(ref this, CommandLine a) throws ImapError {
+        try Command(a)
+        try Check()
+    }
+    // No or Bad for the last tagged response.
+    function Check(this) throws ImapError {
+        if (lastStatus.AsStr() == "NO") {
+            throw ImapError.No
+        }
+        if (lastStatus.AsStr() == "BAD") {
+            throw ImapError.Bad
+        }
+    }
+    function NextTag(ref this) -> string {
+        tagNumber++
+        return $"A{tagNumber}"
+    }
+
+    // Responses until a continuation request (true) or the tagged response of `tag` (false, the command ended).
+    function AwaitContinuation(ref this, string_view tag) -> bool throws ImapError {
+        while (true) {
+            Response r = try ReadResponse()
+            if (r.tag.AsStr() == "+") {
+                return true
+            }
+            if (try Ended(r, tag)) {
+                return false
+            }
+        }
+        return false
+    }
+    // Responses until the tagged one of `tag`.
+    function Finish(ref this, string_view tag) throws ImapError {
+        while (true) {
+            Response r = try ReadResponse()
+            if (r.tag.AsStr() == "+") {
+                throw Broken()  // no literal or challenge is waiting
+            }
+            if (try Ended(r, tag)) {
+                return
+            }
+        }
+    }
+    // An untagged response taken in (true: the tagged one of `tag`, now in lastStatus, lastText and lastCode).
+    function Ended(ref this, own Response r, string_view tag) -> bool throws ImapError {
+        if (r.tag.AsStr() == "*") {
+            try Absorb(ref r)
+            if (r.status.AsStr() == "BYE") {
+                lastText = r.text.Copy()
+                bye = true
+            }
+            responses.Push(r)
+            return false
+        }
+        if (r.tag.AsStr() != tag || (r.status.AsStr() != "OK" && r.status.AsStr() != "NO" && r.status.AsStr() != "BAD")) {
+            throw Broken()
+        }
+        lastStatus = r.status.Copy()
+        lastText = r.text.Copy()
+        lastCode = r.code.Copy()
+        if (r.HasCode("CAPABILITY")) {
+            try Absorb(ref r)
+        }
+        return true
+    }
+
+    // What an untagged response says about the connection: CAPABILITY (as data or code), ENABLED, EXISTS, EXPUNGE.
+    function Absorb(ref this, ref Response r) throws ImapError {
+        if (r.Is("CAPABILITY")) {
+            capabilities = List<string>()
+            for (unsigned long i = 1; i < r.data.Length(); i++) {
+                capabilities.Push(r.data.Get(i).text.Copy())
+            }
+        } else if (r.HasCode("CAPABILITY")) {
+            capabilities = List<string>()
+            for (unsigned long i = 1; i < r.code.Length(); i++) {
+                capabilities.Push(r.code.Get(i).text.Copy())
+            }
+        } else if (r.Is("ENABLED")) {
+            for (unsigned long i = 1; i < r.data.Length(); i++) {
+                string_view w = r.data.Get(i).text.AsStr()
+                if (http.SameNoCase(w, "UTF8=ACCEPT") || http.SameNoCase(w, "IMAP4rev2")) {
+                    utf8 = true
+                }
+            }
+        } else if (r.Is("EXISTS", true)) {
+            exists = try NumberOf(r.data.Get(0))
+        } else if (r.Is("EXPUNGE", true)) {
+            if (exists > 0) {
+                exists--
+            }
+        }
+    }
+
+    // BadReply, the connection closed: after a response that is not IMAP, what comes next cannot be trusted to be in
+    // step with the commands.
+    function Broken(ref this) -> ImapError {
+        Close()
+        return ImapError.BadReply
+    }
+
+    function Write(ref this, string_view bytes) throws ImapError {
+        if (!stream.IsOpen()) {
+            throw ImapError.NotOpen
+        }
+        try {
+            try stream.Write(bytes)
+        } catch (net.NetError e) {
+            throw ImapError.Net(e)
+        }
+    }
+
+    // One line, counted against maxResponse.
+    function ReadLine(ref this) -> string throws ImapError {
+        if (!stream.IsOpen()) {
+            throw ImapError.NotOpen
+        }
+        string line = string("")
+        bool whole = false
+        try {
+            whole = try lines.ReadLine(stream, MAX_LINE, ref line)
+        } catch (net.NetError e) {
+            if (bye) {
+                Close()
+                throw ImapError.Bye
+            }
+            throw ImapError.Net(e)
+        }
+        if (!whole) {
+            throw Broken()
+        }
+        used = used + line.Length() + 2
+        if (used > maxResponse) {
+            Close()
+            throw ImapError.TooLarge
+        }
+        return line
+    }
+
+    // One whole response (RFC 9051 section 2.2.2): its first line, and for a data response every literal it announces
+    // and the line after each.
+    public function ReadResponse(ref this) -> Response throws ImapError {
+        Response r = Response()
+        string first = try ReadLine()
+        string_view l = first.AsStr()
+        if (l.length > 0 && l[0] == 43) {  // '+'
+            r.tag = string("+")
+            if (l.length > 1) {
+                if (l[1] != 32) {
+                    throw Broken()
+                }
+                r.text = string(l.ByteRange(2, l.length))
+            }
+            return r
+        }
+        long sp = l.Find(" ")
+        if (sp <= 0) {
+            throw Broken()
+        }
+        unsigned long at = sp as unsigned long
+        string_view tag = l.ByteRange(0, at)
+        if (tag != "*" && !IsAtom(tag)) {
+            throw Broken()
+        }
+        r.tag = string(tag)
+        string_view rest = l.ByteRange(at + 1, l.length)
+        long sp2 = rest.Find(" ")
+        string_view word = if (sp2 >= 0) rest.ByteRange(0, sp2 as unsigned long) else rest
+        string upper = word.ToUpper()
+        string_view u = upper.AsStr()
+        if (u == "OK" || u == "NO" || u == "BAD" || u == "PREAUTH" || u == "BYE") {
+            r.status = upper.Copy()
+            string_view after = if (sp2 >= 0) rest.ByteRange((sp2 + 1) as unsigned long, rest.length) else ""
+            if (after.length > 0 && after[0] == 91) {  // '[': a response code
+                long close = after.Find("]")
+                if (close < 0) {
+                    throw Broken()
+                }
+                List<string> parts = List<string>()
+                parts.Push(string(after.ByteRange(1, close as unsigned long)))
+                if (!Tokenize(parts, List<string>(), ref r.code) || r.code.Length() == 0 || r.code.Get(0).kind != ATOM) {
+                    throw Broken()
+                }
+                string_view t = after.ByteRange((close + 1) as unsigned long, after.length)
+                r.text = string(if (t.length > 0 && t[0] == 32) t.ByteRange(1, t.length) else t)
+            } else {
+                r.text = string(after)
+            }
+            return r
+        }
+        if (tag != "*") {
+            throw Broken()
+        }
+        List<string> parts = List<string>()
+        List<string> lits = List<string>()
+        string line = string(rest)
+        while (true) {
+            string_view s = line.AsStr()
+            unsigned long n = 0
+            long open = -1
+            if (s.length > 2 && s[s.length - 1] == 125) {  // '}'
+                open = s.FindLast("{")
+            }
+            if (open < 0) {
+                parts.Push(line)
+                break
+            }
+            try {
+                n = try ParseDigits(s.ByteRange((open + 1) as unsigned long, s.length - 1))
+            } catch (ParseError e) {
+                throw Broken()
+            }
+            if (n > maxResponse - used) {
+                Close()
+                throw ImapError.TooLarge
+            }
+            parts.Push(string(s.ByteRange(0, open as unsigned long)))
+            string lit = string("")
+            try {
+                try lines.ReadBytes(stream, n, ref lit)
+            } catch (net.NetError e) {
+                throw ImapError.Net(e)
+            }
+            used = used + n
+            lits.Push(lit)
+            line = try ReadLine()
+        }
+        if (!Tokenize(parts, lits, ref r.data) || r.data.Length() == 0) {
+            throw Broken()
+        }
+        return r
+    }
+}
+
+// A token that is an nstring's value: a string's text, "" for NIL.
+function NString(Token t) -> string throws ImapError {
+    if (t.kind == STRING) {
+        return t.text.Copy()
+    }
+    if (t.kind == NIL) {
+        return string("")
+    }
+    throw ImapError.BadReply
+}

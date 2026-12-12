@@ -215,6 +215,8 @@ void CheckSetBeforeUse(const Program& prog);
 /// The locals of a function or lambda (its parameters and the names its body declares) that a lambda inside it uses:
 /// they live in a shared box, so the lambda still has them after the function returns (closures, by reference).
 void CollectCapturedNames(const std::vector<std::string>& params, const StmtList& body, std::unordered_set<std::string>& out);
+/// The expression `e` (a lambda's body aside) assigns the name `n`: `n = ..`, `n ??= ..`, `n += ..` (design note 241).
+bool AssignsName(const Expr& e, const std::string& n);
 
 // ---- Expressions -------------------------------------------------------------------------------------------------
 struct NumberExpr : ExprOf<ExprKind::Number> {

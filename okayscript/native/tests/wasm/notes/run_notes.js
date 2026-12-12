@@ -10,11 +10,12 @@
 // Our own code, written from the WHATWG DOM (MutationObserver) and HTML (session history) Living Standards.
 const { spawn } = require("child_process");
 const { chromium } = require("playwright");
+const { listChanges } = require("../browser_page.js");
 
 const TOKEN = "notes-test-token";
 
 // The server started on a free port; its address once it has printed it.
-function startServer(program, site) {
+function serveNotes(program, site) {
   const server = spawn(program, [], { env: { ...process.env, NOTES_SITE: site, NOTES_PORT: "0", NOTES_TOKEN: TOKEN },
                                       stdio: ["ignore", "pipe", "inherit"] });
   return new Promise((resolve, reject) => {
@@ -46,27 +47,6 @@ function watch() {
   });
 }
 
-// The changes recorded since the last call, sorted out: notes put into and taken out of the list, and every other
-// change as "type attribute element note" (the element by id or tag, the note by its key, "-" outside notes).
-function changes() {
-  const list = document.getElementById("notes");
-  const keysOf = (nodes) => Array.from(nodes).filter((n) => n.nodeType === 1).map((n) => n.dataset.okayKey);
-  const into = [], out = [], other = [];
-  for (const r of window.okayChanges) {
-    if (r.target === list && r.type === "childList") {
-      into.push(...keysOf(r.addedNodes));
-      out.push(...keysOf(r.removedNodes));
-    } else {
-      const at = r.target.nodeType === 1 ? r.target : r.target.parentElement;
-      const note = at.closest("[data-okay-key]");
-      other.push(r.type + " " + (r.attributeName || "") + " " + (at.id || at.tagName.toLowerCase()) + " " +
-                 (note ? note.dataset.okayKey : "-"));
-    }
-  }
-  window.okayChanges = [];
-  return { into: into.sort().join(","), out: out.sort().join(","), other };
-}
-
 // The page now: the path, the heading, the notes' keys in order, whether each note seen before is the same object
 // (new ones are remembered from now on; one that left the list and came back is a new element), the status line and the marker put on window (gone after a page load).
 function state() {
@@ -81,7 +61,7 @@ function state() {
 
 async function main() {
   const [program, site] = process.argv.slice(2);
-  const { server, base } = await startServer(program, site);
+  const { server, base } = await serveNotes(program, site);
   const problems = [];
   const check = (what, got, want) => {
     if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(what + ": got " + JSON.stringify(got) + ", want " + JSON.stringify(want));
@@ -104,13 +84,13 @@ async function main() {
     await page.waitForSelector('#app[data-okay-hydrated="yes"]', { timeout: 30000 });
     await page.evaluate(() => { window.okayMarker = "kept"; });
     // the page as the server drew it, taken over without a change (but the mark on <main>)
-    check("taking the page over", await page.evaluate(changes), { into: "", out: "", other: ["attributes data-okay-hydrated app -"] });
+    check("taking the page over", await page.evaluate(listChanges, "#notes"), { into: "", out: "", other: ["attributes data-okay-hydrated app -"] });
     let s = await page.evaluate(state);
     check("first view", [s.path, s.view, s.keys, s.done], ["/", "All notes", "1,2,3", "true,false,false"]);
     check("a title with markup in it, as text", await page.textContent('[data-okay-key="2"] h2'), "bread <b>&</b>");
     const step = async (name, wantChanges, wantState, waitFor) => {
       await page.waitForFunction(waitFor, null, { timeout: 30000 }).catch(() => problems.push(name + ": timed out"));
-      check(name + ": changes", await page.evaluate(changes), wantChanges);
+      check(name + ": changes", await page.evaluate(listChanges, "#notes"), wantChanges);
       const now = await page.evaluate(state);
       check(name + ": page", [now.path, now.view, now.keys, now.done, now.same, now.status, now.marker], wantState);
     };
@@ -125,7 +105,7 @@ async function main() {
     check("the form emptied", await page.inputValue("#title"), "");
     // a note ticked: only its bound attribute changes
     await page.click('[data-okay-key="2"] .toggle');
-    await step("tick", { into: "", out: "", other: ["attributes data-done li 2"] },
+    await step("tick", { into: "", out: "", other: ["attributes data-done note 2"] },
                ["/", "All notes", "1,2,3,4", "true,true,false,false", true, "", "kept"],
                () => document.querySelector('[data-okay-key="2"]').dataset.done === "true");
     // the Open view by its link: the done notes leave, no page is loaded
@@ -175,7 +155,7 @@ async function main() {
     // a page loaded at /open starts on that view, drawn by the server and taken over without a change
     await page.goto(base + "/open");
     await page.waitForSelector('#app[data-okay-hydrated="yes"]', { timeout: 30000 });
-    check("loaded at /open: changes", await page.evaluate(changes), { into: "", out: "", other: ["attributes data-okay-hydrated app -"] });
+    check("loaded at /open: changes", await page.evaluate(listChanges, "#notes"), { into: "", out: "", other: ["attributes data-okay-hydrated app -"] });
     s = await page.evaluate(state);
     check("loaded at /open", [s.path, s.view, s.keys], ["/open", "Open notes", "3"]);
     const all = await api(base, "GET", "/api/notes");

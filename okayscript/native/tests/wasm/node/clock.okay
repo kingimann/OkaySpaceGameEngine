@@ -1,0 +1,17 @@
+module wall_clock
+import okay.os
+
+// The wall clock on a host without performance.timeOrigin (Supabase's Edge Runtime 1.79.1): run_node.mjs removes it
+// before the loader loads. Unix time must be a real date (after 2020-01-01, before 2100-01-01) and must not go back.
+
+function main() {
+    long a = os.UnixTimeNs()
+    os.SleepMs(5)
+    long b = os.UnixTimeNs()
+    if (a > 1577836800000000000 && a < 4102444800000000000) {
+        print("a real date")
+    } else {
+        print($"not a date: {a}")
+    }
+    print(if (b >= a) "goes forward" else "went back")
+}

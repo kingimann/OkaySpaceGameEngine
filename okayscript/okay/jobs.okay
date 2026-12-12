@@ -1,0 +1,671 @@
+module okay.jobs
+import okay.os
+import okay.sync
+import okay.time
+
+// Scheduled tasks and a job queue (2026-12-12) for long-running programs (a server's nightly clean-up, a payout every
+// hour, mail sent in the background):
+// - Cron: a schedule in crontab's five fields (minute hour day-of-month month day-of-week) and the next time it is due.
+//   Written from the POSIX crontab description (XCU "crontab", INPUT FILES): each field is `*`, a number, a range
+//   `a-b`, or a comma-separated list of those; when both day fields are restricted (neither is `*`) a day that matches
+//   either one is due, otherwise only the restricted one counts. Also the widely used extensions, our own reading of
+//   them: steps (`*/15`, `1-10/3`, and `5/10` for 5 to the field's end every 10), the names jan-dec and sun-sat (any
+//   case), 7 for Sunday as well as 0, and the shorthands @yearly (@annually), @monthly, @weekly, @daily (@midnight) and
+//   @hourly. Times are UTC (okay.time has no time zones). A field counts as restricted unless it is exactly `*`
+//   (so `*/2` in the day-of-month field is restricted).
+// - Schedule: a Cron or a fixed interval; Scheduler: named tasks with schedules, run by the caller's loop (RunDue).
+// - JobQueue<T>: jobs carrying a T, worked by threads (WorkOn), retried with exponential back-off up to a maximum number
+//   of attempts, and kept in a dead-letter list when they never succeed.
+// Our own code and design, on okay.sync (Mutex, Condition).
+
+// ---- Cron
+
+// The five fields, for errors.
+public enum CronField { Minute, Hour, DayOfMonth, Month, DayOfWeek }
+
+public function FieldName(CronField f) -> string_view {
+    match (f) {
+        Minute => return "minute"
+        Hour => return "hour"
+        DayOfMonth => return "day of month"
+        Month => return "month"
+        DayOfWeek => return "day of week"
+    }
+}
+
+// What is wrong with a cron expression.
+public enum CronError {
+    FieldCount(long found),       // not five fields (and not a known @shorthand)
+    BadValue(CronField field),    // not a number or a name the field knows, or an empty list item
+    OutOfRange(CronField field),  // a number outside the field's range (minute 0-59, hour 0-23, day 1-31, month 1-12,
+                                  // day of week 0-7)
+    BadRange(CronField field),    // a range whose start is after its end
+    BadStep(CronField field),     // a step that is not a whole number of at least 1
+    BadShorthand                  // an @name that is not one of the shorthands
+}
+
+// The error in words, with the field named ("hour: a value outside 0-23").
+public function CronErrorText(CronError e) -> string {
+    match (e) {
+        FieldCount(n) => return $"expected 5 fields, found {n}"
+        BadValue(f) => return $"{FieldName(f)}: not a number or a known name"
+        OutOfRange(f) => return $"{FieldName(f)}: a value outside {Low(f)}-{High(f)}"
+        BadRange(f) => return $"{FieldName(f)}: a range whose start is after its end"
+        BadStep(f) => return $"{FieldName(f)}: a step must be a whole number of at least 1"
+        BadShorthand => return string("not a known @ name (@yearly, @annually, @monthly, @weekly, @daily, @midnight, @hourly)")
+    }
+}
+
+function Low(CronField f) -> long {
+    match (f) {
+        DayOfMonth => return 1
+        Month => return 1
+        _ => return 0
+    }
+}
+
+function High(CronField f) -> long {
+    match (f) {
+        Minute => return 59
+        Hour => return 23
+        DayOfMonth => return 31
+        Month => return 12
+        DayOfWeek => return 7
+    }
+}
+
+// A parsed cron expression: one bit per allowed value of each field.
+public struct Cron : Equality, Copying {
+    internal unsigned long minutes   // bit m, 0-59
+    internal unsigned long hours     // bit h, 0-23
+    internal unsigned long days      // bit d, 1-31
+    internal unsigned long months    // bit m, 1-12
+    internal unsigned long weekdays  // bit w, 0-6 (0 Sunday; 7 is folded into 0)
+    internal bool daysAny            // the day-of-month field was `*`
+    internal bool weekdaysAny        // the day-of-week field was `*`
+
+    // Is the minute starting at `t` (a UTC date and time; seconds are not looked at) one this schedule runs at?
+    public function Matches(this, time.DateTime t) -> bool {
+        return Has(minutes, t.minute as long) && Has(hours, t.hour as long) && Has(months, t.month as long) &&
+               this.DayMatches(t)
+    }
+
+    function DayMatches(this, time.DateTime t) -> bool {
+        bool byDay = Has(days, t.day as long)
+        bool byWeekday = Has(weekdays, (t.Weekday() % 7) as long)  // ISO 1 Monday .. 7 Sunday; cron 0 Sunday
+        if (daysAny && weekdaysAny) {
+            return true
+        }
+        if (daysAny) {
+            return byWeekday
+        }
+        if (weekdaysAny) {
+            return byDay
+        }
+        return byDay || byWeekday  // both restricted: either one (POSIX)
+    }
+
+    // The first minute strictly after `afterSeconds` (Unix seconds, UTC) at which this schedule runs, as Unix seconds;
+    // None when there is none in the next 28 years (a date that never comes, such as `0 0 30 2 *`).
+    public function Next(this, long afterSeconds) -> long? {
+        long start = FloorDiv(afterSeconds, 60) * 60 + 60
+        time.DateTime t = time.FromUnix(start)
+        long day = time.DaysFromCivil(t.year, t.month, t.day)
+        long lastDay = day + 28 * 366
+        int hour = t.hour
+        int minute = t.minute
+        while (day <= lastDay) {
+            time.DateTime d = time.FromDays(day)
+            if (!Has(months, d.month as long)) {
+                // on to the first day of the next month
+                day = day + (time.DaysInMonth(d.year, d.month) - d.day + 1) as long
+                hour = 0
+                minute = 0
+                continue
+            }
+            if (!this.DayMatches(d)) {
+                day++
+                hour = 0
+                minute = 0
+                continue
+            }
+            long h = FirstFrom(hours, hour as long, 23)
+            while (h >= 0) {
+                long m = FirstFrom(minutes, if (h == hour as long) minute as long else 0, 59)
+                if (m >= 0) {
+                    return day * time.SECONDS_PER_DAY + h * 3600 + m * 60
+                }
+                h = FirstFrom(hours, h + 1, 23)
+            }
+            day++
+            hour = 0
+            minute = 0
+        }
+        return None
+    }
+}
+
+function Has(unsigned long bits, long v) -> bool {
+    return ((bits >> (v as unsigned long)) & 1) != 0
+}
+
+// The first set bit from `from` to `last`, or -1.
+function FirstFrom(unsigned long bits, long from, long last) -> long {
+    for (long v = from; v <= last; v++) {
+        if (Has(bits, v)) {
+            return v
+        }
+    }
+    return -1
+}
+
+function FloorDiv(long a, long b) -> long {
+    long q = a / b
+    if ((a % b != 0) && ((a < 0) != (b < 0))) {
+        q--
+    }
+    return q
+}
+
+// Parse a cron expression: five fields separated by spaces or tabs, or a @shorthand.
+public function ParseCron(string_view text) -> Cron throws CronError {
+    string_view s = Trim(text)
+    if (s.length > 0 && s[0] == 64) {  // '@'
+        string lower = ToLower(s)
+        string_view name = lower.AsStr()
+        if (name == "@yearly" || name == "@annually") {
+            return try ParseCron("0 0 1 1 *")
+        }
+        if (name == "@monthly") {
+            return try ParseCron("0 0 1 * *")
+        }
+        if (name == "@weekly") {
+            return try ParseCron("0 0 * * 0")
+        }
+        if (name == "@daily" || name == "@midnight") {
+            return try ParseCron("0 0 * * *")
+        }
+        if (name == "@hourly") {
+            return try ParseCron("0 * * * *")
+        }
+        throw CronError.BadShorthand
+    }
+    List<string_view> fields = List<string_view>()
+    unsigned long i = 0
+    while (i < s.length) {
+        while (i < s.length && (s[i] == 32 || s[i] == 9)) {
+            i++
+        }
+        if (i >= s.length) {
+            break
+        }
+        unsigned long begin = i
+        while (i < s.length && s[i] != 32 && s[i] != 9) {
+            i++
+        }
+        fields.Push(s[begin..i])
+    }
+    if (fields.Length() != 5) {
+        throw CronError.FieldCount(fields.Length() as long)
+    }
+    Cron c = Cron { minutes = 0, hours = 0, days = 0, months = 0, weekdays = 0, daysAny = false, weekdaysAny = false }
+    c.minutes = try ParseField(fields[0], CronField.Minute)
+    c.hours = try ParseField(fields[1], CronField.Hour)
+    c.days = try ParseField(fields[2], CronField.DayOfMonth)
+    c.months = try ParseField(fields[3], CronField.Month)
+    unsigned long w = try ParseField(fields[4], CronField.DayOfWeek)
+    if (Has(w, 7)) {
+        w = (w | 1) & 127  // 7 is Sunday, as 0 is
+    }
+    c.weekdays = w
+    c.daysAny = fields[2] == "*"
+    c.weekdaysAny = fields[4] == "*"
+    return c
+}
+
+// One field: a comma-separated list of `*`, `v`, `a-b`, each with an optional `/step`. The set of values as bits.
+function ParseField(string_view field, CronField f) -> unsigned long throws CronError {
+    unsigned long bits = 0
+    long lo = Low(f)
+    long hi = High(f)
+    foreach (item in Split(field, ",")) {
+        if (item.length == 0) {
+            throw CronError.BadValue(f)
+        }
+        string_view range = item
+        long step = 1
+        long slash = StrFind(item, "/")
+        if (slash >= 0) {
+            range = item[0..slash as unsigned long]
+            string_view stepText = item[(slash + 1) as unsigned long..item.length]
+            if (!AllDigits(stepText) || !ParseI64(stepText, ref step) || step < 1) {
+                throw CronError.BadStep(f)
+            }
+        }
+        long first = lo
+        long last = hi
+        if (range == "*") {
+            if (f == CronField.DayOfWeek) {
+                last = 6  // 7 would repeat Sunday
+            }
+        } else {
+            long dash = StrFind(range, "-")
+            if (dash > 0) {
+                first = try Value(range[0..dash as unsigned long], f)
+                last = try Value(range[(dash + 1) as unsigned long..range.length], f)
+                if (first > last) {
+                    throw CronError.BadRange(f)
+                }
+            } else {
+                first = try Value(range, f)
+                last = if (slash >= 0) hi else first  // `5/10`: from 5 to the end, every 10
+            }
+        }
+        for (long v = first; v <= last; v = v + step) {
+            bits = bits | ((1 as unsigned long) << (v as unsigned long))
+        }
+    }
+    return bits
+}
+
+function AllDigits(string_view s) -> bool {
+    if (s.length == 0) {
+        return false
+    }
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] < 48 || s[i] > 57) {
+            return false
+        }
+    }
+    return true
+}
+
+// A number or (month, day of week) a three-letter name, checked against the field's range.
+function Value(string_view text, CronField f) -> long throws CronError {
+    if (AllDigits(text)) {
+        long v = 0
+        if (text.length > 2 || !ParseI64(text, ref v)) {
+            throw CronError.OutOfRange(f)
+        }
+        if (v < Low(f) || v > High(f)) {
+            throw CronError.OutOfRange(f)
+        }
+        return v
+    }
+    string lower = ToLower(text)
+    string_view name = lower.AsStr()
+    if (f == CronField.Month) {
+        long k = 1
+        foreach (m in ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]) {
+            if (name == m) {
+                return k
+            }
+            k++
+        }
+    } else if (f == CronField.DayOfWeek) {
+        long k = 0
+        foreach (d in ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]) {
+            if (name == d) {
+                return k
+            }
+            k++
+        }
+    }
+    throw CronError.BadValue(f)
+}
+
+// ---- Schedule and Scheduler
+
+// When a task runs: on a Cron schedule, or every so many milliseconds.
+public struct Schedule : Copying {
+    internal bool isCron
+    internal Cron cron
+    internal long everyMs
+
+    // The next time after `afterMs` (Unix milliseconds for a Cron schedule; any clock for an interval): None when a
+    // Cron schedule has no next time (see Cron.Next).
+    public function NextMs(this, long afterMs) -> long? {
+        if (!isCron) {
+            return afterMs + everyMs
+        }
+        long? s = cron.Next(FloorDiv(afterMs, 1000))
+        if (s is Has(v)) {
+            return v * 1000
+        }
+        return None
+    }
+}
+
+// A schedule from a Cron value.
+public function OnCron(Cron c) -> Schedule {
+    return Schedule { isCron = true, cron = c, everyMs = 0 }
+}
+
+// A schedule from a cron expression (ParseCron's errors).
+public function CronSchedule(string_view expression) -> Schedule throws CronError {
+    return OnCron(try ParseCron(expression))
+}
+
+// Every `ms` milliseconds (at least 1; less is a panic), counted from the time the task was last due.
+public function Every(long ms) -> Schedule {
+    if (ms < 1) {
+        panic("jobs.Every needs at least 1 millisecond")
+    }
+    Cron none = Cron { minutes = 0, hours = 0, days = 0, months = 0, weekdays = 0, daysAny = false, weekdaysAny = false }
+    return Schedule { isCron = false, cron = none, everyMs = ms }
+}
+
+struct Task {
+    internal string name
+    internal Schedule when
+    internal () => void run
+    internal long next     // when it is due next; -1 before the first RunDue saw it, -2 never again
+    internal long runs
+}
+
+// Named tasks run on their schedules by the caller: call RunDue(now) from the loop of one thread (a scheduler thread,
+// or the main thread between other work) and sleep until NextDueMs. A task is a function value that keeps what it
+// needs (`own () => ..`) and handles its own errors. Times are in milliseconds on one clock: Unix milliseconds
+// (os.UnixTimeNs() / 1000000) when any schedule is a Cron schedule (its times are UTC), any clock for intervals only.
+// A task added is first due at its schedule's first time after the first RunDue that sees it; a task that was due
+// several times while nobody called RunDue runs once, then is due at its next time after now.
+public struct Scheduler {
+    List<Task> tasks
+
+    public constructor() {
+        tasks = List<Task>()
+    }
+    // Add a task (a name already there is replaced).
+    public function Add(ref this, string_view name, Schedule when, own () => void run) {
+        this.Remove(name)
+        tasks.Push(Task { name = string(name), when = when, run = run, next = -1, runs = 0 })
+    }
+    // Remove the task called `name`: false when there is none.
+    public function Remove(ref this, string_view name) -> bool {
+        for (unsigned long i = 0; i < tasks.Length(); i++) {
+            if (tasks[i].name.AsStr() == name) {
+                tasks.RemoveAt(i)
+                return true
+            }
+        }
+        return false
+    }
+    // Run every task that is due at `nowMs` (in the order added), once each: how many ran.
+    public function RunDue(ref this, long nowMs) -> long {
+        long ran = 0
+        for (unsigned long i = 0; i < tasks.Length(); i++) {
+            if (tasks[i].next == -1) {
+                tasks.At(i).next = NextOrNever(tasks[i].when, nowMs)
+                continue
+            }
+            if (tasks[i].next >= 0 && tasks[i].next <= nowMs) {
+                tasks.At(i).runs++
+                tasks.At(i).next = NextOrNever(tasks[i].when, nowMs)
+                tasks[i].run()
+                ran++
+            }
+        }
+        return ran
+    }
+    // The earliest time a task is due (tasks not seen by RunDue yet count from `nowMs`); None when there is none.
+    public function NextDueMs(ref this, long nowMs) -> long? {
+        long best = -1
+        for (unsigned long i = 0; i < tasks.Length(); i++) {
+            long n = tasks[i].next
+            if (n == -1) {
+                n = NextOrNever(tasks[i].when, nowMs)
+            }
+            if (n >= 0 && (best < 0 || n < best)) {
+                best = n
+            }
+        }
+        if (best < 0) {
+            return None
+        }
+        return best
+    }
+    // How many times the task called `name` has run (-1: no such task).
+    public function Runs(this, string_view name) -> long {
+        foreach (t in tasks) {
+            if (t.name.AsStr() == name) {
+                return t.runs
+            }
+        }
+        return -1
+    }
+    // How many tasks there are.
+    public function Length(this) -> unsigned long {
+        return tasks.Length()
+    }
+}
+
+function NextOrNever(Schedule s, long nowMs) -> long {
+    return s.NextMs(nowMs) ?? -2
+}
+
+// ---- JobQueue<T>
+
+// What a job's handler says: Done; Retry (the job failed and may be tried again after a back-off); Fail (it failed and
+// trying again cannot help: straight to the dead letters).
+public enum Outcome {
+    Done,
+    Retry(string reason),
+    Fail(string reason)
+}
+
+// How failed jobs are retried: at most `maxAttempts` attempts in all; the wait before attempt n + 1 is
+// baseDelayMs * 2^(n - 1), at most maxDelayMs (exponential back-off, without random spread).
+public struct RetryPolicy : Copying {
+    public int maxAttempts = 5
+    public long baseDelayMs = 1000
+    public long maxDelayMs = 300000
+
+    // The wait after `attempts` failed attempts.
+    public function DelayMs(this, int attempts) -> long {
+        long d = baseDelayMs
+        for (int i = 1; i < attempts; i++) {
+            if (d >= maxDelayMs) {
+                break
+            }
+            d = d * 2
+        }
+        return if (d > maxDelayMs) maxDelayMs else d
+    }
+}
+
+// One job: its number (from 1, in the order submitted), what it carries, how many attempts were made, when it may run
+// next (on the queue's clock), and the reason the last attempt gave.
+public struct Job<T> {
+    public long id
+    public T payload
+    public int attempts
+    public long readyAtMs
+    public string lastError
+}
+
+struct QueueState<T> {
+    internal List<Job<T>> waiting   // in the order submitted (retries go to the end)
+    internal List<Job<T>> dead
+    internal long nextId
+    internal long running
+    internal long completed
+    internal long retried
+    internal bool closed
+    internal bool stopped
+}
+
+// Jobs carrying a T, worked by threads (WorkOn) or by hand (Take and Finish). T must have Copy() (the dead letters are
+// copies). Safe from any thread: the state is under a Mutex. Times are milliseconds on one clock the caller picks for
+// Take and Finish; WorkOn uses os.MonotonicNs() / 1000000.
+public struct JobQueue<T> {
+    sync.Mutex<QueueState<T>> state
+    sync.Condition changed
+    RetryPolicy policy
+
+    public constructor(RetryPolicy retry = RetryPolicy()) {
+        state = sync.Mutex<QueueState<T>>(QueueState<T> { waiting = List<Job<T>>(), dead = List<Job<T>>(), nextId = 1,
+                                                           running = 0, completed = 0, retried = 0, closed = false,
+                                                           stopped = false })
+        policy = retry
+    }
+    // Add a job that may run at once: its id, or -1 once the queue is closed.
+    public function Submit(this, own T payload) -> long {
+        return this.SubmitAt(payload, 0)
+    }
+    // Add a job that may run from `readyAtMs` on: its id, or -1 once the queue is closed.
+    public function SubmitAt(this, own T payload, long readyAtMs) -> long {
+        long id = -1
+        {
+            var g = state.Lock()
+            if (g.Get().closed) {
+                return -1
+            }
+            id = g.Get().nextId
+            g.At().nextId++
+            g.At().waiting.Push(Job<T> { id = id, payload = payload, attempts = 0, readyAtMs = readyAtMs,
+                                         lastError = string("") })
+        }
+        changed.NotifyAll()
+        return id
+    }
+    // The oldest job that may run at `nowMs`, now counted as running (give it back with Finish); None when none is
+    // ready (or after Stop).
+    public function Take(this, long nowMs) -> Job<T>? {
+        var g = state.Lock()
+        return TakeLocked(ref g, nowMs)
+    }
+    // Report how a job from Take went, at `nowMs`: Done counts it complete; Retry puts it back to wait for the back-off
+    // (or into the dead letters once it has had policy.maxAttempts attempts); Fail puts it into the dead letters.
+    public function Finish(this, Job<T> job, Outcome outcome, long nowMs) {
+        {
+            var g = state.Lock()
+            g.At().running--
+            int attempts = job.attempts + 1
+            match (outcome) {
+                Done => g.At().completed++
+                Retry(reason) => {
+                    var again = Job<T> { id = job.id, payload = job.payload.Copy(), attempts = attempts,
+                                         readyAtMs = nowMs + policy.DelayMs(attempts), lastError = string(reason) }
+                    if (attempts >= policy.maxAttempts) {
+                        g.At().dead.Push(again)
+                    } else {
+                        g.At().retried++
+                        g.At().waiting.Push(again)
+                    }
+                }
+                Fail(reason) => {
+                    g.At().dead.Push(Job<T> { id = job.id, payload = job.payload.Copy(), attempts = attempts,
+                                              readyAtMs = nowMs, lastError = string(reason) })
+                }
+            }
+        }
+        changed.NotifyAll()
+    }
+    // No more jobs: Submit gives -1 from now on; WorkOn returns once nothing waits or runs (retries included).
+    public function Close(this) {
+        {
+            var g = state.Lock()
+            g.At().closed = true
+        }
+        changed.NotifyAll()
+    }
+    // Stop now: Take gives None and WorkOn returns as each worker finishes its current job; waiting jobs stay waiting.
+    public function Stop(this) {
+        {
+            var g = state.Lock()
+            g.At().closed = true
+            g.At().stopped = true
+        }
+        changed.NotifyAll()
+    }
+    // Jobs waiting (ready or in back-off), running, completed, retried (attempts put back), and in the dead letters.
+    public function Waiting(this) -> long {
+        var g = state.Lock()
+        return g.Get().waiting.Length() as long
+    }
+    public function Running(this) -> long {
+        var g = state.Lock()
+        return g.Get().running
+    }
+    public function Completed(this) -> long {
+        var g = state.Lock()
+        return g.Get().completed
+    }
+    public function Retried(this) -> long {
+        var g = state.Lock()
+        return g.Get().retried
+    }
+    // Copies of the jobs that kept failing, oldest first (attempts and lastError say what happened).
+    public function DeadLetters(this) -> List<Job<T>> {
+        var g = state.Lock()
+        List<Job<T>> out = List<Job<T>>()
+        foreach (j in g.Get().dead) {
+            out.Push(Job<T> { id = j.id, payload = j.payload.Copy(), attempts = j.attempts, readyAtMs = j.readyAtMs,
+                              lastError = string(j.lastError.AsStr()) })
+        }
+        return out
+    }
+
+    // Wait until a job is ready (on the monotonic clock) and take it; None once the queue is closed with nothing
+    // waiting or running, or stopped.
+    internal function WaitTake(this) -> Job<T>? {
+        var g = state.Lock()
+        while (true) {
+            long now = NowMs()
+            Job<T>? j = TakeLocked(ref g, now)
+            if (j is Has(_)) {
+                return j
+            }
+            if (g.Get().stopped || (g.Get().closed && g.Get().waiting.Length() == 0 && g.Get().running == 0)) {
+                return None
+            }
+            long wake = -1
+            foreach (w in g.Get().waiting) {
+                if (wake < 0 || w.readyAtMs < wake) {
+                    wake = w.readyAtMs
+                }
+            }
+            if (wake < 0) {
+                changed.Wait(ref g)
+            } else {
+                changed.WaitFor(ref g, wake - now)
+            }
+        }
+        return None
+    }
+}
+
+function TakeLocked<T>(ref sync.Guard<QueueState<T>> g, long nowMs) -> Job<T>? {
+    if (g.Get().stopped) {
+        return None
+    }
+    for (unsigned long i = 0; i < g.Get().waiting.Length(); i++) {
+        if (g.Get().waiting[i].readyAtMs <= nowMs) {
+            Job<T> j = g.At().waiting.RemoveAt(i)
+            g.At().running++
+            return j
+        }
+    }
+    return None
+}
+
+function NowMs() -> long {
+    return os.MonotonicNs() / 1000000
+}
+
+// Work the queue on the calling thread: take each job as it becomes ready (waiting for one when none is), run
+// handler(job) and report its Outcome; return once the queue is closed and empty (Close) or stopped (Stop). Several
+// threads may work one queue at once: start them with thread.Each (`thread.Each(4, 4, (a, b) => jobs.WorkOn(q, (j) =>
+// Handle(j)))`, which waits for them) or `spawn` (a function given a sync.Shared<jobs.JobQueue<T>>); the handler is
+// made on each worker's own thread, so the thread checker sees what it uses. A handler may Submit more jobs.
+public function WorkOn<T>(JobQueue<T> q, (Job<T>) => Outcome handler) {
+    while (true) {
+        Job<T>? j = q.WaitTake()
+        if (j is Has(job)) {
+            Outcome o = handler(job)
+            q.Finish(job, o, NowMs())
+        } else {
+            return
+        }
+    }
+}

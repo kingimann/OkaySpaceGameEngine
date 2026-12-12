@@ -1,0 +1,36 @@
+point: [9, 50, 34]
+multipoint: [17, 10, 14, 3, 9]
+linestring: [9, 4, 4, 18, 0, 16, 16, 0]
+multilinestring: [9, 4, 4, 18, 0, 16, 16, 0, 9, 17, 17, 10, 4, 8]
+linestring with repeats: [9, 4, 4, 18, 0, 16, 16, 0]
+polygon: [9, 6, 12, 18, 10, 12, 24, 44, 15]
+polygon given anticlockwise and closed: [9, 6, 12, 18, 10, 12, 24, 44, 15]
+areas: 38 -38
+multipolygon: [9, 0, 0, 26, 20, 0, 0, 20, 19, 0, 15, 9, 22, 2, 26, 18, 0, 0, 18, 17, 0, 15, 9, 4, 13, 26, 0, 8, 8, 0, 0, 7, 15]
+multipolygon, hole turned: [9, 0, 0, 26, 20, 0, 0, 20, 19, 0, 15, 9, 22, 2, 26, 18, 0, 0, 18, 17, 0, 15, 9, 4, 13, 26, 0, 8, 8, 0, 0, 7, 15]
+degenerate rings dropped: [9, 6, 12, 18, 10, 12, 24, 44, 15]
+tile: 1a110a01611207180122030932222880207802
+features 3 keys 2 values 4
+field 1 len 5 bytes 70726f7073
+field 2 len 15 bytes 080712040000010118012203090202
+field 2 len 11 bytes 1202000018012203090404
+field 2 len 13 bytes 12040002010318012203090606
+field 3 len 4 bytes 6b696e64
+field 3 len 1 bytes 6e
+field 4 len 6 bytes 0a04726f6164
+field 4 len 2 bytes 2003
+field 4 len 6 bytes 0a047261696c
+field 4 len 2 bytes 3006
+field 5 varint 512
+field 15 varint 2
+
+point and line: a feature has geometry of two types
+hole first: a hole was added before its polygon
+no geometry: nothing is left of the geometry after dropping repeated points and parts too small to keep
+only a flat ring: nothing is left of the geometry after dropping repeated points and parts too small to keep
+only a one-point line: nothing is left of the geometry after dropping repeated points and parts too small to keep
+coordinate past 2^29: a coordinate is beyond +-2^29
+coordinates at 2^29: added
+empty layer: the layer has no features
+same name twice: the tile already has a layer of this name
+extent 0: the layer's extent is 0

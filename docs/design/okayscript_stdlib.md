@@ -41,7 +41,7 @@ modules, never into the prelude, and a module imports only what it uses (for exa
 
 | Capability | Status | What exists | Gaps |
 |---|---|---|---|
-| Mathematics | Tested and functional | `okay.math`: exact basics (0 ulp vs `<cmath>`), transcendentals within 1 ulp (Log10 2), Payne-Hanek reduction, `Expm1`...`Erf`, checked and saturating integers, float bits (L-44..L-49) | (L-50: `okay.bigint` and `okay.decimal` came with #1754; Karatsuba, PowMod, Sqrt, ToDouble and bases 2-36 added to it 2026-12-12); speed: some functions still 2-6x the C library (2026-12-12: the float Sinh, Cosh, Tanh, Asinh, Acosh, Atanh now compute in plain double instead of double-double, 1.5-4.5x faster, accuracy unchanged on 1,000,000 inputs each; Atanh float now faster than the C library; the float logarithm itself is still about 3x); VM is float32 in the engine |
+| Mathematics | Tested and functional | `okay.math`: exact basics (0 ulp vs `<cmath>`), transcendentals within 1 ulp (Log10 2), Payne-Hanek reduction, `Expm1`...`Erf`, checked and saturating integers, float bits (L-44..L-49) | (L-50: `okay.bigint` and `okay.decimal` came with #1754; Karatsuba, PowMod, Sqrt, ToDouble and bases 2-36 added to it 2026-12-12); speed: some functions still 2-6x the C library (2026-12-12: the float Sinh, Cosh, Tanh, Asinh, Acosh, Atanh now compute in plain double instead of double-double, 1.5-4.5x faster, accuracy unchanged on 1,000,000 inputs each; Atanh float now faster than the C library; the float logarithm and Log1p now use the double logarithm's tables, no division: Log1p 2.5x, the others up to 1.2x, see the speed log); VM is float32 in the engine |
 | Collections | Tested and functional | List, Map, Set, Deque, PriorityQueue, SortedMap/SortedSet, sorting (stable and partial), binary search, query adaptors (L-52..L-60) | hash not randomised (hash flooding); no custom allocators (L-68); no lazy zip/chunks |
 | Strings and text processing | Tested and functional | `string`, `string_view`, search, split, replace, trim, align, case (ASCII), parse and format numbers, hex and percent encoding (L-26..L-41, L-93) | no run-time format strings; Unicode case mapping waits on data tables (rule 19a) |
 | Regular expressions | Tested and functional | `okay.regex`, linear time (L-95) | back-references and look-arounds (impossible in linear time), named groups, flags, Unicode classes |
@@ -105,5 +105,24 @@ Each row above is updated in the PR that changes it; the wiki page and LANGUAGE_
 
 Each still within 1 ulp of the C library's answer and correctly rounded in every sampled case ("true-err ours 0.500"),
 1,000,000 inputs each, on linux-x64; the 20,000-input check also passes in the ARM64 simulator and the Windows stand-ins.
-Next: a faster float logarithm (Log2FloatCore's division; Asinh and Acosh spend most of their time there), and the same
-plain-double approach for the float Erf, Erfc, Gamma and LogGamma.
+Float logarithm (2026-12-12): Log2FloatCore now uses LogCore's 128-interval tables (LOG_INVC, LOG_C_HI, LOG_C_LO) and a
+degree-5 polynomial instead of a division and a 13th-degree series, and the float Log1p uses it too (1 + x is exact in
+double for a float x). The harness above adds about 5 ns to every call (AbsF32 costs 6.3 ns there against 1.5 in C),
+so these were timed in a loop of 10,000,000 dependent calls over moderate inputs (`--release`, median of 3 runs; the
+results' sums identical before and after). Both columns are on main with #1786 (OkayCodegen's fix for float conversions'
+false dependency), which by itself made the old code much faster: before #1786 the old float Log took 13.0 ns, Log1p
+21.6 and Acosh 42.1, so most of the gain first measured here was that fix's, not this change's.
+
+| Function (float) | Before | After |
+|---|---|---|
+| Log | 7.4 | 6.4 |
+| Log2 | 6.7 | 5.7 |
+| Log10 | 6.9 | 6.6 |
+| Log1p | 16.4 | 6.5 |
+| Pow | 12.5 | 12.5 |
+| Asinh | 7.3 | 7.1 |
+| Acosh | 9.0 | 7.6 |
+| Atanh | 7.0 | 5.8 |
+
+All still correctly rounded on 1,000,000 inputs each (run_math.sh: true-err 0.500, never worse than `<cmath>`).
+Next here: the plain-double approach for the float Erf, Erfc, Gamma and LogGamma, and Asinh's small-argument path.

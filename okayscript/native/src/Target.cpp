@@ -124,6 +124,8 @@ const std::vector<OsCall>& OsCalls() {
         {"EPOLL_CTL", 233, 21, nullptr, 4, nullptr},
         {"EPOLL_PWAIT", 281, 22, nullptr, 6, nullptr},
         {"EVENTFD2", 290, 19, nullptr, 2, nullptr},
+        // okay.crypto's secure random bytes (getrandom(2), Linux 3.17): buffer, length, flags. Windows: BCryptGenRandom.
+        {"GETRANDOM", 318, 278, nullptr, 3, nullptr},
     };
     return calls;
 }

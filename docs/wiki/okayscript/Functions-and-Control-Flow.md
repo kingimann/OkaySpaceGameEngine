@@ -1378,7 +1378,9 @@ when CONDITION { items or statements } [else when CONDITION { ... }] [else { ...
   `okayscript build --target`. `release` is true with `--release`, `debug` is true without it. `panic_hook` is true
   with `--panic-hook`, and `object` is true in an object for a C or C++ program (`--emit obj`, `--emit runtime`), whose
   C library owns the threads (okay.thread uses it, design note 96). `freestanding` is true in a `--freestanding`
-  build (no operating system layer, design note 123; `object` is false there).
+  build (no operating system layer, design note 123; `object` is false there). `hosted` is true in a linux-x64 program
+  that loads libraries (one that imports okay.dylib, 2026-12-12): it starts through the C library, which owns the
+  threads ([Native Library Interoperability](Native-Library-Interoperability#loading-libraries-while-running)).
 - **Build flags** (2026-12-10, design note 157): a top-level `const bool NAME = true` (or `false`) of the file is a
   flag a condition may test (`when LOGGING`); `okayscript build -D LOGGING=true` (or `-D LOGGING`) sets it for one
   build, and `-D NAME=VALUE` sets any top-level constant of the program file (a number, text). A `-D` with no such
@@ -1386,10 +1388,10 @@ when CONDITION { items or statements } [else when CONDITION { ... }] [else { ...
 - **`os` and `arch` are values too** (2026-12-10, design note 157): `print(os)` writes `linux`, `windows` or `web`, and
   `if (os == "windows")` is an ordinary test (a name the program declares itself comes first).
 - **The script VM** (`okayscript script`, 2026-12-10) reads `when` too, with what it runs on (`os`, `arch`; `debug` is
-  true, `release`, `panic_hook`, `object` and `freestanding` false) and the file's `const bool` flags; it skips the
+  true, `release`, `panic_hook`, `object`, `freestanding` and `hosted` false) and the file's `const bool` flags; it skips the
   other blocks. It has no `-D`.
 - **A condition** is made only of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `panic_hook`,
-  `object`, `freestanding`, the file's `const bool` flags, `!`, `&&`, `||`
+  `object`, `freestanding`, `hosted`, the file's `const bool` flags, `!`, `&&`, `||`
   and parentheses. Any other name, or a value the constant does not have (a typo such as `linxu`), is refused
   (OS2099), so a misspelling cannot quietly turn a branch off.
 - **Where.** At the top of a file, among the items (functions, structs, constants, module variables, nested `when`;

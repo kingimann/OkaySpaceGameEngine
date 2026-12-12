@@ -874,6 +874,9 @@ public:
             for (std::size_t k = 0; k < tps.size(); ++k) if (tps[k].name == t.text) return (int)k;
             return -1;
         };
+        while (m_toks[i].type == Tok::Ident && (m_toks[i].text == "own" || m_toks[i].text == "ref") &&
+               m_toks[i + 1].type == Tok::Ident && m_toks[i + 2].type != Tok::Comma && m_toks[i + 2].type != Tok::RParen)
+            ++i;   // `own T a` (design note 242)
         if (int k = index(m_toks[i]); k >= 0) {
             if (m_toks[i + 1].type == Tok::Ident) return (signed char)k;
             if (m_toks[i + 1].type == Tok::LBracket && m_toks[i + 2].type == Tok::RBracket && m_toks[i + 3].type == Tok::Ident)

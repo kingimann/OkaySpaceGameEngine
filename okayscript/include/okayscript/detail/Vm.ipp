@@ -539,7 +539,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::SwitchCase: {
                         const V& m = bp[--sp];
                         const V& v = bp[sp - 1];
-                        const bool eq = (v.IsString() || m.IsString()) ? v.AsString() == m.AsString() : v.AsFloat() == m.AsFloat();
+                        // the typed number model compares as `==` does (whole numbers exactly, design note 242); the
+                        // engine's rules keep their float compare
+                        const bool eq = settle ? ValuesEqual(v, m)
+                                        : (v.IsString() || m.IsString()) ? v.AsString() == m.AsString() : v.AsFloat() == m.AsFloat();
                         if (eq) { --sp; pc = in.a; }
                         break;
                     }
@@ -690,7 +693,12 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
         } catch (const std::exception& ex) {
             // An error inside a try body: go to its catch (with what it takes), or past it when it has none, or to
             // its finally code (which rethrows it at its end).
-            if (handlers.empty() || dynamic_cast<const PanicError*>(&ex)) {   // a panic is never caught (as natively)
+            // a panic is never caught (as natively), nor in the typed number model a check the native compiler makes
+            // while compiling ("error OS....", found only when the script runs: design note 242), so no `catch` turns
+            // a mistake into a value
+            const bool compileCheck = settle && !dynamic_cast<const ThrownError<V>*>(&ex) &&
+                                      std::strncmp(ex.what(), "error OS", 8) == 0;
+            if (handlers.empty() || dynamic_cast<const PanicError*>(&ex) || compileCheck) {
                 // Nothing in the program will catch it: the debugger sees it first, while this frame is alive.
                 if (debug && openTries == 0 && debug->ErrorsActive() && debugReported != std::current_exception()) {
                     debugReported = std::current_exception();

@@ -13627,3 +13627,21 @@ while reading.
 
 **Written from, and IP.** Written from our own round E6 rules and the VM's list code. **Possible IP conflicts:** none
 found.
+
+## 218. Tuples in the script VM, the two gaps: item types and the unpack count of a call's tuple (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-26. Design note 217 left two gaps: a tuple type's items were not converted or checked
+(`(long, double) p = (1, 2)` printed `(1, 2)`; natively `(1, 2.0)`), and `var (a, b) = Three()` of a three-item tuple
+from a call ran.
+
+- **Item types.** A declaration `(T, U) x = ..` and a function's `-> (T, U)` result keep their item types
+  (`TupleTypesAt`); the value is `__tuple_as(value, "T", "U")`, which converts each item with the generic machinery's
+  `GenericArg` (design note 153) when it runs and refuses one that does not fit (OS2002), and a tuple written there has
+  its count and items checked while reading with the native words (`TupleTyped`, `CheckValue`).
+- **The unpack count.** `var (a, b) = value` checks, when it runs, that a tuple value has as many items as names
+  (`__unpack_tuple`, OS2162 at the line); a tuple written there is still checked while reading.
+- Not done: a tuple type on a parameter is read but not converted.
+
+**Tests.** `both/agree/tuple_types`; `both/refuse/tuple_item_type`, `tuple_unpack_call_count`.
+
+**Written from, and IP.** Our own round E6 rules and VM code. **Possible IP conflicts:** none found.

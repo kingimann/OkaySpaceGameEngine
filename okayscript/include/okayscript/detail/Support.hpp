@@ -744,6 +744,33 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
         if constexpr (HasInt<V>::value) t.AsArray()->tuple = true;
         return t;
     };
+    // __tuple_as(t, "long", "double"): the tuple with each item converted to the type written (checked: OS2002), as
+    // natively a `(long, double)` holds those (design note 218)
+    b["__tuple_as"] = [](std::vector<V>& a) -> V {
+        if (a.empty()) return V{};
+        auto items = a[0].AsArray();
+        if (!items) return a[0];
+        if (items->size() != a.size() - 1)
+            throw RuntimeError("error OS2002: expected a tuple of " + std::to_string(a.size() - 1) + " items, found " +
+                               std::to_string(items->size()), 0);
+        V t = V::MakeArray();
+        for (std::size_t k = 0; k < items->size(); ++k)
+            t.AsArray()->push_back(GenericArg<V>(a[k + 1].AsString(), (*items)[k]));
+        if constexpr (HasInt<V>::value) t.AsArray()->tuple = true;
+        return t;
+    };
+    // __unpack_tuple(t, n): t, when it is a tuple of n items (OS2162 as natively; design note 218)
+    b["__unpack_tuple"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return a.empty() ? V{} : a[0];
+        if constexpr (HasInt<V>::value) {
+            auto items = a[0].AsArray();
+            const std::size_t n = (std::size_t)NumOf(a[1]);
+            if (items && items->tuple && items->size() != n)
+                throw RuntimeError("error OS2162: this tuple has " + std::to_string(items->size()) + " items, and " +
+                                   std::to_string(n) + " names are given", 0);
+        }
+        return a[0];
+    };
     // __lend(x): x itself, not copied where it is kept: an array lent to a slice parameter (design note 212)
     b["__lend"] = [](std::vector<V>& a) -> V { return a.empty() ? V{} : a[0]; };
     // __error_of(e, "E"): whether a caught error is a case of the enum E ("" matches any): which `catch (E e)` clause of

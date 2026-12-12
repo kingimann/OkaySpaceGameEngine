@@ -2,6 +2,7 @@ module okay.http.websocket
 import okay.base64
 import okay.http
 import okay.net
+import okay.sync
 import okay.text
 
 // okay.http.websocket: the WebSocket protocol (RFC 6455): the opening handshake checked and answered, and messages read
@@ -615,6 +616,58 @@ public struct Socket {
         }
         return false
     }
+    // The whole messages that can be had now, added to `out`, reading from the connection at most once (when
+    // `readOnce`: for a socket a readiness poller says is readable, so the read does not wait) and otherwise only what
+    // was read ahead. Pings are answered on the way. False when the socket ended (a Close was read, which is the last
+    // message in `out`, or the connection ended or broke the protocol); it is closed then.
+    public function ReadReady(ref this, bool readOnce, ref List<Message> out) -> bool {
+        bool read = !readOnce
+        while (true) {
+            Message m = Message()
+            bool got = false
+            try {
+                got = try reader.Next(ref m)
+                try Flush()
+            } catch (WsError e) {
+                try {
+                    try Flush()
+                } catch (WsError w) {
+                }
+                conn.Close()
+                return false
+            }
+            if (got) {
+                bool last = m.kind == Kind.Close
+                out.Push(m)
+                if (last) {
+                    conn.Close()
+                    return false
+                }
+                continue
+            }
+            if (read) {
+                return true
+            }
+            read = true
+            string more = string("")
+            bool open = false
+            try {
+                open = try conn.ReadBytes(ref more)
+            } catch (http.HttpError e) {
+                open = false
+            }
+            if (!open) {
+                conn.Close()
+                return false
+            }
+            reader.Feed(more.AsStr())
+        }
+        return true
+    }
+    // The connection's socket handle (for a readiness poller).
+    public function Handle(this) -> long {
+        return conn.stream.Handle()
+    }
     internal function Send(ref this, unsigned char op, string_view data) throws WsError {
         if (!IsOpen()) {
             throw WsError.Closed
@@ -689,3 +742,314 @@ public function OverClient(own http.Connection c) -> Socket {
     return s
 }
 
+// ---- many idle sockets without a thread each (W2b, 2026-12-12)
+
+// A message a Hub read, and the socket it came from. A socket that ended gives one with kind Close (code 1006 when it
+// ended without a Close frame: the connection broke, a write failed, or the peer broke the protocol).
+public struct Incoming {
+    public unsigned long id
+    public Message message
+}
+
+// A copy of `m`.
+function CopyOf(Message m) -> Message {
+    Message c = Message()
+    c.kind = m.kind
+    c.data = string(m.data.AsStr())
+    c.code = m.code
+    return c
+}
+
+// One socket a Hub keeps.
+struct Kept {
+    public Socket socket
+    public string topic
+    public bool watched   // added to the poller
+}
+
+struct HubState {
+    public Map<unsigned long, Kept> live
+    public List<unsigned long> fresh   // added, not watched yet
+    public List<unsigned long> dead    // a write failed or Close was called: to be taken out by Wait
+    public unsigned long nextId
+    public bool stopped
+
+    public constructor() {
+        live = Map<unsigned long, Kept>()
+        fresh = List<unsigned long>()
+        dead = List<unsigned long>()
+        nextId = 1
+        stopped = false
+    }
+}
+
+// WebSockets kept open with no thread waiting on each: a server's worker answers the upgrade, hands the socket to the
+// Hub (Add) and goes back to other requests; ONE thread calls Wait in a loop, which waits on okay.net's readiness poller
+// (net.Poller: epoll on Linux, WSAPoll on Windows) for every socket at once and gives the messages that came (pings
+// are answered inside); any thread sends to one socket (Send) or to every socket of a topic (Publish). Thousands of idle
+// players then cost a socket and a little memory each, not a thread. A write that fails or takes longer than the Hub's
+// write timeout drops that socket (Wait then reports it closed). A `shareable class`: Add, Send, Publish, Close, Count
+// and Stop from any thread; Wait from one thread only (the poller's Add and Remove belong to the thread that waits).
+// Our own design, on okay.net's Poller and okay.sync (the same idea as sse.Hub, which needs no reading).
+public shareable class Hub {
+    internal sync.Mutex<HubState> state
+    internal sync.Mutex<net.Poller> poller
+    internal sync.Mutex<net.Waker> waker
+    internal long writeMs
+    internal bool ready
+
+    // `writeTimeoutMs` (at least 1): how long one write to one socket may wait before that socket is dropped.
+    public constructor(long writeTimeoutMs) {
+        net.Poller p = net.Poller()
+        ready = true
+        try {
+            p = try net.NewPoller()
+        } catch (net.NetError e) {
+            ready = false
+        }
+        waker = sync.Mutex<net.Waker>(p.MakeWaker())
+        poller = sync.Mutex<net.Poller>(p)
+        state = sync.Mutex<HubState>(HubState())
+        writeMs = if (writeTimeoutMs < 1) 1 else writeTimeoutMs
+    }
+
+    // Whether the poller could be made (the Hub is usable).
+    public function IsOpen(this) -> bool {
+        return ready
+    }
+
+    internal function Wake(this) {
+        var w = waker.Lock()
+        try {
+            try w.Get().Wake()
+        } catch (net.NetError e) {
+        }
+    }
+
+    // Keep `s` (after its 101 answer) under `topic`; its id, for Send and in the messages Wait gives.
+    public function Add(this, own Socket s, string_view topic) -> unsigned long {
+        s.SetTimeout(writeMs)
+        unsigned long id = 0
+        {
+            var g = state.Lock()
+            ref HubState st = g.At()
+            id = st.nextId
+            st.nextId = st.nextId + 1
+            st.live.Set(id, Kept { socket = s, topic = string(topic), watched = false })
+            st.fresh.Push(id)
+        }
+        Wake()
+        return id
+    }
+
+    // How many sockets are kept.
+    public function Count(this) -> unsigned long {
+        var g = state.Lock()
+        return g.Get().live.Length()
+    }
+
+    // A Text message to socket `id`; false when there is no such socket or the write failed (it is dropped then).
+    public function Send(this, unsigned long id, string_view message) -> bool {
+        bool ok = false
+        bool drop = false
+        {
+            var g = state.Lock()
+            ref HubState st = g.At()
+            if (!st.live.Has(id)) {
+                return false
+            }
+            ref Kept k = st.live.At(id)
+            try {
+                try k.socket.SendText(message)
+                ok = true
+            } catch (WsError e) {
+                drop = true
+                st.dead.Push(id)
+            }
+        }
+        if (drop) {
+            Wake()
+        }
+        return ok
+    }
+
+    // A Text message to every socket of `topic` ("" for every socket); the sockets whose write failed are dropped. How
+    // many got it.
+    public function Publish(this, string_view topic, string_view message) -> unsigned long {
+        unsigned long sent = 0
+        bool drop = false
+        {
+            var g = state.Lock()
+            ref HubState st = g.At()
+            for (unsigned long s = 0; s < st.live.Slots(); s++) {
+                if (!st.live.Filled(s)) {
+                    continue
+                }
+                ref Kept k = st.live.ValueAt(s)
+                if (topic.length > 0 && k.topic.AsStr() != topic) {
+                    continue
+                }
+                if (!k.socket.IsOpen()) {
+                    continue
+                }
+                try {
+                    try k.socket.SendText(message)
+                    sent++
+                } catch (WsError e) {
+                    st.dead.Push(st.live.KeyAt(s))
+                    drop = true
+                }
+            }
+        }
+        if (drop) {
+            Wake()
+        }
+        return sent
+    }
+
+    // Socket `id` closed with `code` and `reason` (the closing handshake is not waited for); Wait then reports it.
+    public function Close(this, unsigned long id, int code = 1000, string_view reason = "") {
+        {
+            var g = state.Lock()
+            ref HubState st = g.At()
+            if (!st.live.Has(id)) {
+                return
+            }
+            ref Kept k = st.live.At(id)
+            try {
+                try k.socket.Close(code, reason)
+            } catch (WsError e) {
+            }
+            st.dead.Push(id)
+        }
+        Wake()
+    }
+
+    // Wait stops: its waiting call, and every later one, returns false; every socket is closed (1001, going away).
+    public function Stop(this) {
+        {
+            var g = state.Lock()
+            ref HubState st = g.At()
+            st.stopped = true
+        }
+        Wake()
+    }
+
+    // The messages that came, into `out` (emptied first), waiting at most `ms` milliseconds (less than 0: until some
+    // come). False once Stop was called (then every socket is closed and dropped). From one thread only.
+    public function Wait(this, ref List<Incoming> out, long ms) -> bool {
+        out.Clear()
+        var pg = poller.Lock()
+        ref net.Poller p = pg.At()
+        if (!Settle(ref p, ref out)) {
+            return false
+        }
+        if (out.Length() > 0) {
+            return true
+        }
+        List<net.Event> events = List<net.Event>()
+        try {
+            unsigned long _n = try p.Wait(ref events, ms)
+        } catch (net.NetError e) {
+            return true
+        }
+        var g = state.Lock()
+        ref HubState st = g.At()
+        foreach (ev in events) {
+            unsigned long id = ev.token
+            if (!st.live.Has(id)) {
+                continue
+            }
+            List<Message> got = List<Message>()
+            bool open = st.live.At(id).socket.ReadReady(true, ref got)
+            foreach (m in got) {
+                out.Push(Incoming { id = id, message = CopyOf(m) })
+            }
+            if (!open) {
+                Drop(ref p, ref st, id, got, ref out)
+            }
+        }
+        return true
+    }
+
+    // The sockets added since the last Wait watched (and what they read ahead given out), the dead ones dropped; false
+    // when the Hub was stopped (everything is closed then).
+    internal function Settle(this, ref net.Poller p, ref List<Incoming> out) -> bool {
+        var g = state.Lock()
+        ref HubState st = g.At()
+        if (st.stopped) {
+            for (unsigned long s = 0; s < st.live.Slots(); s++) {
+                if (st.live.Filled(s)) {
+                    ref Kept k = st.live.ValueAt(s)
+                    if (k.watched) {
+                        try {
+                            try p.Remove(k.socket.Handle())
+                        } catch (net.NetError e) {
+                        }
+                    }
+                    try {
+                        try k.socket.Close(1001, "")
+                    } catch (WsError e) {
+                    }
+                }
+            }
+            st.live = Map<unsigned long, Kept>()
+            st.fresh.Clear()
+            st.dead.Clear()
+            return false
+        }
+        unsigned long nf = st.fresh.Length()
+        for (unsigned long i = 0; i < nf; i++) {
+            unsigned long id = st.fresh[i]
+            if (!st.live.Has(id)) {
+                continue
+            }
+            ref Kept k = st.live.At(id)
+            bool watched = true
+            try {
+                try p.Add(k.socket.Handle(), id, net.kReadable)
+            } catch (net.NetError e) {
+                watched = false
+            }
+            k.watched = watched
+            List<Message> got = List<Message>()
+            bool open = watched && k.socket.ReadReady(false, ref got)
+            foreach (m in got) {
+                out.Push(Incoming { id = id, message = CopyOf(m) })
+            }
+            if (!open) {
+                Drop(ref p, ref st, id, got, ref out)
+            }
+        }
+        st.fresh.Clear()
+        unsigned long nd = st.dead.Length()
+        for (unsigned long i = 0; i < nd; i++) {
+            unsigned long id = st.dead[i]
+            if (st.live.Has(id)) {
+                Drop(ref p, ref st, id, List<Message>(), ref out)
+            }
+        }
+        st.dead.Clear()
+        return true
+    }
+
+    // Socket `id` taken out of the poller and the Hub, closed; a Close message given out unless `got` ends with one.
+    internal function Drop(this, ref net.Poller p, ref HubState st, unsigned long id, List<Message> got, ref List<Incoming> out) {
+        ref Kept k = st.live.At(id)
+        if (k.watched) {
+            try {
+                try p.Remove(k.socket.Handle())
+            } catch (net.NetError e) {
+            }
+        }
+        k.socket.conn.Close()
+        st.live.Remove(id)
+        if (got.Length() > 0 && got[got.Length() - 1].kind == Kind.Close) {
+            return
+        }
+        Message m = Message()
+        m.kind = Kind.Close
+        m.code = 1006
+        out.Push(Incoming { id = id, message = CopyOf(m) })
+    }
+}

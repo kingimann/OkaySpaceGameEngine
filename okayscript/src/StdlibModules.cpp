@@ -14,6 +14,7 @@
 #include "StdlibShared.hpp"
 #include "okayscript/Stdlib.hpp"
 #include "okayscript/CoreBuiltins.hpp"
+#include "okayscript/Dynamic.hpp"
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/detail/Text.hpp"
 #include <cerrno>
@@ -1575,6 +1576,7 @@ void InstallLibraryModules(Interpreter& in) {
     InstallStringConstructor(in);
     InstallMoreCollections(in);
     InstallDataModules(in);
+    InstallDynamic(in);
 }
 
 } // namespace okayscript

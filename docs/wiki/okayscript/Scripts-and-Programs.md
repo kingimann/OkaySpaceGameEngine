@@ -169,6 +169,7 @@ explains it.
 | Queries (`Keep`, `Convert`, `Total` ...) | yes | lists have `map`, `filter`, `reduce`, `find` | |
 | Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.base64` (the whole-text functions, since 2026-12-12), `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, `okay.csv`, `okay.ini`, `okay.toml`, and on the command line `okay.fs`, `okay.os`, `okay.os.cmdline`; the prelude's `Set<T>()`; the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
 | `okay.json`, `okay.binary` from a type's fields | yes | `json.Write` of numbers, text, lists and maps only | [Standard Library Reference](Standard-Library-Reference#okayjson) |
+| `dynamic`, `ParseJson`, `JsonError` | yes | `okayscript script` since 2026-12-12 (design note 236): the same kinds, operators, methods, JSON text and `ParseJson` mistakes (line, column, words); no ownership checks on a dynamic | [Data Types and Variables](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) |
 | Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only (`import okay.fs`, `okay.os` since 2026-12-10, without File handles or processes); never in the engine | |
 | Network | yes (`okay.net`) | no | [Standard Library Reference](Standard-Library-Reference#okaynet) |
 | C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
@@ -263,10 +264,12 @@ Where they still differ:
 - A `Rng`, a `DateTime` and an `fs.Info` are copied where they are assigned, as natively (since design note 182). A
   `Logger`, a `Set`, an `Ini` and a `CommandLine` stay shared in a script; natively they move where they are assigned,
   so no program the compiler accepts can tell the difference.
-- `okay.math`'s functions in a script are the C++ library's, worked out in `long double` and rounded once: the exact
-  ones (`Sqrt`, `Floor`, `Fma`, `Ldexp` ...) give the same bits; the others agree with okay.math on nearly every input
-  and are never more than 1 ulp apart (on 3,000 random inputs, `Sin`, `Cos` and `Tan` differed in the last bit on 1.5
-  to 2% of them, and the script's was the correctly rounded one each time; the rest on under 0.4%).
+- `okay.math`'s functions in a script give a program's bits: the exact ones (`Sqrt`, `Floor`, `Fma`, `Ldexp` ...) are
+  the C++ library's, which rounds them correctly, and the others run okay.math's own compiled code (design note 235).
+  A build that cannot make that code (MSVC, macOS, the web) uses the C++ library for them, which can be 1 ulp apart.
+- A plain `Map<K, V>` is walked in its keys' sorted order in a script and in the order of its table's slots in a
+  program (design note 236): a program that prints a Map's keys sorts them first. A `dynamic` map keeps the order its
+  keys were added in on both sides.
 - `json.Read<T>` is not in scripts: a script has no explicit type arguments yet.
 - A TOML document's maps give their keys sorted in a script; okay.dynamic keeps the order they were written in.
 - okay.fs's `File` handles, `CreateTemp`, `os.Run` and the processes are not in scripts. Any other module (`okay.hash`,

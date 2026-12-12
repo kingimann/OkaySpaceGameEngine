@@ -796,8 +796,12 @@ café
 line 2, column 18: expected a value (an object, an array, a string, a number, true, false or null)
 ```
 
-Not done yet: passing a `dynamic` to the script VM and back; `d.name` for `d["name"]`; `foreach` giving a map's keys
-directly; pretty-printed JSON (design note 62.3).
+**In scripts:** `okayscript script` has `dynamic` too since 2026-12-12 (design note 236): the same kinds, `as`, `[ ]`,
+operators, `foreach`, methods, `print` and `ParseJson` with the same lines, columns and messages, and a map keeps the
+order its keys were added in. A script does not check a dynamic's ownership (changing or moving one inside its own
+`foreach`, moving an item out); natively those are refused (OS2006, OS2057, OS2058).
+
+Not done yet: `d.name` for `d["name"]`; `foreach` giving a map's keys directly; pretty-printed JSON (design note 62.3).
 
 ## Vectors (SIMD)
 

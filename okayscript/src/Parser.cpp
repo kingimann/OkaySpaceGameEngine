@@ -191,7 +191,7 @@ public:
                 try {
                     const std::size_t typeTok = m_pos;
                     r.kind = ParseResultType(m_toks[k]);
-                    if (m_nextResult) r.opt = "Optional<" + Spell(typeTok, m_pos - 1) + ">";
+                    if (m_nextResult && m_nextResult != kDynamicValue) r.opt = "Optional<" + Spell(typeTok, m_pos - 1) + ">";
                     else if (m_pos == typeTok + 1 && m_userClasses.count(m_toks[typeTok].text)) r.cls = m_toks[typeTok].text;
                 } catch (const std::exception&) {
                     r = KnownTy();
@@ -1624,6 +1624,10 @@ private:
         const bool optional = suffix && m_toks[after - 1].type == Tok::Question;   // `-> long?` (design note 138)
         const bool onlyOptional = optional && after == m_pos + 1;
         m_pos = after;
+        if (!suffix && word == "dynamic") {   // `-> dynamic`: each `return` makes its value a dynamic (design note 236)
+            m_nextResult = kDynamicValue;
+            return KAny;
+        }
         if (optional) {
             m_nextResult = (unsigned char)(kOptionalItems | (onlyOptional ? TypeKind(word) & 0x0F : KAny));
             return KAny;   // each `return` makes its value the `T?` (ParseStatementInner)
@@ -1733,6 +1737,16 @@ private:
             w = m_toks[starts[t - 1]].text + " " + w;
         return (unsigned char)(kOptionalItems | (TypeKind(w) & 0x0F));
     }
+    // `dynamic d`, `public dynamic payload` at m_pos (a declaration, a parameter or a field): okay.dynamic's type, so the
+    // value given becomes a dynamic (design note 236; kDynamicValue).
+    bool DynamicTypeAhead() const {
+        std::vector<std::size_t> starts;
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line; i = SkipTypeSuffix(i + 1))
+            starts.push_back(i);
+        if (starts.size() < 2) return false;
+        const std::size_t t = starts[starts.size() - 2];
+        return m_toks[t].text == "dynamic" && SkipTypeSuffix(t + 1) == t + 1;
+    }
     // A run of identifiers (modifiers, a possibly generic / array type, a name).
     // The words stay on one line: the engine parser also ran on into the next line, so `var c` followed by a line
     // starting with a name took that name as the variable's (test_interpreter "declaration words stop").
@@ -1841,6 +1855,7 @@ private:
                 SkipFunctionType();   // `(long) => long f`: a function value, kept as it comes (design note 193)
                 const bool isRef = RefParameterAhead(refs);   // `ref long n` (design note 139)
                 const unsigned char opt = OptionalKindAhead();   // `long? n`: its argument becomes a `T?` (design note 138)
+                const bool dynamicParam = !opt && DynamicTypeAhead();   // `dynamic d` (design note 236)
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
                 if (!decl.typeParams.empty()) {   // `T a`, `T[] xs` (design note 153)
@@ -1896,7 +1911,7 @@ private:
                 SetItemType(p, ItemTypeAt(typeAt));
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
-                if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
+                if (const unsigned char items = opt ? opt : dynamicParam ? kDynamicValue : CollectionItems(item.first, item.second)) {
                     decl.paramItems.resize(decl.params.size() - 1);
                     decl.paramItems.push_back(items);
                 }
@@ -2425,6 +2440,12 @@ private:
     // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
     static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
         if (!init || (item.first == KAny && !item.second)) return init;
+        if (item.first == kDynamicValue) {   // a `dynamic` (design note 236): __dynamic(value)
+            auto call = std::make_unique<CallExpr>("__dynamic");
+            call->line = init->line;
+            call->args.push_back(std::move(init));
+            return call;
+        }
         if (item.first & kOptionalItems) {   // a `T?` variable (design note 138): __optional(value, kind of T)
             auto call = std::make_unique<CallExpr>("__optional");
             call->line = init->line;
@@ -2767,7 +2788,9 @@ private:
                 const unsigned char opt = isVarWord ? (unsigned char)0 : OptionalKindAhead();   // `public long? best` (note 138)
                 const unsigned char kind = !Check(Tok::Ident) ? (unsigned char)KAny : opt ? (unsigned char)(flags & 0xF0) : flags;
                 const auto item = isVarWord ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
-                const unsigned char items = opt ? opt : CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
+                const bool dynamicField = !isVarWord && !opt && DynamicTypeAhead();   // `dynamic payload` (design note 236)
+                const unsigned char items = opt ? opt : dynamicField ? kDynamicValue
+                                                      : CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
                 const int declLine = Peek().line;
                 signed char typeParam = -1;   // `T v` in `struct Box<T>` (design note 153)
                 std::string structType;       // `public Pos at`: a struct's value (design note 224)
@@ -2798,6 +2821,7 @@ private:
                 }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
                 if (!structType.empty()) m_structFields.push_back({name, fname, structType, declLine, structCol});
+                if (!init && dynamicField) init = CallOf("__dynamic", declLine);   // null, as natively (design note 236)
                 if (!init && !opt && !isVarWord && !structType.empty()) {   // natively zeroed: the struct's own zero value
                     auto make = std::make_unique<NewExpr>(structType);
                     make->line = declLine;
@@ -3264,8 +3288,10 @@ private:
             // `long? x = 5` (design note 138): no number type of its own; its values become a `T?` (__optional)
             const unsigned char opt = isVar ? (unsigned char)0 : OptionalKindAhead();
             const unsigned char kind = isVar ? KAny : opt ? (unsigned char)(DeclKindAhead() & 0xF0) : DeclKindAhead();
+            const bool dynamicDecl = !isVar && !opt && DynamicTypeAhead();   // `dynamic d = 5` (design note 236)
             const auto item = isVar ? std::make_pair((unsigned char)KAny, false)
-                                    : opt ? std::make_pair(opt, false) : ItemKindAhead();
+                                    : opt ? std::make_pair(opt, false)
+                                    : dynamicDecl ? std::make_pair(kDynamicValue, false) : ItemKindAhead();
             const int declLine = Peek().line;
             const std::size_t typeAt = m_pos;
             const std::size_t declStart = typeAt;   // `long[3] cells` (design note 154)
@@ -3296,6 +3322,8 @@ private:
                                       "`T? x = None`, or Optional<T>.None", at.line, at.column);
             } else if (opt) {
                 init = std::make_unique<CallExpr>("__none");   // `long? x` starts as None
+            } else if (dynamicDecl) {
+                init = CallOf("__dynamic", declLine);   // `dynamic d` starts as null, as natively
             }
             // a value whose type the reader knows and cannot go there (design notes 146, 190)
             if (!opt && !isVar && given) CheckValue(kind & 0x0F, init.get(), initLine, initCol);
@@ -3318,7 +3346,7 @@ private:
                 m_pos = here;
             }
             // `long x`: set before it is read (note 145)
-            const bool noValue = (!isVar || fnTyped) && !given && !(kind & KStatic) && !fixedArray;
+            const bool noValue = (!isVar || fnTyped) && !given && !(kind & KStatic) && !fixedArray && !dynamicDecl;
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
             if (kind & KConst) {   // design note 155: what it holds must be known while compiling, as natively
@@ -6060,7 +6088,14 @@ private:
                 c.isVoid = v != m_voidFns.end() && v->second.count(name);
                 return c;
             }
-            if (owner.empty()) return c;
+            if (owner.empty()) {   // okay.dynamic's ParseJson throws JsonError, as natively (design note 236)
+                if (name == "ParseJson" && m_enumInfo.count("JsonError")) {
+                    c.known = true;
+                    c.name = c.display = name;
+                    c.err = "JsonError";
+                }
+                return c;
+            }
             auto b = m_classBase.find(owner);
             if (b == m_classBase.end()) return c;
             owner = b->second;
@@ -6958,6 +6993,33 @@ void ApplyBuildFlags(std::vector<Token>& toks, const std::map<std::string, std::
 }
 } // namespace
 
+// okay.dynamic's two enums, DynamicKind (what Kind() gives) and JsonError (what ParseJson throws), for a file that uses
+// `dynamic` or one of okay.dynamic's names (design note 236): read as if the file declared them, after its last line, so
+// `DynamicKind.Long`, `catch (JsonError e)` and `match` on its case work as natively (the compiler loads okay.dynamic
+// when a file writes the word). A file that declares one of them itself keeps its own.
+static void AddDynamicDeclarations(std::vector<Token>& toks) {
+    static const std::set<std::string> uses = {"dynamic", "DynamicKind", "JsonError", "ParseJson", "DynamicList",
+                                               "DynamicMap", "DescribeJsonError"};
+    bool used = false;
+    for (std::size_t i = 0; i < toks.size(); ++i) {
+        if (toks[i].type != Tok::Ident) continue;
+        if (toks[i].text == "enum" && i + 1 < toks.size() &&
+            (toks[i + 1].text == "DynamicKind" || toks[i + 1].text == "JsonError"))
+            return;
+        used = used || uses.count(toks[i].text);
+    }
+    if (!used || toks.empty() || toks.back().type != Tok::End) return;
+    static const char* const kText =
+        "enum DynamicKind {\n    Null, Bool, Long, Double, Text, List, Map\n}\n"
+        "enum JsonError {\n    Invalid(long line, long column, string_view reason)\n}\n";
+    std::vector<Token> more = Lexer(kText).Scan();
+    if (!more.empty() && more.back().type == Tok::End) more.pop_back();
+    int last = 0;
+    for (const Token& t : toks) last = t.line > last ? t.line : last;
+    for (Token& t : more) t.line += last;
+    toks.insert(toks.end() - 1, more.begin(), more.end());
+}
+
 void ParseSource(const std::string& source, Program& out) {
     std::vector<Token> toks;
     const std::map<std::string, std::string> flags = std::exchange(NextProgramBuildFlags(), {});
@@ -6965,6 +7027,7 @@ void ParseSource(const std::string& source, Program& out) {
         Lexer lx(source);
         toks = lx.Scan();
         if (!flags.empty()) ApplyBuildFlags(toks, flags);
+        AddDynamicDeclarations(toks);
     } catch (const ScriptError& e) {
         throw SyntaxError(e);
     } catch (const std::exception& e) {   // a number too large for a double
@@ -6985,6 +7048,7 @@ std::vector<Diagnostic> ValidateSource(const std::string& source) {
     try {
         Lexer lx(source);
         toks = lx.Scan();
+        AddDynamicDeclarations(toks);
     } catch (const ScriptError& e) {
         return {Diagnostic{e.line, e.what(), 0, e.column}};
     } catch (const std::exception& e) {

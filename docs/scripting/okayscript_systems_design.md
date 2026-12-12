@@ -14100,3 +14100,70 @@ inputs, double and float). Checked by hand: the bootstrap build's message; the C
 bits as the native one; the MinGW CMake build and `build.sh --windows` link the object (not run: no Windows here).
 
 **Written from, and IP.** Our own okay/math.okay. **Possible IP conflicts:** none found.
+
+## 236. `dynamic` and ParseJson in the script VM; the walk order of a plain Map (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-88 (work order step 9). Natively `dynamic` is okay.dynamic's struct (null, bool, long,
+double, string, list, or a map that keeps its keys in the order they were added), and the checker turns the language's
+forms on it into calls of that module (design note 62). `okayscript script` had none of it: `dynamic d = 5` was a plain
+number, `print(d)` of a string had no quotes, there were no methods, no `ParseJson`, `DescribeJsonError` or `JsonError`,
+and the engine's `from_json` reads leniently (`from_json("[1, 2")` is `[1, 2]`).
+
+**What changed.**
+- A dynamic in the VM is a box, a map {"__dynamic": kind, "v": what it holds} (a list holds its items' boxes; a map holds
+  each key's box and "keys", the keys in the order they were added). `include/okayscript/Dynamic.hpp` and
+  `src/Dynamic.cpp` have every rule and message of okay/dynamic.okay: `From` (a value where a dynamic is wanted; a char,
+  a struct or an enum is OS2002), `as` (AsBool, AsLong, AsWholeIn with the type's range, AsDouble, AsString; OS2016 for
+  another type), `d[i]` and `d["key"]` (a read panics for a missing key or an index out of range, a write adds a key),
+  the operators (two longs give a long with the language's long arithmetic and panics, a double on either side a
+  double, `+` joins two strings, `==` and the order compare a long and a double exactly; a plain value beside a dynamic
+  becomes one first; `&` and the other bit operators are OS2012), unary `-`, `foreach (v in d)` and `foreach (i, v in d)`,
+  every method of the struct, `print(d)` and `ToJson` as JSON, and the builtins `ParseJson`, `DescribeJsonError`,
+  `DynamicList`, `DynamicMap`, `dynamic()`, `PrintDynamic` and the `From` functions (builtins, so a file's own function
+  of the same name comes first, as natively).
+- The reader marks a `dynamic` declaration, parameter, field and `-> dynamic` result with the item byte kDynamicValue
+  (0xC0, the optional bit and the list bit, which no other type gives): its value goes through `__dynamic(v)`, and
+  `dynamic d` with no value is null. Bytecode format 1.9 reads that byte.
+- `d["a"]["b"] = v` and `d["a"] += 1`: the `[ ]` reads on the way to the place are the place's own (the Index
+  instruction's `a` is 1 there), so a missing key is added as null and a null becomes a map, as natively AtKey does.
+- A file that uses `dynamic` or one of okay.dynamic's names gets okay.dynamic's two enums, `DynamicKind` and `JsonError`
+  (`Invalid(long line, long column, string_view reason)`), read after its last line (Parser.cpp,
+  AddDynamicDeclarations), so `DynamicKind.Long`, `catch (JsonError e)` and `match` on the case work; a file that
+  declares one itself keeps its own. `ParseJson` is known to throw JsonError, so a call of it with neither `try` nor
+  `catch` is OS2090 in a script too.
+- ParseJson reads with okay.json Reader's steps: the same white space, number, string, escape, surrogate-pair and UTF-8
+  checks (Unicode table 3-7), nesting up to 512, a key once per object, and the same place for each mistake (line, and
+  a column counted in UTF-8 lead bytes) and the same words. A whole number that fits a long is a long, -0 the double
+  -0.0, anything else the nearest double (the C library's strtod, correctly rounded; a number past the doubles is "too
+  large for a double").
+
+**The walk order of a plain Map.** A dynamic map keeps its keys in the order they were added on both sides now. A plain
+`Map<K, V>` does not: natively it walks its slots (okay.collections' open addressing: the key's Hash, linear probing,
+growing at three quarters, removed markers), so `apple, pear, fig` can come out as `pear, apple, fig`; the VM's Map is a
+sorted tree and walks its keys in order. The same order in scripts would need the VM's Map to be that table written a
+second time in C++ (the same probing, growth and removal steps, and every key type's Hash, kept in step with
+collections.okay by hand), which rule 19c's one-copy rule is against, and okay.collections' order is not one a program
+should depend on (it changes with the table's size). So it is a documented difference (L-53): a program that prints a
+Map's keys sorts them first, or uses a dynamic map, or SortedMap natively.
+
+**Speed.** The checks are on paths that already test the value's kind: the binary operators look for a dynamic only
+after the number paths failed, a method call and `x[i]` only after the class-instance test, `as` only for a map, and a
+box is found by its first key without copying the map's shared pointer (`Value::MapPtr`, one length compare for any
+other map). Measured against a build of the commit before (five to eight runs each, a million turns of one loop):
+class method calls 0.99 s both, `as` casts 0.61 s both, list reads 0.39 s both, `Map<string, long>` reads 0.369 s
+before and 0.373 s after (about 1%, the length compare of the first key). The native compiler is not changed, so the
+benchmark check does not move.
+
+**Not done.** The ownership rules of a dynamic in scripts (OS2006 and OS2057 for a dynamic changed or moved inside its
+own `foreach`, OS2058 for an item moved out); `"a" < d` (a plain value on the left of an order comparison) runs in a
+script and is OS2012 natively; a `List<dynamic>`'s items are not made dynamic in a script (`xs.Push("a")` keeps plain
+text). `run/dynamic_json_big` gives the native output but takes about 30 s in the script VM, most of it in building
+its 1.3 MB text with `Append` (the VM copies the text on each append; not new here).
+
+**Tests.** `both/agree/dynamic_values`, `dynamic_json`; `both/panic/dynamic_wrong_kind`, `dynamic_missing_key`,
+`dynamic_add_kinds`; `both/refuse/dynamic_from_struct`, `dynamic_parse_ignored`, `dynamic_as_char`. Checked by hand:
+the native `run/dynamic_basic`, `dynamic_ops`, `dynamic_json`, `dynamic_json_big` and the 9 `panic/dynamic_*` give the
+native output under `okayscript script` (with their `module` line and `LiveBlocks` lines taken out).
+
+**Written from, and IP.** Our own okay/dynamic.okay and okay/json.okay, and RFC 8259 (JSON text) and the Unicode
+standard's table 3-7 (well-formed UTF-8). **Possible IP conflicts:** none found.

@@ -181,11 +181,17 @@ float Gap(const okay::Bounds& a, const okay::Bounds& b) {
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-void MeshParts(GameObject* g, std::vector<GameObject*>& out) {
+} // namespace
+
+void modelcmd::MeshParts(GameObject* g, std::vector<GameObject*>& out) {
     if (!g || g->IsDestroyed() || !g->ActiveInHierarchy()) return;
     if (auto* mr = g->GetComponent<okay::MeshRenderer>()) if (!mr->mesh.vertices.empty()) out.push_back(g);
     if (g->transform) for (auto* ch : g->transform->Children()) if (ch) MeshParts(ch->gameObject, out);
 }
+
+namespace {
+
+using modelcmd::MeshParts;
 
 /// model.measure's answer for `root`: sizes from the model's foot, parts, gaps, checks, and the real thing's sizes.
 Result Measure(GameObject* root, const std::string& as) {

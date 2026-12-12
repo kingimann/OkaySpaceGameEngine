@@ -97,5 +97,9 @@ struct SilhouetteMatch {
 /// resampled to a common `cells` x `cells` grid before counting, so size and placement in the picture do not matter;
 /// the aspect ratios are reported separately so a stretched copy is still caught.
 SilhouetteMatch CompareSilhouettes(const ModelView& model, const ModelView& reference, int cells = 64);
+/// The two outlines as CompareSilhouettes sees them (each cropped to its bounds and fitted to `cells` x `cells`), drawn
+/// over each other as a picture of `scale` pixels per cell: grey where both cover, red where only the model does, blue
+/// where only the reference does, white where neither.
+Image OutlineOverlay(const ModelView& model, const ModelView& reference, int cells = 64, int scale = 4);
 
 } // namespace okay::modeling

@@ -446,4 +446,21 @@ SilhouetteMatch CompareSilhouettes(const ModelView& model, const ModelView& refe
     return m;
 }
 
+Image OutlineOverlay(const ModelView& model, const ModelView& reference, int cells, int scale) {
+    cells = std::clamp(cells, 8, 512);
+    scale = std::clamp(scale, 1, 16);
+    float am = 0, ar = 0;
+    const std::vector<std::uint8_t> a = Normalised(model, cells, am);
+    const std::vector<std::uint8_t> b = Normalised(reference, cells, ar);
+    Image img(cells * scale, cells * scale);
+    for (int y = 0; y < cells; ++y)
+        for (int x = 0; x < cells; ++x) {
+            const std::size_t i = (std::size_t)y * cells + x;
+            const Color c = a[i] && b[i] ? Color{0.55f, 0.55f, 0.55f, 1} : a[i] ? Color{0.85f, 0.2f, 0.2f, 1} : b[i] ? Color{0.2f, 0.35f, 0.9f, 1} : Color{1, 1, 1, 1};
+            for (int py = 0; py < scale; ++py)
+                for (int px = 0; px < scale; ++px) img.SetPixel(x * scale + px, y * scale + py, c);
+        }
+    return img;
+}
+
 } // namespace okay::modeling

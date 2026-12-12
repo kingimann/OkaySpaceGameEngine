@@ -124,6 +124,17 @@ void BaseMeshes() {
         CHECK(modeltest::Closed(tri));
         CHECK(modeltest::Volume(tri) > 0);   // faces point out
     }
+    // Low detail (round H): one round of smoothing fewer, about a quarter of the faces, the same skeleton, parts and
+    // targets, closed and four-sided.
+    for (mo::BodyPlan plan : {mo::BodyPlan::Human, mo::BodyPlan::Quadruped, mo::BodyPlan::Bird, mo::BodyPlan::Fish}) {
+        const mo::BodyBase& full = mo::BaseOf(plan), &low = mo::BaseOf(plan, true);
+        const PolyMesh::Report rep = low.base.Check();
+        std::printf("  %-9s low detail: %zu faces (full %zu), closed %s\n", mo::BodyPlanWord(plan), low.base.faces.size(), full.base.faces.size(), rep.Closed() ? "yes" : "no");
+        CHECK(rep.Closed() && rep.Valid());
+        CHECK(low.base.faces.size() * 3 <= full.base.faces.size() && low.base.faces.size() * 5 >= full.base.faces.size());
+        CHECK((float)low.base.CountFaces(4) >= 0.999f * (float)low.base.faces.size());
+        CHECK(low.joints.size() == full.joints.size() && low.targets.size() == full.targets.size() && low.base.partNames == full.base.partNames);
+    }
     const mo::BodyBase& h = mo::BaseOf(mo::BodyPlan::Human);
     CHECK(h.joints.size() == 15);
     // Loops around the eyes and the mouth: their insets left faces of the part "face", all four-sided.
@@ -220,15 +231,20 @@ void AnimalSizes() {
     const float dogTail = PartBox(dog.mesh, "tail").Size().z / BoxOf(dog.mesh).Size().z, catTail = PartBox(cat.mesh, "tail").Size().z / BoxOf(cat.mesh).Size().z;
     std::printf("  tail share of length: dog %.2f cat %.2f\n", (double)dogTail, (double)catTail);
     CHECK(catTail > dogTail);
+    // The horse's tail hangs (round H): its tip is well below where it leaves the body, and it reaches back less than down.
+    const mo::Character horse = Make(mo::BodyPlan::Quadruped, PresetSliders(mo::BodyPlan::Quadruped, "horse"));
+    const Box3 tb = PartBox(horse.mesh, "tail");
+    std::printf("  horse tail: %.2f m down, %.2f m back\n", (double)tb.Size().y, (double)tb.Size().z);
+    CHECK(tb.Size().y > 1.5f * tb.Size().z);
 }
 
 void RigAfterMixing() {
     RUN_SUITE("The rig test after mixing (heat weights on the plan's own skeleton)");
-    // `least`: joints that must keep their shape (all of them where the body passes; the heavy adult and the eagle do
-    // not pass yet, and the floor keeps them from getting worse).
+    // `least`: joints that must keep their shape (all of them where the body passes; the eagle does not pass yet, and
+    // the floor keeps it from getting worse).
     struct Row { mo::BodyPlan plan; std::map<std::string, float> sliders; const char* what; int least; };
     const Row rows[] = {{mo::BodyPlan::Human, {}, "adult", 14}, {mo::BodyPlan::Human, PresetSliders(mo::BodyPlan::Human, "child"), "child", 14},
-                        {mo::BodyPlan::Human, PresetSliders(mo::BodyPlan::Human, "heavy"), "heavy", 13}, {mo::BodyPlan::Human, PresetSliders(mo::BodyPlan::Human, "elderly"), "elderly", 14},
+                        {mo::BodyPlan::Human, PresetSliders(mo::BodyPlan::Human, "heavy"), "heavy", 14}, {mo::BodyPlan::Human, PresetSliders(mo::BodyPlan::Human, "elderly"), "elderly", 14},
                         {mo::BodyPlan::Quadruped, PresetSliders(mo::BodyPlan::Quadruped, "dog"), "dog", 18}, {mo::BodyPlan::Quadruped, PresetSliders(mo::BodyPlan::Quadruped, "horse"), "horse", 18},
                         {mo::BodyPlan::Quadruped, PresetSliders(mo::BodyPlan::Quadruped, "cat"), "cat", 18},
                         {mo::BodyPlan::Bird, PresetSliders(mo::BodyPlan::Bird, "eagle"), "eagle", 7}, {mo::BodyPlan::Fish, {}, "fish", 4}};
@@ -278,7 +294,7 @@ void Clothing() {
         const Mesh tri = cloth.ToMesh();
         const std::size_t crossing = SelfIntersectingTriangles(tri, WeldIds(tri), 50000000LL).size();
         std::printf("             faces passing through each other: %zu\n", crossing);
-        if (gi.id == "shirt" || gi.id == "boots" || gi.id == "hat") CHECK(crossing == 0);
+        if (gi.id == "shirt" || gi.id == "boots" || gi.id == "hat" || gi.id == "trousers" || gi.id == "shorts") CHECK(crossing == 0);
         if (gi.id == "shirt" || gi.id == "trousers" || gi.id == "hat" || gi.id == "boots" || gi.id == "jacket") Save(cloth.ToMesh(), "laned/clothing_" + gi.id);
     }
     PolyMesh nothing;

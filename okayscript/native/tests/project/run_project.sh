@@ -13,6 +13,8 @@
 #     that changed since the lock (refused); an archive dependency; `add` leaving okayscript.toml unchanged when the
 #     dependency is bad; `remove` (and the lock emptied); an archive naming a file outside its folder (refused).
 #  5. `repl`: a session's values, definitions, a mistake it goes on after, exit(n); :reset and :quit.
+#  6. a library outside the program's folder: OKAYSCRIPT_PATH (folders and name=folder) and [build] library_paths, for
+#     the native compiler and the script VM.
 # Prints "projects: N passed, M failed" and exits 1 on a failure. Our own code.
 set -uo pipefail
 OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
@@ -267,6 +269,53 @@ got="$(printf ':reset\nimport okay.math\nmath.Sqrt(16.0)\n:quit\n1\n' | "$OK" re
 [[ "$got" == "4.0" ]] && ok || bad "repl: import, :reset, :quit" "$got"
 here=.
 run "repl: a file is refused" 64 "takes no file" "$OK" script --repl x.okay
+
+# 6. libraries outside the program's folder (a game's server/lib shared by its programs): OKAYSCRIPT_PATH and
+#    [build] library_paths, for the native compiler and the script VM
+mkdir -p shared/lib shared/vmlib game/server
+cat > shared/lib/mathy.okay <<'EOF'
+module mathy
+
+public function Triple(long x) -> long {
+    return 3 * x
+}
+EOF
+cat > game/server/main.okay <<'EOF'
+import mathy
+
+function main() {
+    print(mathy.Triple(14))
+}
+EOF
+cat > shared/vmlib/util.okay <<'EOF'
+function Shout(text) {
+    return text + "!"
+}
+EOF
+cat > game/server/tool.okay <<'EOF'
+import "util.okay" as util
+print(util.Shout("shared"))
+EOF
+cat > game/server/tool2.okay <<'EOF'
+import "vmlib/util.okay" as u
+print(u.Shout("named"))
+EOF
+here=.
+run "native: a library outside the folder is not found without a path" 2 "cannot find module \`mathy\`" "$OK" run game/server/main.okay
+run "native: OKAYSCRIPT_PATH" 0 "42" env "OKAYSCRIPT_PATH=$tmp/shared/lib" "$OK" run game/server/main.okay
+run "native: OKAYSCRIPT_PATH name=folder" 0 "42" env "OKAYSCRIPT_PATH=mathy=$tmp/shared/lib" "$OK" check game/server/main.okay
+run "vm: a library outside the folder is not found without a path" 1 "can't read" "$OK" script game/server/tool.okay
+run "vm: OKAYSCRIPT_PATH" 0 "shared!" env "OKAYSCRIPT_PATH=$tmp/shared/vmlib" "$OK" script game/server/tool.okay
+run "vm: OKAYSCRIPT_PATH name=folder" 0 "named!" env "OKAYSCRIPT_PATH=vmlib=$tmp/shared/vmlib" "$OK" script game/server/tool2.okay
+printf '[project]\nname = "game"\nkind = "server"\nmain = "server/main.okay"\n\n[build]\nlibrary_paths = ["../shared/lib", "../shared/vmlib"]\n' > game/okayscript.toml
+here=game
+run "project: library_paths, native run" 0 "42" "$OK" run
+run "project: library_paths, the VM" 0 "shared!" "$OK" script server/tool.okay
+here=.
+printf '[project]\nname = "game2"\n\n[build]\nlibrary_paths = ["nowhere"]\n' > game/okayscript.toml
+here=game
+run "project: a library path that is not a folder" 2 "is not a folder" "$OK" run server/main.okay
+here=.
 
 echo "projects: $pass passed, $fail failed"
 [[ $fail == 0 ]]

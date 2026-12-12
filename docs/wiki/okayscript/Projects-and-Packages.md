@@ -26,6 +26,7 @@ Status of each part (the full list with the reasons is in the repository's `docs
 - [The project file: okayscript.toml](#the-project-file-okayscripttoml)
 - [Commands in a project](#commands-in-a-project)
 - [Where imports are found in a project](#where-imports-are-found-in-a-project)
+- [Libraries outside the program's folder](#libraries-outside-the-programs-folder-okayscript_path-and-library_paths)
 - [okayscript bench: benchmarks](#okayscript-bench-benchmarks)
 - [Packages: add, fetch and the lock file](#packages-add-fetch-and-the-lock-file)
 - [Versions and requirements](#versions-and-requirements)
@@ -124,6 +125,7 @@ target = "linux-x64"       # --target (linux-x64, linux-arm64, windows-x64)
 output = "build/shapes"    # -o (default build/<name>, .exe for windows-x64, .o for a library)
 freestanding = false       # --freestanding (no operating system)
 entry = "Start"            # --entry, with freestanding
+library_paths = ["../shared/lib"]   # more folders searched for imports (relative to this file)
 
 [registry]
 folder = "../registry"     # where version requirements are looked up (else OKAYSCRIPT_REGISTRY)
@@ -155,11 +157,38 @@ file named (`okayscript run tools/x.okay`), the file is used, and its imports st
 `import a.b` is looked for (each step only if the one before found nothing):
 
 1. beside the importing file, then beside the program (as outside a project);
-2. in the project's `src/` folder: a test in `tests/` imports `greeting` (`src/greeting.okay`) by its plain name;
+2. in the project's `src/` folder: a test in `tests/` imports `greeting` (`src/greeting.okay`) by its plain name; then in
+   each folder of `[build] library_paths`, then in each folder of `OKAYSCRIPT_PATH` (below);
 3. when `a` is a package (a dependency, or the project itself): `a` is `<package>/src/a.okay` and `a.b.c` is
    `<package>/src/b/c.okay`. A library's main module is `src/<name>.okay` (`module geometry`), and its other modules say
    `module geometry.stats` in `src/stats.okay`;
 4. the standard library (`okay.*`).
+
+### Libraries outside the program's folder: OKAYSCRIPT_PATH and library_paths
+
+**Status: Implemented** 2026-12-12 (Linux x86-64 tested, native and script VM; Windows unverified).
+
+A program can use modules from a folder that is not its own, for example a game whose `server/` and `tools/` programs
+share `server/lib/`. Three ways, from the most to the least formal:
+
+- make the folder a library project and add it as a dependency (`okayscript add lib --path ../server/lib`): its modules
+  are then `import lib` and `import lib.x`;
+- list the folder in the project file, `[build] library_paths = ["server/lib"]`: its files are found by their plain
+  names (`import mathy` is `server/lib/mathy.okay`);
+- without a project, the environment variable `OKAYSCRIPT_PATH`: folders separated by `:` (`;` on Windows). An entry
+  `name=folder` makes `import name.x` (native) and `import "name/x.okay"` (script VM) mean `folder/x.okay`; a plain
+  folder is searched for any import.
+
+The script VM (`okayscript script`) reads `OKAYSCRIPT_PATH` too, for `import "file.okay" as name` when the file is not
+beside the importing one. Inside a project, `okayscript script` sets it to the project's `src/`, its `library_paths` and
+its dependencies' folders, so a game script finds the same shared files.
+
+```text
+$ OKAYSCRIPT_PATH=$PWD/shared/lib okayscript run game/server/main.okay
+42
+$ OKAYSCRIPT_PATH=vmlib=$PWD/shared/vmlib okayscript script game/server/tool2.okay
+named!
+```
 
 ## okayscript bench: benchmarks
 

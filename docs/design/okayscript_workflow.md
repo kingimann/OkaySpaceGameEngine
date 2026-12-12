@@ -77,6 +77,7 @@ x86-64. Nothing here was run on Windows or macOS.
 | Testing framework (11) | Tested and functional | `okayscript test` (existed); now finds `src/` and `tests/` in a project |
 | Benchmarking framework (11) | Tested and functional | `okayscript bench`, okay.bench; median of runs, calibrated call counts; times are wall clock (no CPU counters) |
 | Documentation generation (11) | Tested and functional | `okayscript doc` (existed); in a project writes `build/doc/` |
+| Library search path (11; first gap of the OpenWar application) | Tested and functional | `OKAYSCRIPT_PATH` (folders, `name=folder`) for the native compiler and the script VM; `[build] library_paths`; `okayscript script` in a project gets the project's folders |
 | Package manager: path dependencies (11) | Tested and functional | `add --path`, transitive dependencies, conflicts reported |
 | Package manager: archive dependencies (11) | Tested and functional | ustar archives, path checks, `add --archive` |
 | Package manager: versions and resolution (11) | Tested and functional | semver requirements `^ ~ = >= > <= < *`, one version per package, the newest allowed, the lock kept until `--update` |

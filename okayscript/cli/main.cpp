@@ -117,16 +117,59 @@ bool ReadFile(const std::string& path, std::string& out) {
 
 // import "x.okay": found next to the file that imports it (the working folder for -e), read whole. A module may be a
 // bytecode file too (it is recognised by its first bytes).
+// The library search path, OKAYSCRIPT_PATH: folders separated by ':' (';' on Windows). An entry `name=folder` holds the
+// files of `import "name/..."`; a plain folder is searched for any relative import. The native compiler reads the same
+// variable (okayscript/native/src/Project.cpp), and `okayscript script` in a project sets it to the project's folders.
+std::vector<std::pair<std::string, std::string>> LibraryPath() {
+    std::vector<std::pair<std::string, std::string>> out;
+    const char* env = std::getenv("OKAYSCRIPT_PATH");
+    if (!env) return out;
+#ifdef _WIN32
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+    std::stringstream ss(env);
+    std::string item;
+    while (std::getline(ss, item, sep)) {
+        if (item.empty()) continue;
+        const std::size_t eq = item.find('=');
+        if (eq != std::string::npos && eq > 0 && item.find_first_of("/\\") > eq) out.push_back({item.substr(0, eq), item.substr(eq + 1)});
+        else out.push_back({std::string(), item});
+    }
+    return out;
+}
+
 bool LoadModule(const std::string& path, const std::string& from, std::string& resolved, std::string& source,
                 std::string& error) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path p(path);
-    if (p.is_relative() && !from.empty() && from != "-e") p = fs::path(from).parent_path() / p;
+    const bool relative = p.is_relative();
+    if (relative && !from.empty() && from != "-e") p = fs::path(from).parent_path() / p;
     fs::path canon = fs::weakly_canonical(p, ec);
     resolved = (ec ? p : canon).generic_string();
-    if (!ReadFile(resolved, source)) { error = "can't read '" + p.generic_string() + "'"; return false; }
-    return true;
+    if (ReadFile(resolved, source)) return true;
+    // not beside the importing file: the library search path
+    if (relative)
+        for (const auto& entry : LibraryPath()) {
+            fs::path q;
+            if (entry.first.empty()) {
+                q = fs::path(entry.second) / path;
+            } else {
+                const std::string prefix = entry.first + "/";
+                if (path.compare(0, prefix.size(), prefix) != 0) continue;
+                q = fs::path(entry.second) / path.substr(prefix.size());
+            }
+            fs::path c = fs::weakly_canonical(q, ec);
+            const std::string r = (ec ? q : c).generic_string();
+            if (ReadFile(r, source)) {
+                resolved = r;
+                return true;
+            }
+        }
+    error = "can't read '" + p.generic_string() + "'" + (relative && std::getenv("OKAYSCRIPT_PATH") ? " (nor on OKAYSCRIPT_PATH)" : "");
+    return false;
 }
 
 struct Options {

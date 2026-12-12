@@ -32,6 +32,11 @@ namespace fs = std::filesystem;
 
 const char* const kProjectFile = "okayscript.toml";
 const char* const kLockFile = "okayscript.lock";
+#ifdef _WIN32
+const char kPathSeparator = ';';
+#else
+const char kPathSeparator = ':';
+#endif
 
 // ---- small helpers --------------------------------------------------------------------------------------------------
 
@@ -233,6 +238,7 @@ struct Project {
     std::string name, version, kind, main, description;
     bool release = false, freestanding = false;
     std::string target, output, entry, registry;
+    std::vector<std::string> libraryPaths;  // [build] library_paths: folders searched for imports, absolute
     std::vector<Dependency> deps;
 };
 
@@ -318,8 +324,9 @@ bool LoadProject(const fs::path& root, Project& p, std::string& error) {
     if (const Value* b = Field(doc, "build")) {
         for (const auto& kv : *b->AsMap())
             if (kv.first != "release" && kv.first != "target" && kv.first != "output" && kv.first != "freestanding" &&
-                kv.first != "entry") {
-                error = at + "unknown key build." + kv.first + " (known: release, target, output, freestanding, entry)";
+                kv.first != "entry" && kv.first != "library_paths") {
+                error = at + "unknown key build." + kv.first +
+                        " (known: release, target, output, freestanding, entry, library_paths)";
                 return false;
             }
         if (!TakeBool(*b, "release", p.release, why, "build") || !TakeString(*b, "target", p.target, why, "build") ||
@@ -327,6 +334,26 @@ bool LoadProject(const fs::path& root, Project& p, std::string& error) {
             !TakeBool(*b, "freestanding", p.freestanding, why, "build") || !TakeString(*b, "entry", p.entry, why, "build")) {
             error = at + why;
             return false;
+        }
+        if (const Value* lp = Field(*b, "library_paths")) {
+            if (!lp->IsArray()) {
+                error = at + "build.library_paths must be a list of folders";
+                return false;
+            }
+            for (const Value& f : *lp->AsArray()) {
+                if (!f.IsString()) {
+                    error = at + "build.library_paths must be a list of folders";
+                    return false;
+                }
+                fs::path d = f.AsString();
+                if (d.is_relative()) d = root / d;
+                std::error_code ec;
+                if (!fs::is_directory(d, ec)) {
+                    error = at + "build.library_paths: " + f.AsString() + " is not a folder";
+                    return false;
+                }
+                p.libraryPaths.push_back(Folder(d));
+            }
         }
         Target t;
         if (!p.target.empty() && !ParseTarget(p.target, t)) {
@@ -890,6 +917,26 @@ private:
     std::map<std::string, std::vector<std::pair<Requirement, std::string>>> requirements_;
 };
 
+// The library search path, OKAYSCRIPT_PATH (the script VM reads the same, okayscript/cli/main.cpp): folders separated
+// by ':' (';' on Windows); `name=folder` is the package `name`'s source folder, a plain folder is searched for any import.
+// Added after the project's own folders.
+void AddEnvironmentPaths(PackagePaths& paths) {
+    const char* env = std::getenv("OKAYSCRIPT_PATH");
+    if (!env) return;
+    std::stringstream ss(env);
+    std::string item;
+    while (std::getline(ss, item, kPathSeparator)) {
+        if (item.empty()) continue;
+        const std::size_t eq = item.find('=');
+        if (eq != std::string::npos && eq > 0 && item.find_first_of("/\\") > eq) {
+            const std::string name = item.substr(0, eq), dir = Folder(item.substr(eq + 1));
+            if (!paths.packages.count(name)) paths.packages[name] = dir;
+        } else if (std::find(paths.dirs.begin(), paths.dirs.end(), Folder(item)) == paths.dirs.end()) {
+            paths.dirs.push_back(Folder(item));
+        }
+    }
+}
+
 // Resolves the project's packages, unpacks the archives that are not unpacked yet (or changed), writes the lock file
 // when it changed, and sets the import search to the project and its packages.
 bool PrepareProject(const Project& p, bool update, bool verbose, std::string& error) {
@@ -932,9 +979,21 @@ bool PrepareProject(const Project& p, bool update, bool verbose, std::string& er
     }
     PackagePaths paths;
     if (fs::is_directory(p.root / "src")) paths.dirs.push_back(Folder(p.root / "src"));
+    for (const std::string& d : p.libraryPaths) paths.dirs.push_back(d);
     paths.packages[p.name] = Folder(p.root / "src");
     for (const auto& kv : packages) paths.packages[kv.first] = Folder(kv.second.root / "src");
+    AddEnvironmentPaths(paths);
     SetPackagePaths(paths);
+    // the script VM (`okayscript script`, okayscript/cli/main.cpp) finds imports through OKAYSCRIPT_PATH: the same folders
+    std::string env;
+    for (const std::string& d : paths.dirs) env += (env.empty() ? "" : std::string(1, kPathSeparator)) + d;
+    for (const auto& kv : paths.packages)
+        env += (env.empty() ? "" : std::string(1, kPathSeparator)) + kv.first + "=" + kv.second;
+#ifdef _WIN32
+    _putenv_s("OKAYSCRIPT_PATH", env.c_str());
+#else
+    setenv("OKAYSCRIPT_PATH", env.c_str(), 1);
+#endif
     return true;
 }
 
@@ -1397,6 +1456,17 @@ int ProjectCommand(int argc, char** argv, const ProjectTools& tools) {
     if (cmd == "remove") return RemoveCommand(argc, argv);
     if (cmd == "fetch") return FetchCommand(argc, argv);
     if (cmd == "pack" || cmd == "publish") return PackCommand(argc, argv);
+    if (cmd == "script") {
+        // a script inside a project: its imports also find the project's folders and packages (OKAYSCRIPT_PATH)
+        for (int i = 2; i < argc; ++i)
+            if (IsOkayFile(argv[i])) {
+                fs::path start = fs::path(argv[i]).parent_path();
+                Project p;
+                const int rc = OpenProject(start.empty() ? fs::path(".") : start, p, false, false, false);
+                return rc > 0 ? rc : -1;
+            }
+        return -1;
+    }
     const bool fileCommand = cmd == "build" || cmd == "run" || cmd == "check" || cmd == "profile" || cmd == "debug";
     const bool folderCommand = cmd == "test" || cmd == "bench" || cmd == "doc";
     if (!fileCommand && !folderCommand) return -1;
@@ -1415,6 +1485,11 @@ int ProjectCommand(int argc, char** argv, const ProjectTools& tools) {
         if (fileCommand) break;
     }
     const bool hasFile = fileCommand ? (!named.empty() && IsOkayFile(named[0])) : !named.empty();
+    {  // the library search path, for every file command; a project below adds its own folders first
+        PackagePaths paths;
+        AddEnvironmentPaths(paths);
+        SetPackagePaths(paths);
+    }
     if (!hasFile) {
         if (cmd == "profile" || cmd == "debug") return -1;
         fs::path root;

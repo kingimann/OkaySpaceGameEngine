@@ -838,10 +838,11 @@ function main() {
 | `TEMP` | `okayscript run` on Windows | where the temporary `.exe` is written (else the current folder) |
 | `OKAYSCRIPT_DEBUGGER` | `okayscript debug` | the debugger to start (a full path; `--debugger` wins over it). Without it: gdb on `PATH` (Linux); WinDbg, Visual Studio, then the Windows SDK's windbg and cdb (Windows) |
 | `PATH`, `LOCALAPPDATA`, `ProgramFiles(x86)` | `okayscript debug` | where it looks for gdb (Linux), and for WinDbg, `vswhere` and the Windows SDK debuggers (Windows) |
+| `OKAYSCRIPT_PATH` | `okayscript build`, `run`, `check`, `test`, `doc` and `script` | the library search path: folders separated by `:` (`;` on Windows), searched for imports after the program's own folders; `name=folder` gives the package `name` ([Projects and Packages](Projects-and-Packages#libraries-outside-the-programs-folder-okayscript_path-and-library_paths)) |
 | `OKAYSCRIPT_REGISTRY` | `okayscript fetch`, `add`, `publish`, and the project commands | the registry folder when `okayscript.toml` names none ([Projects and Packages](Projects-and-Packages#okayscript-pack-and-publish-registries)) |
 | `OKAYCODEGEN_TIME` | `okayscript build`, `run` | set (to anything): print each compile phase's time and the peak memory so far on standard error (`time: check 0.046 s (peak 37 MB)`, ...), and the inlining budget (`inline: module 7274 instructions, budget 40000, used 15233`). For finding where a slow build goes; design note 115 |
 
-The compiler reads no other variables (`OKAYSCRIPT_REGISTRY` only for packages; `debug` reads the three above to find a debugger; `OKAYCODEGEN_TIME` only adds the report). A compiled program reads only what its own code asks for (`os.Env`). The test
+The compiler reads no other variables (`OKAYSCRIPT_PATH` for imports, `OKAYSCRIPT_REGISTRY` only for packages; `debug` reads the three above to find a debugger; `OKAYCODEGEN_TIME` only adds the report). A compiled program reads only what its own code asks for (`os.Env`). The test
 scripts use their own: `OKAY_TEST_DIR` (an empty folder per test program), `TARGETS`/`OKAYSCRIPT_TARGET` (which
 targets the suite runs), `OKAY_ARM64_STEPS=1` (the simulator prints its step count), `OKAYSCRIPT` (the compiler
 `scripts/wiki_examples.py` uses).

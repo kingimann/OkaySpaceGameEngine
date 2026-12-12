@@ -47,11 +47,14 @@ async function main() {
     if ((await page.evaluate(() => window.okayMarker || null)) !== "kept") problems.push("an unused file reloaded the page");
     // the module it imports: built again, and the page reloads with the new text
     const changed = fs.readFileSync(path.join(src, "greeting.okay"), "utf8").replace("hello 1", "hello 2");
-    fs.writeFileSync(path.join(src, "greeting.okay"), changed);
+    fs.writeFileSync(path.join(src, "greeting.tmp"), changed);  // whole at once: a half-written file does not build
+    fs.renameSync(path.join(src, "greeting.tmp"), path.join(src, "greeting.okay"));
     await page.waitForFunction(() => !window.okayMarker && document.getElementById("greeting") &&
                                      document.getElementById("greeting").textContent === "hello 2", null, { timeout: 60000 })
       .catch(() => problems.push("the page did not reload with the new greeting: " + log));
     if (errors.length) problems.push("errors on the page: " + errors.join("; "));
+    // the page may reload before the server's line is written: wait for it a little
+    for (let i = 0; i < 50 && !log.includes("built again (build 2)"); i++) await new Promise((d) => setTimeout(d, 200));
     if (!log.includes("built again (build 2)")) problems.push("the server did not say it built again: " + log);
   } finally {
     await browser.close();

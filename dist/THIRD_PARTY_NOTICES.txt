@@ -3,7 +3,7 @@ OkaySpace: third-party notices
 
 OkaySpace itself is not open source: see LICENSE ("Copyright (c) 2026 OkaySpaceGameEngine. All rights reserved.").
 The programs, the games made with them and the web builds contain the parts below, written by others. Each one is
-listed with what it is, where it is and its licence; the licence texts follow in sections A to M. This file ships
+listed with what it is, where it is and its licence; the licence texts follow in sections A to N. This file ships
 in the Windows package (beside OkaySpace.exe and in Tools\), the installer, every exported desktop game and every
 web build.
 
@@ -88,6 +88,15 @@ Parts and licences
    - h264.h (H.264 header parsing in bgfx's video decoding), Copyright (c) 2025 Turanszki Janos. Licence: MIT
      (section M).
    (metal-cpp, Apache License 2.0, is only in Apple builds, which are not made yet.)
+
+13. Font measurements of the 14 standard PDF fonts (OkayScript's okay.pdf, used to measure and wrap text). Compiled
+   into the OkayScript compiler's standard library and into OkayScript programs that measure PDF text: the advance
+   widths from Adobe's Core14 AFM files (Courier, Helvetica and Times in four styles, Symbol, ZapfDingbats; version
+   314 of the Core 35 AFM set), Copyright (c) 1985-1997 Adobe Systems Incorporated, All Rights Reserved (each file's
+   own notice); "Times" is a trademark of Linotype-Hell AG and/or its subsidiaries, "ITC Zapf Dingbats" a registered
+   trademark of International Typeface Corporation. The widths are a table made from the files (a modification,
+   noted in the generated file okayscript/okay/pdf/widths.okay); the files themselves are kept unchanged with Adobe's
+   ReadMe in third_party/adobe-core14-afm/. Licence: Adobe's AFM licence. Text: section N.
 
 ====================================================================================================
 A. GCC Runtime Library Exception, version 3.1 (item 1)
@@ -1307,3 +1316,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+====================================================================================================
+N. Adobe's AFM licence (item 13), word for word from the ReadMe (MustRead.html) that comes with the AFM files
+====================================================================================================
+
+This file and the 35 PostScript(R) AFM files it accompanies may be used, copied, and distributed for any
+purpose and without charge, with or without modification, provided that all copyright notices are retained;
+that the AFM files are not distributed without this file; that all modifications to this file or any of the
+AFM files are prominently noted in the modified file(s); and that this paragraph is not modified. Adobe
+Systems has no responsibility or obligation to support the use of the AFM files.

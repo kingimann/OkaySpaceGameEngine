@@ -3076,11 +3076,30 @@ panic), and so is a page outside 3 to 14400 points.
 | `FontName`, `IsCourier` | `function FontName(Font f) -> string_view` | the PostScript name (`Times-Bold`); is it a Courier font |
 | `Wrap` | `function Wrap(string_view text, double width, double size, double charWidth) -> List<string>` | lines no wider than `width` points, every character `charWidth` thousandths of the size wide: exact for Courier (`COURIER_WIDTH`, 600), an average the caller chooses for the other fonts; breaks at spaces and line breaks, inside a word only when it alone is too wide |
 | `TextWidth` | `function TextWidth(string_view text, double size, double charWidth) -> double` | the width by the same measure |
+| `CharWidth` | `function CharWidth(Font f, char c) -> double` | a character's advance width in thousandths of the size, from Adobe's Core14 metrics, as `Text` writes it (a character the font's encoding lacks: the width of the `?` written instead) |
+| `MeasureText` | `function MeasureText(Font f, double size, string_view text) -> double` | the width in points of `text` in `f` at `size` (no kerning: `Text` writes none) |
+| `WrapText` | `function WrapText(string_view text, double width, Font f, double size) -> List<string>` | `Wrap` with each character's real width in `f` |
 | `A4_WIDTH`, `A4_HEIGHT`, `LETTER_WIDTH`, `LETTER_HEIGHT`, `COURIER_WIDTH` | `public const double` | 595.276 x 841.89 and 612 x 792 points; 600 |
 | `AppendNumber`, `AppendLiteral`, `WinAnsi`, `DateText` | `function AppendLiteral(ref string o, string_view bytes)` | the pieces: a real number without exponent (up to 4 decimals), a literal string's escapes (`\(`, `\)`, `\\`, other bytes as `\ddd`), text as WinAnsi bytes, a PDF date |
 
-Proportional text widths for Helvetica and Times are not there: they are Adobe's published AFM metrics, a
-third-party data table (CLAUDE.md rule 19a), and wait on an owner decision.
+Text widths (2026-12-12, **Implemented**, three targets, `run/pdf_widths`): `CharWidth`, `MeasureText` and
+`WrapText` use the real widths of the 14 standard fonts, from Adobe's Core14 AFM files (third-party data the owner
+allowed on 2026-12-12; kept unchanged with Adobe's licence in `third_party/adobe-core14-afm/`, turned into
+`okay.pdf.widths` by `scripts/gen_pdf_font_widths.py`).
+
+```okayscript run
+import okay.pdf
+
+print(pdf.MeasureText(pdf.Font.Helvetica, 10.0, "Hello"))
+print(pdf.MeasureText(pdf.Font.TimesRoman, 10.0, "Hello"))
+print(pdf.WrapText("Hello Hello Hello", 50.0, pdf.Font.Helvetica, 10.0).Join("|"))
+```
+
+```output
+22.78
+22.22
+Hello Hello|Hello
+```
 
 ```okayscript run
 import okay.pdf
@@ -3964,8 +3983,7 @@ byte 1: bytes after the end of the value
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
 - TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http and no STARTTLS or SMTPS in
-  okay.smtp; reading mail (POP3, IMAP); proportional widths of the standard PDF fonts (Adobe's AFM metrics are a
-  third-party data table: an owner decision); HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http (okay.compress decodes them; okay.http does not ask for them yet).
+  okay.smtp; reading mail (POP3, IMAP); kerning and embedded fonts in okay.pdf; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http (okay.compress decodes them; okay.http does not ask for them yet).
 - Time zones on Windows: okay.zone reads the TZif files Linux and other POSIX systems keep; Windows keeps its zones in
   the registry, which nothing reads yet, so there only a TZ variable holding a POSIX rule works. No time-zone database
   is bundled anywhere (rule 19a). Also not there: leap-second zone files (the `right/` zones), local names of months

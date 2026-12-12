@@ -65,6 +65,9 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.archive](#okayarchive)
 - [okay.zip](#okayzip)
 - [okay.tar](#okaytar)
+- [okay.image](#okayimage)
+- [okay.audio](#okayaudio)
+- [okay.audio.flac](#okayaudioflac)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
 - [Sources](#sources)
@@ -742,7 +745,8 @@ cbf29ce484222325 e220a8397b1dcdaf
 
 File: `okayscript/okay/checksum.okay`; `import okay.checksum`. **Implemented** (design note 120) on all three targets.
 CRC-32 and Adler-32, moved here from `engine.core.checksum` (the port of the engine's C++ ones; that module keeps
-only its C interface and the FLAC CRCs on top of this one, and `checksum_compare` still checks both against the C++).
+only its C interface on top of this one, and `checksum_compare` still checks both against the C++; FLAC's CRC-8 and
+CRC-16 are in [okay.audio.flac](#okayaudioflac)).
 A module of its own rather than okay.hash, which is in every program: the CRC table would add 1 KB to each. **Not for
 secrets**: anyone can make two inputs with the same checksum.
 
@@ -3580,6 +3584,155 @@ data/ kind 1 size 0 mode 493 []
 data/a.txt kind 0 size 5 mode 420 [first]
 ```
 
+## okay.image
+
+File: `okayscript/okay/image.okay`; `import okay.image`. **Implemented** on all three targets (tests
+`run/image_basic`, `run/media_fuzz`, `panic/image_outside`). Pictures in memory and the Netpbm, BMP and TGA files,
+written from the Netpbm format descriptions, Microsoft's BITMAPINFOHEADER / BITMAPV4HEADER / BITMAPV5HEADER
+documentation and the Truevision TGA 2.0 specification. An `Image` has a width, a height and 1 to 4 channels of 8 bits
+(`GRAY`, `GRAY_ALPHA`, `RGB`, `RGBA`, in that order inside a pixel), rows from the top. Colours are straight (not
+premultiplied) unless you call `Premultiply`. Files are untrusted input: sizes are checked against the bytes there
+before anything is made, images above `MAX_PIXELS` (2^28) are refused, and damaged files are an `ImageError`, never a
+panic or a read outside the bytes. **PNG files are not read or written yet**: they need DEFLATE, which waits on
+okay.compress; the PNG row filters are here already (moved from the engine port `engine/core/png_filter.okay`, which
+keeps only its C interface; `png_filter_compare` still checks them against the engine's C++).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Image` | `struct Image { int width; int height; int channels; List<unsigned char> pixels }` | the picture; `img.Get(x, y) -> Color`, `img.Set(x, y, Color)` (grey images take `Luma`, no alpha channel drops alpha), `img.Copy()`, `img.Stride()`, `img.Inside(x, y)` | `Get`/`Set` outside the image panic |
+| `Color`, `Rgba` | `struct Color { unsigned char r; g; b; a }`, `function Rgba(int r, int g, int b, int a = 255) -> Color` | one pixel (values outside 0 to 255 are clamped by `Rgba`) | |
+| `Blank` | `function Blank(int width, int height, int channels = RGBA) -> Image` | every byte 0 | negative size or channels outside 1 to 4 panic |
+| `Luma` | `function Luma(Color c) -> unsigned char` | grey of a colour: (77 r + 150 g + 29 b + 128) / 256 (BT.601's weights) | |
+| `Crop` | `function Crop(Image img, int x, int y, int w, int h) -> Image` | the part inside both the rectangle and the image (0 x 0 when none) | |
+| `FlipHorizontal`, `FlipVertical`, `Rotate90`, `Rotate180`, `Rotate270` | `function Rotate90(Image img) -> Image` | mirror images and quarter turns (90 is clockwise) | |
+| `Resize`, `Filter` | `function Resize(Image img, int width, int height, Filter filter = Filter.Bilinear) -> Image`; `enum Filter { Nearest, Bilinear, Box }` | Nearest: the pixel under each new centre; Bilinear: the four around it (edges repeated); Box: the exact area average (whole-number weights), the one for shrinking a lot. Each channel on its own, rounded | negative size panics |
+| `Convert` | `function Convert(Image img, int channels) -> Image` | another channel count: to grey by `Luma`, grey copied to R, G, B, new alpha 255, dropped alpha dropped | channels outside 1 to 4 panic |
+| `Premultiply`, `Unpremultiply` | `function Premultiply(ref Image img)` | colour times alpha / 255 (rounded) and back; images with no alpha are left as they are | |
+| `Over` | `function Over(Color src, Color dst) -> Color` | Porter and Duff's "over" on straight colours, in whole numbers, rounded | |
+| `Paste` | `function Paste(ref Image dst, Image src, int x, int y, bool blend = true)` | `src` put in at (x, y), drawn `Over` what is there or (blend false) replacing it; the parts outside are left out | |
+| `FillRect` | `function FillRect(ref Image img, int x, int y, int w, int h, Color color, bool blend = false)` | a rectangle set to a colour, or drawn `Over` | |
+| `Read` | `function Read(string_view bytes) -> Image throws ImageError` | by the first bytes: `BM` BMP, `P1` to `P7` Netpbm, PNG refused, anything else TGA | `ImageError` |
+| `ReadNetpbm`, `WriteNetpbm` | `function ReadNetpbm(string_view d) -> Image throws ImageError`; `function WriteNetpbm(Image img) -> string` | reads P1 to P7 (plain and raw, maxval up to 65535 scaled to 8 bits, `#` comments); writes P5 (grey), P6 (RGB) or P7 PAM (with alpha) | `ImageError` |
+| `ReadBmp`, `WriteBmp` | `function ReadBmp(string_view d) -> Image throws ImageError`; `function WriteBmp(Image img) -> string` | reads 1, 4, 8-bit paletted, 16, 24 and 32-bit, BI_RGB and BI_BITFIELDS (RGBA when there is an alpha mask), bottom-up and top-down; writes 24-bit, or 32-bit with a BITMAPV4HEADER when there is alpha | `ImageError` (also for run-length, JPEG or PNG inside, and the OS/2 header) |
+| `ReadTga`, `WriteTga` | `function ReadTga(string_view d) -> Image throws ImageError`; `function WriteTga(Image img, bool rle = false) -> string` | reads types 1, 2, 3, 9, 10, 11 (colour-mapped, true-colour, grey; 15, 16, 24, 32 bits; any origin); writes grey, 24 or 32-bit, top row first, run-length packets inside rows when asked | `ImageError` |
+| `ImageError`, `Describe` | `enum ImageError { Invalid(string_view reason) }` | what was wrong with the file | |
+| `PngFilterRows`, `PngUnfilterRow`, `Paeth` | `function PngFilterRows(unsigned char[] pixels, unsigned long stride, unsigned long h, unsigned long bpp, unsigned char[] raw)`; `function PngUnfilterRow(int ft, unsigned char[] curRow, unsigned char[] prevRow, unsigned long bpp) -> bool` | the PNG row filters (PNG specification section 9): each row with the filter whose bytes have the smallest sum of absolute values, and undoing one row's filter (false for a filter above 4) | slices too short panic |
+| `GRAY`, `GRAY_ALPHA`, `RGB`, `RGBA`, `MAX_PIXELS` | `const int`, `const unsigned long` | channel counts; the largest image a reader makes | |
+
+```okayscript run
+import okay.image
+
+var img = image.Blank(2, 1, image.RGB)
+img.Set(0, 0, image.Rgba(255, 0, 0))
+img.Set(1, 0, image.Rgba(0, 0, 255))
+var turned = image.Rotate90(img)
+print($"{turned.width}x{turned.height}, top {turned.Get(0, 0).r}, bottom {turned.Get(0, 1).b}")
+string bmp = image.WriteBmp(img)
+try {
+    var back = try image.Read(bmp.AsStr())
+    var wide = image.Resize(back, 4, 1)
+    print($"BMP {bmp.Length()} bytes; resized: {wide.Get(1, 0).r} {wide.Get(2, 0).r}")
+    var gray = image.Convert(back, image.GRAY)
+    print(image.WriteNetpbm(gray).Length())
+    var cut = try image.Read("P5 2 2 255\n")
+} catch (image.ImageError e) {
+    print(image.Describe(e))
+}
+```
+
+```output
+1x2, top 255, bottom 255
+BMP 62 bytes; resized: 191 64
+13
+Netpbm: the raster is cut short
+```
+
+## okay.audio
+
+File: `okayscript/okay/audio.okay`; `import okay.audio`. **Implemented** on all three targets (tests `run/audio_sound`,
+`run/media_fuzz`). Sounds in memory and WAV files. A `Sound` holds a sample rate, a channel count and interleaved float
+samples (-1 to 1 is full scale). The WAV reader is the engine's (moved here from the engine port
+`engine/audio/wav.okay`, which keeps only its C interface `wav_c.okay`; `wav_compare` still checks it against the
+engine's C++): PCM 1 to 32 bits, IEEE float 32 and 64, A-law, mu-law, Microsoft and IMA ADPCM, and
+WAVE_FORMAT_EXTENSIBLE, with size limits for untrusted files. The rest is written from the RIFF/WAVE layout and plain
+arithmetic; the cubic resampler is Keys's cubic convolution (1981) with a = -1/2.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Sound` | `struct Sound { int sampleRate; int channels; List<float> samples }` | the sound; `s.Frames()`, `s.Seconds() -> double`, `s.At(frame, channel) -> float`, `s.Copy()` | `At` past the end panics |
+| `Silence` | `function Silence(int sampleRate, int channels, unsigned long frames) -> Sound` | that many frames of 0 | channels below 1 panic |
+| `ReadWav` | `function ReadWav(string_view bytes) -> Sound throws AudioError` | a WAV file (default limits); warnings such as a cut data chunk keep what could be read | `AudioError` with the reader's code and text |
+| `WriteWav`, `SampleFormat`, `FormatBits` | `function WriteWav(Sound s, SampleFormat format = SampleFormat.Pcm16) -> string`; `enum SampleFormat { Pcm8, Pcm16, Pcm24, Pcm32, Float32 }` | RIFF/WAVE with a 16-byte `fmt ` (PCM) or 18-byte one and a `fact` chunk (float); PCM clamped and rounded (halves to even), so a file read and written gives the same bytes. Not WAVE_FORMAT_EXTENSIBLE | over 4 GB panics |
+| `ToInteger` | `function ToInteger(float v, int bits) -> long` | one sample as a `bits`-bit signed number (clamped, times 2^(bits-1), rounded) | |
+| `FromS16`, `ToS16List`, `ToS16` | `function FromS16(short[] samples, int sampleRate, int channels) -> Sound`; `function ToS16List(Sound s) -> List<short>` | 16-bit samples to and from a Sound | |
+| `ToMono`, `ToStereo` | `function ToMono(Sound s) -> Sound` | mono: the channels averaged; stereo: mono on both sides, stereo kept, more channels the first two | |
+| `Gain`, `Clip`, `Peak`, `Normalize` | `function Normalize(ref Sound s, float target = 1.0) -> float` | times a gain; clamped to -1 to 1 (NaN to 0; returns how many changed); the largest absolute sample; scaled so the peak is `target` (returns the gain; silence left alone) | |
+| `FadeIn`, `FadeOut`, `FramesFor` | `function FadeIn(ref Sound s, unsigned long frames)` | straight fades over the first or last `frames` frames (the last frame of a fade-out is silent); frames in a length of seconds | |
+| `MixInto`, `Mix` | `function MixInto(ref Sound dst, Sound src, float gain = 1.0, unsigned long at = 0) -> bool`; `function Mix(List<Sound> sounds, float[] gains, ref Sound out) -> bool` | adds a sound times a gain from a frame on (growing `dst`); all of them added and clipped | false when rates or channels differ |
+| `Resample`, `Interpolation`, `SampleAt` | `function Resample(Sound s, int rate, Interpolation how = Interpolation.Linear) -> Sound`; `enum Interpolation { Linear, Cubic }` | another sample rate: frame k at k * from / to, frames * to / from of them; both keep constants, linear keeps straight lines between the ends, cubic inside. No low-pass first, so lowering the rate a lot can alias. `SampleAt` is the linear step (the engine's mixer uses it) | rates below 1 panic |
+| `AudioError`, `Describe` | `enum AudioError { Invalid(int code, string_view reason) }` | "reason (code N)" | |
+| `DecodeWav`, `WavAudio`, `Limits`, `DefaultLimits`, `EmptyWavAudio`, `Message`, `ImaStep`, `ImaIndexAdjust`, the `E_`, `W_` and encoding constants | `function DecodeWav(unsigned char[] d, Limits L, ref WavAudio out) -> int` | the engine's reader with its own limits, encoding, bit depth and warnings (what `wav_c.okay` gives C) | an error code |
+
+```okayscript run
+import okay.audio
+
+var s = audio.Silence(8000, 1, 4)
+s.samples[1] = 0.5
+s.samples[2] = -1.0
+string wav = audio.WriteWav(s)
+try {
+    var back = try audio.ReadWav(wav.AsStr())
+    var up = audio.Resample(back, 16000)
+    print($"{wav.Length()} bytes, {up.Frames()} frames at {up.sampleRate} Hz: {up.At(1, 0)} {up.At(3, 0)}")
+    var stereo = audio.ToStereo(up)
+    audio.Gain(ref stereo, 2.0)
+    print($"clipped {audio.Clip(ref stereo)}, peak {audio.Peak(stereo)}")
+    var bad = try audio.ReadWav("RIFF")
+} catch (audio.AudioError e) {
+    print(audio.Describe(e))
+}
+```
+
+```output
+52 bytes, 8 frames at 16000 Hz: 0.25 -0.25
+clipped 2, peak 1.0
+not a RIFF/WAVE file (code 1)
+```
+
+## okay.audio.flac
+
+File: `okayscript/okay/audio/flac.okay`; `import okay.audio.flac`. **Implemented** on all three targets (test
+`run/audio_flac`). FLAC files (RFC 9639, native FLAC, not FLAC in Ogg) to an `audio.Sound`: the engine's decoder,
+moved here from the engine port `engine/audio/flac.okay` with its frame CRCs (the engine keeps only its C interface
+`flac_c.okay`; `flac_compare` still checks it against the engine's C++). A frame whose header or CRC does not match is
+skipped, as the engine does.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ReadFlac` | `function ReadFlac(string_view bytes) -> audio.Sound throws audio.AudioError` | the whole file | `audio.AudioError` with this module's code and text |
+| `DecodeFlac` | `function DecodeFlac(unsigned char[] data, ref audio.Sound out) -> int` | the same with a slice and an error code | an error code |
+| `FlacStream` | `struct FlacStream`: `Open(own List<unsigned char>) -> int`, `Read(float[] dst, unsigned long maxFrames) -> unsigned long`, `Seek(long frame) -> bool`, `SampleRate()`, `Channels()`, `TotalFrames()`, `IsOpen()` | reading a piece at a time, and seeking | |
+| `Crc8`, `Crc16` | `function Crc8(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int` | FLAC's frame-header CRC-8 (polynomial 0x07) and frame CRC-16 (0x8005) | |
+| `Message`, `OK`, `E_NO_DATA` ... `E_NOT_READABLE` | `function Message(int code) -> string_view` | the error codes' texts | |
+
+```okayscript run
+import okay.audio
+import okay.audio.flac
+
+unsigned char[6] head = [0xFF, 0xF8, 0x60, 0x08, 0x00, 0x03]
+print($"{flac.Crc8(head):x}")
+try {
+    var s = try flac.ReadFlac("fLaC")
+} catch (audio.AudioError e) {
+    print(audio.Describe(e))
+}
+```
+
+```output
+b2
+truncated FLAC metadata (code 3)
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3603,6 +3756,12 @@ Planned or missing; none of these exist today (the design note's section 8 lists
   and the plural rule from the catalog.
 - Compression formats other than DEFLATE, zlib and gzip (Brotli, LZMA, Zstandard, bzip2), streaming (piece by piece)
   compression, ZIP encryption, and converting ZIP names in IBM code page 437 (it would need the code page's table).
+- In okay.image: PNG files (waiting on DEFLATE in okay.compress; the row filters are there), GIF, JPEG and other
+  formats, run-length BMP and the OS/2 BMP header, paletted BMP or TGA writing, turning by other angles than quarter
+  turns, and colour spaces or gamma (pixels are bytes as stored).
+- In okay.audio: other sound formats (Ogg Vorbis, MP3, FLAC writing, FLAC in Ogg), WAVE_FORMAT_EXTENSIBLE writing,
+  a windowed-sinc resampler and a low-pass before lowering the rate, and effects (filters, reverb: the engine's own are
+  in `okayscript/engine/audio/`).
 - UTM coordinates in okay.geo (the Krüger series): not written yet.
 - Unicode tables (upper and lower case, character classes, normalization): not in the library (the project adds no
   third-party data tables such as Unicode's, CLAUDE.md rule 19a; waiting on the owner). Encodings are in okay.unicode.
@@ -3634,7 +3793,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `image.okay`, `audio.okay`, `audio/flac.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `config.okay`: every public name, its comment
   and its code.
 - `okayscript/okay/compress.okay` (RFC 1950, 1951, 1952), `archive.okay`, `zip.okay` (PKWARE APPNOTE.TXT 6.3.x),

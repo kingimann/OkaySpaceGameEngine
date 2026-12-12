@@ -17,7 +17,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | Capability | Status | Notes |
 |---|---|---|
 | `okayscript build --target wasm32` (a `.wasm` and its `.js` loader) | Tested and functional | Every IR operation; `--release` and `-O` as for native |
-| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 655 of the 689 native test programs give the native output; the 34 others are listed with their reason in `tests/wasm/expect_fail.txt` |
+| wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 666 of the 700 native test programs give the native output; the 34 others are listed with their reason in `tests/wasm/expect_fail.txt` |
 | Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
 | Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
 | Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a timer with JSPI, else a busy wait), standard input given later as a Promise (JSPI), TCP sockets through a Deno-shaped provider (JSPI; section 7a), arguments and environment from the page; no files, processes, sockets or threads |

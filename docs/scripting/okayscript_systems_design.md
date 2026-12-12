@@ -13409,3 +13409,37 @@ test of one byte for any other list); natively a `finally` is the `defer` code i
 
 **Written from, and IP.** Written from our native checker's error rules and messages and our own VM reader, in our own
 words. **Possible IP conflicts:** none found.
+
+## 213. `extend` and generic structs' methods in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-47, T-49 (work order step 8).
+
+**Existing code (rules 19c, 19d).** The VM reader's token passes before parsing (type aliases, design note 150), its
+class reader (ParseUserClass) and generic machinery (design note 153: `__tp_` arguments, `GenericArg`,
+`paramTypeParam`, `resultTypeParam`, `MakeInstance`'s TypedFields). Extended in place.
+
+**`extend` (T-49).** `extend Name [: I, J] { methods }` of a struct or class of the same file is a token pass
+(`ExpandExtends`, beside `ExpandTypeAliases`): its method tokens move before the type's closing `}`, its interfaces join
+the type's `:` list, so the one class reader reads them; every token keeps its line and column. A method written twice
+is now refused as natively, OS2004 at the second with the first's line (it was "already has a method named" without a
+column). `extend` of a generic type (`extend List<T>`), of another module's type or of a type of the language is
+refused with its place (`both/vm_refuses/extend_list`). A word `extend` that is not followed by a name and `:` or `{`
+on its line stays a name.
+
+**Generic structs' methods (T-47; a silent wrong answer).** `Box<double> b; b.Set(2)` kept the whole number 2 and
+`b.Plus(1) / 2` divided whole numbers, since a method's `T x` was not converted: the VM kept no type arguments with
+the object. `MakeInstance` now keeps them in the object (`"__targs"`, the types joined by `\x1f`), and `InvokeCall`
+converts a method's parameters written as one of its struct's type parameters (`paramTypeParam`, read already for
+constructors) and its result (`-> T`, now read for a method without type parameters of its own) with `GenericArg`, so
+a wrong argument is OS2002 when the call runs. A bytecode file's type-parameter marks of a function with no type
+parameters of its own (its struct's) were refused by the reader (`a type parameter mark is ..`); they are read now (up
+to 16), with no format change.
+
+**Speed.** A call of a function with no type-parameter marks does nothing new (one test of two fields); a method of a
+generic struct looks its object's type arguments up once per call.
+
+**Tests.** `both/agree/extend_methods`, `generic_struct_methods`; `both/refuse/extend_method_twice`,
+`generic_method_param_wrong`; `both/vm_refuses/extend_list`.
+
+**Written from, and IP.** Written from our native compiler's `extend` and generic rules (design note section 47, round
+E6) and our own VM, in our own words. **Possible IP conflicts:** none found.

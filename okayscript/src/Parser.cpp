@@ -44,6 +44,7 @@ public:
         for (int i = 0; i < 4; ++i) m_toks.push_back(m_toks.back());   // look-ahead padding past End
         try {
             ExpandTypeAliases();
+            ExpandExtends();
         } catch (const ScriptError& e) {   // thrown where the program is parsed, as any other mistake
             m_aliasError = std::make_unique<ScriptError>(e);
         }
@@ -238,6 +239,100 @@ public:
         static const std::set<std::string> k = {"int", "long", "short", "signed", "unsigned", "float", "double", "char",
                                                 "bool", "string", "string_view", "void", "var", "ptr", "dynamic"};
         return k.count(w) != 0;
+    }
+    // ---- `extend Name [: I, J] { methods }` (T-49, design note 213), as natively for a struct or class of this file:
+    // its methods join the type's own (a method written twice is refused by the type's reader, as natively), and its
+    // interfaces join the type's list. Done on the tokens before anything reads the file, like type aliases, so every
+    // line and column stays where it was written. `extend` of a type of another module or of the language's (List<T>,
+    // long) is not in the script VM yet and is refused with its place.
+    void ExpandExtends() {
+        struct Ext { std::string name; std::vector<Token> ifaces; std::vector<Token> body; std::size_t from, to; };
+        std::vector<Ext> exts;
+        int depth = 0;
+        for (std::size_t i = 0; i + 2 < m_toks.size() && m_toks[i].type != Tok::End; ++i) {
+            const Token& t = m_toks[i];
+            if (t.type == Tok::LBrace) ++depth;
+            if (t.type == Tok::RBrace) --depth;
+            if (depth != 0 || t.type != Tok::Ident || t.text != "extend" || m_toks[i + 1].type != Tok::Ident ||
+                m_toks[i + 1].line != t.line || (i > 0 && m_toks[i - 1].line == t.line))
+                continue;
+            std::size_t j = i + 2;
+            const Tok after = m_toks[j].type;
+            if (after != Tok::Colon && after != Tok::LBrace && after != Tok::Lt) continue;   // `extend = 3`: a name
+            Ext e;
+            e.name = m_toks[i + 1].text;
+            e.from = i;
+            if (after == Tok::Lt)
+                throw ScriptError("`extend " + e.name + "<..>`: a generic type is not extended in the script VM yet; write "
+                                  "the methods in the type itself", t.line, t.column);
+            if (after == Tok::Colon) {
+                for (++j; m_toks[j].type != Tok::LBrace && m_toks[j].type != Tok::End; ++j) e.ifaces.push_back(m_toks[j]);
+            }
+            if (m_toks[j].type != Tok::LBrace) continue;
+            int d = 0;
+            std::size_t k = j;
+            for (; m_toks[k].type != Tok::End; ++k) {
+                if (m_toks[k].type == Tok::LBrace) ++d;
+                else if (m_toks[k].type == Tok::RBrace && --d == 0) break;
+            }
+            if (m_toks[k].type == Tok::End) continue;
+            e.body.assign(m_toks.begin() + (long)j + 1, m_toks.begin() + (long)k);
+            e.to = k + 1;
+            exts.push_back(std::move(e));
+            i = k;
+        }
+        if (exts.empty()) return;
+        // the file's structs and classes: where each one's `{` and closing `}` are
+        struct Decl { std::size_t open = 0, close = 0; bool hasList = false; };
+        std::map<std::string, Decl> decls;
+        for (std::size_t i = 0; i + 2 < m_toks.size() && m_toks[i].type != Tok::End; ++i) {
+            if (!(m_toks[i].type == Tok::Ident && (m_toks[i].text == "struct" || m_toks[i].text == "class") &&
+                  m_toks[i + 1].type == Tok::Ident))
+                continue;
+            std::size_t j = i + 2;
+            Decl d;
+            if (m_toks[j].type == Tok::Lt) continue;   // a generic one: not extended here
+            if (m_toks[j].type == Tok::Colon) d.hasList = true;
+            while (m_toks[j].type != Tok::LBrace && m_toks[j].type != Tok::End && m_toks[j].line == m_toks[i].line) ++j;
+            if (m_toks[j].type != Tok::LBrace) continue;
+            d.open = j;
+            int dd = 0;
+            std::size_t k = j;
+            for (; m_toks[k].type != Tok::End; ++k) {
+                if (m_toks[k].type == Tok::LBrace) ++dd;
+                else if (m_toks[k].type == Tok::RBrace && --dd == 0) break;
+            }
+            d.close = k;
+            decls.emplace(m_toks[i + 1].text, d);
+        }
+        std::map<std::size_t, std::vector<Token>> before;   // tokens put in before index i
+        std::vector<char> dropped(m_toks.size(), 0);
+        for (Ext& e : exts) {
+            auto d = decls.find(e.name);
+            if (d == decls.end())
+                throw ScriptError("`extend " + e.name + "`: the script VM extends only a struct or class of this file (not one "
+                                  "of another module or a type of the language yet)", m_toks[e.from].line, m_toks[e.from].column);
+            for (std::size_t q = e.from; q < e.to; ++q) dropped[q] = 1;
+            if (!e.ifaces.empty()) {
+                Token sep = e.ifaces.front();
+                sep.type = d->second.hasList ? Tok::Comma : Tok::Colon;
+                sep.text = d->second.hasList ? "," : ":";
+                std::vector<Token>& at = before[d->second.open];
+                at.push_back(sep);
+                at.insert(at.end(), e.ifaces.begin(), e.ifaces.end());
+                d->second.hasList = true;
+            }
+            std::vector<Token>& body = before[d->second.close];
+            body.insert(body.end(), e.body.begin(), e.body.end());
+        }
+        std::vector<Token> out;
+        out.reserve(m_toks.size());
+        for (std::size_t i = 0; i < m_toks.size(); ++i) {
+            auto b = before.find(i);
+            if (b != before.end()) out.insert(out.end(), b->second.begin(), b->second.end());
+            if (!dropped[i]) out.push_back(m_toks[i]);
+        }
+        m_toks = std::move(out);
     }
     void ExpandTypeAliases() {
         std::unordered_map<std::string, TypeAlias> aliases;
@@ -1666,6 +1761,10 @@ private:
                 m_toks[m_pos + 1].type != Tok::Question)
                 for (std::size_t k = 0; k < decl.typeParams.size(); ++k)
                     if (decl.typeParams[k].name == Peek().text) decl.resultTypeParam = (signed char)k;
+            if (Check(Tok::Ident) && decl.typeParams.empty() && m_toks[m_pos + 1].type != Tok::Lt &&
+                m_toks[m_pos + 1].type != Tok::LBracket && m_toks[m_pos + 1].type != Tok::Question)
+                for (std::size_t k = 0; k < m_classTypeParams.size(); ++k)   // `-> T` of `struct Box<T>` (design note 213)
+                    if (m_classTypeParams[k].name == Peek().text) decl.resultTypeParam = (signed char)k;
             decl.returnKind = ParseResultType(arrow);
         }
         // `throws E` (design note 182): the error type is the native checker's; in the typed model its errors are checked
@@ -2459,8 +2558,13 @@ private:
                     cls.staticMethods.emplace(mname, std::move(md));
                     continue;
                 }
-                if (cls.methods.count(mname))
+                if (cls.methods.count(mname)) {
+                    if (m_scoped)   // as natively, at the second one's name (also one an `extend` adds, design note 213)
+                        throw ScriptError("error OS2004: `" + mname + "` is already defined in " + name + " (line " +
+                                          std::to_string(m_methodLines[name + "." + mname]) + ")", nameTok.line, nameTok.column);
                     throw ScriptError(name + " already has a method named '" + mname + "'", Peek().line);
+                }
+                m_methodLines[name + "." + mname] = nameTok.line;
                 cls.methods.emplace(mname, std::move(md));
                 continue;
             }
@@ -6109,6 +6213,7 @@ private:
             if (c.name == qualified.substr(dot + 1)) return &c;
         return nullptr;
     }
+    std::unordered_map<std::string, int> m_methodLines;   // "Class.Method" -> the line it is written on (OS2004)
     std::unique_ptr<ScriptError> m_aliasError;              // a type alias's mistake, thrown when the program is parsed
 };
 

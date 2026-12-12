@@ -2981,7 +2981,7 @@
   },
   {
    "name": "model.character.make",
-   "summary": "Make a body from a body plan and sliders as one closed model of four-sided faces with clean loops (around the joints, the eyes and the mouth): a human (sliders height in metres, age in years, weight, muscle, legLength, armLength, headSize, shoulders), a quadruped (size, legLength, neckLength, headLength, tailLength, tailUp, bodyLength, weight), a bird or a fish; or a preset (human: average, child, heavy, elderly, athlete, tall; quadruped: dog, cat, horse, cow; bird: eagle, sparrow, heron; fish: trout, bream) with sliders laid over it. The sliders mix our own shape targets into the base (model.target.mix changes them later), the model gets the plan's skeleton with heat weights and the skin blending (linear or dual quaternion) that keeps more joints in model.rig.test (rig: false leaves it unrigged), and its faces carry part names (torso, arm_l, leg_r, head, tail ...). Answers the target weights, the size and the joints.",
+   "summary": "Make a body from a body plan and sliders as one closed model of four-sided faces with clean loops (around the joints, the eyes and the mouth): a human (sliders height in metres, age in years, weight, muscle, legLength, armLength, headSize, shoulders), a quadruped (size, legLength, neckLength, headLength, tailLength, tailUp, tailHang, bodyLength, weight), a bird or a fish; or a preset (human: average, child, heavy, elderly, athlete, tall; quadruped: dog, cat, horse, cow; bird: eagle, sparrow, heron; fish: trout, bream) with sliders laid over it. The sliders mix our own shape targets into the base (model.target.mix changes them later), the model gets the plan's skeleton with heat weights and the skin blending (linear or dual quaternion) that keeps more joints in model.rig.test (rig: false leaves it unrigged), and its faces carry part names (torso, arm_l, leg_r, head, tail ...). Answers the target weights, the size and the joints.",
    "flags": [
     "mutates",
     "undoable",
@@ -3019,6 +3019,17 @@
      "required": false,
      "description": "Give it the plan's skeleton and heat weights.",
      "default": true
+    },
+    {
+     "name": "detail",
+     "type": "string",
+     "required": false,
+     "description": "full (about 15,000 triangles for a person), or low: one round of smoothing fewer, about a quarter (a crowd, a phone, a dressed character within its budget).",
+     "options": [
+      "full",
+      "low"
+     ],
+     "default": "full"
     },
     {
      "name": "color",
@@ -3078,6 +3089,15 @@
       "type": "boolean",
       "description": "Give it the plan's skeleton and heat weights.",
       "default": true
+     },
+     "detail": {
+      "type": "string",
+      "description": "full (about 15,000 triangles for a person), or low: one round of smoothing fewer, about a quarter (a crowd, a phone, a dressed character within its budget).",
+      "enum": [
+       "full",
+       "low"
+      ],
+      "default": "full"
      },
      "color": {
       "description": "The skin, fur or scale colour: \"#rrggbb\" or [r, g, b] (default per plan)."

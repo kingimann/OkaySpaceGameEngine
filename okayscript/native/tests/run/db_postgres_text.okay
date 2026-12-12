@@ -1,0 +1,82 @@
+module db_postgres_text
+import okay.db
+import okay.db.postgres as pg
+
+// okay.db.postgres's pieces that need no server: addresses (postgres://...), `?` marks numbered $1.. unless the text
+// has PostgreSQL's own $n marks (and how db.Connection counts the parameters then), column text read by type, and
+// error fields read into db.DbError.
+
+function Url(string_view url) {
+    try {
+        pg.Options o = try pg.ParseUrl(url)
+        print($"{url} -> host {o.host} port {o.port} user {o.user} password {o.password} database {o.database}")
+    } catch (db.DbError e) {
+        print($"{url} -> {db.Describe(e)}")
+    }
+}
+
+function Marks(string_view sql) {
+    print($"{sql} -> {pg.Numbered(sql)} ({db.ParamCount(sql, db.Dialect.Postgres)} parameters; for SQLite {db.ParamCount(sql, db.Dialect.Sqlite)})")
+}
+
+function Field(ref string out, unsigned char f, string_view v) {
+    out.PushByte(f)
+    out.Append(v)
+    out.PushByte(0)
+}
+
+function main() {
+    Url("postgres://localhost/game")
+    Url("postgresql://ann:s%40cret%2Fx@db.example:6543/my%20db?sslmode=disable")
+    Url("postgres://bob@[::1]:5433")
+    Url("postgres://")
+    Url("postgres://h:0/x")
+    Url("postgres://h:99999/x")
+    Url("postgres://[::1/x")
+    Url("postgres://a%zz@h/x")
+    Url("mysql://h/x")
+
+    Marks("SELECT * FROM t WHERE a = ? AND b = '?' AND c = \"?\" /* ? */ AND d = ?")
+    Marks("SELECT $1::int + $2 WHERE doc ? 'key'")
+    Marks("SELECT a$1, $10 FROM t")
+    Marks("SELECT '$1' || ?")
+
+    print(db.Show(pg.ValueOf("-42", 23)))
+    print(db.Show(pg.ValueOf("4294967295", 26)))
+    print(db.Show(pg.ValueOf("12x", 20)))
+    print(db.Show(pg.ValueOf("3.25", 1700)))
+    print(db.Show(pg.ValueOf("-Infinity", 701)))
+    print(db.Show(pg.ValueOf("t", 16)))
+    print(db.Show(pg.ValueOf("f", 16)))
+    print(db.Show(pg.ValueOf("\\xDEADbeef", 17)))
+    print(db.Show(pg.ValueOf("\\xabc", 17)))
+    print(db.Show(pg.ValueOf("2026-12-12 10:00:00+00", 1184)))
+    print(db.Show(pg.ValueOf("{1,2}", 1007)))
+
+    string e = string("")
+    Field(ref e, 'S', "ERROR")
+    Field(ref e, 'C', "23503")
+    Field(ref e, 'M', "insert violates foreign key")
+    Field(ref e, 'X', "an unknown field is skipped")
+    e.PushByte(0)
+    print(db.Describe(pg.ErrorOf(e.AsStr())))
+    string q = string("")
+    Field(ref q, 'C', "42601")
+    Field(ref q, 'M', "syntax error")
+    Field(ref q, 'D', "near here")
+    q.PushByte(0)
+    print(db.Describe(pg.ErrorOf(q.AsStr())))
+
+    // the options after `?`: sslmode, pooled (or pgbouncer), connect_timeout in seconds, application_name; others skipped
+    try {
+        pg.Options u = try pg.ParseUrl("postgres://svc:pw@db.example:6543/postgres?sslmode=require&pgbouncer=true&connect_timeout=7&application_name=open%20war&other=1")
+        print($"{u.host}:{u.port} {u.sslmode} {u.pooled} {u.connectTimeoutMs} {u.application}")
+        pg.Options v = try pg.ParseUrl("postgresql://a@h/d?pooled=1")
+        print($"{v.sslmode} {v.pooled}")
+        pg.Options w = try pg.ParseUrl("postgres://a@h/d?connect_timeout=x")
+    } catch (db.DbError err) {
+        print(db.Describe(err))
+    }
+    print(db.IsRetryable(db.DbError.Query(string("40001"), string("could not serialize access"))))
+    print(db.IsRetryable(db.DbError.Query(string("23505"), string("duplicate key"))))
+}

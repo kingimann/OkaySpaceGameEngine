@@ -253,7 +253,8 @@ Vec3 Down(float len, float outDeg, float side) {
 /// The human body plan from proportions: `height` (m), `heads` (body height in head heights: an adult about 7.5, a
 /// six-year-old about 5.75), `shoulders` / `hips` / `waist` breadths and `depth` (chest, front to back), `belly`
 /// (extra depth at the waist), `limbs` (thickness factor), `arms` (degrees out from the body), `stoop` (degrees the
-/// upper body leans forward), `crotch` (inside-leg height as a share of the height, about 0.47).
+/// upper body leans forward), `crotch` (inside-leg height as a share of the height, about 0.47), `reach` (shoulder joint
+/// to fingertip in metres; by default 3.5 heads, an adult's proportion, which is far too long for a young child).
 void HumanPlan(RefBuilder& r, const Value& p) {
     const float H = (float)Num(p.Get("height"), 1.75), n = (float)Num(p.Get("heads"), 7.5), h = H / n;
     const float sw = (float)Num(p.Get("shoulders"), 0.44), hw = (float)Num(p.Get("hips"), 0.35), ww = (float)Num(p.Get("waist"), 0.30);
@@ -270,10 +271,12 @@ void HumanPlan(RefBuilder& r, const Value& p) {
     r.Rod({-sw * 0.5f + 0.22f * h, yShoulder - 0.12f * h, fwd(yShoulder)}, {sw * 0.5f - 0.22f * h, yShoulder - 0.12f * h, fwd(yShoulder)}, 0.24f * h * lf, 0.24f * h * lf);
     r.Ball({0, yWaist + 0.5f * h, fwd(yWaist + 0.5f * h) + belly * 0.5f}, {ww * 0.5f, 0.8f * h, cd * 0.45f + belly * 0.5f});
     r.Ball({0, crotch + 0.45f * h, 0}, {hw * 0.5f, 0.6f * h, cd * 0.48f});
-    // Arms (upper arm 1.5 heads, forearm 1.25, hand 0.75), hanging `arms` degrees out from the body.
+    // Arms (upper arm 1.5 heads, forearm 1.25, hand 0.75, or `reach` shared in the same parts), hanging `arms` degrees
+    // out from the body.
+    const float reach = (float)Num(p.Get("reach"), 3.5 * h), unit = reach / 3.5f;
     for (float side : {-1.0f, 1.0f}) {
         const Vec3 sh{side * (sw * 0.5f - 0.2f * h), yShoulder - 0.2f * h, fwd(yShoulder)};
-        const Vec3 el = sh + Down(1.5f * h, arm, side), wr = el + Down(1.25f * h, arm, side), tip = wr + Down(0.75f * h, arm, side);
+        const Vec3 el = sh + Down(1.5f * unit, arm, side), wr = el + Down(1.25f * unit, arm, side), tip = wr + Down(0.75f * unit, arm, side);
         r.Rod(sh, el, 0.22f * h * lf, 0.17f * h * lf);
         r.Rod(el, wr, 0.17f * h * lf, 0.12f * h * lf);
         r.Rod(wr, tip, 0.13f * h * lf, 0.09f * h * lf);
@@ -432,6 +435,23 @@ struct Scorer {
             if (!only.empty()) { if (!m.HasParts()) m.SetWholePart(g->name); m = OnlyParts(m, only); if (m.triangles.empty()) continue; }
             const MeshCheckReport rep = CheckMesh(m, lim);
             for (const char* r : rows) if (const MeshCheckRow* row = rep.Find(r)) if (!row->passed) found[r] += row->count;
+            // OKAY_BENCH_WHERE=1: say which parts the faces passing through each other belong to (while working on a model).
+            if (std::getenv("OKAY_BENCH_WHERE")) {
+                std::vector<std::pair<int, int>> pairs;
+                SelfIntersectingTriangles(m, WeldIds(m), 50000000LL, &pairs);
+                std::map<std::string, int> where;
+                for (const auto& pr : pairs) {
+                    const Vec3 c = (m.vertices[(std::size_t)m.triangles[(std::size_t)pr.first * 3]] + m.vertices[(std::size_t)m.triangles[(std::size_t)pr.second * 3]]) * 0.5f;
+                    char at[64];
+                    std::snprintf(at, sizeof at, " near (%.2f, %.2f, %.2f)", (double)c.x, (double)c.y, (double)c.z);
+                    std::string a = m.PartNameOf(pr.first), b = m.PartNameOf(pr.second);
+                    if (b < a) std::swap(a, b);
+                    if (where.find(a + " x " + b) == where.end()) where[a + " x " + b + at] += 0;
+                    ++where[a + " x " + b];
+                }
+                for (const auto& kv : where) if (kv.second) std::printf("    crossing in %s: %s %d pairs\n", g->name.c_str(), kv.first.c_str(), kv.second);
+                for (const auto& kv : where) if (!kv.second) std::printf("    first %s\n", kv.first.c_str());
+            }
         }
         int passed = 0;
         for (const char* r : rows) {
@@ -636,12 +656,22 @@ struct Scorer {
         Box b;
         for (const Vec3& v : all.vertices) b.Add(v);
         const Vec3 s = b.Size(), mid = (b.lo + b.hi) * 0.5f;
-        const bool pivot = std::fabs(mid.x) <= 0.05f * std::max(s.x, 0.01f) && std::fabs(mid.z) <= 0.05f * std::max(s.z, 0.01f) && std::fabs(b.lo.y) <= std::max(0.01f, 0.01f * s.y);
+        // (a millionth of the size more: a model exactly at a limit must not fail on the rounding of moving its parts into
+        // the root's space, which differs with where the root stands: the lathe's middle is exactly 5% off its centre,
+        // and it was scored "off" only when earlier models had pushed its root away from the origin)
+        const float slack = 1e-6f * std::max({s.x, s.y, s.z, 1.0f});
+        const bool pivot = std::fabs(mid.x) <= 0.05f * std::max(s.x, 0.01f) + slack && std::fabs(mid.z) <= 0.05f * std::max(s.z, 0.01f) + slack && std::fabs(b.lo.y) <= std::max(0.01f, 0.01f * s.y) + slack;
         x.score = ((inBudget ? 1 : 0) + (lodCount ? 1 : 0) + (lodShape ? 1 : 0) + (collision ? 1 : 0) + (pivot ? 1 : 0)) / 5.0f;
         x.gatePassed = inBudget && lodCount;
         char buf[200];
         std::snprintf(buf, sizeof buf, "tris %d/%d lods %d%s collision x%.2f pivot %s", tris, budget, levels == 99 ? 0 : levels, lodNote.c_str(), fit, pivot ? "foot" : "off");
         x.note = buf;
+        if (!pivot && std::getenv("OKAY_BENCH_WHERE")) {
+            const Vec3 rp = root->transform->localPosition, rs = root->transform->localScale;
+            std::printf("    pivot: bottom %.3f, middle x %.3f z %.3f, size %.2f x %.2f x %.2f; root at %.2f %.2f %.2f scale %.3f %.3f %.3f, parent %s\n", (double)b.lo.y, (double)mid.x, (double)mid.z,
+                        (double)s.x, (double)s.y, (double)s.z, (double)rp.x, (double)rp.y, (double)rp.z, (double)rs.x, (double)rs.y, (double)rs.z, root->transform->Parent() ? root->transform->Parent()->gameObject->name.c_str() : "none");
+            for (GameObject* g : objects) { const Vec3 p = g->transform->localPosition; std::printf("      %s at %.3f %.3f %.3f\n", g->name.c_str(), (double)p.x, (double)p.y, (double)p.z); }
+        }
     }
 
     void Deformation(bool rigged, const std::vector<GameObject*>& objects) {
@@ -658,7 +688,13 @@ struct Scorer {
             const Result r = Run("model.rig.test", Value::Obj().Set("object", Value::Str(g->Guid())));
             if (!r.ok) { ran = false; continue; }
             tested += (int)Num(r.data.Get("tested"));
-            if (const Value* js = r.data.Get("joints")) for (const Value& j : js->array) if (j.Get("passed") && j.Get("passed")->boolean) ++passed;
+            if (const Value* js = r.data.Get("joints"))
+                for (const Value& j : js->array) {
+                    if (j.Get("passed") && j.Get("passed")->boolean) ++passed;
+                    else if (std::getenv("OKAY_BENCH_WHERE"))   // which joints lose their shape, and by how much
+                        std::printf("    joint %s: volume %.1f%%, %d crossing faces (other way %.1f%%)\n", Str(j.Get("bone")).c_str(), Num(j.Get("volumeChange")) * 100.0,
+                                    (int)Num(j.Get("newCrossings")), j.Get("otherWay") ? Num(j.Get("otherWay")->Get("volumeChange")) * 100.0 : 0.0);
+                }
             crossings += (int)Num(r.data.Get("newCrossings"));
             worst = std::max(worst, Num(r.data.Get("worstVolumeChange")));
         }
@@ -759,6 +795,10 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
         for (const Value& st : steps->array) {
             const Result r = sc.Run(Str(st.Get("command")), st.Get("args") ? *st.Get("args") : Value::Obj());
             if (!r.ok) { card.built = false; card.buildError = Str(st.Get("command")) + ": " + r.error.message; break; }
+            // OKAY_BENCH_WHERE=1 also says what a recipe's model.fix would not change, and why.
+            if (std::getenv("OKAY_BENCH_WHERE") && Str(st.Get("command")) == "model.fix" && r.data.Get("notDone"))
+                for (const Value& v : r.data.Get("notDone")->array)
+                    std::printf("    fix not done: %s %s: %s\n", Str(v.Get("fix")).c_str(), Str(v.Get("where")).c_str(), Str(v.Get("why")).c_str());
         }
     GameObject* root = card.built ? RootOf(d, object) : nullptr;
     if (card.built && !root) { card.built = false; card.buildError = "no object called " + object; }
@@ -846,6 +886,7 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
             if (expected) { if (!same) movedSomething = true; continue; }
             total += kv.second.size();
             if (same) kept += kv.second.size();
+            else if (std::getenv("OKAY_BENCH_WHERE")) std::printf("    the edit moved part %s\n", kv.first.c_str());
         }
         for (const auto& kv : now) if (!before.count(kv.first)) for (const std::string& c : changes) if (Contains(kv.first, c)) movedSomething = true;   // a new part
         const float share = total ? (float)kept / (float)total : (movedSomething ? 1.0f : 0.0f);

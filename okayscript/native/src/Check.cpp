@@ -534,6 +534,13 @@ public:
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             Item(ScopeOf(P.structs[i].module).file, [&] { Implements(static_cast<int>(i)); });
         PassEnd();
+        for (std::size_t i = 0; i < deferredNeeds_.size(); ++i) {
+            const DeferredNeed d = deferredNeeds_[i];
+            Item(ScopeOf(d.module).file,
+                 [&] { NeedConstraints(*d.tps, d.args, d.module, d.what, d.at, d.hasOuter ? &d.outer : nullptr); });
+        }
+        deferredNeeds_.clear();
+        PassEnd();
         for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { ExportLists(mods[i], *P.files[i]); });
         PassEnd();
         // a generic function with constraints is checked once against them (design note 2.3): an instance whose type
@@ -2375,9 +2382,26 @@ private:
         return it;
     }
     // The type arguments of a generic meet its constraints: each implements the interfaces its parameter lists.
+    // A constraint met before the Implements pass (a signature naming `Box<S>` where Box needs `T: I`) is checked
+    // right after that pass, when what each struct implements is known; checked earlier, every struct would look as
+    // if it implemented nothing.
+    struct DeferredNeed {
+        const std::vector<TypeParam>* tps;
+        std::vector<const Type*> args;
+        std::string module, what, at;
+        std::map<std::string, const Type*> outer;
+        bool hasOuter;
+    };
+    std::vector<DeferredNeed> deferredNeeds_;
     void NeedConstraints(const std::vector<TypeParam>& tps, const std::vector<const Type*>& args, const std::string& module,
                          const std::string& what, const std::string& at,
                          const std::map<std::string, const Type*>* outer = nullptr) {
+        if (!signaturesDone) {
+            DeferredNeed d{&tps, args, module, what, at, {}, outer != nullptr};
+            if (outer) d.outer = *outer;
+            deferredNeeds_.push_back(std::move(d));
+            return;
+        }
         std::map<std::string, const Type*> b = Bindings(tps, args);  // a constraint may name the other parameters
         if (outer) b.insert(outer->begin(), outer->end());  // round E6: and a method's struct's (`F: (T) => bool`)
         const auto* savedBind = bind;

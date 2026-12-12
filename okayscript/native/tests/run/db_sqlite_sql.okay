@@ -1,0 +1,96 @@
+module db_sqlite_sql
+// okay.db.sqlite's SQL in a database in memory: CREATE TABLE with INTEGER PRIMARY KEY, AUTOINCREMENT, UNIQUE, NOT NULL,
+// DEFAULT and CHECK; an index; INSERT of several rows (text '40' into an INTEGER column becomes 40, column affinity);
+// SELECT with joins (inner and LEFT), WHERE, GROUP BY with aggregates, HAVING, subqueries (IN, scalar, correlated
+// EXISTS), ORDER BY by name, number and DESC, LIMIT/OFFSET, DISTINCT, UNION, VALUES; expressions and core functions;
+// the constraint errors; INSERT OR IGNORE/REPLACE and ON CONFLICT DO UPDATE; UPDATE/DELETE ... RETURNING; transactions
+// with a nested savepoint; ALTER TABLE ADD COLUMN and RENAME TO; PRAGMA table_info and integrity_check. Expected output
+// worked out by hand from SQLite's language pages and "Datatypes In SQLite" (one difference kept on purpose: a real is
+// shown in the shortest form that reads back the same, 9.223372036854776e18 where SQLite prints 9.22337203685478e+18).
+import okay.db
+import okay.db.sqlite
+
+function Show(db.Result r) {
+    print(r.columns.Join(" | "))
+    foreach (row in r.rows) {
+        string line = string("")
+        for (unsigned long i = 0; i < row.Length(); i++) {
+            if (i > 0) {
+                line.Append(" | ")
+            }
+            db.AppendShown(ref line, row[i])
+        }
+        print(line)
+    }
+}
+
+function Q<D: db.Driver>(ref db.Connection<D> c, string_view sql) {
+    try {
+        Show(try c.Query(sql))
+    } catch (db.DbError e) {
+        print($"error: {db.Describe(e)}")
+    }
+}
+
+function main() -> int {
+    var c = db.Open(sqlite.Memory())
+    try {
+        try c.Script("CREATE TABLE team (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL); CREATE TABLE player (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, team INTEGER, score INTEGER DEFAULT 0, CHECK (score >= 0)); CREATE INDEX player_team ON player(team)")
+        try c.Script("INSERT INTO team (name) VALUES ('red'), ('blue'), ('green')")
+        try c.Script("INSERT INTO player (name, team, score) VALUES ('ann', 1, 30), ('bob', 1, 10), ('cy', 2, 25), ('dee', NULL, 5), ('eve', 2, '40')")
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+    Q(ref c, "SELECT * FROM player")
+    Q(ref c, "SELECT p.name, t.name AS team FROM player p JOIN team t ON t.id = p.team ORDER BY p.name")
+    Q(ref c, "SELECT p.name, t.name FROM player p LEFT JOIN team t ON t.id = p.team WHERE p.score < 20 ORDER BY 1")
+    Q(ref c, "SELECT team, count(*) AS n, sum(score), avg(score), max(name) FROM player GROUP BY team ORDER BY team")
+    Q(ref c, "SELECT t.name, count(p.id) FROM team t LEFT JOIN player p ON p.team = t.id GROUP BY t.name HAVING count(p.id) < 2 ORDER BY t.name")
+    Q(ref c, "SELECT name FROM player WHERE team IN (SELECT id FROM team WHERE name LIKE 'R%') ORDER BY score DESC")
+    Q(ref c, "SELECT name, (SELECT name FROM team WHERE id = player.team) FROM player WHERE EXISTS (SELECT 1 FROM team WHERE team.id = player.team) ORDER BY name LIMIT 2 OFFSET 1")
+    Q(ref c, "SELECT count(*), count(team), count(DISTINCT team), total(score), group_concat(name, '-') FROM player")
+    Q(ref c, "SELECT 1 + 2 * 3, 7 / 2, 7 % 3, 7.0 / 2, 'a' || 'b', -5, abs(-3), lower('AbC'), length('héllo'), substr('hello', 2, 3), typeof(1.5), coalesce(NULL, 2), 9223372036854775807 + 1")
+    Q(ref c, "SELECT CASE WHEN 1 > 2 THEN 'x' ELSE 'y' END, CASE 3 WHEN 3 THEN 'three' END, CAST('12abc' AS INTEGER), CAST(3.9 AS INTEGER), NULL IS NULL, 5 BETWEEN 1 AND 10, 'abc' LIKE 'A_C', round(2.567, 2), replace('aXbX', 'X', '-'), instr('hello', 'll'), hex('AB'), upper(NULL)")
+    Q(ref c, "SELECT name FROM player WHERE name > 'b' AND score >= 10 ORDER BY name")
+    Q(ref c, "SELECT DISTINCT team FROM player ORDER BY team")
+    Q(ref c, "SELECT name FROM team UNION SELECT name FROM player WHERE score > 20 ORDER BY 1")
+    Q(ref c, "SELECT id FROM player WHERE id = 3")
+    Q(ref c, "SELECT name, score FROM player WHERE team = 2")
+    Q(ref c, "SELECT typeof(score), score FROM player WHERE name = 'eve'")
+    Q(ref c, "INSERT INTO player (name, score) VALUES ('fay', -1)")
+    Q(ref c, "INSERT INTO team (name) VALUES ('red')")
+    Q(ref c, "INSERT INTO player (name) VALUES (NULL)")
+    Q(ref c, "INSERT OR IGNORE INTO team (name) VALUES ('red')")
+    Q(ref c, "INSERT OR REPLACE INTO team (id, name) VALUES (9, 'red')")
+    Q(ref c, "SELECT * FROM team ORDER BY id")
+    Q(ref c, "INSERT INTO team (name) VALUES ('red') ON CONFLICT (name) DO UPDATE SET name = excluded.name || '2'")
+    Q(ref c, "SELECT * FROM team ORDER BY id")
+    Q(ref c, "UPDATE player SET score = score + 1 WHERE team = 1 RETURNING name, score")
+    Q(ref c, "DELETE FROM player WHERE score < 10 RETURNING *")
+    Q(ref c, "SELECT * FROM sqlite_sequence")
+    Q(ref c, "SELECT nope FROM player")
+    Q(ref c, "SELEC 1")
+    Q(ref c, "SELECT * FROM missing")
+    // transactions and savepoints
+    try {
+        try c.Begin()
+        try c.Execute("UPDATE player SET score = 0")
+        try c.Begin()
+        try c.Execute("DELETE FROM player")
+        try c.Rollback()
+        print(db.Show(try c.Scalar("SELECT count(*) FROM player")))
+        try c.Rollback()
+        print(db.Show(try c.Scalar("SELECT sum(score) FROM player")))
+        try c.Script("ALTER TABLE player ADD COLUMN level INTEGER DEFAULT 1")
+        try c.Script("ALTER TABLE team RENAME TO side")
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+    Q(ref c, "SELECT name, level FROM player ORDER BY id")
+    Q(ref c, "SELECT * FROM side ORDER BY id")
+    Q(ref c, "PRAGMA table_info(player)")
+    Q(ref c, "PRAGMA integrity_check")
+    Q(ref c, "VALUES (1, 'a'), (2, 'b')")
+    Q(ref c, "SELECT name FROM sqlite_schema")
+    return 0
+}

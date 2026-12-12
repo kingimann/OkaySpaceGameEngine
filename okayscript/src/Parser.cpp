@@ -44,6 +44,7 @@ public:
         for (int i = 0; i < 4; ++i) m_toks.push_back(m_toks.back());   // look-ahead padding past End
         try {
             ExpandTypeAliases();
+            ExpandExtends();
         } catch (const ScriptError& e) {   // thrown where the program is parsed, as any other mistake
             m_aliasError = std::make_unique<ScriptError>(e);
         }
@@ -78,15 +79,11 @@ public:
             }
             if (t.type == Tok::Ident && t.text == "enum" && m_toks[i + 1].type == Tok::Ident) {
                 // `Case(from E e)`: an error E passed on as this enum's case (typed errors, S-99)
-                std::size_t q = i + 2;
-                while (m_toks[q].type != Tok::LBrace && m_toks[q].type != Tok::End) ++q;
-                for (int d = 0; m_toks[q].type != Tok::End; ++q) {
-                    if (m_toks[q].type == Tok::LBrace) ++d;
-                    else if (m_toks[q].type == Tok::RBrace && --d == 0) break;
-                    else if (m_toks[q].type == Tok::Ident && m_toks[q].text == "from" && m_toks[q + 1].type == Tok::Ident &&
-                             m_toks[q - 1].type == Tok::LParen)
+                ForEachBodyToken(i + 2, [&](std::size_t q) {
+                    if (m_toks[q].type == Tok::Ident && m_toks[q].text == "from" && m_toks[q + 1].type == Tok::Ident &&
+                        m_toks[q - 1].type == Tok::LParen)
                         m_enumFrom[m_toks[i + 1].text].insert(m_toks[q + 1].text);
-                }
+                });
             }
             if (t.type == Tok::Ident && (t.text == "class" || t.text == "struct") && m_toks[i + 1].type == Tok::Ident &&
                 m_userClasses.count(m_toks[i + 1].text)) {
@@ -122,12 +119,22 @@ public:
                         own.push_back(moves ? 1 : 0);
                     }
                     if (std::find(own.begin(), own.end(), 1) != own.end()) m_ownParams.emplace(m_toks[i + 1].text, own);
+                }
+                {
                     // slice parameters (design note 210): `T[] xs` may change its items, so a constant array is not given
                     // to one; `const T[] xs` only reads them. Kept: the item type's words of each plain `T[]`, "" else.
                     std::vector<std::string> slices;
                     std::vector<unsigned char> views;   // any slice parameter, `T[]` or `const T[]` (design note 212)
                     std::size_t segStart = i + 3;
-                    for (std::size_t q = i + 3, depthP = 0; q <= k; ++q) {
+                    // a method's `this` / `ref this` is no argument
+                    if (!owner.empty()) {
+                        std::size_t q0 = i + 3;
+                        if (m_toks[q0].type == Tok::Ident && m_toks[q0].text == "ref") ++q0;
+                        if (m_toks[q0].type == Tok::Ident && m_toks[q0].text == "this" &&
+                            (m_toks[q0 + 1].type == Tok::Comma || m_toks[q0 + 1].type == Tok::RParen))
+                            segStart = m_toks[q0 + 1].type == Tok::Comma ? q0 + 2 : k;
+                    }
+                    for (std::size_t q = segStart, depthP = 0; q <= k && segStart < k; ++q) {
                         const Tok qt = m_toks[q].type;
                         const bool end = q == k || (qt == Tok::Comma && depthP == 0);
                         if (!end) {
@@ -153,9 +160,10 @@ public:
                         views.push_back(view ? 1 : 0);
                         segStart = q + 1;
                     }
+                    const std::string key = owner.empty() ? m_toks[i + 1].text : owner + "." + m_toks[i + 1].text;
                     for (const std::string& sl : slices)
-                        if (!sl.empty()) { m_sliceParams.emplace(m_toks[i + 1].text, slices); break; }
-                    if (std::find(views.begin(), views.end(), 1) != views.end()) m_viewParams.emplace(m_toks[i + 1].text, views);
+                        if (!sl.empty() && owner.empty()) { m_sliceParams.emplace(key, slices); break; }
+                    if (std::find(views.begin(), views.end(), 1) != views.end()) m_viewParams.emplace(key, views);
                 }
                 ++k;
                 {   // typed errors (S-99): which of the file's functions say `throws E`, which have no result
@@ -238,6 +246,100 @@ public:
         static const std::set<std::string> k = {"int", "long", "short", "signed", "unsigned", "float", "double", "char",
                                                 "bool", "string", "string_view", "void", "var", "ptr", "dynamic"};
         return k.count(w) != 0;
+    }
+    // ---- `extend Name [: I, J] { methods }` (T-49, design note 213), as natively for a struct or class of this file:
+    // its methods join the type's own (a method written twice is refused by the type's reader, as natively), and its
+    // interfaces join the type's list. Done on the tokens before anything reads the file, like type aliases, so every
+    // line and column stays where it was written. `extend` of a type of another module or of the language's (List<T>,
+    // long) is not in the script VM yet and is refused with its place.
+    void ExpandExtends() {
+        struct Ext { std::string name; std::vector<Token> ifaces; std::vector<Token> body; std::size_t from, to; };
+        std::vector<Ext> exts;
+        int depth = 0;
+        for (std::size_t i = 0; i + 2 < m_toks.size() && m_toks[i].type != Tok::End; ++i) {
+            const Token& t = m_toks[i];
+            if (t.type == Tok::LBrace) ++depth;
+            if (t.type == Tok::RBrace) --depth;
+            if (depth != 0 || t.type != Tok::Ident || t.text != "extend" || m_toks[i + 1].type != Tok::Ident ||
+                m_toks[i + 1].line != t.line || (i > 0 && m_toks[i - 1].line == t.line))
+                continue;
+            std::size_t j = i + 2;
+            const Tok after = m_toks[j].type;
+            if (after != Tok::Colon && after != Tok::LBrace && after != Tok::Lt) continue;   // `extend = 3`: a name
+            Ext e;
+            e.name = m_toks[i + 1].text;
+            e.from = i;
+            if (after == Tok::Lt)
+                throw ScriptError("`extend " + e.name + "<..>`: a generic type is not extended in the script VM yet; write "
+                                  "the methods in the type itself", t.line, t.column);
+            if (after == Tok::Colon) {
+                for (++j; m_toks[j].type != Tok::LBrace && m_toks[j].type != Tok::End; ++j) e.ifaces.push_back(m_toks[j]);
+            }
+            if (m_toks[j].type != Tok::LBrace) continue;
+            int d = 0;
+            std::size_t k = j;
+            for (; m_toks[k].type != Tok::End; ++k) {
+                if (m_toks[k].type == Tok::LBrace) ++d;
+                else if (m_toks[k].type == Tok::RBrace && --d == 0) break;
+            }
+            if (m_toks[k].type == Tok::End) continue;
+            e.body.assign(m_toks.begin() + (long)j + 1, m_toks.begin() + (long)k);
+            e.to = k + 1;
+            exts.push_back(std::move(e));
+            i = k;
+        }
+        if (exts.empty()) return;
+        // the file's structs and classes: where each one's `{` and closing `}` are
+        struct Decl { std::size_t open = 0, close = 0; bool hasList = false; };
+        std::map<std::string, Decl> decls;
+        for (std::size_t i = 0; i + 2 < m_toks.size() && m_toks[i].type != Tok::End; ++i) {
+            if (!(m_toks[i].type == Tok::Ident && (m_toks[i].text == "struct" || m_toks[i].text == "class") &&
+                  m_toks[i + 1].type == Tok::Ident))
+                continue;
+            std::size_t j = i + 2;
+            Decl d;
+            if (m_toks[j].type == Tok::Lt) continue;   // a generic one: not extended here
+            if (m_toks[j].type == Tok::Colon) d.hasList = true;
+            while (m_toks[j].type != Tok::LBrace && m_toks[j].type != Tok::End && m_toks[j].line == m_toks[i].line) ++j;
+            if (m_toks[j].type != Tok::LBrace) continue;
+            d.open = j;
+            int dd = 0;
+            std::size_t k = j;
+            for (; m_toks[k].type != Tok::End; ++k) {
+                if (m_toks[k].type == Tok::LBrace) ++dd;
+                else if (m_toks[k].type == Tok::RBrace && --dd == 0) break;
+            }
+            d.close = k;
+            decls.emplace(m_toks[i + 1].text, d);
+        }
+        std::map<std::size_t, std::vector<Token>> before;   // tokens put in before index i
+        std::vector<char> dropped(m_toks.size(), 0);
+        for (Ext& e : exts) {
+            auto d = decls.find(e.name);
+            if (d == decls.end())
+                throw ScriptError("`extend " + e.name + "`: the script VM extends only a struct or class of this file (not one "
+                                  "of another module or a type of the language yet)", m_toks[e.from].line, m_toks[e.from].column);
+            for (std::size_t q = e.from; q < e.to; ++q) dropped[q] = 1;
+            if (!e.ifaces.empty()) {
+                Token sep = e.ifaces.front();
+                sep.type = d->second.hasList ? Tok::Comma : Tok::Colon;
+                sep.text = d->second.hasList ? "," : ":";
+                std::vector<Token>& at = before[d->second.open];
+                at.push_back(sep);
+                at.insert(at.end(), e.ifaces.begin(), e.ifaces.end());
+                d->second.hasList = true;
+            }
+            std::vector<Token>& body = before[d->second.close];
+            body.insert(body.end(), e.body.begin(), e.body.end());
+        }
+        std::vector<Token> out;
+        out.reserve(m_toks.size());
+        for (std::size_t i = 0; i < m_toks.size(); ++i) {
+            auto b = before.find(i);
+            if (b != before.end()) out.insert(out.end(), b->second.begin(), b->second.end());
+            if (!dropped[i]) out.push_back(m_toks[i]);
+        }
+        m_toks = std::move(out);
     }
     void ExpandTypeAliases() {
         std::unordered_map<std::string, TypeAlias> aliases;
@@ -862,7 +964,53 @@ public:
         for (std::size_t i = 0; i + 2 < m_toks.size(); ++i)
             if (m_toks[i].type == Tok::Ident && m_toks[i].text == "interface" && m_toks[i + 1].type == Tok::Ident &&
                 (i == 0 || m_toks[i - 1].line != m_toks[i].line || m_toks[i - 1].text == "public"))
+            {
                 m_interfaces.insert(m_toks[i + 1].text);
+                if (m_toks[i + 2].type == Tok::Lt) {   // `interface Source<T>`: its type parameters (T-42)
+                    std::string list;
+                    int n = 0;
+                    for (std::size_t q = i + 3; m_toks[q].type != Tok::Gt && m_toks[q].type != Tok::End && m_toks[q].line == m_toks[i].line; ++q)
+                        if (m_toks[q].type == Tok::Ident && (m_toks[q - 1].type == Tok::Lt || m_toks[q - 1].type == Tok::Comma)) {
+                            list += (n ? ", " : "") + m_toks[q].text;
+                            ++n;
+                        }
+                    if (n) m_genericIfaces[m_toks[i + 1].text] = {n, list};
+                }
+                // one whose methods take or give `Self` is a constraint only (OS2122, T-45; design note 213)
+                ForEachBodyToken(i + 2, [&](std::size_t q) {
+                    if (m_toks[q].type == Tok::Ident && m_toks[q].text == "Self") m_selfIfaces.insert(m_toks[i + 1].text);
+                });
+            }
+    }
+    std::set<std::string> m_selfIfaces;
+    /// Each token inside the braces of the body that starts at the first `{` from `from` (nested braces included).
+    template <class F> void ForEachBodyToken(std::size_t from, F f) const {
+        std::size_t q = from;
+        while (m_toks[q].type != Tok::LBrace && m_toks[q].type != Tok::End) ++q;
+        for (int d = 0; m_toks[q].type != Tok::End; ++q) {
+            if (m_toks[q].type == Tok::LBrace) ++d;
+            else if (m_toks[q].type == Tok::RBrace && --d == 0) break;
+            else f(q);
+        }
+    }
+    std::map<std::string, std::pair<int, std::string>> m_genericIfaces;   // interface -> its type parameters (count, list)
+    bool m_inInterface = false;
+    /// `Self` written outside an interface and a struct's or class's methods (OS2121), and an interface whose methods
+    /// use `Self` as a value's type (OS2122), as natively (T-45, design note 213).
+    void CheckSelfType(std::size_t typeAt, const std::string& iface) const {
+        if (!m_scoped) return;
+        const Token& t = m_toks[typeAt];
+        if (t.type == Tok::Ident && t.text == "Self" && m_classNames.empty() && !m_inInterface)
+            throw ScriptError("error OS2121: `Self` is the type a method belongs to: it can be written in an interface and "
+                              "in the methods of a struct or class, not here", t.line, t.column);
+        if (t.type == Tok::Ident && m_toks[typeAt + 1].type != Tok::Lt)   // `Source s` of `interface Source<T>` (T-42)
+            if (auto g = m_genericIfaces.find(t.text); g != m_genericIfaces.end())
+                throw ScriptError("error OS2056: `" + t.text + "` takes " + std::to_string(g->second.first) +
+                                  (g->second.first == 1 ? " type argument" : " type arguments") + " (" + t.text + "<" +
+                                  g->second.second + ">), got 0", t.line, t.column);
+        if (!iface.empty() && m_selfIfaces.count(iface))
+            throw ScriptError("error OS2122: " + iface + " is a constraint only (its methods take or give `Self`, the type "
+                              "that implements it): write a generic, `function F<T: " + iface + ">(T x)`", t.line, t.column);
     }
     bool InterfaceAhead() const {
         std::size_t i = m_pos;
@@ -875,6 +1023,8 @@ public:
     // An interface: kept as a UserClass marked `isInterface`, its default bodies its methods (a struct that does not
     // write one gets it, BasicRuntime::FindMethod); the methods without a body are what a struct must have.
     void ParseInterface() {
+        struct InIface { bool& b; bool was; ~InIface() { b = was; } } inIface{m_inInterface, m_inInterface};
+        m_inInterface = true;
         while (Check(Tok::Ident) && Peek().text != "interface") ++m_pos;
         ++m_pos;
         const Token nameTok = Peek();
@@ -1593,6 +1743,7 @@ private:
                 }
                 const std::string iface = InterfaceTypeAhead();   // `Shape s` (design note 156)
                 const std::size_t typeAt = m_pos;
+                CheckSelfType(typeAt, iface);
                 const std::string optType = opt && m_scoped ? OptionalTypeAhead() : std::string();
                 std::string p = ConsumeIdentRun("parameter");
                 const Token pAt = Prev();
@@ -1668,6 +1819,10 @@ private:
                 m_toks[m_pos + 1].type != Tok::Question)
                 for (std::size_t k = 0; k < decl.typeParams.size(); ++k)
                     if (decl.typeParams[k].name == Peek().text) decl.resultTypeParam = (signed char)k;
+            if (Check(Tok::Ident) && decl.typeParams.empty() && m_toks[m_pos + 1].type != Tok::Lt &&
+                m_toks[m_pos + 1].type != Tok::LBracket && m_toks[m_pos + 1].type != Tok::Question)
+                for (std::size_t k = 0; k < m_classTypeParams.size(); ++k)   // `-> T` of `struct Box<T>` (design note 213)
+                    if (m_classTypeParams[k].name == Peek().text) decl.resultTypeParam = (signed char)k;
             decl.returnKind = ParseResultType(arrow);
         }
         // `throws E` (design note 182): the error type is the native checker's; in the typed model its errors are checked
@@ -2461,8 +2616,13 @@ private:
                     cls.staticMethods.emplace(mname, std::move(md));
                     continue;
                 }
-                if (cls.methods.count(mname))
+                if (cls.methods.count(mname)) {
+                    if (m_scoped)   // as natively, at the second one's name (also one an `extend` adds, design note 213)
+                        throw ScriptError("error OS2004: `" + mname + "` is already defined in " + name + " (line " +
+                                          std::to_string(m_methodLines[name + "." + mname]) + ")", nameTok.line, nameTok.column);
                     throw ScriptError(name + " already has a method named '" + mname + "'", Peek().line);
+                }
+                m_methodLines[name + "." + mname] = nameTok.line;
                 cls.methods.emplace(mname, std::move(md));
                 continue;
             }
@@ -2954,6 +3114,7 @@ private:
             const std::size_t declStart = typeAt;   // `long[3] cells` (design note 154)
             const std::string optType = opt && m_scoped ? OptionalTypeAhead() : std::string();
             const std::string declIface = isVar ? std::string() : InterfaceTypeAhead();   // `Shape s = v` (note 156)
+            if (!isVar) CheckSelfType(typeAt, declIface);
             // `T x = v` / `T x` in a generic function: v converted to the type T stands for; T's zero (design note 153)
             const bool ofTypeParam = !isVar && IsFnTypeParam(Peek()) && m_toks[m_pos + 1].type == Tok::Ident &&
                                      m_toks[m_pos + 1].line == Peek().line;
@@ -3902,6 +4063,7 @@ private:
             }
             Expect(Tok::RParen, "')'");
             note.ok = true;
+            LendToSlices(call.get(), call->args, nullptr);
             return call;
         }
         return std::make_unique<MemberExpr>(std::move(e), parts.back(), safe);
@@ -5101,15 +5263,7 @@ private:
                 }
                 NoteCallArguments(name, *call, refs, starts);
                 NoteFailingCall(call.get(), nameLine, nameCol);
-                if (auto vp = m_viewParams.find(name); m_scoped && vp != m_viewParams.end() && !SeenLine(name))
-                    for (std::size_t i = 0; i < call->args.size() && i < vp->second.size(); ++i)
-                        if (vp->second[i] && call->argNames.size() > i && call->argNames[i].empty()) {
-                            // a slice parameter is lent the array, not given a copy (design note 212)
-                            auto lend = std::make_unique<CallExpr>("__lend");
-                            lend->line = call->line;
-                            lend->args.push_back(std::move(call->args[i]));
-                            call->args[i] = std::move(lend);
-                        }
+                LendToSlices(call.get(), call->args, &call->argNames);
                 CheckMoves(name, *call, starts);   // `own` arguments and `defer` (design note 192)   // checked against the function once it is known (note 146)
                 if (const std::size_t dot = name.find('.'); m_scoped && dot != std::string::npos && call->args.size() == 1 &&
                     name.find('.', dot + 1) == std::string::npos && (name.compare(dot + 1, std::string::npos, "Add") == 0 ||
@@ -5264,6 +5418,34 @@ private:
     struct Callee { bool known = false, isVoid = false; std::string name, display, err; };
     /// The file's function or method a call runs, when the reader knows it (not a variable's function value, not the
     /// library's): its error type ("" none) and whether it gives no value.
+    /// The slice parameters of the file's function or method a call runs (CalleeOf's resolution), or null.
+    const std::vector<unsigned char>* ViewParamsOf(const Expr* e) const {
+        const Callee c = CalleeOf(e);
+        if (!c.known) return nullptr;
+        std::string owner = c.display.size() > c.name.size() ? c.display.substr(0, c.display.size() - c.name.size() - 1) : std::string();
+        for (int hops = 0; hops < 16; ++hops) {
+            auto f = m_viewParams.find(owner.empty() ? c.name : owner + "." + c.name);
+            if (f != m_viewParams.end()) return &f->second;
+            if (owner.empty()) return nullptr;
+            auto b = m_classBase.find(owner);
+            if (b == m_classBase.end()) return nullptr;
+            owner = b->second;
+        }
+        return nullptr;
+    }
+    /// An array given to a slice parameter is lent, not copied where it is kept (design note 212): __lend(arg).
+    void LendToSlices(const Expr* call, std::vector<ExprPtr>& args, const std::vector<std::string>* names) {
+        if (!m_scoped) return;
+        const std::vector<unsigned char>* vp = ViewParamsOf(call);
+        if (!vp) return;
+        for (std::size_t i = 0; i < args.size() && i < vp->size(); ++i) {
+            if (!(*vp)[i] || (names && (names->size() <= i || !(*names)[i].empty()))) continue;
+            auto lend = std::make_unique<CallExpr>("__lend");
+            lend->line = args[i]->line;
+            lend->args.push_back(std::move(args[i]));
+            args[i] = std::move(lend);
+        }
+    }
     /// The call itself inside the value a call with `ref` arguments gives (`__ref_result($ref = F(..), ..)`).
     static const Expr* InnerCall(const Expr* e) {
         if (e && e->kind == ExprKind::Call && static_cast<const CallExpr*>(e)->name == "__ref_result") {
@@ -6111,6 +6293,7 @@ private:
             if (c.name == qualified.substr(dot + 1)) return &c;
         return nullptr;
     }
+    std::unordered_map<std::string, int> m_methodLines;   // "Class.Method" -> the line it is written on (OS2004)
     std::unique_ptr<ScriptError> m_aliasError;              // a type alias's mistake, thrown when the program is parsed
 };
 

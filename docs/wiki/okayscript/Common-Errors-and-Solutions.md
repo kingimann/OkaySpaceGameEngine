@@ -1817,6 +1817,7 @@ Their refusals:
 - **OS2121**: `Self` in a plain function or a type: it names the type in an interface and in a struct's methods only.
 - **OS2122**: a value of an interface whose methods take `Self` (`Ordered`, or your own): such an interface is a
   constraint, `function F<T: Ordered>(T x)`.
+  `okayscript script` refuses OS2121 and OS2122 the same way, while reading the script (since 2026-12-12).
 - **OS2123**: `when T == float` in code that has no type parameter `T`.
 - **OS2124**: inside a generic, an operator, a literal or an `as` that the constraints of `T` do not give: `+` needs
   `math.Number`, `%` and the bit operators `math.Integer`, a float literal `math.Floating`, `<` `Ordered`.

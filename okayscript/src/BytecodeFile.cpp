@@ -632,7 +632,9 @@ private:
             if (np > fn.params.size()) in.Bad("a function has more type-parameter marks than parameters");
             auto typeParam = [&](unsigned v) -> signed char {
                 if (v == 0xFF) return -1;
-                if ((v & ~0x7Fu) || (v & 0x3F) >= nt) in.Bad("a type parameter mark is " + std::to_string(v));
+                // with no type parameters of its own, a mark names one of its struct's (a constructor's or a method's
+                // `T x`, `-> T` in `struct Box<T>`, design notes 153 and 213)
+                if ((v & ~0x7Fu) || (v & 0x3F) >= (nt ? nt : 16u)) in.Bad("a type parameter mark is " + std::to_string(v));
                 return (signed char)v;
             };
             for (std::size_t i = 0; i < np; ++i) fn.paramTypeParam.push_back(typeParam(in.U8()));

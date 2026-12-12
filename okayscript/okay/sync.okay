@@ -5,7 +5,8 @@ import okay.math
 
 // Synchronization between threads (design note 5 and 30): Atomic<T>, Mutex<T> with its Guard<T>, Channel<T> and
 // Shared<T>; since 2026-12-05 also Once, WaitGroup, Condition, RwLock<T> with its ReadGuard<T>, and timed waits
-// (Mutex.LockFor and TryLock, Condition.WaitFor, WaitGroup.WaitFor, RwLock.ReadFor and WriteFor). Our own code, written from the design note, the Linux futex(2) manual page (wait while a 32-bit word holds
+// (Mutex.LockFor and TryLock, Condition.WaitFor, WaitGroup.WaitFor, RwLock.ReadFor and WriteFor); since 2026-12-12
+// Semaphore and Barrier. Our own code, written from the design note, the Linux futex(2) manual page (wait while a 32-bit word holds
 // a value; wake waiters), the memory-model chapters of the Intel SDM (vol. 3, 9.2) and the Arm ARM (B2), and the
 // C11/C++11 memory model's orders for their meaning. The CPU work is the compiler's: the Atomic* intrinsics of
 // okay.arch.linux_x64 are lock-prefixed instructions on x86-64 and load-acquire/store-release and exclusive pairs on
@@ -429,6 +430,158 @@ public struct WaitGroup {
     public function Count(this) -> unsigned int {
         unsafe {
             return sys.AtomicLoad(&count)
+        }
+    }
+}
+
+// ---- Semaphore: a count of free places that threads take and give back (2026-12-12). Acquire takes one place,
+// waiting while there is none; Release(n) gives n back and wakes as many waiters. Use it to let at most N threads into
+// a part of the work at once. The words: `count`, the free places; `sleepers`, the threads that sleep on it (so a
+// Release with nobody asleep makes no system call). A taker's "count in as a sleeper, then read the count" and a
+// giver's "add to the count, then read the sleepers" are sequentially consistent atomic operations, so either the
+// taker sees the places or the giver sees the sleeper and wakes it. Our own code, from the futex(2) manual page.
+public struct Semaphore {
+    unsigned int count
+    unsigned int sleepers
+
+    // A semaphore with `places` free places.
+    public constructor(unsigned int places) {
+        count = places
+    }
+    // Take a place, waiting as long as it takes for one.
+    public function Acquire(this) {
+        unsafe {
+            TakePlace(&count, 0)
+        }
+    }
+    // Take a place only if one is free now: true when it was taken.
+    public function TryAcquire(this) -> bool {
+        unsafe {
+            return TryTakePlace(&count)
+        }
+    }
+    // Take a place, waiting at most `ms` milliseconds: true when it was taken, false when the time ran out first
+    // (nothing taken). `AcquireFor(0)` only tries.
+    public function AcquireFor(this, long ms) -> bool {
+        unsafe {
+            return TakePlace(&count, DeadlineIn(ms))
+        }
+    }
+    // Give back `n` places (0 does nothing) and wake up to n waiting threads. More than 4294967295 places in all is a
+    // panic.
+    public function Release(this, unsigned int n) {
+        if (n == 0) {
+            return
+        }
+        unsafe {
+            unsigned int before = sys.AtomicAdd(&count, n)
+            if (before + n < before) {
+                panic("Semaphore.Release: more than 4294967295 free places")
+            }
+            if (sys.AtomicLoad(&sleepers) != 0) {
+                WakeWord(&count, n as long)
+            }
+        }
+    }
+    // The free places now (other threads may change it at once: for reports and tests).
+    public function Available(this) -> unsigned int {
+        unsafe {
+            return sys.AtomicLoad(&count)
+        }
+    }
+}
+
+// Take a place of a Semaphore if one is free (count > 0): true when taken.
+unsafe function TryTakePlace(ptr<unsigned int> count) -> bool {
+    unsigned int c = sys.AtomicLoad(count)
+    while (c != 0) {
+        unsigned int was = sys.AtomicCompareExchange(count, c, c - 1)
+        if (was == c) {
+            return true
+        }
+        c = was
+    }
+    return false
+}
+
+// Take a place of a Semaphore (its words: count, then sleepers), sleeping while there is none; deadline 0 waits as
+// long as it takes. False when the deadline passed first.
+unsafe function TakePlace(ptr<unsigned int> count, long deadline) -> bool {
+    if (TryTakePlace(count)) {
+        return true
+    }
+    ptr<unsigned int> sleepers = count + 1
+    bool got = false
+    sys.AtomicAdd(sleepers, 1)
+    while (true) {
+        if (TryTakePlace(count)) {
+            got = true
+            break
+        }
+        if (deadline == 0) {
+            WaitWord(count, 0)
+        } else if (!WaitWordUntil(count, 0, deadline)) {
+            got = TryTakePlace(count)  // one last try: a place may have come just now
+            break
+        }
+    }
+    sys.AtomicAdd(sleepers, 4294967295 as unsigned int)  // - 1
+    return got
+}
+
+// ---- Barrier: a meeting point for a fixed number of threads (2026-12-12). Each thread calls Wait; none goes on until
+// all `size` have arrived, then all go on together and the barrier is ready for the next round. Wait tells exactly one
+// thread of each round, the last to arrive, that it was the last (true), so it can do the work between rounds alone.
+// The words: `lock`, a lock word kept only while a thread counts itself in; `arrived`, this round's threads so far;
+// `round`, the round number, which the last thread moves on (and wakes the others, who sleep while it is unchanged).
+// Our own code, from the futex(2) manual page.
+public struct Barrier {
+    unsigned int lock
+    unsigned int arrived
+    unsigned int round
+    unsigned int size
+
+    // A barrier for `threads` threads (0 is a panic: nobody could ever pass).
+    public constructor(unsigned int threads) {
+        if (threads == 0) {
+            panic("Barrier: a barrier needs at least 1 thread")
+        }
+        size = threads
+    }
+    // Wait until all the threads of this round have arrived. True for the last one to arrive (one per round), false
+    // for the others.
+    public function Wait(this) -> bool {
+        unsafe {
+            if (size == 0) {
+                panic("Barrier: a barrier needs at least 1 thread")
+            }
+            LockWord(&lock)
+            unsigned int mine = sys.AtomicLoad(&round)
+            ptr<unsigned int> count = &arrived  // changed only while the lock word is held
+            count[0] = count[0] + 1
+            if (count[0] == size) {
+                count[0] = 0
+                sys.AtomicStore(&round, mine + 1)
+                UnlockWord(&lock)
+                WakeWord(&round, 2147483647)
+                return true
+            }
+            UnlockWord(&lock)
+            while (sys.AtomicLoad(&round) == mine) {
+                WaitWord(&round, mine)
+            }
+            return false
+        }
+        return false
+    }
+    // How many threads each round waits for.
+    public function Size(this) -> unsigned int {
+        return size
+    }
+    // How many rounds have ended (every thread of them went on).
+    public function Rounds(this) -> unsigned int {
+        unsafe {
+            return sys.AtomicLoad(&round)
         }
     }
 }

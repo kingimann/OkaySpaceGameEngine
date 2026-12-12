@@ -1,0 +1,120 @@
+module tar_archive
+import okay.tar
+import okay.archive
+import okay.fs
+import okay.os
+import okay.text
+
+// okay.tar: a ustar archive written out by hand from POSIX.1-1988's header layout (checksum worked out by hand: the
+// byte sum 4355 = octal 10403) read back; the Writer's archives (long names through the prefix and through a pax
+// header, folders, times) read back; gzip; damaged archives refused; ExtractAll into a folder, unsafe names refused.
+
+// `size` bytes: `value` and then zeros.
+function Field(ref string out, string_view value, unsigned long size) {
+    out.Append(value)
+    for i in value.length..size {
+        out.PushByte(0)
+    }
+}
+
+function HandMade(string_view name, string_view checksum) -> string {
+    string t = string("")
+    Field(ref t, name, 100)              // name
+    Field(ref t, "0000644", 8)           // mode
+    Field(ref t, "0000000", 8)           // uid
+    Field(ref t, "0000000", 8)           // gid
+    Field(ref t, "00000000005", 12)      // size
+    Field(ref t, "14524770400", 12)      // mtime: 1700000000
+    t.Append(checksum)                   // chksum: 6 octal digits, a 0 byte, a space
+    t.Append("0")                        // typeflag: a regular file
+    Field(ref t, "", 100)                // linkname
+    Field(ref t, "ustar", 6)             // magic
+    t.Append("00")                       // version
+    Field(ref t, "", 64)                 // uname, gname
+    Field(ref t, "0000000", 8)           // devmajor
+    Field(ref t, "0000000", 8)           // devminor
+    Field(ref t, "", 167)                // prefix and the rest of the block
+    Field(ref t, "hello", 512)           // the data in one block
+    Field(ref t, "", 1024)               // the two end blocks
+    return t
+}
+
+function Show(string_view bytes) {
+    try {
+        var es = try tar.Read(bytes)
+        foreach (e in es) {
+            string body = try tar.Extract(bytes, e, 1000)
+            print($"{e.name} kind {e.kind} size {e.size} mode {e.mode} time {e.modified} link [{e.linkName}] data [{body}]")
+        }
+    } catch (archive.ArchiveError err) {
+        print(archive.Describe(err))
+    }
+}
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    string hand = HandMade("hi.txt", "010403\0 ")
+    print(hand.Length())
+    Show(hand)
+    Show(HandMade("hi.txt", "010404\0 "))           // checksum one too high
+    Show(hand.AsStr().ByteRange(0, 700))  // cut inside the data
+    Show(hand.AsStr().ByteRange(0, 1024)) // no end blocks
+
+    var w = tar.Writer()
+    try {
+        try w.AddFolder("docs", 493, 1700000000)
+        try w.Add("docs/readme.txt", "read me\n", 420, 1700000000)
+        string longPath = text.Repeat("p", 120)
+        longPath.Append("/name.txt")             // 129 bytes: fits as prefix (120) and name (8)
+        try w.Add(longPath, "prefix")
+        try w.Add(text.Repeat("q", 150), "pax")  // no '/': only a pax header holds it
+        string made = w.Finish()
+        print(made.Length() % 10240)
+        Show(made)
+        var again = tar.Writer()
+        try again.Add("a/b.txt", "inside gzip")
+        string tgz = again.FinishGzip()
+        string back = try tar.FromGzip(tgz, 100000)
+        Show(back)
+        string bombed = try tar.FromGzip(tgz, 100)
+        print(bombed.Length())
+    } catch (archive.ArchiveError err) {
+        print(archive.Describe(err))
+    }
+
+    // unsafe names: refused when writing and when extracting
+    var bad = tar.Writer()
+    try { try bad.Add("../up.txt", "x") } catch (archive.ArchiveError err) { print(archive.Describe(err)) }
+    try { try bad.Add("/abs.txt", "x") } catch (archive.ArchiveError err) { print(archive.Describe(err)) }
+    try { try bad.Add("c:\\win.txt", "x") } catch (archive.ArchiveError err) { print(archive.Describe(err)) }
+    // "../hi.txt" adds '.', '.', '/' (46 + 46 + 47) to the byte sum: 4494 = octal 10616
+    string evil = HandMade("../hi.txt", "010616\0 ")
+    Show(evil)
+    try {
+        print(try tar.ExtractAll(evil, base.AsStr(), 1000))
+    } catch (archive.ArchiveError err) {
+        print(archive.Describe(err))
+    }
+
+    // extraction into a folder
+    string root = fs.Join(base.AsStr(), "okay_tar_test")
+    try { try fs.RemoveAll(root.AsStr()) } catch (os.IoError e) { }
+    var x = tar.Writer()
+    try {
+        try x.AddFolder("top")
+        try x.Add("top/inner/file.txt", "deep")
+        string a = x.Finish()
+        print(try tar.ExtractAll(a, root.AsStr(), 1000))
+        string got = fs.ReadAll(fs.Join(root.AsStr(), "top/inner/file.txt").AsStr()) catch string("missing")
+        print(got)
+        print(fs.IsDir(fs.Join(root.AsStr(), "top").AsStr()))
+        unsigned long n = try tar.ExtractAll(a, root.AsStr(), 3)
+        print(n)
+    } catch (archive.ArchiveError err) {
+        print(archive.Describe(err))
+    }
+    try { try fs.RemoveAll(root.AsStr()) } catch (os.IoError e) { }
+}

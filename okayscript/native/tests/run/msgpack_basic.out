@@ -1,0 +1,101 @@
+-- read and written again
+c0: null same
+c2: false same
+c3: true same
+00: 0 same
+7f: 127 same
+cc80: 128 same
+ccff: 255 same
+cd0100: 256 same
+cdffff: 65535 same
+ce00010000: 65536 same
+ceffffffff: 4294967295 same
+cf0000000100000000: 4294967296 same
+cf7fffffffffffffff: 9223372036854775807 same
+cfffffffffffffffff: 1.8446744073709552e19 -> ca5f800000
+ff: -1 same
+e0: -32 same
+d0df: -33 same
+d080: -128 same
+d1ff7f: -129 same
+d18000: -32768 same
+d2ffff7fff: -32769 same
+d280000000: -2147483648 same
+d3ffffffff7fffffff: -2147483649 same
+d38000000000000000: -9223372036854775808 same
+cc05: 5 -> 05
+d000: 0 -> 00
+d0ff: -1 -> ff
+d1ffff: -1 -> ff
+d3ffffffffffffffff: -1 -> ff
+ca3fc00000: 1.5 same
+cb3ff8000000000000: 1.5 -> ca3fc00000
+cb3ff199999999999a: 1.1 same
+ca7f800000: null same
+ca80000000: -0.0 same
+a0: "" same
+a161: "a" same
+d90161: "a" -> a161
+da000161: "a" -> a161
+db0000000161: "a" -> a161
+c40161: "a" -> a161
+c402ff00: "ÿ\u0000" same
+90: [] same
+93010203: [1,2,3] same
+dc000101: [1] -> 9101
+dd0000000101: [1] -> 9101
+92a161c0: ["a",null] same
+80: {} same
+81a16101: {"a":1} same
+82a16101a162920102: {"a":1,"b":[1,2]} same
+de0001a16101: {"a":1} -> 81a16101
+df00000001a16101: {"a":1} -> 81a16101
+820102ff03: {"1":2,"-1":3} -> 82a13102a22d3103
+81c402ff0001: {"ÿ\u0000":1} same
+-- written from values
+bf6162636465666768696a6b6c6d6e6f70717273... (32 bytes)
+d9206162636465666768696a6b6c6d6e6f707172... (34 bytes)
+da01007878787878787878787878787878787878... (259 bytes)
+db00010000787878787878787878787878787878... (65541 bytes)
+c50258ff80ff80ff80ff80ff80ff80ff80ff80ff... (603 bytes)
+[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] -> 9f010101010101010101010101010101
+[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] -> dc001001010101010101010101010101010101
+de0010a130c0a131c0a132c0a133c0a134c0a135... (57 bytes)
+null -> ca7fc00000
+1e300 -> cb7e37e43c8800759c
+null -> caff800000
+-- invalid or hostile
+: byte 0: the bytes end where a value should start
+c1: byte 0: the byte 0xC1, which MessagePack never uses
+cd01: byte 0: the bytes end inside a value
+d90561: byte 0: a length larger than the bytes left
+a261: byte 0: a length larger than the bytes left
+9201: byte 0: an array count larger than the bytes left
+81a161: byte 3: the bytes end where a value should start
+d40102: byte 0: an extension type (ext), which dynamic has no kind for
+c7010500: byte 0: an extension type (ext), which dynamic has no kind for
+d6ff00000000: byte 0: an extension type (ext), which dynamic has no kind for
+81ca3f80000001: byte 1: a map key that is not a str, a bin or an integer a long holds
+81c001: byte 1: a map key that is not a str, a bin or an integer a long holds
+8291: byte 0: a map count larger than the bytes left
+82a16101a16102: byte 4: a map key given twice
+a1ff: byte 0: a str that is not valid UTF-8
+a2c328: byte 0: a str that is not valid UTF-8
+ddffffffff: byte 0: an array count larger than the bytes left
+dfffffffff: byte 0: a map count larger than the bytes left
+dbffffffff: byte 0: a length larger than the bytes left
+c6ffffffff: byte 0: a length larger than the bytes left
+dc0002: byte 0: an array count larger than the bytes left
+de0001: byte 0: a map count larger than the bytes left
+0000: byte 1: bytes after the end of the value
+cb3ff0: byte 0: the bytes end inside a value
+-- depth
+512 nested arrays: true
+513 nested arrays: byte 512: arrays and maps are nested more than 512 deep
+513 nested maps: byte 1024: arrays and maps are nested more than 512 deep
+lists and maps are nested more than 512 deep
+-- truncated values
+185 of 185 cut-short values refused
+-- random values
+values that did not come back: 0, encodings that changed: 0
+3000 random byte strings read without a panic

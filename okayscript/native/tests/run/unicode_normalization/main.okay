@@ -1,0 +1,166 @@
+module main
+import okay.text
+import okay.unicode.normal
+import normdata
+
+// okay.unicode.normal against the official NormalizationTest.txt of the UCD (normdata.okay, made by
+// scripts/gen_unicode_tables.py: every line of parts 0, 3, 4 and 5, every 8th of part 2, every 16th of part 1). Each
+// line must keep all of the file's invariants (its header):
+//   c2 == NFC(c1) == NFC(c2) == NFC(c3),   c4 == NFC(c4) == NFC(c5)
+//   c3 == NFD(c1) == NFD(c2) == NFD(c3),   c5 == NFD(c4) == NFD(c5)
+//   c4 == NFKC(c1) == NFKC(c2) == NFKC(c3) == NFKC(c4) == NFKC(c5)
+//   c5 == NFKD(c1) == NFKD(c2) == NFKD(c3) == NFKD(c4) == NFKD(c5)
+// and every code point that is not in c1 of part 1 is the same in all four forms (checked for every code point, all
+// 1,112,064 scalar values). IsNormalized must agree. The expected counts are the numbers of lines the generator chose
+// (its rule, applied to the file), not this program's output.
+
+int failures = 0
+
+// The AArch64 simulator runs every instruction one by one: there every 64th block of code points is checked (all are
+// still counted), so the run stays within its step limit. Natively all of them are.
+when arch == arm64 {
+    const unsigned long STRIDE = 64
+} else {
+    const unsigned long STRIDE = 1
+}
+
+function Fail(string_view what, unsigned long line) {
+    failures += 1
+    if (failures <= 10) {
+        print($"FAIL line {line}: {what}")
+    }
+}
+
+function HexValue(unsigned char b) -> unsigned int {
+    if (b >= 48 && b <= 57) { return (b - 48) as unsigned int }
+    return ((b | 32) - 87) as unsigned int
+}
+
+// "1E0A 0323" as UTF-8 text.
+function Column(string_view hex) -> string {
+    string out = string()
+    unsigned int v = 0
+    bool any = false
+    for (unsigned long i = 0; i <= hex.length; i++) {
+        if (i == hex.length || hex[i] == 32) {
+            if (any) { out.Push(v as char) }
+            v = 0
+            any = false
+        } else {
+            v = v * 16 + HexValue(hex[i])
+            any = true
+        }
+    }
+    return out
+}
+
+function Check(string_view got, string_view want, string_view what, unsigned long line) {
+    if (got != want) { Fail(what, line) }
+}
+
+function CheckLine(List<string> c, unsigned long line) {
+    for (unsigned long k = 0; k < 3; k++) {
+        Check(normal.Nfc(c[k]), c[1], "c2 == NFC(c1..c3)", line)
+        Check(normal.Nfd(c[k]), c[2], "c3 == NFD(c1..c3)", line)
+    }
+    for (unsigned long k = 3; k < 5; k++) {
+        Check(normal.Nfc(c[k]), c[3], "c4 == NFC(c4, c5)", line)
+        Check(normal.Nfd(c[k]), c[4], "c5 == NFD(c4, c5)", line)
+    }
+    for (unsigned long k = 0; k < 5; k++) {
+        Check(normal.Nfkc(c[k]), c[3], "c4 == NFKC(c1..c5)", line)
+        Check(normal.Nfkd(c[k]), c[4], "c5 == NFKD(c1..c5)", line)
+    }
+    if (!normal.IsNormalized(c[1], normal.Form.Nfc) || !normal.IsNormalized(c[2], normal.Form.Nfd) ||
+        !normal.IsNormalized(c[3], normal.Form.Nfkc) || !normal.IsNormalized(c[4], normal.Form.Nfkd)) {
+        Fail("IsNormalized of c2..c5", line)
+    }
+    if (c[0] != c[1] && normal.IsNormalized(c[0], normal.Form.Nfc)) { Fail("IsNormalized(c1) when c1 != c2", line) }
+    if (!normal.EqualsCanonical(c[0], c[1]) || !normal.EqualsCanonical(c[0], c[2])) {
+        Fail("EqualsCanonical(c1, c2), (c1, c3)", line)
+    }
+}
+
+function main() {
+    print($"UCD {normdata.VERSION}")
+    long[6] perPart
+    unsigned long line = 0
+    foreach (row in text.Lines(normdata.LINES)) {
+        line += 1
+        List<string> c = List<string>()
+        int part = -1
+        foreach (field in text.Split(row, ";")) {
+            if (part < 0) {
+                part = (field[0] - 48) as int
+                continue
+            }
+            if (field.length == 1) {  // the number of an earlier column it equals
+                string same = c[(field[0] - 49) as unsigned long].Copy()
+                c.Push(same)
+            } else {
+                c.Push(Column(field))
+            }
+        }
+        if (c.Length() != 5) {
+            Fail("not five columns", line)
+            continue
+        }
+        perPart[part as unsigned long] += 1
+        CheckLine(c, line)
+    }
+    for p in 0..6 {
+        print($"part {p}: {perPart[p]} lines")
+    }
+
+    // every other code point: the same in all four forms. They are checked 256 at a time, each followed by a space,
+    // which joins with nothing and keeps marks from moving or joining across it, so a block is unchanged exactly when
+    // each of its code points is.
+    unsigned long range = 0
+    unsigned long same = 0
+    string block = string()
+    unsigned int first = 0
+    unsigned int inBlock = 0
+    unsigned long blockNumber = 0
+    for (unsigned int cp = 0; cp <= 0x110000; cp++) {
+        if (inBlock == 256 || (cp == 0x110000 && inBlock > 0)) {
+            bool checked = blockNumber % STRIDE == 0
+            blockNumber += 1
+            if (checked && (normal.Nfc(block) != block || normal.Nfd(block) != block || normal.Nfkc(block) != block ||
+                            normal.Nfkd(block) != block)) {
+                Fail("a code point outside part 1 changed (in the block from this one)", first as unsigned long)
+            }
+            block.Clear()
+            inBlock = 0
+        }
+        if (cp == 0x110000) { break }
+        if (cp >= 0xD800 && cp <= 0xDFFF) { continue }
+        while (range < normdata.PART1.length && normdata.PART1[range + 1] < cp) { range += 2 }
+        if (range < normdata.PART1.length && normdata.PART1[range] <= cp) { continue }
+        if (inBlock == 0) { first = cp }
+        if (blockNumber % STRIDE == 0) {
+            block.Push(cp as char)
+            block.Push(' ')
+        }
+        inBlock += 1
+        same += 1
+    }
+    print($"code points the same in every form: {same}")
+    print($"failures: {failures}")
+
+    // the file's own first example, by hand: U+1E0A (Ḋ) and U+0044 U+0307 (D + dot above)
+    print(normal.Nfd("\u{1E0A}") == "D\u{307}")
+    print(normal.Nfc("D\u{307}") == "\u{1E0A}")
+    print(normal.IsNormalized("D\u{307}", normal.Form.Nfc))
+    print(normal.IsNormalized("D\u{307}", normal.Form.Nfd))
+
+    // broken UTF-8 is never in a form: it reads as U+FFFD
+    print(normal.IsNormalized("a\xFF", normal.Form.Nfc) || normal.IsNormalized("\xC3", normal.Form.Nfkd))  // false
+    print(normal.Nfc("a\xFFb") == "a\u{FFFD}b" && normal.Nfd("") == "")                                   // true
+    // canonical and compatibility equivalence, by hand: ﬁ (U+FB01) has the compatibility mapping <compat> 0066 0069
+    print(normal.EqualsCanonical("\u{C9}", "E\u{301}") && !normal.EqualsCanonical("\u{FB01}", "fi") &&
+          normal.Nfkc("\u{FB01}") == "fi")                                                                   // true
+    print(normal.EqualsIgnoringCaseCanonical("\u{C9}cole", "e\u{301}COLE") &&
+          !normal.EqualsIgnoringCaseCanonical("\u{C9}", "e"))                                                // true
+    // Hangul by the arithmetic of 3.12: 각 U+AC01 = 1100 1161 11A8; 가 U+AC00 + 11A8 composes to 각
+    print(normal.Nfd("\u{AC01}") == "\u{1100}\u{1161}\u{11A8}" && normal.Nfc("\u{AC00}\u{11A8}") == "\u{AC01}")  // true
+}

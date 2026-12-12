@@ -286,10 +286,9 @@ done
 # are for objects linked into C++ only.
 cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okayscript/engine/ai/navmesh.okay \
    "$OUT_DIR/examples/okayscript_ai/"
-# examples/okayscript_audio/audio_demo.okay imports the audio ports (WAV decoder, spatial effects, mixer arithmetic) the
-# same way (docs/try_it/osaudio-*.md); again not their *_c.okay C interfaces.
-cp okayscript/engine/audio/wav.okay okayscript/engine/audio/spatial_fx.okay okayscript/engine/audio/mixer_math.okay \
-   "$OUT_DIR/examples/okayscript_audio/"
+# examples/okayscript_audio/audio_demo.okay imports the audio ports (spatial effects, mixer arithmetic) the same way
+# (docs/try_it/osaudio-*.md; the WAV decoder is okay.audio, in the standard library); again not their *_c.okay C interfaces.
+cp okayscript/engine/audio/spatial_fx.okay okayscript/engine/audio/mixer_math.okay "$OUT_DIR/examples/okayscript_audio/"
 # examples/okayscript_stream/stream_demo.okay imports the engine's OkayScript ports of the streaming grid, LOD choice and
 # mip budget the same way (docs/try_it.md, "osstream"); not their *_c.okay C interfaces.
 cp okayscript/engine/stream/streaming_grid.okay okayscript/engine/stream/lod.okay okayscript/engine/stream/mip_budget.okay \

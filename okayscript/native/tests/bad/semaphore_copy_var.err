@@ -1,0 +1,1 @@
+bad/semaphore_copy_var.okay:9:5: error OS2059: `a` was moved on line 8: it cannot be used until it is set again

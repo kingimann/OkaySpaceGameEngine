@@ -1,0 +1,96 @@
+3 forms: 2 0 1 1 1 2 2 1 2 2
+2 forms: 1 0 1 1 1 1 1 1 1 1
+1 forms: 0 0 0 0 0 0 0 0 0 0
+2 forms: 0 0 1 1 1 1 1 1 1 1
+2 forms: 1 0 1 1 1 1 1 1 1 1
+2 forms: 0 1 -1 -1 -1 -1 -1 -1 -1 -1
+2 forms: -1 -1 1 0 0 0 0 0 0 0
+3 forms: 0 0 0 1 1 1 1 1 1 1
+refused: column 27: a '(' without its ')'
+refused: column 11: nplurals must be a number from 1 to 100
+refused: column 23: a number, n, '!' or '(' was expected
+refused: column 20: a number, n, '!' or '(' was expected
+refused: column 25: a '?' without its ':'
+refused: column 21: an unknown name (only n)
+refused: column 28: text after the plural expression
+refused: column 1: 'nplurals=' was expected
+refused: column 39: a number too large
+refused: column 84: the expression nests too deeply
+german: 5 messages, language de, 2 forms
+Hello true Hallo
+menu Open true Öffnen
+Open true Offen
+Close (fuzzy) false, Save (empty) false, Missing false
+one true {count} Datei
+five true {count} Dateien
+plural of a plain message false
+escapes [A	B"AA\] 7 bytes
+add true true false false
+languages de de-AT
+de-AT Hello: Servus (from de-AT)
+de-AT Open: Offen (from de)
+de-CH Hello: Hallo
+fr Hello: Hello (from [])
+de-AT Close: Close
+bad tag: Hello
+plural de-AT 3: 3 Dateien
+plural fr 1: {count} file, fr 2: {count} files
+read: 1 messages, language []
+refused: line 3: the same msgid (and msgctxt) twice
+refused: line 1: msgstr must follow msgid, once
+refused: line 2: an unknown keyword (msgctxt, msgid, msgid_plural, msgstr, msgstr[N])
+refused: line 1: a string is not closed
+refused: line 1: text after a string
+refused: line 2: an unknown escape
+refused: line 1: a message without msgstr
+refused: line 1: a plural message (msgid_plural) needs msgstr[0], msgstr[1] ..., not msgstr
+refused: line 3: msgstr[N] must count up from msgstr[0]
+refused: line 1: msgstr[N] without msgid_plural
+refused: line 1: a string with no keyword before it
+refused: line 1: only UTF-8 catalogs are read (the header names another charset)
+refused: line 1: Plural-Forms, column 23: a number, n, '!' or '(' was expected
+read: 0 messages, language []
+read: 0 messages, language []
+[de] -> de (language de, script [], region [], 0 variants, 0 extensions, private [])
+[de-at] -> de-AT (language de, script [], region [AT], 0 variants, 0 extensions, private [])
+[ZH-hant-tw] -> zh-Hant-TW (language zh, script [Hant], region [TW], 0 variants, 0 extensions, private [])
+[es-419] -> es-419 (language es, script [], region [419], 0 variants, 0 extensions, private [])
+[sl-rozaj-biske] -> sl-rozaj-biske (language sl, script [], region [], 2 variants, 0 extensions, private [])
+[de-CH-1901] -> de-CH-1901 (language de, script [], region [CH], 1 variants, 0 extensions, private [])
+[zh-yue-HK] -> zh-yue-HK (language zh, script [], region [HK], 0 variants, 0 extensions, private [])
+[en-US-u-co-phonebk-x-Mine] -> en-US-u-co-phonebk-x-mine (language en, script [], region [US], 0 variants, 1 extensions, private [x-mine])
+[x-whatever] -> x-whatever (language , script [], region [], 0 variants, 0 extensions, private [x-whatever])
+[] -> refused
+[de_AT] -> refused
+[d] -> refused
+[de--AT] -> refused
+[abcdefghi] -> refused
+[de-1901-1901] -> refused
+[en-a-bbb-a-ccc] -> refused
+[en-a] -> refused
+[en-x] -> refused
+[i-klingon] -> refused
+[123] -> refused
+[de-AT-] -> refused
+de-AT: de-AT de en
+zh-Hant-TW-x-mine: zh-Hant-TW-x-mine zh-Hant-TW zh-Hant zh en
+en-gb: en-GB en
+en-US-u-co-phonebk: en-US-u-co-phonebk en-US-u-co en-US en
+bad_tag: 
+fr: fr
+fill [{count} files] true [3 files]
+fill [Hello, { name }! {{literal}} and }}] true [Hello, Ann! {literal} and }]
+fill [no placeholders] true [no placeholders]
+fill [{missing} files] false []
+fill [{count files] false []
+fill [a } b] false [a ]
+fill [{}] false []
+1.234.567,89
+-1,234.5
+0.00
+0.00
+1,000.00
+12
+1 234,500
+inf
+100,000,000,000,000,000,000.0

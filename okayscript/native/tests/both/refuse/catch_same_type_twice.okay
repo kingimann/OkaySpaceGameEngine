@@ -1,0 +1,16 @@
+// One `catch` clause per error type (design note 211): a second clause for the same type is refused.
+enum ReadError {
+    Missing,
+}
+
+function Read() -> long throws ReadError {
+    throw ReadError.Missing
+}
+
+try {
+    print(try Read())
+} catch (ReadError a) {
+    print("first")
+} catch (ReadError b) {
+    print("second")
+}

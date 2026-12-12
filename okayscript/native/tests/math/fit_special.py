@@ -111,7 +111,7 @@ def table(name, vals):
         if len(line) + len(t) > 118: lines.append(line); line = "   "
         line += t
     lines.append(line.rstrip(","))
-    out.append(f"double[{len(vals)}] {name} = [\n" + "\n".join(lines) + "\n]")
+    out.append(f"const double[{len(vals)}] {name} = [\n" + "\n".join(lines) + "\n]")
 rep = []
 # erf: Q(z) = erf(sqrt z)/sqrt z - 1 on [0, 0.72], degree 10
 Q = lambda z: (erf_small(D(z).sqrt()) / D(z).sqrt() - 1) if z > 0 else 2 / SQRTPI - 1

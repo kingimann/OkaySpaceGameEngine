@@ -1,34 +1,111 @@
 module okay.window.controls
 import okay.window
+import okay.fs
+import okay.os
+import okay.text
 
-// okay.window.controls: buttons, labels, text fields, check boxes and rows for a window of okay.window, drawn into its
-// Canvas (capability tracker, section 2). Immediate mode: each frame the program calls the controls in order, and each
-// call draws itself and says what happened to it (a Button returns true on the frame it was clicked).
+// okay.window.controls: the controls of a window of okay.window, drawn into its Canvas (capability tracker, section 2):
+// labels, buttons, check boxes, one-line text fields, rows, multi-line text areas (TextArea with a TextEdit), lists,
+// scroll areas, menu bars and context menus, a status line, and a file dialog. Immediate mode: each frame the program
+// calls the controls in order, and each call draws itself and says what happened to it (a Button returns true on the
+// frame it was clicked). What a control must remember between frames (the text of a TextArea, a list's selection, a
+// scroll position) is in a value the program keeps and passes with `ref`.
 //
 //   controls.Form f = controls.Form(d)            // the display's font sizes
 //   while (running) {
 //       while (try d.Wait(ref e, 30)) { f.Feed(e) }
+//       try f.SyncClipboard(ref d, w)              // copy and paste of text areas through the window clipboard
 //       f.Begin(w.width, w.height)
 //       f.Label("Name")
 //       f.TextField("name", ref name, 20)
 //       f.Row()  if (f.Button("Save")) { .. }  f.Check("Dark", ref dark)  f.EndRow()
+//       f.TextArea("text", ref edit)               // to the window's right edge and bottom
 //       f.End()
 //       try d.Show(w, f.canvas)
 //   }
 //
-// Layout: controls go down the form, one per line, with a gap; between Row and EndRow they go side by side. A text
-// field as wide as `columns` characters, or to the right edge with columns 0 (so it follows the window's width).
-// Identity: a control is known by its label (a text field by its name), so two controls of one form need different
-// labels. Our own design and code: no other toolkit's code or names were used; the immediate-mode idea is the same one
-// OkayUI (okayui/, C++) follows for the engine's tools.
+// Layout: controls go down the form, one per line, with a gap; between Row and EndRow they go side by side. A width of
+// 0 reaches the right edge (so it follows the window's width); a TextArea or ListBox height of 0 reaches the bottom
+// (above the status line). A menu bar is always at the top of the window; open menus are drawn over everything at End.
+// Identity: a control is known by its label (a text field, text area, list or scroll area by its name), so two controls
+// of one form need different labels. Our own design and code: no other toolkit's code or names were used; the
+// immediate-mode idea is the same one OkayUI (okayui/, C++) follows for the engine's tools.
 
 public const unsigned int BACKGROUND = 0x202428
 public const unsigned int FOREGROUND = 0xe8e8e8
+public const unsigned int DIM = 0x8a929c
 public const unsigned int FACE = 0x3a4048
 public const unsigned int FACE_HOVER = 0x4a5260
 public const unsigned int FACE_DOWN = 0x2a2e34
 public const unsigned int ACCENT = 0x4c8cd8
+public const unsigned int SELECTION = 0x2c5a90
 public const unsigned int FIELD = 0x15181b
+public const unsigned int GUTTER = 0x1c2024
+
+const int kBar = 10              // a scroll bar's width
+const unsigned int kDoubleMs = 400  // two presses this close (and 4 pixels) are a double click
+
+// What a list did on this frame.
+public enum ListAction {
+    None,
+    Selected,  // another item was chosen (a click, or a key when the list has the keys)
+    Opened     // an item was opened: double-clicked, or Enter
+}
+
+// The state of a ListBox the program keeps between frames: the chosen item (-1 none) and the first one shown.
+public struct ListState {
+    public long selected
+    public long top
+
+    public constructor() {
+        selected = -1
+        top = 0
+    }
+}
+
+// The state of a scroll area: how far down it is scrolled (pixels), and how tall its content was on the last frame.
+public struct ScrollState {
+    public int offset
+    public int content
+
+    public constructor() {
+        offset = 0
+        content = 0
+    }
+}
+
+// The layout to go back to when a scroll area ends.
+struct Saved : Copying {
+    internal int x
+    internal int y
+    internal int right
+    internal int bottom
+    internal int areaX
+    internal int areaY
+    internal int areaW
+    internal int areaH
+    internal int clipX
+    internal int clipY
+    internal int clipW
+    internal int clipH
+    internal int hitX0
+    internal int hitY0
+    internal int hitX1
+    internal int hitY1
+    internal int top        // where the content started (offset included)
+    internal string name
+}
+
+// One line of an open menu, drawn at End.
+struct MenuLine : Copying {
+    internal string label
+    internal string shortcut
+    internal bool separator
+    internal bool enabled
+    internal bool hot
+    internal int y
+    internal int h
+}
 
 public struct Form {
     public window.Canvas canvas
@@ -39,6 +116,8 @@ public struct Form {
     int gap
     int x                  // where the next control goes
     int y
+    int right              // controls of width 0 reach this x (the canvas edge, or a scroll area's)
+    int bottom             // and of height 0 this y
     bool inRow
     int rowHeight
     int mouseX             // input since the last frame
@@ -46,12 +125,53 @@ public struct Form {
     bool mouseDown         // the left button is held
     bool pressedNow        // it went down during the last frame's input
     bool releasedNow
+    bool doubleClick       // that press was the second of a double click
+    bool rightPressedNow   // the right button went down
+    int wheel              // wheel steps since the last frame: below 0 up, above 0 down
+    bool wheelUsed
+    unsigned int lastPressTime
+    int lastPressX
+    int lastPressY
+    unsigned int mods      // the modifier keys of the last mouse or key event
     string pressedOn       // the control the press started on
-    string focus           // the text field that takes keys ("" none)
+    string focus           // the control that takes keys ("" none)
     string typed           // keys typed since the last frame, in order: their text, and 8 for each Backspace
     bool enter
+    List<window.Event> keys  // the KeyDown events of this frame (a used one becomes kind None)
     string hovered
     public bool focusChanged
+    int grabDY             // a scroll bar's thumb is dragged: the press's distance from its top (-1: the track)
+    // the clipboard of text areas, through SyncClipboard
+    string copyOut         // to offer as the clipboard at the next SyncClipboard ("" nothing)
+    bool copyPending
+    string pasteText       // the clipboard's text, fetched by SyncClipboard when Ctrl+V was pressed
+    // where the last control was placed (for ContextMenu)
+    int lastX
+    int lastY
+    int lastW
+    int lastH
+    // scroll areas being laid out
+    List<Saved> scrolls
+    int hitX0              // controls only take the mouse inside this rectangle (a scroll area's)
+    int hitY0
+    int hitX1
+    int hitY1
+    // menus
+    string openMenu        // the open menu (a menu bar's label, or a context menu's name), "" none
+    int menuX              // its popup's top left
+    int menuY
+    int popupW             // its size on the last frame (input inside it goes to its items only)
+    int popupH
+    int measuredW          // the width its items need, measured on this frame
+    int itemY              // the next item's top
+    bool popupShown        // a menu was laid out on this frame
+    List<MenuLine> popup
+    int barX               // the next menu header's left on the menu bar
+    int barH               // the menu bar's height (0: none on this frame)
+    int barHeightLast      // and on the last frame
+    // the status line: its height on this frame, and on the last (what a height of 0 leaves free)
+    int statusNow
+    int statusLast
 
     // A form for a display's font (its character width, ascent and descent).
     public constructor(window.Display d) {
@@ -63,6 +183,8 @@ public struct Form {
         gap = 6
         x = 0
         y = 0
+        right = 0
+        bottom = 0
         inRow = false
         rowHeight = 0
         mouseX = -1
@@ -70,12 +192,48 @@ public struct Form {
         mouseDown = false
         pressedNow = false
         releasedNow = false
+        doubleClick = false
+        rightPressedNow = false
+        wheel = 0
+        wheelUsed = false
+        lastPressTime = 0
+        lastPressX = -100
+        lastPressY = -100
+        mods = 0
         pressedOn = string("")
         focus = string("")
         typed = string("")
         enter = false
+        keys = List<window.Event>()
         hovered = string("")
         focusChanged = false
+        grabDY = -1
+        copyOut = string("")
+        copyPending = false
+        pasteText = string("")
+        lastX = 0
+        lastY = 0
+        lastW = 0
+        lastH = 0
+        scrolls = List<Saved>()
+        hitX0 = 0
+        hitY0 = 0
+        hitX1 = 0
+        hitY1 = 0
+        openMenu = string("")
+        menuX = 0
+        menuY = 0
+        popupW = 0
+        popupH = 0
+        measuredW = 0
+        itemY = 0
+        popupShown = false
+        popup = List<MenuLine>()
+        barX = 0
+        barH = 0
+        barHeightLast = 0
+        statusNow = 0
+        statusLast = 0
     }
 
     // Give the form an event of its window (mouse and keys; the rest is ignored).
@@ -83,14 +241,27 @@ public struct Form {
         if (e.kind == window.EventKind.MouseMove || e.kind == window.EventKind.MouseDown || e.kind == window.EventKind.MouseUp) {
             mouseX = e.x
             mouseY = e.y
+            mods = e.mods
         }
         if (e.kind == window.EventKind.MouseDown && e.button == 1) {
             mouseDown = true
             pressedNow = true
+            int dx = e.x - lastPressX
+            int dy = e.y - lastPressY
+            doubleClick = e.time -% lastPressTime < kDoubleMs && dx <= 4 && dx >= -4 && dy <= 4 && dy >= -4
+            lastPressTime = if (doubleClick) 0 else e.time
+            lastPressX = if (doubleClick) -100 else e.x
+            lastPressY = e.y
         } else if (e.kind == window.EventKind.MouseUp && e.button == 1) {
             mouseDown = false
             releasedNow = true
+        } else if (e.kind == window.EventKind.MouseDown && e.button == 3) {
+            rightPressedNow = true
+        } else if (e.kind == window.EventKind.MouseDown && (e.button == 4 || e.button == 5)) {
+            wheel = wheel + (if (e.button == 4) -1 else 1)
         } else if (e.kind == window.EventKind.KeyDown) {
+            mods = e.mods
+            keys.Add(e.Copy())
             if (e.key == window.KEY_BACKSPACE) {
                 typed.PushByte(8)
             } else if (e.key == window.KEY_ENTER) {
@@ -101,36 +272,96 @@ public struct Form {
         }
     }
 
+    // Copy and paste for text areas through the window clipboard: offers what was copied or cut on the last frame,
+    // and fetches the clipboard's text when Ctrl+V was pressed since. Call it after Feed and before Begin.
+    public function SyncClipboard(ref this, ref window.Display d, window.Window w) throws window.WindowError {
+        if (copyPending) {
+            try d.SetClipboard(w, copyOut.AsStr())
+            copyPending = false
+        }
+        bool paste = false
+        for i in 0..keys.Length() {
+            if (keys[i].kind == window.EventKind.KeyDown && (keys[i].mods & window.MOD_CONTROL) != 0 && Lower(keys[i].key) == 'v' as unsigned int) {
+                paste = true
+            }
+        }
+        if (paste) {
+            pasteText = try d.Clipboard(w, 1000)
+        }
+    }
+
     // Start a frame for a window `width` x `height` (the canvas is made again at that size, cleared).
     public function Begin(ref this, int width, int height) {
         if (canvas.width != width || canvas.height != height) {
             canvas = window.Canvas(width, height)
         }
+        canvas.NoClip()
         canvas.Fill(BACKGROUND)
         x = gap
         y = gap
+        right = canvas.width
+        bottom = canvas.height - statusLast
+        hitX0 = 0
+        hitY0 = 0
+        hitX1 = canvas.width
+        hitY1 = canvas.height
         inRow = false
         rowHeight = 0
         hovered = string("")
         focusChanged = false
+        wheelUsed = false
+        popupShown = false
+        barH = 0
+        barX = 0
+        scrolls.Clear()
         if (pressedNow) {
             pressedOn = string("")
         }
+        if (openMenu.Length() > 0) {
+            // Escape closes the open menu; a press outside it (and outside the menu bar) closes it and goes no further
+            for i in 0..keys.Length() {
+                if (keys[i].kind == window.EventKind.KeyDown && keys[i].key == window.KEY_ESCAPE) {
+                    keys.At(i).kind = window.EventKind.None
+                    openMenu = string("")
+                }
+            }
+            bool inPopup = InRect(menuX, menuY, popupW, popupH)
+            bool inBar = barHeightLast > 0 && mouseY >= 0 && mouseY < barHeightLast
+            if ((pressedNow || rightPressedNow) && !inPopup && !inBar) {
+                openMenu = string("")
+                pressedNow = false
+                rightPressedNow = false
+                pressedOn = string("#menu")
+            }
+        }
     }
 
-    // End the frame: the input of this frame is used up.
+    // End the frame: open menus are drawn over everything, and the input of this frame is used up.
     public function End(ref this) {
+        DrawPopup()
+        if (!popupShown && openMenu.Length() > 0) {
+            openMenu = string("")      // the program did not lay the open menu out: it closes
+        }
         if (pressedNow && pressedOn.Length() == 0 && focus.Length() > 0) {
-            focus = string("")         // a click on no text field takes the focus away
+            focus = string("")         // a click on no control that takes keys takes the focus away
             focusChanged = true
         }
         pressedNow = false
         if (releasedNow) {
             pressedOn = string("")
+            grabDY = -1
         }
         releasedNow = false
+        rightPressedNow = false
+        doubleClick = false
+        wheel = 0
         typed = string("")
         enter = false
+        keys.Clear()
+        pasteText = string("")
+        barHeightLast = barH
+        statusLast = statusNow
+        statusNow = 0
     }
 
     // The next controls go side by side, until EndRow.
@@ -143,8 +374,57 @@ public struct Form {
         if (rowHeight > 0) {
             y = y + rowHeight + gap
         }
-        x = gap
+        x = LeftEdge()
         rowHeight = 0
+    }
+
+    // The space between controls, and between them and the window's edges (6 pixels at first; 0 puts controls edge
+    // to edge, as an editor's text area under its menu bar).
+    public function SetSpacing(ref this, int pixels) {
+        int was = gap
+        gap = if (pixels < 0) 0 else pixels
+        if (x == was && !inRow) {
+            x = gap
+        }
+        if (barH > 0 && y == barH + was) {
+            y = barH + gap
+        } else if (y == was) {
+            y = gap
+        }
+    }
+
+    // The control `name` takes the keys from now on ("" none).
+    public function SetFocus(ref this, string_view name) {
+        if (focus.AsStr() != name) {
+            focus = string(name)
+            focusChanged = true
+        }
+    }
+
+    // The control that has the keys ("" for none).
+    public function Focused(this) -> string_view {
+        return focus.AsStr()
+    }
+
+    // True once for a key pressed on this frame with exactly these modifiers (window.MOD_CONTROL and so on): `key` as
+    // in events (a letter in either case matches both). The key is used up: no control sees it afterwards.
+    public function Shortcut(ref this, unsigned int key, unsigned int modifiers) -> bool {
+        unsigned int want = Lower(key)
+        for i in 0..keys.Length() {
+            if (keys[i].kind == window.EventKind.KeyDown && Lower(keys[i].key) == want &&
+                (keys[i].mods & (window.MOD_CONTROL | window.MOD_ALT | window.MOD_SHIFT)) == modifiers) {
+                keys.At(i).kind = window.EventKind.None
+                return true
+            }
+        }
+        return false
+    }
+
+    function LeftEdge(this) -> int {
+        if (scrolls.Length() > 0) {
+            return scrolls[scrolls.Length() - 1].areaX + gap
+        }
+        return gap
     }
 
     // Space for a control `w` x `h`: its top left, and the place moves on.
@@ -159,9 +439,24 @@ public struct Form {
         } else {
             y = y + h + gap
         }
+        lastX = px
+        lastY = py
+        lastW = w
+        lastH = h
     }
 
+    // The mouse is over the rectangle (and inside the current scroll area, and not over an open menu).
     function Inside(this, int px, int py, int w, int h) -> bool {
+        if (mouseX < hitX0 || mouseY < hitY0 || mouseX >= hitX1 || mouseY >= hitY1) {
+            return false
+        }
+        if (openMenu.Length() > 0 && InRect(menuX, menuY, popupW, popupH)) {
+            return false
+        }
+        return InRect(px, py, w, h)
+    }
+
+    function InRect(this, int px, int py, int w, int h) -> bool {
         return mouseX >= px && mouseY >= py && mouseX < px + w && mouseY < py + h
     }
 
@@ -171,6 +466,16 @@ public struct Form {
             n++
         }
         return n * charWidth
+    }
+
+    function Width(this, int asked) -> int {
+        int w = if (asked > 0) asked else right - x - gap
+        return if (w < 2 * pad + charWidth) 2 * pad + charWidth else w
+    }
+
+    function Height(this, int asked) -> int {
+        int h = if (asked > 0) asked else bottom - y - gap
+        return if (h < lineHeight + 4) lineHeight + 4 else h
     }
 
     // Text, on one line.
@@ -234,20 +539,14 @@ public struct Form {
     // Enter was pressed in it.
     public function TextField(ref this, string_view name, ref string value, int columns = 0) -> bool {
         int h = lineHeight + 2 * pad
-        int w = if (columns > 0) columns * charWidth + 2 * pad else canvas.width - x - gap
-        if (w < 2 * pad + charWidth) {
-            w = 2 * pad + charWidth
-        }
+        int w = Width(if (columns > 0) columns * charWidth + 2 * pad else 0)
         int px = 0
         int py = 0
         Place(w, h, ref px, ref py)
         bool over = Inside(px, py, w, h)
         if (over && pressedNow) {
             pressedOn = string(name)
-            if (focus.AsStr() != name) {
-                focus = string(name)
-                focusChanged = true
-            }
+            SetFocus(name)
         }
         bool focused = focus.AsStr() == name
         bool entered = false
@@ -260,6 +559,8 @@ public struct Form {
                 }
             }
             entered = enter
+            typed = string("")
+            enter = false
         }
         canvas.FillRect(px, py, w, h, FIELD)
         canvas.Frame(px, py, w, h, if (focused) ACCENT else FACE_HOVER)
@@ -274,27 +575,1317 @@ public struct Form {
         return entered
     }
 
-    // The text field that has the keys ("" for none).
-    public function Focused(this) -> string_view {
-        return focus.AsStr()
+    // ---- scroll bars (TextArea, ListBox and scroll areas)
+
+    // A vertical scroll bar at (bx, by), `h` tall, for `total` units of which `shown` show from `first`: dragging its
+    // thumb, or a click on its track (a page up or down), moves `first`, which comes back.
+    function ScrollBar(ref this, string_view id, int bx, int by, int h, long total, long shown, long first) -> long {
+        canvas.FillRect(bx, by, kBar, h, GUTTER)
+        if (total <= shown || h < 8) {
+            return 0
+        }
+        long range = total - shown
+        int thumb = ((h as long) * shown / total) as int
+        if (thumb < 12) {
+            thumb = if (h < 12) h else 12
+        }
+        int track = h - thumb
+        long at = if (first < 0) 0 else if (first > range) range else first
+        int ty = by + ((track as long) * at / range) as int
+        if (Inside(bx, by, kBar, h) && pressedNow) {
+            pressedOn = string(id)
+            if (mouseY >= ty && mouseY < ty + thumb) {
+                grabDY = mouseY - ty
+            } else {
+                grabDY = -1
+                at = if (mouseY < ty) at - shown else at + shown
+            }
+        } else if (mouseDown && pressedOn.AsStr() == id && grabDY >= 0 && track > 0) {
+            at = ((mouseY - grabDY - by) as long) * range / (track as long)
+        }
+        at = if (at < 0) 0 else if (at > range) range else at
+        ty = by + ((track as long) * at / range) as int
+        bool held = mouseDown && pressedOn.AsStr() == id
+        canvas.FillRect(bx + 2, ty, kBar - 4, thumb, if (held) ACCENT else FACE_HOVER)
+        return at
     }
+
+    // ---- multi-line text
+
+    // A multi-line text area named `name` that edits `t`, `width` x `height` pixels (0: to the right edge, to the
+    // bottom), with line numbers on its left when `lineNumbers`. A click gives it the keys and puts the caret there;
+    // dragging, Shift with a click or with the arrow keys, and a double click (a word) select; the arrow keys, Home,
+    // End (with Ctrl: the whole text), Page Up and Page Down move; Backspace, Delete, Enter (keeping the line's
+    // indentation) and Tab edit; Ctrl+A selects everything, Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste through the
+    // window clipboard (see SyncClipboard), Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes; the wheel and the scroll
+    // bar scroll. True on a frame the text changed.
+    public function TextArea(ref this, string_view name, ref TextEdit t, int width = 0, int height = 0, bool lineNumbers = false) -> bool {
+        unsigned long before = t.changes
+        int w = Width(width)
+        int h = Height(height)
+        int px = 0
+        int py = 0
+        Place(w, h, ref px, ref py)
+        long lines = t.LineCount() as long
+        int gutter = 0
+        if (lineNumbers) {
+            gutter = (Digits(lines) + 1) * charWidth + pad
+        }
+        int tx = px + gutter + pad                      // where column 0 of the text starts (left column shown)
+        int ty = py + 2
+        long rows = ((h - 4) / lineHeight) as long
+        if (rows < 1) {
+            rows = 1
+        }
+        long cols = ((w - gutter - 2 * pad - kBar) / charWidth) as long
+        if (cols < 1) {
+            cols = 1
+        }
+        bool over = Inside(px, py, w - kBar, h)
+        bool focused = focus.AsStr() == name
+        // the mouse
+        if (over && pressedNow) {
+            pressedOn = string(name)
+            SetFocus(name)
+            focused = true
+            unsigned long at = Hit(t, tx, ty)
+            if (doubleClick) {
+                t.SelectWord(at)
+            } else {
+                t.caret = at
+                if ((mods & window.MOD_SHIFT) == 0) {
+                    t.anchor = at
+                }
+            }
+            t.goal = -1
+            t.typing = false
+            t.follow = true
+        } else if (mouseDown && pressedOn.AsStr() == name && !pressedNow) {
+            t.caret = Hit(t, tx, ty)
+            t.goal = -1
+            t.follow = true
+        }
+        if (over && rightPressedNow) {
+            unsigned long at = Hit(t, tx, ty)
+            if (at < t.SelectionStart() || at > t.SelectionEnd()) {
+                t.caret = at
+                t.anchor = at
+            }
+            SetFocus(name)
+            focused = true
+        }
+        if (over && wheel != 0 && !wheelUsed) {
+            t.topLine = t.topLine + 3 * (wheel as long)
+            wheelUsed = true
+        }
+        // the keys
+        if (focused) {
+            for i in 0..keys.Length() {
+                if (keys[i].kind != window.EventKind.KeyDown) {
+                    continue
+                }
+                string out = string("")
+                if (t.Press(keys[i], rows, pasteText.AsStr(), ref out)) {
+                    keys.At(i).kind = window.EventKind.None
+                    if (out.Length() > 0) {
+                        copyOut = out.Copy()
+                        copyPending = true
+                        pasteText = out
+                    }
+                }
+            }
+            typed = string("")
+            enter = false
+        }
+        lines = t.LineCount() as long
+        // keep the caret in view after it moved
+        if (t.follow) {
+            long line = t.CaretLine() as long
+            if (line < t.topLine) {
+                t.topLine = line
+            }
+            if (line >= t.topLine + rows) {
+                t.topLine = line - rows + 1
+            }
+            long col = t.VisualColumn(t.caret)
+            if (col < t.leftColumn) {
+                t.leftColumn = col
+            }
+            if (col >= t.leftColumn + cols) {
+                t.leftColumn = col - cols + 1
+            }
+            t.follow = false
+        }
+        long most = if (lines > rows) lines - rows else 0
+        t.topLine = if (t.topLine < 0) 0 else if (t.topLine > most) most else t.topLine
+        // drawing
+        canvas.FillRect(px, py, w, h, FIELD)
+        if (gutter > 0) {
+            canvas.FillRect(px, py, gutter, h, GUTTER)
+        }
+        t.topLine = ScrollBar($"{name}#bar", px + w - kBar, py, h, lines, rows, t.topLine)
+        int cx = 0
+        int cy = 0
+        int cw = 0
+        int ch = 0
+        canvas.ClipArea(ref cx, ref cy, ref cw, ref ch)
+        unsigned long selA = t.SelectionStart()
+        unsigned long selB = t.SelectionEnd()
+        for r in 0..rows {
+            long line = t.topLine + (r as long)
+            if (line >= lines) {
+                break
+            }
+            int rowY = ty + (r as int) * lineHeight
+            unsigned long ls = t.LineStart(line as unsigned long)
+            unsigned long le = t.LineEnd(line as unsigned long)
+            if (gutter > 0) {
+                string number = $"{line + 1}"
+                canvas.Text(px + gutter - pad - TextWidth(number.AsStr()), rowY + ascent, number.AsStr(), DIM)
+            }
+            SetClip(tx, py, px + w - kBar - tx, h, cx, cy, cw, ch)
+            if (selA < selB && selA <= le && selB > ls) {
+                long c0 = t.VisualColumn(if (selA > ls) selA else ls)
+                long c1 = if (selB > le) t.VisualColumn(le) + 1 else t.VisualColumn(selB)
+                canvas.FillRect(tx + ((c0 - t.leftColumn) as int) * charWidth, rowY, ((c1 - c0) as int) * charWidth, lineHeight, SELECTION)
+            }
+            string shown = Columns(t.Line(line as unsigned long), t.leftColumn, cols + 1)
+            canvas.Text(tx, rowY + ascent, shown.AsStr(), FOREGROUND)
+            canvas.Clip(cx, cy, cw, ch)
+        }
+        if (focused) {
+            long line = t.CaretLine() as long
+            if (line >= t.topLine && line < t.topLine + rows) {
+                SetClip(tx, py, px + w - kBar - tx, h, cx, cy, cw, ch)
+                long col = t.VisualColumn(t.caret) - t.leftColumn
+                canvas.FillRect(tx + (col as int) * charWidth, ty + ((line - t.topLine) as int) * lineHeight, 2, lineHeight, FOREGROUND)
+                canvas.Clip(cx, cy, cw, ch)
+            }
+        }
+        canvas.Frame(px, py, w, h, if (focused) ACCENT else FACE_HOVER)
+        return t.changes != before
+    }
+
+    // The clip set to the rectangle within the clip (cx, cy, cw, ch) that was set before.
+    function SetClip(ref this, int ax, int ay, int aw, int ah, int cx, int cy, int cw, int ch) {
+        int x0 = if (ax > cx) ax else cx
+        int y0 = if (ay > cy) ay else cy
+        int x1 = if (ax + aw < cx + cw) ax + aw else cx + cw
+        int y1 = if (ay + ah < cy + ch) ay + ah else cy + ch
+        canvas.Clip(x0, y0, x1 - x0, y1 - y0)
+    }
+
+    // The place in the text under the mouse (clamped to the lines shown).
+    function Hit(this, TextEdit t, int tx, int ty) -> unsigned long {
+        long line = if (mouseY < ty) t.topLine - 1 else t.topLine + ((mouseY - ty) / lineHeight) as long
+        long last = (t.LineCount() as long) - 1
+        line = if (line < 0) 0 else if (line > last) last else line
+        long col = t.leftColumn + ((mouseX - tx + charWidth / 2) / charWidth) as long
+        if (mouseX < tx) {
+            col = t.leftColumn
+        }
+        return t.AtColumn(line as unsigned long, if (col < 0) 0 else col)
+    }
+
+    // ---- lists
+
+    // A list of `items` named `name`, `width` pixels wide and `rows` items tall (0: to the right edge, to the bottom).
+    // A click chooses an item and gives the list the keys (Up, Down, Home, End, Page Up, Page Down choose; Enter
+    // opens); a double click opens; the wheel and the scroll bar scroll.
+    public function ListBox(ref this, string_view name, List<string> items, ref ListState s, int width = 0, int rows = 0) -> ListAction {
+        int w = Width(width)
+        int h = Height(if (rows > 0) rows * lineHeight + 4 else 0)
+        int px = 0
+        int py = 0
+        Place(w, h, ref px, ref py)
+        long count = items.Length() as long
+        long shown = ((h - 4) / lineHeight) as long
+        if (shown < 1) {
+            shown = 1
+        }
+        ListAction action = ListAction.None
+        bool over = Inside(px, py, w - kBar, h)
+        long was = s.selected
+        bool follow = false
+        if (over && pressedNow) {
+            pressedOn = string(name)
+            SetFocus(name)
+            long i = s.top + ((mouseY - py - 2) / lineHeight) as long
+            if (i >= 0 && i < count) {
+                if (doubleClick) {
+                    action = ListAction.Opened    // its first click chose the same item
+                }
+                s.selected = i
+            }
+        }
+        if (over && wheel != 0 && !wheelUsed) {
+            s.top = s.top + 3 * (wheel as long)
+            wheelUsed = true
+        }
+        bool focused = focus.AsStr() == name
+        if (focused && count > 0) {
+            for i in 0..keys.Length() {
+                window.Event k = keys[i].Copy()
+                if (k.kind != window.EventKind.KeyDown || (k.mods & (window.MOD_CONTROL | window.MOD_ALT)) != 0) {
+                    continue
+                }
+                long next = s.selected
+                if (k.key == window.KEY_UP) {
+                    next = if (s.selected < 0) 0 else s.selected - 1
+                } else if (k.key == window.KEY_DOWN) {
+                    next = s.selected + 1
+                } else if (k.key == window.KEY_HOME) {
+                    next = 0
+                } else if (k.key == window.KEY_END) {
+                    next = count - 1
+                } else if (k.key == window.KEY_PAGE_UP) {
+                    next = s.selected - shown
+                } else if (k.key == window.KEY_PAGE_DOWN) {
+                    next = s.selected + shown
+                } else if (k.key == window.KEY_ENTER) {
+                    if (s.selected >= 0) {
+                        action = ListAction.Opened
+                    }
+                    keys.At(i).kind = window.EventKind.None
+                    continue
+                } else {
+                    continue
+                }
+                keys.At(i).kind = window.EventKind.None
+                s.selected = if (next < 0) 0 else if (next >= count) count - 1 else next
+                follow = true
+            }
+            typed = string("")
+            enter = false
+        }
+        if (s.selected >= count) {
+            s.selected = count - 1
+        }
+        if (follow && s.selected >= 0) {
+            if (s.selected < s.top) {
+                s.top = s.selected
+            }
+            if (s.selected >= s.top + shown) {
+                s.top = s.selected - shown + 1
+            }
+        }
+        long most = if (count > shown) count - shown else 0
+        s.top = if (s.top < 0) 0 else if (s.top > most) most else s.top
+        if (action == ListAction.None && s.selected != was) {
+            action = ListAction.Selected
+        }
+        canvas.FillRect(px, py, w, h, FIELD)
+        s.top = ScrollBar($"{name}#bar", px + w - kBar, py, h, count, shown, s.top)
+        int cx = 0
+        int cy = 0
+        int cw = 0
+        int ch = 0
+        canvas.ClipArea(ref cx, ref cy, ref cw, ref ch)
+        SetClip(px + 1, py + 1, w - kBar - 2, h - 2, cx, cy, cw, ch)
+        for r in 0..shown {
+            long i = s.top + (r as long)
+            if (i >= count) {
+                break
+            }
+            int rowY = py + 2 + (r as int) * lineHeight
+            if (i == s.selected) {
+                canvas.FillRect(px + 1, rowY, w - kBar - 2, lineHeight, if (focused) SELECTION else FACE)
+            }
+            canvas.Text(px + pad, rowY + ascent, items[i as unsigned long].AsStr(), FOREGROUND)
+        }
+        canvas.Clip(cx, cy, cw, ch)
+        canvas.Frame(px, py, w, h, if (focused) ACCENT else FACE_HOVER)
+        return action
+    }
+
+    // ---- scroll areas
+
+    // The controls up to EndScroll go into an area `width` x `height` pixels (0: to the right edge, to the bottom)
+    // that scrolls up and down with the wheel and its scroll bar; `s` keeps how far.
+    public function BeginScroll(ref this, string_view name, ref ScrollState s, int width = 0, int height = 0) {
+        int w = Width(width)
+        int h = Height(height)
+        int px = 0
+        int py = 0
+        Place(w, h, ref px, ref py)
+        canvas.FillRect(px, py, w, h, FACE_DOWN)
+        Saved k = Saved { x = x, y = y, right = right, bottom = bottom, areaX = px, areaY = py, areaW = w, areaH = h,
+            clipX = 0, clipY = 0, clipW = 0, clipH = 0, hitX0 = hitX0, hitY0 = hitY0, hitX1 = hitX1,
+            hitY1 = hitY1, top = py + gap - s.offset, name = string(name) }
+        canvas.ClipArea(ref k.clipX, ref k.clipY, ref k.clipW, ref k.clipH)
+        SetClip(px, py, w - kBar, h, k.clipX, k.clipY, k.clipW, k.clipH)
+        hitX0 = if (px > hitX0) px else hitX0
+        hitY0 = if (py > hitY0) py else hitY0
+        hitX1 = if (px + w - kBar < hitX1) px + w - kBar else hitX1
+        hitY1 = if (py + h < hitY1) py + h else hitY1
+        x = px + gap
+        y = k.top
+        right = px + w - kBar
+        bottom = y + h
+        inRow = false
+        scrolls.Add(k)
+    }
+
+    // The end of the scroll area begun last.
+    public function EndScroll(ref this, ref ScrollState s) {
+        if (scrolls.Length() == 0) {
+            return
+        }
+        Saved k = scrolls.RemoveAt(scrolls.Length() - 1)
+        s.content = y - k.top
+        canvas.Clip(k.clipX, k.clipY, k.clipW, k.clipH)
+        x = k.x
+        y = k.y
+        right = k.right
+        bottom = k.bottom
+        hitX0 = k.hitX0
+        hitY0 = k.hitY0
+        hitX1 = k.hitX1
+        hitY1 = k.hitY1
+        inRow = false
+        if (Inside(k.areaX, k.areaY, k.areaW, k.areaH) && wheel != 0 && !wheelUsed) {
+            s.offset = s.offset + 3 * lineHeight * wheel
+            wheelUsed = true
+        }
+        int most = if (s.content > k.areaH) s.content - k.areaH else 0
+        s.offset = if (s.offset < 0) 0 else if (s.offset > most) most else s.offset
+        s.offset = ScrollBar($"{k.name}#bar", k.areaX + k.areaW - kBar, k.areaY, k.areaH, s.content as long,
+                             k.areaH as long, s.offset as long) as int
+        canvas.Frame(k.areaX, k.areaY, k.areaW, k.areaH, FACE_HOVER)
+    }
+
+    // ---- menus
+
+    // A menu bar across the top of the window; Menu adds its menus, EndMenuBar ends it. Call it first in the frame.
+    public function MenuBar(ref this) {
+        barH = lineHeight + 2 * pad
+        barX = 0
+        canvas.FillRect(0, 0, canvas.width, barH, FACE)
+        canvas.FillRect(0, barH - 1, canvas.width, 1, FACE_DOWN)
+    }
+
+    // A menu of the menu bar: a click on its label opens it (and closes it again). True while it is open: then its
+    // items follow (MenuItem, MenuSeparator), and EndMenu.
+    public function Menu(ref this, string_view label) -> bool {
+        int w = TextWidth(label) + 4 * pad
+        int px = barX
+        barX = barX + w
+        bool over = InRect(px, 0, w, barH)
+        bool open = openMenu.AsStr() == label
+        if (over && pressedNow) {
+            pressedOn = string("#menu")
+            openMenu = string(if (open) "" else label)
+            open = !open
+        } else if (over && !open && openMenu.Length() > 0 && InRect(0, 0, canvas.width, barH)) {
+            openMenu = string(label)     // another menu of the bar is open: moving onto this one opens it instead
+            open = true
+        }
+        if (open || over) {
+            canvas.FillRect(px, 0, w, barH - 1, if (open) SELECTION else FACE_HOVER)
+        }
+        canvas.Text(px + 2 * pad, pad + ascent, label, FOREGROUND)
+        if (open) {
+            StartPopup(px, barH)
+        }
+        return open
+    }
+
+    // The end of the menu bar: the controls after it go below it.
+    public function EndMenuBar(ref this) {
+        if (y < barH + gap) {
+            y = barH + gap
+        }
+        x = gap
+    }
+
+    // A context menu: a right click on the control placed last opens it at the mouse. True while it is open: then its
+    // items follow (MenuItem, MenuSeparator), and EndMenu.
+    public function ContextMenu(ref this, string_view name) -> bool {
+        if (rightPressedNow && InRect(lastX, lastY, lastW, lastH) && mouseX >= hitX0 && mouseY >= hitY0 && mouseX < hitX1 && mouseY < hitY1) {
+            openMenu = string(name)
+            rightPressedNow = false
+            int px = mouseX
+            int py = mouseY
+            // kept inside the window (by the size it had when last shown; the first time by a guess)
+            int guessW = if (popupW > 0) popupW else 20 * charWidth
+            if (px + guessW > canvas.width) {
+                px = canvas.width - guessW
+            }
+            menuX = if (px < 0) 0 else px
+            menuY = py
+            popupW = guessW
+            popupH = 0
+        }
+        if (openMenu.AsStr() != name) {
+            return false
+        }
+        StartPopup(menuX, menuY)
+        return true
+    }
+
+    function StartPopup(ref this, int px, int py) {
+        menuX = px
+        menuY = py
+        itemY = py + 2
+        measuredW = 0
+        popup.Clear()
+        popupShown = true
+    }
+
+    // An item of the open menu, with the keys that do the same written on its right (`shortcut`, only shown): true on
+    // the frame it was chosen (released on with the left button); the menu closes then. A disabled item is grey.
+    public function MenuItem(ref this, string_view label, string_view shortcut = "", bool enabled = true) -> bool {
+        int h = lineHeight + 2 * pad
+        int need = 4 * pad + TextWidth(label) + (if (shortcut.length > 0) 4 * charWidth + TextWidth(shortcut) else 0)
+        if (need > measuredW) {
+            measuredW = need
+        }
+        bool hot = mouseX >= menuX && mouseX < menuX + popupW && mouseY >= itemY && mouseY < itemY + h
+        if (hot && pressedNow) {
+            pressedOn = string("#menu")
+        }
+        bool chosen = enabled && hot && releasedNow
+        popup.Add(MenuLine { label = string(label), shortcut = string(shortcut), separator = false, enabled = enabled,
+            hot = hot && enabled, y = itemY, h = h })
+        itemY = itemY + h
+        if (chosen) {
+            openMenu = string("")
+        }
+        return chosen
+    }
+
+    // A line between items of the open menu.
+    public function MenuSeparator(ref this) {
+        popup.Add(MenuLine { label = string(""), shortcut = string(""), separator = true, enabled = false, hot = false,
+            y = itemY, h = 2 * pad + 1 })
+        itemY = itemY + 2 * pad + 1
+    }
+
+    // The end of the open menu's items.
+    public function EndMenu(ref this) {
+        popupW = if (measuredW < 12 * charWidth) 12 * charWidth else measuredW
+        popupH = itemY - menuY + 2
+        if (menuY + popupH > canvas.height && openMenu.Length() > 0 && barHeightLast == 0) {
+            menuY = canvas.height - popupH       // a context menu near the bottom opens upwards next frame
+        }
+    }
+
+    function DrawPopup(ref this) {
+        if (popup.Length() == 0) {
+            return
+        }
+        canvas.NoClip()
+        int w = popupW
+        int h = popupH
+        canvas.Cover(menuX, menuY, w, h)
+        canvas.FillRect(menuX, menuY, w, h, FACE)
+        canvas.Frame(menuX, menuY, w, h, FACE_HOVER)
+        for i in 0..popup.Length() {
+            MenuLine line = popup[i].Copy()
+            if (line.separator) {
+                canvas.FillRect(menuX + pad, line.y + pad, w - 2 * pad, 1, FACE_HOVER)
+                continue
+            }
+            if (line.hot) {
+                canvas.FillRect(menuX + 1, line.y, w - 2, line.h, SELECTION)
+            }
+            unsigned int color = if (line.enabled) FOREGROUND else DIM
+            canvas.Text(menuX + 2 * pad, line.y + pad + ascent, line.label.AsStr(), color)
+            if (line.shortcut.Length() > 0) {
+                canvas.Text(menuX + w - 2 * pad - TextWidth(line.shortcut.AsStr()), line.y + pad + ascent, line.shortcut.AsStr(), DIM)
+            }
+        }
+        popup.Clear()
+    }
+
+    // ---- the status line
+
+    // A line of text along the bottom of the window. Controls with a height of 0 stop above it (from the next frame
+    // on, as long as it is drawn on every frame).
+    public function StatusLine(ref this, string_view text) {
+        int h = lineHeight + 2 * pad
+        int cx = 0
+        int cy = 0
+        int cw = 0
+        int ch = 0
+        canvas.ClipArea(ref cx, ref cy, ref cw, ref ch)
+        canvas.NoClip()
+        canvas.FillRect(0, canvas.height - h, canvas.width, h, FACE)
+        canvas.FillRect(0, canvas.height - h, canvas.width, 1, FACE_DOWN)
+        canvas.Text(2 * pad, canvas.height - h + pad + ascent, text, FOREGROUND)
+        canvas.Clip(cx, cy, cw, ch)
+        statusNow = h
+    }
+
+    // ---- the file dialog (drawn in the window; see FileDialog)
+
+    // The file dialog `dlg` laid out in the whole window (draw nothing else of the window while it is active): a list of
+    // the folder's folders and files, Up to the folder above, a name field, Open or Save, and Cancel. A double click or
+    // Enter on a folder goes into it; a click on a file puts its name in the field. Chosen once a file is chosen (its
+    // path is `dlg.path`), Cancelled once Cancel or Escape was pressed, Waiting otherwise. On Windows Start shows the
+    // system's dialog instead, and this gives its answer.
+    public function ShowFileDialog(ref this, ref FileDialog dlg) -> DialogResult {
+        if (dlg.result != DialogResult.Waiting) {
+            DialogResult r = dlg.result
+            dlg.result = DialogResult.Waiting
+            dlg.active = false
+            return r
+        }
+        if (!dlg.active) {
+            return DialogResult.Cancelled
+        }
+        if (Shortcut(window.KEY_ESCAPE, 0)) {
+            dlg.active = false
+            return DialogResult.Cancelled
+        }
+        if (dlg.fresh) {
+            SetFocus("#name")
+            dlg.fresh = false
+        }
+        Label(dlg.title.AsStr())
+        Row()
+        bool up = Button("Up")
+        Label(dlg.folder.AsStr())
+        EndRow()
+        int lineBox = lineHeight + 2 * pad + gap
+        int listH = bottom - y - 2 * lineBox - gap
+        ListAction a = ListBox("#files", dlg.entries, ref dlg.list, 0, if (listH > lineHeight) listH / lineHeight else 1)
+        Row()
+        Label("Name")
+        bool entered = TextField("#name", ref dlg.name)
+        EndRow()
+        Row()
+        bool ok = Button(if (dlg.mode == DialogMode.Save) "Save" else "Open")
+        bool cancel = Button("Cancel")
+        if (dlg.error.Length() > 0) {
+            Label(dlg.error.AsStr())
+        }
+        EndRow()
+        if (cancel) {
+            dlg.active = false
+            return DialogResult.Cancelled
+        }
+        if (up) {
+            string above = string(fs.Parent(dlg.folder.AsStr()))
+            dlg.Enter(above.AsStr())
+            return DialogResult.Waiting
+        }
+        if (a != ListAction.None && dlg.list.selected >= 0) {
+            string entry = dlg.entries[dlg.list.selected as unsigned long].Copy()
+            bool folder = text.EndsWith(entry.AsStr(), "/")
+            if (folder && a == ListAction.Opened) {
+                string next = fs.Join(dlg.folder.AsStr(), text.ByteRange(entry.AsStr(), 0, entry.Length() - 1))
+                dlg.Enter(next.AsStr())
+                return DialogResult.Waiting
+            }
+            if (!folder) {
+                dlg.name = entry.Copy()
+                if (a == ListAction.Opened) {
+                    ok = true
+                }
+            }
+        }
+        if (ok || entered) {
+            if (dlg.Accept()) {
+                dlg.active = false
+                return DialogResult.Chosen
+            }
+        }
+        return DialogResult.Waiting
+    }
+}
+
+// ---- the file dialog
+
+public enum DialogMode {
+    Open,   // choose a file that exists
+    Save    // choose a name to save as (it may exist)
+}
+
+public enum DialogResult {
+    Waiting,    // still open
+    Chosen,     // a file was chosen: FileDialog.path
+    Cancelled
+}
+
+// A file dialog the program keeps between frames: Start it, then show it with Form.ShowFileDialog on each frame until
+// that says Chosen or Cancelled. X11 has no file dialog of the system's, so there it is drawn by the form from the
+// folder's listing (okay.fs); on Windows Start shows the system's Open or Save As dialog (Display.ChooseFile) and the
+// form only gives its answer.
+public struct FileDialog {
+    public bool active
+    public DialogMode mode
+    public string title
+    public string folder       // the folder shown
+    public string name         // the name field
+    public string path         // the chosen file, once Chosen
+    public string error        // why the last choice was refused ("" none)
+    internal List<string> entries   // the folder's folders (with a '/' at the end) and files, folders first
+    internal ListState list
+    internal DialogResult result
+    internal bool fresh        // just started: the name field gets the keys
+
+    public constructor() {
+        active = false
+        mode = DialogMode.Open
+        title = string("")
+        folder = string("")
+        name = string("")
+        path = string("")
+        error = string("")
+        entries = List<string>()
+        list = ListState()
+        result = DialogResult.Waiting
+        fresh = false
+    }
+
+    // Open the dialog for window `w`: Open or Save, starting in `folder` with `name` in the name field.
+    public function Start(ref this, ref window.Display d, window.Window w, DialogMode how, string_view startFolder, string_view startName) throws window.WindowError {
+        mode = how
+        title = string(if (how == DialogMode.Save) "Save as" else "Open a file")
+        name = string(startName)
+        error = string("")
+        path = string("")
+        result = DialogResult.Waiting
+        active = true
+        fresh = true
+        if (d.HasSystemFileDialog()) {
+            string chosen = string("")
+            if (try d.ChooseFile(w, how == DialogMode.Save, title.AsStr(), startFolder, startName, ref chosen)) {
+                path = chosen
+                result = DialogResult.Chosen
+            } else {
+                result = DialogResult.Cancelled
+            }
+            return
+        }
+        Enter(startFolder)
+    }
+
+    // Show folder `f` (its listing read again).
+    public function Enter(ref this, string_view f) {
+        string where = string(if (f.length == 0) "." else f)
+        try {
+            where = try fs.Absolute(where.AsStr())
+        } catch (os.IoError e) {
+        }
+        List<string> names = List<string>()
+        try {
+            names = try fs.ListDir(where.AsStr())
+        } catch (os.IoError e) {
+            error = $"cannot read the folder {where}"
+            return
+        }
+        folder = where
+        error = string("")
+        entries.Clear()
+        List<string> files = List<string>()
+        foreach (n in names) {
+            string full = fs.Join(folder.AsStr(), n.AsStr())
+            if (fs.IsDir(full.AsStr())) {
+                entries.Add($"{n}/")
+            } else {
+                files.Add(n.Copy())
+            }
+        }
+        foreach (n in files) {
+            entries.Add(n.Copy())
+        }
+        list = ListState()
+    }
+
+    // The name field chosen (Open: an existing file; Save: any name in an existing folder); a folder is gone into.
+    internal function Accept(ref this) -> bool {
+        string_view n = text.Trim(name.AsStr())
+        if (n.length == 0) {
+            error = string("type a name, or choose a file")
+            return false
+        }
+        string full = if (fs.IsAbsolute(n)) string(n) else fs.Join(folder.AsStr(), n)
+        if (fs.IsDir(full.AsStr())) {
+            name = string("")
+            Enter(full.AsStr())
+            return false
+        }
+        if (mode == DialogMode.Open && !fs.Exists(full.AsStr())) {
+            error = $"there is no file {n}"
+            return false
+        }
+        if (mode == DialogMode.Save && !fs.IsDir(fs.Parent(full.AsStr()))) {
+            error = $"there is no folder {fs.Parent(full.AsStr())}"
+            return false
+        }
+        path = fs.Normalize(full.AsStr())
+        return true
+    }
+}
+
+// ---- the text of a TextArea
+
+// One change, for undo and redo: at byte `at`, `removed` was replaced with `inserted`; the caret and anchor before.
+struct Edit : Copying {
+    internal unsigned long at
+    internal string removed
+    internal string inserted
+    internal unsigned long caretBefore
+    internal unsigned long anchorBefore
+}
+
+// Columns a tab reaches to: the next multiple of this.
+public const long TAB_WIDTH = 4
+
+// The text a TextArea edits, and its caret, selection, scroll position and undo history; the program keeps it between
+// frames. Places in the text are byte offsets into its UTF-8 (always at the start of a character); lines end with
+// '\n'. The selection is from `anchor` to `caret` (nothing selected when they are equal).
+public struct TextEdit {
+    internal string content
+    internal List<unsigned long> starts   // where each line starts
+    public unsigned long caret
+    public unsigned long anchor
+    internal long goal          // the column Up and Down keep (-1: the caret's own)
+    public long topLine         // the first line shown
+    public long leftColumn      // the first column shown
+    internal List<Edit> undo
+    internal List<Edit> redo
+    internal bool typing        // the last change was typed text: more typing joins it as one undo step
+    internal long savedAt       // the undo depth when Saved was called (-1: that state cannot come back)
+    public bool modified        // changed since SetText or Saved
+    public unsigned long changes  // counts every change (a TextArea compares it)
+    internal bool follow        // keep the caret in view at the next draw
+
+    public constructor() {
+        content = string("")
+        starts = List<unsigned long>()
+        starts.Add(0)
+        caret = 0
+        anchor = 0
+        goal = -1
+        topLine = 0
+        leftColumn = 0
+        undo = List<Edit>()
+        redo = List<Edit>()
+        typing = false
+        savedAt = 0
+        modified = false
+        changes = 0
+        follow = false
+    }
+
+    // All the text replaced with `s` (line ends "\r\n" become "\n"); the history is cleared and it is not modified.
+    public function SetText(ref this, string_view s) {
+        content = text.Replace(s, "\r\n", "\n")
+        Index()
+        caret = 0
+        anchor = 0
+        goal = -1
+        topLine = 0
+        leftColumn = 0
+        undo.Clear()
+        redo.Clear()
+        typing = false
+        savedAt = 0
+        modified = false
+        changes++
+        follow = true
+    }
+
+    // The whole text.
+    public function Text(this) -> string_view {
+        return content.AsStr()
+    }
+
+    // The text is as saved now (modified is false until the next change).
+    public function Saved(ref this) {
+        savedAt = undo.Length() as long
+        typing = false
+        modified = false
+    }
+
+    function Index(ref this) {
+        starts.Clear()
+        starts.Add(0)
+        string_view v = content.AsStr()
+        for i in 0..v.length {
+            if (v[i] == 10) {
+                starts.Add(i + 1)
+            }
+        }
+    }
+
+    public function LineCount(this) -> unsigned long {
+        return starts.Length()
+    }
+    // Where line `line` (from 0) starts.
+    public function LineStart(this, unsigned long line) -> unsigned long {
+        return if (line < starts.Length()) starts[line] else content.Length()
+    }
+    // Where it ends (before its '\n').
+    public function LineEnd(this, unsigned long line) -> unsigned long {
+        return if (line + 1 < starts.Length()) starts[line + 1] - 1 else content.Length()
+    }
+    // Line `line` without its '\n'.
+    public function Line(this, unsigned long line) -> string_view {
+        return text.ByteRange(content.AsStr(), LineStart(line), LineEnd(line))
+    }
+    // The line the place `at` is on.
+    public function LineOf(this, unsigned long at) -> unsigned long {
+        unsigned long lo = 0
+        unsigned long hi = starts.Length()
+        while (hi - lo > 1) {
+            unsigned long mid = (lo + hi) / 2
+            if (starts[mid] <= at) {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+    public function CaretLine(this) -> unsigned long {
+        return LineOf(caret)
+    }
+    // The caret's column: the characters before it on its line.
+    public function CaretColumn(this) -> unsigned long {
+        unsigned long n = 0
+        foreach (c in text.ByteRange(content.AsStr(), LineStart(CaretLine()), caret)) {
+            n++
+        }
+        return n
+    }
+    // The column `at` is shown in (a tab reaches the next multiple of TAB_WIDTH).
+    public function VisualColumn(this, unsigned long at) -> long {
+        long col = 0
+        foreach (c in text.ByteRange(content.AsStr(), LineStart(LineOf(at)), at)) {
+            col = if (c == '\t')(col / TAB_WIDTH + 1) * TAB_WIDTH else col + 1
+        }
+        return col
+    }
+    // The place on line `line` shown nearest to column `col` (its end when the line is shorter).
+    public function AtColumn(this, unsigned long line, long col) -> unsigned long {
+        string_view v = content.AsStr()
+        unsigned long at = LineStart(line)
+        unsigned long end = LineEnd(line)
+        long now = 0
+        while (at < end) {
+            long next = if (v[at] == 9)(now / TAB_WIDTH + 1) * TAB_WIDTH else now + 1
+            if (next > col) {
+                return if (col - now > next - col) NextChar(v, at) else at
+            }
+            now = next
+            at = NextChar(v, at)
+        }
+        return end
+    }
+
+    public function HasSelection(this) -> bool {
+        return caret != anchor
+    }
+    public function SelectionStart(this) -> unsigned long {
+        return if (caret < anchor) caret else anchor
+    }
+    public function SelectionEnd(this) -> unsigned long {
+        return if (caret < anchor) anchor else caret
+    }
+    public function SelectedText(this) -> string {
+        return string(text.ByteRange(content.AsStr(), SelectionStart(), SelectionEnd()))
+    }
+    // Select from `from` to `to` (the caret goes to `to`); both are kept inside the text.
+    public function Select(ref this, unsigned long from, unsigned long to) {
+        unsigned long n = content.Length()
+        anchor = Start(if (from > n) n else from)
+        caret = Start(if (to > n) n else to)
+        goal = -1
+        typing = false
+        follow = true
+    }
+    public function SelectAll(ref this) {
+        Select(0, content.Length())
+    }
+    // The word (letters, digits and '_') around `at`, selected.
+    public function SelectWord(ref this, unsigned long at) {
+        string_view v = content.AsStr()
+        unsigned long a = at
+        unsigned long b = at
+        while (a > 0 && WordByte(v[a - 1])) {
+            a--
+        }
+        while (b < v.length && WordByte(v[b])) {
+            b++
+        }
+        Select(a, b)
+    }
+
+    // `s` in place of the selection (or at the caret), as one step of the history.
+    public function Insert(ref this, string_view s) {
+        Change(SelectionStart(), SelectionEnd(), text.Replace(s, "\r\n", "\n").AsStr(), false)
+    }
+
+    // The selection removed.
+    public function DeleteSelection(ref this) {
+        if (HasSelection()) {
+            Change(SelectionStart(), SelectionEnd(), "", false)
+        }
+    }
+
+    public function CanUndo(this) -> bool {
+        return undo.Length() > 0
+    }
+    public function CanRedo(this) -> bool {
+        return redo.Length() > 0
+    }
+
+    // The last change taken back; false when there is none.
+    public function Undo(ref this) -> bool {
+        if (undo.Length() == 0) {
+            return false
+        }
+        Edit e = undo.RemoveAt(undo.Length() - 1)
+        Splice(e.at, e.at + e.inserted.Length(), e.removed.AsStr())
+        caret = e.caretBefore
+        anchor = e.anchorBefore
+        redo.Add(e)
+        After()
+        return true
+    }
+
+    // The last change taken back by Undo made again; false when there is none.
+    public function Redo(ref this) -> bool {
+        if (redo.Length() == 0) {
+            return false
+        }
+        Edit e = redo.RemoveAt(redo.Length() - 1)
+        Splice(e.at, e.at + e.removed.Length(), e.inserted.AsStr())
+        caret = e.at + e.inserted.Length()
+        anchor = caret
+        undo.Add(e)
+        After()
+        return true
+    }
+
+    function After(ref this) {
+        typing = false
+        goal = -1
+        follow = true
+        modified = (undo.Length() as long) != savedAt
+    }
+
+    // The next place after the selection where `what` is (from the start again when none is after it), selected; false
+    // when the text has none. Without `matchCase` the letters A-Z and a-z are the same.
+    public function Find(ref this, string_view what, bool matchCase = true) -> bool {
+        if (what.length == 0) {
+            return false
+        }
+        string hay = if (matchCase) string(content.AsStr()) else text.ToLower(content.AsStr())
+        string needle = if (matchCase) string(what) else text.ToLower(what)
+        unsigned long from = SelectionEnd()
+        long at = text.Find(text.ByteRange(hay.AsStr(), from, hay.Length()), needle.AsStr())
+        if (at >= 0) {
+            at = at + (from as long)
+        } else {
+            at = text.Find(hay.AsStr(), needle.AsStr())
+        }
+        if (at < 0) {
+            return false
+        }
+        Select(at as unsigned long, (at as unsigned long) + needle.Length())
+        return true
+    }
+
+    // Replace bytes [a, b) with `s`: one step of the history (typed text joins the step before it when that was
+    // typed text ending here).
+    function Change(ref this, unsigned long a, unsigned long b, string_view s, bool typed) {
+        if (a == b && s.length == 0) {
+            return
+        }
+        string removed = string(text.ByteRange(content.AsStr(), a, b))
+        long depth = undo.Length() as long
+        if (depth < savedAt) {
+            savedAt = -1                 // the saved state was undone and is now replaced: it cannot come back
+        }
+        bool join = typed && typing && depth > 0 && depth != savedAt && removed.Length() == 0 &&
+            undo[(depth - 1) as unsigned long].removed.Length() == 0 &&
+            undo[(depth - 1) as unsigned long].at + undo[(depth - 1) as unsigned long].inserted.Length() == a
+        if (join) {
+            undo.At((depth - 1) as unsigned long).inserted.Append(s)
+        } else {
+            undo.Add(Edit { at = a, removed = removed, inserted = string(s), caretBefore = caret, anchorBefore = anchor })
+        }
+        redo.Clear()
+        Splice(a, b, s)
+        caret = a + s.length
+        anchor = caret
+        After()
+        typing = typed
+    }
+
+    function Splice(ref this, unsigned long a, unsigned long b, string_view s) {
+        string next = string("")
+        next.Reserve(content.Length() - (b - a) + s.length)
+        next.Append(text.ByteRange(content.AsStr(), 0, a))
+        next.Append(s)
+        next.Append(text.ByteRange(content.AsStr(), b, content.Length()))
+        content = next
+        Index()
+        changes++
+    }
+
+    function Start(this, unsigned long at) -> unsigned long {
+        string_view v = content.AsStr()
+        unsigned long a = at
+        while (a > 0 && a < v.length && (v[a] & 0xc0) == 0x80) {
+            a--
+        }
+        return a
+    }
+
+    // Move the caret to `at`; with `extend` the anchor stays (the selection grows), otherwise it comes along.
+    function MoveTo(ref this, unsigned long at, bool extend) {
+        caret = at
+        if (!extend) {
+            anchor = at
+        }
+        typing = false
+        follow = true
+    }
+
+    // A key pressed while the text area has the keys (see Form.TextArea for which); `page` is the number of lines a
+    // page moves. Copy and cut put the text in `copied`; paste inserts `clipboard`. True when the key was used.
+    public function Press(ref this, window.Event e, long page, string_view clipboard, ref string copied) -> bool {
+        bool shift = (e.mods & window.MOD_SHIFT) != 0
+        bool ctrl = (e.mods & window.MOD_CONTROL) != 0
+        bool alt = (e.mods & window.MOD_ALT) != 0
+        string_view v = content.AsStr()
+        unsigned long line = CaretLine()
+        unsigned int k = e.key
+        if (ctrl && !alt) {
+            unsigned int letter = Lower(k)
+            if (letter == 'a' as unsigned int) {
+                SelectAll()
+                return true
+            }
+            if (letter == 'c' as unsigned int || letter == 'x' as unsigned int) {
+                if (HasSelection()) {
+                    copied = SelectedText()
+                    if (letter == 'x' as unsigned int) {
+                        DeleteSelection()
+                    }
+                }
+                return true
+            }
+            if (letter == 'v' as unsigned int) {
+                if (clipboard.length > 0) {
+                    Insert(clipboard)
+                }
+                return true
+            }
+            if (letter == 'z' as unsigned int) {
+                if (shift) {
+                    Redo()
+                } else {
+                    Undo()
+                }
+                return true
+            }
+            if (letter == 'y' as unsigned int) {
+                Redo()
+                return true
+            }
+        }
+        if (k == window.KEY_LEFT) {
+            if (HasSelection() && !shift) {
+                MoveTo(SelectionStart(), false)
+            } else {
+                unsigned long to = if (ctrl) WordLeft(v, caret) else PrevChar(v, caret)
+                MoveTo(to, shift)
+            }
+            goal = -1
+            return true
+        }
+        if (k == window.KEY_RIGHT) {
+            if (HasSelection() && !shift) {
+                MoveTo(SelectionEnd(), false)
+            } else {
+                unsigned long to = if (ctrl) WordRight(v, caret) else NextChar(v, caret)
+                MoveTo(to, shift)
+            }
+            goal = -1
+            return true
+        }
+        if (k == window.KEY_UP || k == window.KEY_DOWN || k == window.KEY_PAGE_UP || k == window.KEY_PAGE_DOWN) {
+            long step = if (k == window.KEY_UP) -1 else if (k == window.KEY_DOWN) 1 else if (k == window.KEY_PAGE_UP) -page else page
+            if (goal < 0) {
+                goal = VisualColumn(caret)
+            }
+            long target = (line as long) + step
+            long last = (LineCount() as long) - 1
+            long keep = goal
+            if (target < 0) {
+                MoveTo(0, shift)
+            } else if (target > last) {
+                MoveTo(content.Length(), shift)
+            } else {
+                MoveTo(AtColumn(target as unsigned long, goal), shift)
+            }
+            if (k == window.KEY_PAGE_UP || k == window.KEY_PAGE_DOWN) {
+                topLine = topLine + step
+            }
+            goal = keep
+            return true
+        }
+        if (k == window.KEY_HOME) {
+            MoveTo(if (ctrl) 0 else LineStart(line), shift)
+            goal = -1
+            return true
+        }
+        if (k == window.KEY_END) {
+            MoveTo(if (ctrl) content.Length() else LineEnd(line), shift)
+            goal = -1
+            return true
+        }
+        if (k == window.KEY_BACKSPACE) {
+            if (HasSelection()) {
+                DeleteSelection()
+            } else if (caret > 0) {
+                unsigned long from = PrevChar(v, caret)
+                Change(from, caret, "", false)
+            }
+            return true
+        }
+        if (k == window.KEY_DELETE) {
+            if (HasSelection()) {
+                DeleteSelection()
+            } else if (caret < v.length) {
+                unsigned long to = NextChar(v, caret)
+                Change(caret, to, "", false)
+            }
+            return true
+        }
+        if (k == window.KEY_ENTER) {
+            // the new line starts with the spaces and tabs the caret's line starts with
+            string nl = string("\n")
+            unsigned long i = LineStart(line)
+            unsigned long upTo = SelectionStart()
+            while (i < upTo && (v[i] == 32 || v[i] == 9)) {
+                nl.PushByte(v[i])
+                i++
+            }
+            Change(SelectionStart(), SelectionEnd(), nl.AsStr(), false)
+            return true
+        }
+        if (k == window.KEY_TAB && !ctrl && !alt) {
+            Change(SelectionStart(), SelectionEnd(), "\t", true)
+            return true
+        }
+        if (e.text.Length() > 0 && !ctrl && !alt) {
+            Change(SelectionStart(), SelectionEnd(), e.text.AsStr(), true)
+            return true
+        }
+        return false
+    }
+}
+
+// ---- helpers
+
+// The next character's start after `at` (the end stays the end).
+function NextChar(string_view s, unsigned long at) -> unsigned long {
+    if (at >= s.length) {
+        return s.length
+    }
+    unsigned long n = at + 1
+    while (n < s.length && (s[n] & 0xc0) == 0x80) {
+        n++
+    }
+    return n
+}
+
+// The start of the character before `at`.
+function PrevChar(string_view s, unsigned long at) -> unsigned long {
+    if (at == 0) {
+        return 0
+    }
+    unsigned long n = at - 1
+    while (n > 0 && (s[n] & 0xc0) == 0x80) {
+        n--
+    }
+    return n
+}
+
+function WordByte(unsigned char b) -> bool {
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128
+}
+
+// Ctrl+Left: to the start of the word before `at` (over the spaces first).
+function WordLeft(string_view s, unsigned long at) -> unsigned long {
+    unsigned long a = at
+    while (a > 0 && !WordByte(s[a - 1])) {
+        a--
+    }
+    while (a > 0 && WordByte(s[a - 1])) {
+        a--
+    }
+    return a
+}
+
+// Ctrl+Right: to the end of the word after `at`.
+function WordRight(string_view s, unsigned long at) -> unsigned long {
+    unsigned long b = at
+    while (b < s.length && !WordByte(s[b])) {
+        b++
+    }
+    while (b < s.length && WordByte(s[b])) {
+        b++
+    }
+    return b
+}
+
+// A key's keysym with A-Z as a-z.
+function Lower(unsigned int key) -> unsigned int {
+    return if (key >= 65 && key <= 90) key + 32 else key
+}
+
+// The digits of n (at least 1).
+function Digits(long n) -> int {
+    int d = 1
+    long v = n
+    while (v >= 10) {
+        v = v / 10
+        d++
+    }
+    return d
+}
+
+// Columns `from` to `from + count` of a line as shown: tabs become spaces up to the next multiple of TAB_WIDTH.
+function Columns(string_view line, long from, long count) -> string {
+    string out = string("")
+    long col = 0
+    long end = from + count
+    foreach (c in line) {
+        if (col >= end) {
+            break
+        }
+        if (c == '\t') {
+            long next = (col / TAB_WIDTH + 1) * TAB_WIDTH
+            while (col < next) {
+                if (col >= from && col < end) {
+                    out.PushByte(32)
+                }
+                col++
+            }
+        } else {
+            if (col >= from) {
+                out.Append($"{c}")
+            }
+            col++
+        }
+    }
+    return out
 }
 
 // `s` without its last character (a whole UTF-8 character).
 function RemoveLastChar(ref string s) {
-    string out = string("")
-    long count = 0
-    foreach (c in s.AsStr()) {
-        count++
+    if (s.Length() > 0) {
+        s = string(text.ByteRange(s.AsStr(), 0, PrevChar(s.AsStr(), s.Length())))
     }
-    long i = 0
-    foreach (c in s.AsStr()) {
-        if (i + 1 < count) {
-            out.Append($"{c}")
-        }
-        i++
-    }
-    s = out
 }
 
 // The last `n` characters of `s`.

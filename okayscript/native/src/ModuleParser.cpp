@@ -202,13 +202,14 @@ public:
             return v;
         }
         const Token& name = Peek();
-        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug`, `panic_hook`, `object` or `freestanding`)");
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug`, `panic_hook`, `object`, `freestanding` or `hosted`)");
         Next();
         if (name.text == "release") return build_.release;
         if (name.text == "debug") return !build_.release;
         if (name.text == "panic_hook") return build_.panicHook;
         if (name.text == "object") return build_.object;
         if (name.text == "freestanding") return build_.freestanding;  // design note 123
+        if (name.text == "hosted") return build_.hosted;              // design note 60
         if (auto f = boolFlags_.find(name.text); f != boolFlags_.end()) return f->second;   // design note 157
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
@@ -223,7 +224,7 @@ public:
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
                  "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, "
-                 "`freestanding` or a top-level `const bool` of the program file (a build flag, set with `-D NAME=true`)");
+                 "`freestanding`, `hosted` or a top-level `const bool` of the program file (a build flag, set with `-D NAME=true`)");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();
@@ -894,6 +895,19 @@ private:
     // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `int[3][2]` is
     // 3 arrays of 2: the written sizes read left to right from the outside in, so `a[i][j]` has i < 3 and j < 2.
     std::unique_ptr<TypeRef> Type(bool dims = true) {
+        // `const T[]` (design note 212): a read-only slice, wherever a type is written (a result, a field, a function
+        // type's parameter, a local's type); a declaration's own `const` is read before its type, so it is not this
+        if (IsWord("const") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen) && Peek(1).line == Peek().line) {
+            const Token at = Peek();
+            Next();
+            auto inner = Type(dims);
+            if (inner->kind != TypeRef::Kind::Slice)
+                Fail("OS2002", at.line, at.column,
+                     "`const` before a type is for a slice (`const T[]`, a read-only view of items); a value of any other "
+                     "type is changed only where it is kept, which says so itself");
+            inner->readOnly = true;
+            return inner;
+        }
         Deeper deeper(*this);
         deeper.Add();
         auto ty = std::make_unique<TypeRef>();
@@ -1181,7 +1195,19 @@ private:
                     f.thisMode = p.mode;
                     Next();
                 } else {
+                    // `const T[] xs` (design note 210): a read-only slice; the function only reads its items, so a
+                    // constant array may be lent to it
+                    const bool readOnly = IsWord("const") && Peek(1).type == Tok::Ident && p.mode == ParamMode::Read;
+                    const Token constAt = Peek();
+                    if (readOnly) Next();
                     p.type = Type();
+                    if (readOnly) {
+                        if (p.type->kind != TypeRef::Kind::Slice)
+                            Fail("OS2002", constAt.line, constAt.column,
+                                 "`const` before a parameter's type is for a slice (`const T[] xs`, a read-only view of "
+                                 "items); a parameter of any other type is already read-only");
+                        p.type->readOnly = true;
+                    }
                     p.line = Peek().line;
                     p.col = Peek().column;
                     p.name = ExpectPlainIdent("a parameter name");
@@ -2409,6 +2435,17 @@ private:
         StmtP s = NewStmt(StmtKind::TryCatch, at);
         Next();  // try
         s->thenS = Block();
+        // `try { .. } finally { F }` (design note 212, the script VM's spelling): F runs however the block is left; it
+        // is `{ defer F; .. }`, so every `defer` rule holds for it (OS2183-OS2186)
+        if (IsWord("finally") && Peek(1).type == Tok::LBrace) {
+            Next();
+            StmtP fin = NewStmt(StmtKind::Defer, t_[pos_ - 1]);
+            fin->body.push_back(Block());
+            StmtP b = NewStmt(StmtKind::Block, at);
+            b->body.push_back(std::move(fin));
+            for (auto& st : s->thenS->body) b->body.push_back(std::move(st));
+            return b;
+        }
         if (!IsWord("catch")) Expected("`catch (ErrorType name) { ... }` after the `try` block");
         Next();
         Expect(Tok::LParen);
@@ -2419,6 +2456,30 @@ private:
         Expect(Tok::RParen);
         if (!Is(Tok::LBrace)) Expected("'{'");
         s->elseS = Block();
+        // `catch (A a) { .. } catch (B b) { .. }` (design note 211): one more clause per error type, kept in `body` as
+        // TryCatch nodes with declType, name and elseS (thenS empty); an error goes to the clause of its type
+        while (IsWord("catch") && Peek(1).type == Tok::LParen) {
+            StmtP c = NewStmt(StmtKind::TryCatch, Peek());
+            Next();
+            Expect(Tok::LParen);
+            c->declType = Type(false);
+            c->nameLine = Peek().line;
+            c->nameCol = Peek().column;
+            c->name = ExpectPlainIdent("a name for the error");
+            Expect(Tok::RParen);
+            if (!Is(Tok::LBrace)) Expected("'{'");
+            c->elseS = Block();
+            s->body.push_back(std::move(c));
+        }
+        if (IsWord("finally") && Peek(1).type == Tok::LBrace) {  // design note 212: `{ defer F; try .. catch .. }`
+            Next();
+            StmtP fin = NewStmt(StmtKind::Defer, t_[pos_ - 1]);
+            fin->body.push_back(Block());
+            StmtP b = NewStmt(StmtKind::Block, at);
+            b->body.push_back(std::move(fin));
+            b->body.push_back(std::move(s));
+            return b;
+        }
         return s;
     }
 

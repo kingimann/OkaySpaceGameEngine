@@ -236,7 +236,7 @@ word of the language, gives `program`). The program's `main` is always the symbo
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
 simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
-619 of the 651 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
+642 of the 674 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
 per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |
@@ -1036,7 +1036,8 @@ shapes_test.okay
 ```
 
 A test file may not have a `main` of its own, and must be a module file; a `@test` function with parameters or a result
-is refused. Not done yet: a time limit for a test that never ends; tests of other targets (`--target`); running tests
+is refused. A test may say `throws E` (since 2026-12-12, design note 211): it uses `try` like any function, and an error
+that leaves it fails the test with "the test ended with the error E.Case" at the test's own line. Not done yet: a time limit for a test that never ends; tests of other targets (`--target`); running tests
 at the same time.
 
 | Exit code | Meaning |

@@ -12,7 +12,8 @@
 #                                        installed), and the short comparison
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh), and
 #                                        okay.fs/okay.os against C++ (tests/compare/fs/run_fs_compare.sh), and the
-#                                        commands build/run/check/script (tests/commands.sh), `test` and `doc`
+#                                        commands build/run/check/script (tests/commands.sh), okay.tls and okay.https
+#                                        against real TLS (tests/tls/run_tls.sh: openssl makes a test CA), `test` and `doc`
 #                                        (tests/testcmd/run_testcmd.sh), projects, templates, `bench` and packages
 #                                        (tests/project/run_project.sh), and the programs run (native) and script
 #                                        (the VM) must agree on (tests/both/run_both.sh)
@@ -229,6 +230,7 @@ if [[ "${1:-}" == "--test" ]]; then
   bash tests/freestanding/run_freestanding.sh "$BP/okayscript" "$BP/arm64_run" || status=1  # --freestanding (note 123)
   bash tests/window/run_window.sh "$BP/okayscript" || status=1  # okay.window and its controls on a private Xvfb
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)
+  bash tests/tls/run_tls.sh "$BP/okayscript" || status=1  # okay.tls and okay.https against real TLS (design note 198)
   # wasm32 (docs/design/okayscript_wasm.md): the test programs as WebAssembly in headless Chromium, through the
   # Playwright driver this container has; skipped, and said so, where there is no node or no driver
   if command -v node > /dev/null && node -e 'require("playwright")' 2> /dev/null; then

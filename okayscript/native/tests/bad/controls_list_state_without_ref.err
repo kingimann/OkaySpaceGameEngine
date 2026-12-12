@@ -1,0 +1,1 @@
+bad/controls_list_state_without_ref.okay:7:55: error OS2048: `Form.ListBox` changes this argument: write `ref` before it

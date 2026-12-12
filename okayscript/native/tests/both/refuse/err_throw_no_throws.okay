@@ -1,0 +1,12 @@
+// `throw` in a function that does not say `throws`, outside any `try` block (OS2091, S-99).
+enum E {
+    Fail,
+}
+
+function Check(int v) {
+    if (v < 0) {
+        throw E.Fail
+    }
+}
+
+Check(1)

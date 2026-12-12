@@ -1,0 +1,9 @@
+// `extend List<T>` (T-49): native only for now; the script VM refuses it with its place (design note 213).
+extend List<T> {
+    public function Second(this) -> T {
+        return this[1]
+    }
+}
+
+List<long> xs = [4, 5, 6]
+print(xs.Second())

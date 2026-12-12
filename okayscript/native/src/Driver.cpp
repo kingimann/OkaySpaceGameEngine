@@ -494,6 +494,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         exe = okaycodegen::wasm::wasmModule(m, error, wo);
     } else {
         xo.entry = entrySymbol;
+        // A hosted program (Program::hosted, design note 60): dynamically linked with the C library. glibc 2.34 and
+        // later have dlopen in libc.so.6; older ones in libdl.so.2, which the newer ones keep as an empty library.
+        if (p->hosted) xo.needed = {"libc.so.6", "libdl.so.2"};
         exe = okaycodegen::x64::elfExecutable(m, error, xo);
     }
     if (exe.empty()) {

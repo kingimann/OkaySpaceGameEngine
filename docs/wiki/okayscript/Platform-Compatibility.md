@@ -30,7 +30,7 @@ functions a Windows program calls, used to run Windows code on Linux.
 | `windows-x64` (Windows 10/11, x86-64) | **Experimental** | runs with the kernel32 stand-ins: 203 / 45 / 281 pass (2026-12-04, after #1552); every real `.exe` is checked by `check_pe` | the same 36 programs and 11 interop programs on a GitHub Windows runner (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
 | macOS, Windows on ARM, iOS | **Planned**, parked (CLAUDE.md rule 14) | none | none |
 | Android | **Incomplete**: no Android target; ARM64 objects for an Android `.so` are written but never linked or run on a device | | none |
-| `wasm32` (WebAssembly in a browser) | **Experimental** (2026-12-12) | runs in headless Chromium: 619 of the 651 programs of `tests/both` and `tests/run` give the native output; 32 need files, sockets, processes or a deeper stack than a page has (`tests/wasm/expect_fail.txt`) | Chromium only (the headless one in our test container); not yet Firefox, Safari or a phone |
+| `wasm32` (WebAssembly in a browser) | **Experimental** (2026-12-12) | runs in headless Chromium: 642 of the 674 programs of `tests/both` and `tests/run` give the native output; 32 need files, sockets, processes or a deeper stack than a page has (`tests/wasm/expect_fail.txt`) | Chromium only (the headless one in our test container); not yet Firefox, Safari or a phone |
 
 "Experimental" here means: the code generation and the operating-system layer for the target are written and every
 test passes in the simulator or with stand-ins, and a selected set of programs runs correctly on real machines, but most
@@ -68,6 +68,8 @@ error byte for byte with the exit test's own expected files. The 36 programs:
 - `os_cmdline` (Windows command-line splitting and quoting), `os_clock`, `fs_files` (files and folders), `os_process`
   (the program starts itself with awkward arguments);
 - all 16 `thread_*` programs and a panic on another thread.
+- On branch `local/okayscript-desktop` (not merged, **not run on a real machine yet**): `window_windows`, okay.window's
+  Windows back end (a window shown, read back, sized and closed; its real-machine output is `window_windows.real.out`).
 
 Also on the real machines: the 11 C interop programs (OkayScript objects linked into C++ programs: MinGW's g++ for
 Windows, the ARM64 runner's own g++ for ARM64), and okay-cc's 509 C and C++ programs built for ARM64 (the same back
@@ -128,7 +130,10 @@ Not done or not verified on Windows (design note 20.3, 28.5, 30.7):
 | `okay.fs`: whole files, `File`, Stat, folders, rename, remove, listing | Implemented | simulator + real | stand-ins + real |
 | Threads, `okay.sync`, `threadlocal` | Implemented (16,000 runs, 0 failures) | simulator (16,000 runs, 1,000 interleavings) + real | stand-ins (16,000 runs) + real |
 | Raw system calls `sys.SyscallN` | any number | only calls in the table (OS2031 otherwise) | only calls the Windows layer does (OS2031 otherwise) |
-| `extern "C"` / `export "C"` in an executable | export: yes; extern: no (OS2040, an executable has no C library to link) | no (OS2040) | no (OS2040) |
+| `extern "C"` / `export "C"` in an executable | export: yes; extern: no in the program's own files (OS2040); a program that imports okay.dylib is hosted (dynamically linked to glibc, 2026-12-12) | no (OS2040) | no (OS2040) |
+| `okay.dylib`, `okay.crypto` in a program | yes (hosted: needs glibc and, for okay.crypto, libsodium and libcrypto installed) | no (OS2040) | yes (unverified on real Windows) |
+| `okay.tls`, `okay.https` (client and server) | yes (hosted; libssl 1.1 or 3 installed) | no (OS2040) | no (SChannel not done: NotSupported) |
+| Unix domain sockets (`net.ConnectUnix`, `ListenUnix`) | yes, with abstract names | written, not run (the simulator runs threads in turns) | written (Windows 10 1803+, paths only), not run |
 | `--emit obj` objects | Implemented (ELF) | Experimental (ELF, AAPCS64 edges, `.eh_frame`; linked with g++ on a real ARM64 runner) | Experimental (COFF, `.pdata`/`.xdata`; linked with MinGW and run on a real Windows runner) |
 | Shared libraries from objects | tested (`g++ -shared`, 11 programs) | not linked or run | DLLs not tested |
 | Unwind tables in programs (gdb, perf) | yes | yes | no |

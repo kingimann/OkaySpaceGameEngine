@@ -77,6 +77,12 @@ struct ExecutableOptions {
     // initializers and then this function instead of main, with no arguments and no system call at all; if it returns,
     // the finalizers run and the start code then loops for ever (there is no operating system to end the process).
     std::string entry;
+    // A hosted program (OkayScript's linux-x64 programs that load libraries, design note 60): not empty, these shared
+    // libraries (DT_NEEDED, "libc.so.6") are loaded with the program by the system's loader (PT_INTERP `interpreter`),
+    // the start code goes through the C library's own start (__libc_start_main), and the C functions the code calls
+    // (Image::imports) are bound when the program is loaded (DF_BIND_NOW). x86-64 only. Empty: a static program, as before.
+    std::vector<std::string> needed;
+    std::string interpreter = "/lib64/ld-linux-x86-64.so.2";
 };
 
 // The executable of an Image whose code and data are laid out and resolved (resolveAll), for its machine (im.arch),

@@ -1,0 +1,21 @@
+module struct_view_from_object
+
+// A struct that holds a view (a string_view) made from a class object's string is still refused (OS2156): the object's
+// holders can change the string.
+class Site {
+    public string name
+}
+struct Label {
+    public string_view text
+    public long n
+}
+
+function LabelOf(Site s) -> Label {
+    return Label { text = s.name.AsStr(), n = 1 }
+}
+
+function main() {
+    var site = Site()
+    Label l = LabelOf(site)
+    print(l.n)
+}

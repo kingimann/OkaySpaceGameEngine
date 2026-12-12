@@ -468,15 +468,12 @@ fought).
   centres: read at the de-jittered points they are bilinear mixes, the box narrows and clips the history of thin things
   (a 1-pixel line settled at 0.84 of its 16-sample brightness instead of 1.0, the courtyard's clear coat lost 11 levels).
   The thin line also checks the de-jitter's sign: undone the wrong way in y it settles at 0.89 (and fails 7 other checks).
-  **The WARP flip (PR 1720, 2026-12-12):** on Direct3D 11 (WARP) the courtyard's traced mirror image of the sail read 15
-  instead of 27 (`okay_renderer_gl`'s combination step). Not TAA and not a sign or origin error: it was 14 without
-  anti-aliasing and 15 with TAA reading its own texel, and WARP's still-edge, fast-turn and thin-line figures matched
-  OpenGL's to the decimal. A probe that drew the courtyard afresh at points through the run read about 27 or about 15 from
-  one point to the next with the same ray-tracing state, so it followed how many frames ran before (which pair of a
-  frame-to-frame alternation it started on), and the other traced checks that failed in those runs (the denoise at frame
-  11, the glossy reflection, a see-through shadow) moved with it. After main's #1766 (level of detail), which reworked
-  RestartHistory and the per-frame sequence and per-camera state, every probe read 26 to 31 in every variant and the job
-  passed: #1766's reset of that state likely fixed it (not confirmed: the alternating state was not found by name).
+  **Traced reflections that come and go on Direct3D 11 (open; found with PR 1720, 2026-12-12):** on WARP the traced
+  reflections in `okay_renderer_gl` (the courtyard's mirror image of the sail, the traced water's red block) are lost or
+  kept depending on what the run drew before, while OpenGL keeps them. Not TAA and not this change's engine code: a
+  bisect against main found that main's engine fails the water too once the fast-turn check runs before it, and that
+  neither the anti-aliasing mode, the camera, the frame size, ray tracing in that block, the mesh content nor the frame
+  count is the cause. The fast-turn check therefore runs after the traced water step; the cause has an issue of its own.
   Before, a still edge changed by 10.1 grey levels a
   frame and, in a fast turn (about 15 pixels a frame, the editor at 12 FPS) where little history is kept, each frame's
   error changed by 110 a frame against 71 without anti-aliasing: TAA made edges flicker more than none. Now 4.9 and 68

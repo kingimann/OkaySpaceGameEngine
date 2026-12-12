@@ -28,6 +28,96 @@ export class OkayExit extends Error {
   }
 }
 
+// What okay.web's Run throws to leave main and keep the program running for its handlers.
+export class OkayRunning extends Error {
+  constructor() {
+    super("running");
+  }
+}
+
+// The functions okay.web (okayscript/okay/web.okay) imports: the page's elements, events, timers, storage and console.
+// Text comes in as an address and a length (UTF-8); text going back is held here until the program takes it
+// (okay_web_take) after learning its length. Elements are small numbers standing for the page's objects (0: none).
+// From the WHATWG DOM and HTML Living Standards. `m` gives memory access and calls the program's handlers.
+function webImports(m) {
+  const objects = [null];  // number -> the page's object
+  let pending = new Uint8Array(0);
+  const encoder = new TextEncoder();
+  const keep = (obj) => {
+    if (!obj) return 0;
+    objects.push(obj);
+    return objects.length - 1;
+  };
+  const el = (id) => objects[id] || null;
+  const give = (text) => {  // text for the program: its length now, its bytes at okay_web_take
+    if (text === null || text === undefined) return -1n;
+    pending = encoder.encode(String(text));
+    return BigInt(pending.length);
+  };
+  const str = (at, length) => m.readString(at, length);
+  return {
+    okay_web_body: () => keep(document.body),
+    okay_web_find: (at, n) => keep(document.querySelector(str(at, n))),
+    okay_web_by_id: (at, n) => keep(document.getElementById(str(at, n))),
+    okay_web_make: (at, n) => keep(document.createElement(str(at, n))),
+    okay_web_append: (parent, child) => { if (el(parent) && el(child)) el(parent).appendChild(el(child)); },
+    okay_web_remove: (id) => { if (el(id)) el(id).remove(); },
+    okay_web_release: (id) => { if (id > 0 && id < objects.length) objects[id] = null; },
+    okay_web_set_text: (id, at, n) => { if (el(id)) el(id).textContent = str(at, n); },
+    okay_web_text: (id) => give(el(id) ? el(id).textContent : null),
+    okay_web_set_attribute: (id, a, an, b, bn) => { if (el(id)) el(id).setAttribute(str(a, an), str(b, bn)); },
+    okay_web_attribute: (id, at, n) => give(el(id) ? el(id).getAttribute(str(at, n)) : null),
+    okay_web_remove_attribute: (id, at, n) => { if (el(id)) el(id).removeAttribute(str(at, n)); },
+    okay_web_set_style: (id, a, an, b, bn) => { if (el(id)) el(id).style.setProperty(str(a, an), str(b, bn)); },
+    okay_web_class: (id, at, n, change) => {
+      const e = el(id);
+      if (!e) return 0;
+      const name = str(at, n);
+      if (change > 0) e.classList.add(name);
+      else if (change < 0) e.classList.remove(name);
+      return e.classList.contains(name) ? 1 : 0;
+    },
+    okay_web_value: (id) => give(el(id) && "value" in el(id) ? el(id).value : null),
+    okay_web_set_value: (id, at, n) => { if (el(id) && "value" in el(id)) el(id).value = str(at, n); },
+    okay_web_focus: (id) => { if (el(id)) el(id).focus(); },
+    okay_web_on: (id, at, n, code, env) => {
+      if (el(id)) el(id).addEventListener(str(at, n), (event) => m.callHandler(code, env, event));
+    },
+    okay_web_after: (ms, code, env) => { setTimeout(() => m.callHandler(code, env), ms); },
+    okay_web_each_frame: (code, env) => {
+      const frame = () => {
+        if (m.callHandler(code, env)) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    },
+    okay_web_title: () => give(document.title),
+    okay_web_set_title: (at, n) => { document.title = str(at, n); },
+    okay_web_store: (a, an, b, bn) => {
+      try {
+        localStorage.setItem(str(a, an), str(b, bn));
+        return 1;
+      } catch (err) {
+        return 0;  // full, or storage turned off
+      }
+    },
+    okay_web_stored: (at, n) => {
+      try {
+        return give(localStorage.getItem(str(at, n)));
+      } catch (err) {
+        return -1n;
+      }
+    },
+    okay_web_forget: (at, n) => { try { localStorage.removeItem(str(at, n)); } catch (err) { /* turned off */ } },
+    okay_web_log: (at, n) => { console.log(str(at, n)); },
+    okay_web_now: () => performance.now(),
+    okay_web_take: (at) => { m.bytesAt(at, pending.length).set(pending); pending = new Uint8Array(0); },
+    okay_web_run: () => { throw new OkayRunning(); },
+    okay_web_event_target: () => keep(m.currentEvent() ? m.currentEvent().target : null),
+    okay_web_event_key: () => give(m.currentEvent() && typeof m.currentEvent().key === "string" ? m.currentEvent().key : ""),
+    okay_web_prevent_default: () => { if (m.currentEvent()) m.currentEvent().preventDefault(); },
+  };
+}
+
 function lineWriter(write) {
   // Bytes to text as UTF-8, a line at a time (a character split over two writes is kept until its end comes).
   const decoder = new TextDecoder("utf-8");
@@ -60,7 +150,8 @@ async function compileSource(source) {
 // Loads the module and returns { exports, memory, run(), ... } without running main. Options: stdout and stderr
 // (functions given each line of text), output (fd, bytes) for every write as it comes, args (the program's arguments,
 // [0] its name; default ["okayscript"]), env (an object of environment variables; default none), stdin (n: bytes, for
-// reads of standard input), imports (JavaScript functions for the program's `extern "C"` declarations).
+// reads of standard input), imports (JavaScript functions for the program's `extern "C"` declarations), onExit (code:
+// called when a handler of a program still running after okay.web's Run ends it).
 export async function loadOkayScript(source, options = {}) {
   const stdout = lineWriter(options.stdout || ((t) => console.log(t.replace(/\n$/, ""))));
   const stderr = lineWriter(options.stderr || ((t) => console.error(t.replace(/\n$/, ""))));
@@ -69,7 +160,9 @@ export async function loadOkayScript(source, options = {}) {
   let heapNext = 0;  // where the next mmap starts: the end of memory when the module starts
 
   const view = () => new DataView(memory.buffer);
-  const bytesAt = (at, length) => new Uint8Array(memory.buffer, Number(at), Number(length));
+  // an address from the module: a BigInt (64-bit) or a number (32-bit, read as unsigned)
+  const addr = (at) => (typeof at === "bigint" ? Number(at) : at >>> 0);
+  const bytesAt = (at, length) => new Uint8Array(memory.buffer, addr(at), Number(length));
 
   function write(fd, at, length) {
     if (fd !== 1n && fd !== 2n) return EBADF;
@@ -197,7 +290,43 @@ export async function loadOkayScript(source, options = {}) {
     }
   }
 
-  const env = { syscall };
+  // the program's handlers (okay.web): a function value is two words, its code (a table index) and its captures; a
+  // `() => void` takes the captures as its one integer argument, and every call through the table has the module's
+  // one type for such calls (its .length arguments, 64-bit), so the rest are 0. False once the program has ended.
+  let ended = null;
+  let event = null;  // the event a handler of okay.web's On is running for
+  function callHandler(code, env, ev = null) {
+    if (ended !== null) return false;
+    const outer = event;
+    event = ev;
+    const fn = instance.exports.__okay_table.get(Number(code));
+    const args = new Array(fn.length).fill(0n);
+    if (args.length > 0) args[0] = BigInt(env);
+    try {
+      fn(...args);
+      return true;
+    } catch (err) {
+      if (err instanceof OkayExit) {
+        ended = err.code;
+        if (options.onExit) options.onExit(err.code);
+        return false;
+      }
+      throw err;
+    } finally {
+      event = outer;
+      stdout.flush();
+      stderr.flush();
+    }
+  }
+  const env = {
+    syscall,
+    ...webImports({
+      readString: (at, length) => new TextDecoder("utf-8").decode(bytesAt(at, length)),
+      bytesAt,
+      callHandler,
+      currentEvent: () => event,
+    }),
+  };
   // JavaScript functions the program declares with `extern "C"` (by their names)
   for (const [name, fn] of Object.entries(options.imports || {})) env[name] = fn;
   for (const imp of WebAssembly.Module.imports(module)) {
@@ -207,7 +336,8 @@ export async function loadOkayScript(source, options = {}) {
       };
     }
   }
-  const instance = await WebAssembly.instantiate(module, { env });
+  let instance = null;
+  instance = await WebAssembly.instantiate(module, { env });
   memory = instance.exports.memory;
 
   function guard(fn) {
@@ -230,13 +360,18 @@ export async function loadOkayScript(source, options = {}) {
     instance,
     memory,
     exports,
-    // main: the exit code (0 when main returns normally, 70 after a panic)
+    // main: the exit code (0 when main returns normally, 70 after a panic), or null when main called okay.web's Run
+    // and the program goes on running for its handlers (options.onExit(code) is called if one of them ends it)
     run() {
       try {
         guard(instance.exports._start)(...processArgs());
         return 0;
       } catch (err) {
-        if (err instanceof OkayExit) return err.code;
+        if (err instanceof OkayRunning) return null;
+        if (err instanceof OkayExit) {
+          ended = err.code;
+          return err.code;
+        }
         throw err;
       }
     },

@@ -493,7 +493,7 @@ public:
             ms.file = static_cast<int>(i);
             mods.push_back(ms);
         }
-        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { LoaderNeedsC(*P.files[i]); });
+        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ImportsTheTargetLacks(*P.files[i]); });
         // Design note 117: each pass over the declarations goes on after a mistake in one item (Item); the next pass
         // runs only when this one found none (PassEnd), since it builds on what this one made.
         for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
@@ -2746,7 +2746,15 @@ private:
     // okay.dylib (design note 60) loads libraries with the system's loader: kernel32's LoadLibraryW on Windows, the C
     // library's dlopen on Linux. A Linux program OkayScript writes has no C library (it is static, design note 8), so
     // there okay.dylib is for objects (`--emit obj`) linked into a C or C++ program; the import says so, at its line.
-    void LoaderNeedsC(const ModuleFile& file) {
+    // Library modules a target cannot have, refused at the import: okay.web is the web page of a wasm32 program
+    // (OS2265); okay.dylib needs a system loader (below).
+    void ImportsTheTargetLacks(const ModuleFile& file) {
+        if (target != native::Target::Wasm32)
+            for (const ImportDecl& im : file.imports)
+                if (im.path == "okay.web")
+                    Fail("OS2265", im.line, im.col,
+                         "okay.web is the web page a program built with `--target wasm32` runs in; this build is for " +
+                             std::string(TargetName(target)) + " (docs/design/okayscript_wasm.md)");
         if (target == native::Target::WindowsX64 || P.objectMode) return;
         for (const ImportDecl& im : file.imports)
             if (im.path == "okay.dylib")

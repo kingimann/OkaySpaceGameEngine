@@ -29,7 +29,10 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | Threads (okay.thread, okay.sync waits) | Not implemented | Needs shared memory, Web Workers and wasm atomics; 51 test programs wait on it |
 | SIMD vectors (`f32x4`, `i8x16` ...) | Tested and functional | wasm SIMD128; what it lacks (8-bit multiply, 64-bit minimum, maximum and unsigned compares, 64-bit conversions) is done lane by lane, as on x86-64 for what SSE2 lacks; the four SIMD test programs and `raster_bench` give the native output |
 | Random numbers from the browser (`crypto.getRandomValues`) | Not implemented | okay.random needs a seed from the program today, as on native |
-| DOM, browser storage, fetch | Not implemented | Step 5 below |
+| The page: DOM elements, events, timers, frame calls (`okay.web`) | Tested and functional | Section 5a; one page test in headless Chromium (clicks, typing, a timer, frame calls, classes, the title) |
+| Browser storage (`localStorage` through `okay.web`) | Tested and functional | Text under a key; the page test reads it back |
+| fetch, WebSockets, IndexedDB | Not implemented | fetch needs async mapped to promises first |
+| A reference website or web application (mandate section 16) | Not implemented | The page test is a small counter, not a reference application |
 | Tree shaking | Partially implemented | Unreached functions are dropped (the native executable's pruning, with the exports as roots); unreached data is not yet |
 | Size and speed measured | Tested and functional | Section 7: modules about 60% of the native size; about 1.2x to 5x the native time, 1.8x in the middle |
 
@@ -99,6 +102,23 @@ more than six parameters and C's `...`. The back end makes the JavaScript-facing
 to and from the IR's form. Tested by `tests/wasm/interop/` (calls both ways, 32- and 64-bit numbers, floats, bool, a
 callback from an export into JavaScript).
 
+## 5a. The page (`okay.web`)
+
+`okayscript/okay/web.okay`, for `--target wasm32` only (OS2265 refuses the import elsewhere). Each function is a
+JavaScript function of the loader (`okay_web_*`, `webImports` in the loader) that the module imports like any
+`extern "C"`; text goes in as an address and a length and comes back in two steps (the loader says its length, the
+library allocates and asks for the bytes). An element is a small number the loader maps to the page's object.
+
+A handler is a `() => void` given with `own`: its two words (code, captures) are moved to a heap block that is never
+freed, and the loader calls it through the module's table (the code word is the table index; a `() => void` takes its
+captures as its one integer argument; the other arguments of the table's one call type are 0). `web.Run()` throws a
+JavaScript value the loader's `run()` catches: main ends there without its cleanup (which would free what the
+handlers use), and `run()` gives `null`. A panic or exit in a handler ends the program; the loader stops calling
+handlers and tells `options.onExit`.
+
+Not yet: events with their details (the key pressed, the mouse position), removing a handler, fetch and WebSockets
+(need async as promises), drawing (canvas, WebGL), forms beyond `Value`.
+
 ## 6. Tests
 
 - `okayscript/native/tests/wasm/run_wasm.sh <okayscript> <check_wasm>`: builds every program of `tests/both/agree`,
@@ -111,6 +131,8 @@ callback from an export into JavaScript).
   loop with two ways in (the dispatch loop), a switch whose index wraps, the branch-free select, and every bit
   operation and overflow test (signed, unsigned, both rotate widths) against the IR's own constant folding (`foldBit`).
 - `tests/wasm/interop/run_interop.js`: the JavaScript interop test.
+- `tests/wasm/web/run_web.js`: `okay.web` on a page: three clicks, typing into a field, a timer, frame calls, a class,
+  the title and the page's storage, all checked in the DOM after the program set them up and called `web.Run()`.
 - `okayscript/native/build.sh --test` runs both when `node` and the Playwright driver are there, and says it skipped
   them otherwise.
 
@@ -155,7 +177,8 @@ target (rule 2b) is for native code and is not changed by this target.
 1. Threads: shared memory, wasm atomics and Web Workers (okay.thread, okay.sync, okay.async's workers).
 2. Random numbers from `crypto.getRandomValues` (a GETRANDOM system call in the one table, also for Linux and Windows).
 3. Strings, arrays and structs across the JavaScript boundary (copies through memory), then async/await as promises.
-4. DOM bindings (our own names, from the WHATWG DOM specification), browser storage, fetch.
+4. Events with their details, fetch and WebSockets (after async as promises), drawing (canvas), and a reference
+   website and web application (mandate section 16).
 5. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose
    target is known, tree shaking of data.
 6. A stack trace of OkayScript frames on a panic (a trace table for wasm32).

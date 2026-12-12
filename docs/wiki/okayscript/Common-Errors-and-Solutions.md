@@ -228,6 +228,7 @@ program. Codes not in this list are not used.
 | OS2262 | a `const assert` that is false, or whose condition is not known while compiling | `const assert failed: LIMIT must be a multiple of 8`; `const assert failed: Small takes values of at most 8 bytes (in Small<Big>)`; `` `const assert` is checked while compiling, and `n` is a variable: its value is only known when the program runs (use constants, or `if` and `panic`)`` |
 | OS2263 | something done through a `ptr<void>` that needs the pointed-at type: `*p`, `p[i]`, `p[a..b]`, `p + n`, `q - p` | ``reading or writing through it (`*p`) needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)`` |
 | OS2264 | an `export "C"` or `extern "C"` function on wasm32 whose parameter or result is not one value (a struct, array, string or class object), or that takes more than six parameters or C's `...` | `on wasm32 only numbers, bool, char, plain enums and pointers cross to JavaScript, one value each (Point does not); pass a ptr<T> and read the memory` |
+| OS2265 | `import okay.web` in a build for a target other than wasm32 (the module is the web page a browser program runs in) | `okay.web is the web page a program built with --target wasm32 runs in; this build is for linux-x64` |
 
 ## Warnings
 

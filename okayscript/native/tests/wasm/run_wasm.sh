@@ -3,8 +3,8 @@
 # `okayscript build --target wasm32`, every module checked by our own validator (check_wasm), then all of them run in
 # the pre-installed headless Chromium (browser_run.js) and their output compared with what the native programs print.
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
-# Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm) and the
-# JavaScript interop test (interop/).
+# Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
+# JavaScript interop test (interop/) and the okay.web page test (web/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
 # is the wasm32 answer where the target shows, as build_values prints os and arch), and panic/ of both/ (exit 70, the
 # output without its "  at" lines = .out).
@@ -120,6 +120,16 @@ if [[ -z "$FILTER" || "interop" == *"$FILTER"* ]]; then
     pass=$((pass + 1))
   else
     echo "FAIL wasm interop/numbers: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# okay.web on a page (web/): clicks, typing, a timer, frame calls, the title, the page's storage
+if [[ -z "$FILTER" || "web" == *"$FILTER"* ]]; then
+  if (cd "$HERE/web" && "$OK" build --target wasm32 counter.okay -o "$W/counter.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/counter.wasm" > /dev/null &&
+     timeout 300 node "$HERE/web/run_web.js" "$W/counter.js" "$W/counter.wasm" "$HERE/web/counter.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm web/counter: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"

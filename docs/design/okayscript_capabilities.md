@@ -100,27 +100,34 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 
 ## 2. Desktop applications (section 2)
 
-No OkayScript program can open a window today: on Windows a program may import only kernel32 functions (`src/Check.cpp`,
-OS2040), on Linux the X11 protocol needs a Unix domain socket (**systems**). OkayUI exists in C++ with a software painter
-(`okayui/src/OkayUI.cpp`, `okayui/soft/OkayUI_SoftPainter.cpp`).
+Before this work no OkayScript program could open a window. Now `okay.window` and `okay.window.controls` (branch
+`local/okayscript-domains`, not merged) open windows on Linux through our own X11 protocol code, without OkayEngine,
+tested against a private Xvfb display by `okayscript/native/tests/window/run_window.sh` (6 checks: events, controls,
+four bad display names, a refused and an accepted MIT-MAGIC-COOKIE-1) plus `tests/run/window_canvas.okay` (linux-x64,
+the ARM64 simulator, the Windows stand-ins) and `tests/bad/window_open_without_try.okay`,
+`tests/bad/controls_field_without_ref.okay`. Not yet: Windows (a program reaches kernel32 only; user32/gdi32 next), macOS
+(parked), Wayland, a local X server through its Unix socket (Unix sockets: **systems**). OkayUI stays the C++ toolkit of
+the engine's tools; `okay.window.controls` is the programs' side, in OkayScript, until a program can call OkayUI (a C
+library call from a program: **systems**) and the two can be compared.
 
 | Capability | Status | Evidence | Note |
 |---|---|---|---|
-| Windows and application management | Not implemented | `src/Check.cpp` (OS2040: kernel32 only) | phase 3 |
-| Buttons, text fields, menus, UI controls | Not implemented (for programs) | OkayUI in C++: `okayui/src/OkayUI_Basic.cpp`, `OkayUI_Menus.cpp` | phase 3 |
-| Responsive layouts | Partially implemented | `engine:ui/layout.okay` (engine UI layout, compiled into the engine) | not usable from a program |
+| Windows and application management | Partially implemented | `okay/window.okay`: open, title, place and size, close, Close/Resize/Redraw/focus events; `tests/window/events.okay` | Linux X11 only |
+| Buttons, text fields, menus, UI controls | Partially implemented | `okay/window/controls.okay`: label, button, check box, one-line text field; `tests/window/controls.okay` | no menus, lists, scroll areas, text selection |
+| Responsive layouts | Partially implemented | `okay.window.controls` rows and fields that reach the window's edge, `Resize` events | no grid or constraints |
 | File and folder dialogs | Not implemented | - | |
 | Notifications | Not implemented | - | |
 | System tray applications | Not implemented | - | |
-| Clipboard access | Not implemented | - | |
+| Clipboard access | Partially implemented | `Display.SetClipboard`, `Display.Clipboard` (ICCCM CLIPBOARD, UTF-8), tested through the server in `tests/window/events.okay` | Linux X11 only |
 | Drag and drop | Not implemented (for programs) | OkayUI C++: `okayui/src/OkayUI_DragDrop.cpp` | |
 | Printing | Not implemented | - | |
 | Accessibility | Not implemented | - | |
-| Multiple windows | Not implemented | - | |
-| Hardware-accelerated graphics | Not implemented (for programs) | OkayRenderer is C++ (bgfx) | |
+| Multiple windows | Partially implemented | several windows on one `Display`, events say which (`tests/window/events.okay`) | Linux X11 only |
+| Hardware-accelerated graphics | Not implemented (for programs) | `okay.window` draws with the CPU and sends pixels; OkayRenderer is C++ (bgfx) | |
 | Native operating system integration | Partially implemented | `okay/os.okay`, `okay/process.okay`, `okay/fs.okay` (files, processes, environment) | no shell integration, registry, desktop files |
 | Application packaging and installers | Not implemented (for programs) | OkayInstaller is C++ (`docs/engine/okayinstaller_plan.md`) | |
 | Automatic application updates | Not implemented (for programs) | the launcher's updater is C++ | |
+| Simulated input for UI tests and automation | Tested and functional (Linux X11) | `Display.SimulateKey/Move/Button`, `RequestClose` over XTEST; `tests/window/`; `Unsupported` without XTEST | not in the owner's list; added because the tests need it |
 
 ## 3. Mobile applications (section 3)
 
@@ -335,7 +342,7 @@ section: In progress (other session) — **db**.
 |---|---|---|---|
 | Create / run / test / build / publish: websites | Not implemented | - | **web** |
 | ... web applications | Not implemented | - | **web** |
-| ... desktop applications | Not implemented | - | phase 3 |
+| ... desktop applications | Partially implemented | `okay.window` and its controls build and run a windowed program on Linux (this branch) | no template or packaging; Windows next |
 | ... mobile applications | Not implemented | - | phase 5 |
 | ... games | Partially implemented | the engine's editor creates game projects (C++) | |
 | ... dedicated servers | Not implemented | - | |
@@ -403,7 +410,7 @@ section: In progress (other session) — **db**.
 |---|---|---|
 | A complete website | Not implemented | **web** |
 | A full-stack web application | Not implemented | **web**, a database client |
-| A desktop text editor | Not implemented | phase 3 (window and OkayUI) |
+| A desktop text editor | Not implemented | phase 3: `okay.window` exists (Linux); needs a multi-line text control, file dialogs |
 | An Android application | Not implemented | phase 5 (android-arm64) |
 | An iOS application | Not implemented | macOS/iOS un-parked (rule 14) |
 | A multiplayer game | Partially implemented | the engine's sample games use scripts; no standalone one |
@@ -438,12 +445,12 @@ Counted by row (sections 1 to 16): see the table below; recount when rows move.
 
 | Status | Rows |
 |---|---|
-| Not implemented | 125 |
-| Partially implemented | 50 |
+| Not implemented | 120 |
+| Partially implemented | 55 |
 | Implemented but untested | 23 |
-| Tested and functional | 51 |
+| Tested and functional | 52 |
 | Production-ready | 0 |
-| total | 249 |
+| total | 250 |
 
 
 ## Roadmap (dependency-aware phases)

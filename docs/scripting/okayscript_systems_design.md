@@ -13482,3 +13482,27 @@ an owner decision (natively a `Map<string_view, V>` or `string("key")`).
 
 **Written from, and IP.** Written from our own `okay.collections` List and the VM's list code, in our own words.
 **Possible IP conflicts:** none found.
+
+## 215. A text literal as a `Map<string, V>`'s key in compiled programs (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-53 (work order step 9). The owner's decision (2026-12-12, through the coordinator): scripts
+are not broken; the compiled side moves toward them. In `okayscript script`, `m["key"]`, `m.Has("a")` and
+`m.Set("c", 3)` on a `Map<string, V>` worked; natively the literal is a `string_view` and each was "expected string,
+found string_view" (OS2002).
+
+**What changed.** When a call of a `Map`'s method (from `okay.collections`, the index operator's `Get`/`At` included)
+is given a text literal where a `string` is wanted (a key, or a value of `Map<string, string>`), the checker makes the
+argument `string("..")` before checking it (`Args`, `IsMapStruct`), so the program reads as written in a script. Only a
+literal: a `string_view` variable is still refused (a view would need a copy the program did not ask for), and the
+message stays. Nothing else changes: a program that compiled before compiles to the same code.
+
+**Speed.** The literal's `string` is made for the call, as `string("..")` written by hand would be; no benchmark uses a
+text-keyed `Map<string, V>` with literal keys (the benchmark check passes unchanged). A lookup that does not allocate (a
+`string_view` key against `string` keys) needs `Map` to compare a view with its keys; left for later.
+
+**Not changed:** `m[k] = v` for a missing key adds it in the VM and panics natively (`At` on a missing key); `m.Get(k)`
+gives `V` natively and the VM's own value; both are separate rows.
+
+**Tests.** `both/agree/map_text_keys`; `bad/map_key_view_variable`.
+
+**Written from, and IP.** Written from our own checker and `okay.collections`. **Possible IP conflicts:** none found.

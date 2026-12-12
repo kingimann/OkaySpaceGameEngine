@@ -650,7 +650,7 @@ List<long>", natively OS2002). Since design note 135 a variable given a new list
 parameter (`(List<long> ys) =>`) and a static field keep and check their item type as well, and a list with no item
 type yet given to a `List<long>` parameter is copied for the parameter, so the caller's own list keeps no new type.
 Still different there (design note 126.3): `var xs = [1, 2]` is a growable list in the VM and a fixed array natively; `m[k] = v` adds a missing key in the VM
-and panics natively; `Map<string, V>` natively wants `string` keys (write `Map<string_view, V>`).
+and panics natively (use `m.Set(k, v)` on both sides). A text literal given to a `Map<string, V>`'s method (`m.Has("a")`, `m.Set("c", 3)`, `m["c"]`) is made into the `string` the map wants on both sides since 2026-12-12 (design note 215); natively a `string_view` variable is still refused there (write `string(k)`, or use a `Map<string_view, V>`).
 
 ## Sorting
 

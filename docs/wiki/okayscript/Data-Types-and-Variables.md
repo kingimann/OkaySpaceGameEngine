@@ -159,8 +159,11 @@ print(h *% 3)
 
 ### Checked and saturating arithmetic
 
-Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); the script VM does
-not have it.
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); in `okayscript script`
+too, with the same answers: the Checked and Saturating functions since design note 230, the Overflows tests,
+`MinValue<T>()`, `MaxValue<T>()` and `Narrow<To>(x)` since design note 240 (2026-12-12). A script does not read a type
+argument of two words (`MaxValue<unsigned char>()`), and works out T from the arguments only (natively a literal also
+takes the type the result goes to).
 
 When a result that does not fit is something the program must handle, not a bug to stop on, okay.math has functions
 that neither panic nor wrap, in any build, for every integer type:

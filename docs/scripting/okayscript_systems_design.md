@@ -14260,3 +14260,31 @@ argument of two words (`Atomic<unsigned char>`) is not read by the script reader
 under `okayscript script` (checked by hand).
 
 **Written from, and IP.** Our own okay/sync.okay. **Possible IP conflicts:** none found.
+
+## 240. Work order step 10 checked again; okay.math's overflow tests, MinValue, MaxValue and Narrow in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` work order step 10 (library gaps), T-13, T-14, M-22, Q-17, L-76. Step 10's state said "Left:
+channel select, Semaphore/Barrier, dates, Base64/hex/URL and CRC in `okay.*`, HTTP client". Each was looked up in the
+library and its tests: `sync.Select` (`run/thread_channel_select`), Semaphore and Barrier (`run/thread_semaphore_barrier`),
+`okay.time` with time zones (L-11, L-12), `okay.base64`, okay.text's hex and percent-encoding, `okay.checksum` (L-93,
+L-97), compression (L-96) and `okay.http` (L-84) are all there, so the step is done natively; its row now says so. Q-17
+still said "Missing" for Condition, Once, WaitGroup, Semaphore, Barrier and RwLock, which L-76 records as there: the
+row points at L-76 now, and L-76's "no Semaphore or Barrier" is gone.
+
+**What changed in scripts.** T-13, T-14 and M-22 still said "the VM has none"; design note 230 had put CheckedAdd ..
+CheckedDiv and SaturatingAdd .. SaturatingMul in `okayscript script`, but `math.AddOverflows`, `SubOverflows`,
+`MulOverflows`, `DivOverflows`, `MinValue<T>()`, `MaxValue<T>()` and `Narrow<To>(x)` stopped a script ("not in okay.math
+(in the script VM)"). They are in StdlibModules.cpp now: the Overflows tests are the same overflow test the Checked
+functions use (a divisor of 0 overflows, as natively), MinValue and MaxValue give the type's ends with its type, and
+Narrow gives `Has(x)` as To or None, never the low bits. The type written comes as the call's first argument.
+
+**Not done.** A script works out T from the arguments only: natively a literal argument also takes the type the result
+goes to (`long? a = math.CheckedAdd(9223372036854775807, 1)` is a long sum natively; in a script the two literals make
+it an int sum, which overflows, so both give None here, by chance), and two literals that do not fit int are OS2003
+natively and computed as int in a script (`SaturatingAdd(9223372036854775807, 5)`). A type argument of two words
+(`MaxValue<unsigned char>()`, `sync.Atomic<unsigned char>`) is not read by the script reader.
+
+**Tests.** `both/agree/math_overflow_tests` (the four tests on long and int, MinValue, MaxValue, Narrow).
+
+**Written from, and IP.** Our own okay/math.okay and the native checker's MathIntrinsic. **Possible IP conflicts:**
+none found.

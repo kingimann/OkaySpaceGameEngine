@@ -253,6 +253,34 @@ void InstallMath(Interpreter& in) {
         r = v;
         return v >= lo && v <= hi;
     };
+    // MinValue<T>(), MaxValue<T>() and Narrow<To>(x) (design note 240): the type written comes as the first argument
+    auto wholeType = [](Args& a, const std::string& fn, const char* param, std::size_t values) -> IntKind {
+        if (a.Size() != values + 1 || !a[0].IsString())
+            throw RuntimeError("error OS2053: cannot tell what `" + std::string(param) + "` is for `" + fn + "`: write " + fn +
+                               "<" + param + ">(" + (values ? ".." : "") + ")", 0);
+        switch (TypeKind(a[0].AsString()) & 0x0F) {
+            case KI8: return IntKind::I8; case KI16: return IntKind::I16; case KI32: return IntKind::I32;
+            case KI64: return IntKind::I64; case KU8: return IntKind::U8; case KU16: return IntKind::U16;
+            case KU32: return IntKind::U32; case KU64: return IntKind::U64;
+            default: throw RuntimeError("error OS2062: " + a[0].AsString() + " does not implement math.Integer, which " + fn +
+                                        " needs of `" + param + "`", 0);
+        }
+    };
+    for (const bool max : {false, true})
+        m.Fn(max ? "MaxValue" : "MinValue", [max, wholeType](Args& a) {
+            const IntKind k = wholeType(a, max ? "MaxValue" : "MinValue", "T", 0);
+            return detail::MakeTypedInt(max ? detail::MaxOf(k) : detail::MinOf(k), k);
+        }, Arity::Between(0, 1));
+    // Narrow<To>(x): x as To when To has that value, else None (never the low bits)
+    m.Fn("Narrow", [wholeType](Args& a) {
+        const IntKind k = wholeType(a, "Narrow", "To", 1);
+        const Int64* x = a[1].IntValuePtr();
+        if (!x) a.Fail("argument 1 must be a whole number, got " + std::string(detail::ValueKindName(a[1])));
+        const detail::Wide w = x->kind == IntKind::U64 ? (detail::Wide)(U64)x->v : (detail::Wide)x->v;
+        if (!detail::Fits(w, k)) return MakeOptional<V>(nullptr);
+        const V v = detail::MakeTypedInt(w, k);
+        return MakeOptional<V>(&v);
+    }, Arity::Between(1, 2));
     const std::pair<const char*, Op> kOps[] = {{"Add", kAdd}, {"Sub", kSub}, {"Mul", kMul}, {"Div", kDiv}};
     for (const auto& o : kOps) {
         const Op op = o.second;
@@ -262,6 +290,13 @@ void InstallMath(Interpreter& in) {
             if (!exact(a, op, k, r)) return MakeOptional<V>(nullptr);
             const V v = Typed(r, k);
             return MakeOptional<V>(&v);
+        }, Arity::Exactly(2));
+        // AddOverflows .. DivOverflows: whether the exact result is no value of T (a divisor of 0 too), as the
+        // compiler's own tests (design note 240)
+        m.Fn(std::string(o.first) + "Overflows", [exact, op](Args& a) {
+            IntKind k;
+            std::int64_t r = 0;
+            return V{!exact(a, op, k, r)};
         }, Arity::Exactly(2));
         if (op == kDiv) continue;
         m.Fn(std::string("Saturating") + o.first, [exact, op](Args& a) {

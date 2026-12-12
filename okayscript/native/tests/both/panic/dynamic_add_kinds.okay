@@ -1,0 +1,5 @@
+// `+` of a long and a bool held in dynamic values panics (design note 236).
+dynamic a = 1
+dynamic b = true
+print(a + 1)
+print(a + b)

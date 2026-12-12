@@ -1,0 +1,48 @@
+module okay.imaps
+import okay.net as net
+import okay.imap as imap
+import okay.tls as tls
+
+// okay.imaps: okay.imap's client over okay.tls (the system's TLS library, CLAUDE.md rule 18). Everything about the mail
+// (commands, responses, login, messages) is okay.imap's; this module only makes the connection encrypted. The server's
+// certificate is always verified for the name the program connected to (okay.tls's rules); there is no option to turn
+// that off. It is a module of its own, as okay.smtps is, so a program that reads mail without TLS does not load the TLS
+// library.
+//
+//   imap.Client c = imap.Client()
+//   try c.Open("mail.example.com", 143, 10000)
+//   try imaps.StartTls(ref c, "mail.example.com")                      STARTTLS (RFC 9051 6.2.1), then CAPABILITY again
+//   try imaps.OpenTls(ref c, "mail.example.com", 993, 10000)           TLS from the first byte (RFC 8314)
+//
+// Where: as okay.tls (Linux with libssl; Windows through SChannel). Our own code, written from RFC 9051 section 6.2.1 and
+// RFC 8314 section 3.3. No other project's code was read or followed.
+
+// Make `c`'s plain connection encrypted (RFC 9051 section 6.2.1): STARTTLS, the server's OK, the TLS handshake with the
+// server's certificate verified for `host` against `cfg`'s certificate authorities, then CAPABILITY again. NoStartTls
+// when the server does not offer it or the connection is already encrypted; bytes the server sent between its OK and
+// the handshake are refused (BadReply). A TLS failure is Net(Tls), with tls.LastError() saying why, and the connection
+// is closed.
+public function StartTls(ref imap.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws imap.ImapError {
+    try c.BeginStartTls()
+    try {
+        try tls.StartClient(ref c.stream, host, cfg)
+    } catch (net.NetError e) {
+        c.Close()
+        throw imap.ImapError.Net(e)
+    }
+    try c.EndStartTls()
+}
+
+// Connect `c` to `host` on `port` (993: IMAP over implicit TLS, RFC 8314 section 3.3) with TLS from the first byte, the
+// server's certificate verified for `host` against `cfg`'s certificate authorities, then the greeting and capabilities
+// as imap.Client.Open. A TLS failure is Net(Tls), with tls.LastError() saying why.
+public function OpenTls(ref imap.Client c, string_view host, unsigned short port, long ms,
+                        tls.ClientConfig cfg = tls.ClientConfig()) throws imap.ImapError {
+    net.TcpStream s = net.TcpStream()
+    try {
+        s = try tls.Connect(host, port, ms, cfg)
+    } catch (net.NetError e) {
+        throw imap.ImapError.Net(e)
+    }
+    try c.Start(s, ms)
+}

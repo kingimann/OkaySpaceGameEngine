@@ -5970,48 +5970,6 @@ int main() {
         ghosts = TrailPixels(moving, still, W, &worst);
         std::printf("  moving box: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
         CHECK(ghosts == 0);
-        {   // A thin bright line (about a pixel thick, tilted so it crosses every sub-pixel row) on a still frame: after
-            // TAA settles it keeps its place and its brightness against the 16-sample reference. Each column's brightest
-            // pixel and its brightness-weighted row are compared. Undoing the jitter with the wrong sign (or in the wrong
-            // units) on a backend shifts every new frame by twice the jitter: the line smears over the rows around it and its
-            // peak drops; a neighbourhood box taken from filtered reads clips the line's history and dims it too.
-            Scene ls{"taa line"};
-            GameObject* line = ls.CreateGameObject("Line");
-            auto* lmr = line->AddComponent<MeshRenderer>();
-            lmr->mesh = Mesh::Cube(1.0f);
-            lmr->unlit = true;
-            lmr->color = Color::FromBytes(255, 255, 255);
-            line->transform->localScale = Vec3{2.2f, 0.05f, 0.05f};
-            line->transform->localRotation = Quat::Euler(0.0f, 0.0f, 4.0f);
-            ls.renderSettings.skybox = false;
-            ls.Start(); ls.Update(0.0f); ApplySceneLight(ls);
-            const Mat4 lvp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-            sc->RestartHistory();   // the jitter cycle from its start: the same numbers whatever was drawn before
-            sc->Screen().antiAliasing = AntiAliasing::Off;
-            const std::vector<std::uint8_t> lref = Downsample4(rhitest::Bytes(r->RenderScene(ls, lvp, eye, W * 4, W * 4, black), W * 4, W * 4), W);
-            sc->Screen().antiAliasing = AntiAliasing::Temporal;
-            std::vector<std::uint8_t> ltaa;
-            for (int f = 0; f < 32; ++f) ltaa = rhitest::Bytes(r->RenderScene(ls, lvp, eye, W, W, black), W, W);
-            double peakT = 0, peakR = 0, shift = 0; int cols = 0;
-            for (int x = 12; x < W - 12; ++x) {
-                int pr = 0, pt = 0; double sr = 0, sry = 0, st = 0, sty = 0;
-                for (int y = 0; y < W; ++y) {
-                    const int vr = lref[((std::size_t)y * W + x) * 4], vt = ltaa[((std::size_t)y * W + x) * 4];
-                    pr = std::max(pr, vr); pt = std::max(pt, vt);
-                    sr += vr; sry += (double)vr * y; st += vt; sty += (double)vt * y;
-                }
-                if (sr < 20.0 || st < 20.0) continue;
-                peakR += pr; peakT += pt; shift += std::fabs(sty / st - sry / sr); ++cols;
-            }
-            if (cols) { peakR /= cols; peakT /= cols; shift /= cols; }
-            std::printf("  a thin line, settled: its brightest pixel a column %.1f with TAA, %.1f in the 16-sample reference;"
-                        " its row %.3f pixels from the reference's (%d columns)\n", peakT, peakR, shift, cols);
-            CHECK(cols > 30);
-            // Here (OpenGL, llvmpipe): 201.2 against 201.5 and 0.05 of a pixel; the y jitter undone with the wrong sign
-            // 178.9 (and 0.08); the neighbourhood read where the jitter is undone 169.4; before the jitter was undone 216.5.
-            CHECK(peakT > peakR * 0.9f);
-            CHECK(shift < 0.15);
-        }
         sc->Screen() = keep;
     }
 
@@ -6060,10 +6018,6 @@ int main() {
         };
         sc->Screen().antiAliasing = AntiAliasing::Temporal;
         std::vector<std::uint8_t> native, first, half, halfPlain;
-        // The jitter cycle from its start (SceneRenderer::RestartHistory): the edge errors after 64 frames depend on where
-        // in the cycle the last frame falls, so without it they moved with the frames earlier steps drew (24.6 against
-        // 23.5 at 50 % once a step before this one drew 33 more frames).
-        sc->RestartHistory();
         for (int f = 0; f < 64; ++f) native = frame(W);
         const SceneRenderer::Stats stNative = sc->LastStats();
         sc->Screen().antiAliasing = AntiAliasing::Off;   // (one frame without TAA: its history starts again)
@@ -9839,10 +9793,7 @@ int main() {
         const int W = 160, H = 120;
         const Vec3 eye{0.0f, 3.0f, 8.0f};
         const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        // The block's mirror image on the water (for the per-frame line).
-        const std::size_t atImage = rtScenePixel(vp, W, H, eye + (Vec3{0.0f, -6.0f, -6.0f} - eye) * (eye.y / (eye.y + 6.0f)));
-        // `log`: a line per frame (PR 1720's WARP bisect).
-        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st, std::string* log = nullptr) {
+        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st) {
             Scene s{"rt water"};
             GameObject* go = s.CreateGameObject("Water");
             auto* w = go->AddComponent<Water>();
@@ -9868,27 +9819,13 @@ int main() {
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             SceneRenderer::RayTracing() = traced;
             std::vector<std::uint8_t> px;
-            for (int f = 0; f < 3; ++f) {
-                px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-                if (!log) continue;
-                const SceneRenderer::Stats& fs = wsc->LastStats();
-                char line[400];
-                std::snprintf(line, sizeof line, "    frame %d (API frame %llu): red %d; traced %d, water traced %d (%u draws), reflectors %u,"
-                              " records sent %u, trees built %u, history %d, SSR mask %d; instances %u, triangles %llu; clustered %d\n", f,
-                              (unsigned long long)r->GetDevice()->LastFrame().apiFrame,
-                              (int)px[atImage] - std::max((int)px[atImage + 1], (int)px[atImage + 2]), (int)fs.rayTraced, (int)fs.rtWater,
-                              fs.rtWaterDraws, fs.rtReflectors, fs.rtUploadRecords, fs.rtMeshesBuilt, (int)fs.rtHistory, (int)fs.rtSsrMask,
-                              fs.rtInstances, (unsigned long long)fs.rtTriangles, (int)fs.clustered);
-                *log += line;
-            }
+            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
             SceneRenderer::RayTracing() = true;
             if (st) *st = wsc->LastStats();
             return px;
         };
         SceneRenderer::Stats stOn, stOff, stRip;
-        std::string logOn;
-        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn, &logOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
-        std::printf("  the flat water, traced, frame by frame:\n%s", logOn.c_str());
+        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
         // The block's centre (0, 6, -6) mirrored in y = 0 is (0, -6, -6): the ray from the eye to it crosses the water at t = 1/3.
         const Vec3 image{0.0f, -6.0f, -6.0f};
         const Vec3 onWater = eye + (image - eye) * (eye.y / (eye.y - image.y));

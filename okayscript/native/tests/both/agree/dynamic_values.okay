@@ -1,0 +1,100 @@
+// `dynamic` on both sides (L-88, design note 236): values made from literals and variables, read back with `as`, the
+// kind methods, lists and maps built with Push, Set, `d[i]` and `d["key"]` (a map keeps the order its keys were added
+// in), `d["a"]["b"] = v` making the inner map, foreach with and without the position, Copy, Remove, operators with a
+// plain value on either side, and `print(d)` (its JSON text). The expected lines were worked out by hand.
+
+function Total(dynamic xs) -> long {
+    long sum = 0
+    foreach (x in xs) {
+        sum += x as long
+    }
+    return sum
+}
+
+function Wrap(long n) -> dynamic {
+    return n * 2
+}
+
+function main() {
+    dynamic whole = 41
+    dynamic half = 0.5
+    dynamic word = "zebra"
+    dynamic yes = true
+    dynamic none = dynamic()
+    print(whole)
+    print(half)
+    print(word)
+    print(yes)
+    print(none)
+    print($"{whole.KindName()} {half.KindName()} {word.KindName()} {none.KindName()}")
+    print(whole.Kind() == DynamicKind.Long)
+    print(word.Kind())
+    print(whole + 1)
+    print(whole + half)
+    print(2 * half)
+    print(word + "s")
+    print(whole / 2)
+    print(whole % 5)
+    print(-half)
+    print(whole == 41.0)
+    print(whole < 41.5)
+    print(word > "apple")
+    print(none == dynamic())
+    int small = whole as int
+    unsigned char b = 7
+    dynamic fromByte = b
+    print(small + (fromByte as int))
+    float f = half as float
+    print(f)
+    print(Wrap(21))
+
+    dynamic list = DynamicList()
+    list.Push(3)
+    list.Push(4)
+    list.Push(5)
+    list[0] = 30
+    list[1] += 6
+    print(list)
+    print(list.Count())
+    print(Total(list))
+    print(list.Pop())
+    print(list.RemoveAt(0))
+    print(list)
+
+    dynamic map = DynamicMap()
+    map["zeta"] = 1
+    map["alpha"] = "two"
+    map.Set("mid", DynamicList())
+    map["mid"].Push(false)
+    map["zeta"] += 10
+    print(map)
+    print(map.KeyAt(1))
+    print(map.Has("alpha"))
+    print(map.Has("beta"))
+    foreach (i, v in map) {
+        print($"{map.KeyAt(i)} {v.KindName()}")
+    }
+    foreach (v in map) {
+        print(v)
+    }
+    dynamic copy = map.Copy()
+    copy["zeta"] = 0
+    print(map["zeta"] as long)
+    print(copy == map)
+    copy["zeta"] = 11
+    print(copy == map)
+    print(map.Remove("zeta"))
+    print(map.Remove("zeta"))
+    map["zeta"] = 1.25
+    print(map)
+
+    dynamic built = dynamic()
+    built["outer"]["inner"] = "deep"
+    built["n"] = 9007199254740993
+    print(built)
+    print(built["n"] == 9007199254740992.0)
+    print(built["n"] > 9007199254740992.0)
+    unsigned long top = 18446744073709551615
+    dynamic big = top
+    print(big)
+}

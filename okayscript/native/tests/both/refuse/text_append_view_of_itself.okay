@@ -1,0 +1,9 @@
+// The receiver used again in Append's argument, through a copy's view: natively OS2049 too (design note 241).
+function Grow() -> string {
+    string t = string("ab")
+    t.AppendI64(t.Length() as long)
+    t.Append(t.Copy().AsStr())
+    return t
+}
+string g = Grow()
+print(g.AsStr())

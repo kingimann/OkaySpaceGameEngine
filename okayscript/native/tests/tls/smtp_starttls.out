@@ -1,0 +1,17 @@
+case 1: offers STARTTLS true, AUTH PLAIN false
+case 1: encrypted true, offers STARTTLS false, AUTH PLAIN true
+case 1, again: the server does not offer STARTTLS (or the connection is already encrypted)
+case 1: sent
+case 1: server steps 12
+case 2: offers STARTTLS true, AUTH PLAIN false
+case 2: TLS refused, certificate not trusted
+case 2: server steps 2
+case 3: offers STARTTLS true, AUTH PLAIN false
+case 3: the server's reply is not SMTP
+case 3: server steps 2
+case 4: encrypted true from the start
+case 4: sent
+case 4: server steps 10
+case 5: offers STARTTLS false, AUTH PLAIN false
+case 5: the server does not offer STARTTLS (or the connection is already encrypted)
+case 5: server steps 2

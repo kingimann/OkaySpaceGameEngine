@@ -1,0 +1,48 @@
+module keyed_view
+import okay.html
+import okay.json
+
+// The keyed list test's component (docs/design/okayscript_web.md, W12): an item with a key, a label and a count, drawn
+// by one okay.html function that the server's page.okay and the browser's client.okay both use (the browser for the
+// items it makes when they come into the list).
+
+public struct Item : json.Fields, Copying {
+    public string key
+    public string label
+    public long count
+}
+
+public struct Shelf : json.Fields {
+    public List<Item> items
+}
+
+// The item under `parent`: <li class="item" data-okay-component="item" data-okay-key=KEY data-count=COUNT><span
+// class="label">LABEL</span> <b class="count">COUNT</b></li>, the label's text bound to label, the count's text and the
+// root's data-count to count. The root's number.
+public function Draw(ref html.Page p, long parent, Item it) -> long {
+    long root = p.Add(parent, "li")
+    p.Set(root, "class", "item")
+    p.Mark(root, "item", it.key.AsStr())
+    string n = $"{it.count}"
+    p.Set(root, "data-count", n.AsStr())
+    p.BindAttribute(root, "data-count", "count")
+    long label = p.AddText(root, "span", it.label.AsStr())
+    p.Set(label, "class", "label")
+    p.Bind(label, "label")
+    p.Text(root, " ")
+    long count = p.AddText(root, "b", n.AsStr())
+    p.Set(count, "class", "count")
+    p.Bind(count, "count")
+    return root
+}
+
+// The item alone in a page of its own (its root the root's first child), for hydrate.Keyed's render.
+public function Alone(Item it) -> html.Page {
+    html.Page p = html.Page()
+    long _root = Draw(ref p, p.Root(), it)
+    return p
+}
+
+public function Make(string_view key, string_view label, long count) -> Item {
+    return Item { key = string(key), label = string(label), count = count }
+}

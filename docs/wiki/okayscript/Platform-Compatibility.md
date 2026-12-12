@@ -30,8 +30,7 @@ functions a Windows program calls, used to run Windows code on Linux.
 | `windows-x64` (Windows 10/11, x86-64) | **Experimental** | runs with the kernel32 stand-ins: 203 / 45 / 281 pass (2026-12-04, after #1552); every real `.exe` is checked by `check_pe` | the same 36 programs and 11 interop programs on a GitHub Windows runner (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
 | macOS, Windows on ARM, iOS | **Planned**, parked (CLAUDE.md rule 14) | none | none |
 | Android | **Incomplete**: no Android target; ARM64 objects for an Android `.so` are written but never linked or run on a device | | none |
-| WebAssembly | **Planned** (asked for on 2026-12-12; not started in the compiler; stages W7 to W13 of `docs/design/okayscript_web.md`). Game scripts already run in the browser inside the engine's web player (the VM compiled with Emscripten) | | |
-| `wasm32` (WebAssembly in a browser) | **Experimental** (2026-12-12) | runs in headless Chromium: 642 of the 674 programs of `tests/both` and `tests/run` give the native output; 32 need files, sockets, processes or a deeper stack than a page has (`tests/wasm/expect_fail.txt`) | Chromium only (the headless one in our test container); not yet Firefox, Safari or a phone |
+| `wasm32` (WebAssembly in a browser) | **Experimental** (2026-12-12) | runs in headless Chromium: 666 of the 700 programs of `tests/both` and `tests/run` give the native output; 34 need files, sockets, processes or a deeper stack than a page has (`tests/wasm/expect_fail.txt`) | Chromium only (the headless one in our test container); not yet Firefox, Safari or a phone |
 
 "Experimental" here means: the code generation and the operating-system layer for the target are written and every
 test passes in the simulator or with stand-ins, and a selected set of programs runs correctly on real machines, but most
@@ -249,11 +248,11 @@ the failed check's position (an object has no trace table) and ends the process 
   --entry NAME` for linux-x64 and linux-arm64 machine code (ELF executables and objects), no system call in the
   output, calls that need the OS refused (OS2241); run in our AArch64 simulator and from a C++ program, not yet on real
   hardware ([Compiler Commands and Options](Compiler-Commands-and-Options#no-operating-system---freestanding)).
-- **WebAssembly:** Planned (owner, 2026-12-12): a wasm back end in OkayCodegen, the browser OS layer, JavaScript interop and DOM bindings, in the order of `docs/design/okayscript_web.md`. Until then a web front end is TypeScript, HTML and CSS, and the back end is OkayScript.
 - **WebAssembly (`wasm32`): Experimental** (2026-12-12, `docs/design/okayscript_wasm.md`). `okayscript build
   --target wasm32 prog.okay` writes `prog.wasm` and `prog.js`, the loader a page imports (`runOkayScript`,
   `loadOkayScript`). The standard library's system calls are answered by the loader: output, exit and panics, memory,
-  clocks, arguments and environment work; files, processes, sockets and threads do not (an IoError, ENOSYS). The
+  clocks, arguments and environment work; TCP sockets work where the host has them (Deno, or a page's `options.net`;
+  tested in Chromium only); files and processes do not (an IoError, ENOSYS). The
   program's `export "C"` functions can be called from JavaScript and its `extern "C"` functions are JavaScript functions
   the page gives: numbers, bool, char, pointers and text (`string_view`) cross (OS2264 refuses the rest). SIMD vectors use wasm
   SIMD128. Threads run in Web Workers on shared memory (the page must be cross-origin isolated). Not yet: a stack

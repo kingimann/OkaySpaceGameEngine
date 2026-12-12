@@ -236,7 +236,7 @@ word of the language, gives `program`). The program's `main` is always the symbo
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
 simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
-642 of the 674 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
+666 of the 700 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
 per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |
@@ -312,7 +312,24 @@ game.run();                          // main: prints 10 (and calls show_score)
 game.exports.AddPoints(10, 5);       // 15
 ```
 
-Not yet on wasm32: files, sockets and processes (the browser has none: an IoError), structs and arrays
+Waiting: in a browser with JSPI (WebAssembly.Suspending, which Chromium has), a program that sleeps (`os.SleepMs`)
+or reads standard input waits without freezing the page: `run()` and `runOkayScript` give a Promise, the page's timers
+and events go on meanwhile, and the page's `stdin` function may answer with a Promise of the bytes. Without JSPI a
+sleep is a busy wait.
+
+Sockets: TCP works where the host has it, through `options.net`, an object shaped like Deno's `Deno.connect` and
+`Deno.listen` (under Deno the loader uses Deno itself; a browser has no TCP). `prog.waiting.Name(...)` calls an exported
+function as a Promise that may wait on sockets; such calls and main run one at a time. A server program (`net.Listen`
+and `http.Serve`) runs as a Supabase Edge Function or under any `Deno.serve` through the loader's `serveOkayScript`:
+each request reaches the program as a connection on its listener, and its answer comes back as a `Response`.
+Experimental, run in tests in Chromium only, not yet on Deno.
+
+```text
+import { serveOkayScript } from "./server.js";
+Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }));
+```
+
+Not yet on wasm32: files and processes (the browser has none: an IoError), UDP, `net.Poller` and name lookup, structs and arrays
 across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's
 position are printed). Design and status: `docs/design/okayscript_wasm.md`.
 

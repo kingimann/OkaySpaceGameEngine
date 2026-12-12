@@ -2813,7 +2813,9 @@ private:
                     Fail("OS2265", im.line, im.col,
                          "okay.web is the web page a program built with `--target wasm32` runs in; this build is for " +
                              std::string(TargetName(target)) + " (docs/design/okayscript_wasm.md)");
-        if (target == native::Target::WindowsX64 || P.objectMode || P.hosted) return;
+        // wasm32: okay.dylib's Open says there is nothing to load (okay/dylib.okay), so modules built on it (okay.crypto,
+        // okay.tls) can have wasm32 paths of their own
+        if (target == native::Target::WindowsX64 || target == native::Target::Wasm32 || P.objectMode || P.hosted) return;
         for (const ImportDecl& im : file.imports)
             if (im.path == "okay.dylib")
                 Fail("OS2040", im.line, im.col,

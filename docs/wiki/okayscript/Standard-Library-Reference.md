@@ -257,7 +257,9 @@ on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetP
 programs (**Tested and functional** since 2026-12-12: a program that imports okay.dylib is *hosted*, dynamically linked
 to the C library, which starts it, so dlopen, dlsym and dlclose work; its threads are started by the C library too);
 Linux x64 and ARM64 objects (`--emit obj`, through the C or C++ program's dlopen). A linux-arm64 program has no C
-library yet, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are partly done: the
+library yet, so `import okay.dylib` there is refused (OS2040). wasm32 (Experimental): the import is allowed (so
+okay.crypto and okay.tls can have wasm32 paths) and `Open` fails with `Failed` (a WebAssembly program has no shared
+libraries). Real Windows and ARM64 runs are partly done: the
 `plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the simulator only.
 Details: [Native Library
 Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
@@ -276,6 +278,13 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 File: `okayscript/okay/crypto.okay` (design note 198). **Status: Tested and functional** on linux-x64 (published test
 vectors, `tests/run/crypto_vectors.okay`); **Implemented but untested** on windows-x64 (libsodium.dll and the system's
 bcrypt.dll; nothing was run on Windows); refused in linux-arm64 programs (it loads libraries: OS2040, see okay.dylib).
+**wasm32: Experimental** (tested in headless Chromium, not yet on Deno): `Sha1`, `Sha256`, `Sha512`, `HmacSha256`,
+`HmacSha512` and `Pbkdf2Sha256` go to the host's Web Crypto (`crypto.subtle`, the browser's or Deno's) while the program
+waits (JSPI), `RandomBytes` and `RandomBelow` to `crypto.getRandomValues`, and `Equal` compares HMACs of both inputs
+under a fresh random key (Web Crypto has no constant-time compare); the same bytes as libsodium and OpenSSL on
+linux-x64 (`okayscript/native/tests/wasm/crypto/`). Called from main or a `waiting` export only: elsewhere they throw
+`Unavailable`. **Not implemented** on wasm32: `Blake2b`, `PasswordHash`, `PasswordVerify`, `PasswordNeedsRehash`,
+`DeriveKey` (Argon2id), signatures, key exchange and encryption: they need libsodium and throw `Unavailable`.
 OkayScript never implements a cryptographic algorithm itself: everything here is a call into a vetted library loaded
 while the program runs (the owner allowed third-party code for cryptography only, 2026-12-12):
 
@@ -2702,7 +2711,7 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 | `BindUdp` | `function BindUdp(Address at) -> UdpSocket throws NetError` | a UDP socket on `at` (port 0: picked) | `AddressInUse`, ... |
 | `OpenUdp` | `function OpenUdp(bool v6) -> UdpSocket throws NetError` | a UDP socket not bound yet (IPv4, or IPv6 only): `.Bind(at)` binds it, else its first `SendTo` binds a port the system picks | `NotSupported`, ... |
 | `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.Bind(Address at)`, `.WaitReadable(long ms) -> bool`, `.SetBroadcast(bool)`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost). `WaitReadable`: true when a datagram waits within `ms` (less than 0: no limit), false when the time ran out. `SetBroadcast(true)`: sends to 255.255.255.255 are allowed (LAN discovery). On Windows a UDP socket does not report an earlier datagram's "port unreachable" on a later receive (`SIO_UDP_CONNRESET` off), as on Linux | `MessageTooLong`, `TimedOut`, `InvalidArgument` (a second `Bind`) |
-| `Lookup` | `function Lookup(string_view name) -> List<Address> throws NetError` | the addresses of a name (port 0), IPv4 first; an address written as text is itself. Linux: `/etc/hosts`, then `localhost` is loopback (RFC 6761), then DNS queries (UDP, TCP when cut short) to the servers in `/etc/resolv.conf`, our own code (RFC 1035, `okay.net.dns`), no C library. Windows: `GetAddrInfoW` | `NotFound`, `BadAddress`, `TimedOut` |
+| `Lookup` | `function Lookup(string_view name) -> List<Address> throws NetError` | the addresses of a name (port 0), IPv4 first; an address written as text is itself. Linux: `/etc/hosts`, then `localhost` is loopback (RFC 6761), then DNS queries (UDP, TCP when cut short) to the servers in `/etc/resolv.conf`, our own code (RFC 1035, `okay.net.dns`), no C library. Windows: `GetAddrInfoW`. wasm32 (Experimental): the host's lookup (`Deno.resolveDns`, A then AAAA records) while the module waits; a browser has none (`NotFound`) | `NotFound`, `BadAddress`, `TimedOut` |
 | `QueryDns` | `function QueryDns(string_view name, Address server, long ms) -> List<Address> throws NetError` | asks one DNS server for A and AAAA records (follows CNAMEs; replies with the wrong id, question or sender are ignored) | `NotFound` (no such name), `BadReply`, `TimedOut` |
 | `NewPoller` | `function NewPoller() -> Poller throws NetError` | a readiness poller: epoll on Linux, `WSAPoll` on Windows | |
 | `Poller` | `.Add(long handle, unsigned long token, int interest)`, `.Change(...)`, `.Remove(long handle)`, `.Wait(ref List<Event> out, long ms) -> unsigned long`, `.Wake()`, `.MakeWaker() -> Waker`, `.Close()` | watch sockets (`kReadable`, `kWritable`, or both with `|`); `Wait` fills `out` with what is ready (at most 96; `ms` less than 0: no limit; 0 events: the time ran out or a wake came). **Level-triggered**: a socket is reported again until it is read or written until `WouldBlock`. Add, Change and Remove belong to the waiting thread | `InvalidArgument` (not watched, watched twice, the all-ones token), `Closed` |
@@ -2959,7 +2968,11 @@ OkayScript never implements TLS or a cipher itself (the owner allowed third-part
 2026-12-12). **Status:** **Tested and functional** on linux-x64 (`okayscript/native/tests/tls/run_tls.sh`: OkayScript
 servers and clients, and `openssl s_server` as an independent server, with a test CA made for the run); linux-arm64:
 programs refused (it loads a library, OS2040); **Not implemented** on Windows (SChannel): every function throws
-`NotSupported` there.
+`NotSupported` there. **wasm32: Experimental** (tested in headless Chromium with the test's own TLS host, not yet on
+Deno): `Connect` and `StartClient` hand the handshake to the host (`Deno.startTls` on the loader's socket, with the
+host's trusted authorities; a `ClientConfig` CA file or folder is refused, a page cannot read files), and Read and Write
+then go through it (`okayscript/native/tests/wasm/tls/`: a verified connection, STARTTLS after a plain-text step, a
+wrong name refused); the server side (`NewServer`, `StartServer`, `Accept`) throws `Tls`.
 
 The client follows the engine's client (TLS 1.2 or newer; SNI; the chain verified against the system's CA store, or
 `ClientConfig`'s CA file and folder, or `SSL_CERT_FILE`/`SSL_CERT_DIR`, a file that cannot be loaded being an error,

@@ -94,7 +94,7 @@ public struct Library {
 // Load the library `path`. Windows: a name without a folder is searched for as LoadLibraryW does (the program's
 // folder, the system folders, PATH); Linux: as dlopen does (LD_LIBRARY_PATH, the system's list, the usual folders), and
 // a name with a '/' is a path. Every function is bound when it is loaded (RTLD_NOW on Linux), so a missing one is an
-// error here, not a crash later.
+// error here, not a crash later. wasm32: Failed (a WebAssembly program has no shared libraries).
 public function Open(string_view path) -> Library throws LibraryError {
     when os == windows {
         List<unsigned short> w = List<unsigned short>()
@@ -115,6 +115,9 @@ public function Open(string_view path) -> Library throws LibraryError {
             throw WindowsError(code)
         }
         return Library { handle = h }
+    } else when os == web {
+        // a WebAssembly program (wasm32) is one module: there is no system loader and no shared library to load
+        throw LibraryError.Failed(string("a WebAssembly program cannot load libraries"))
     } else {
         string c = string("")
         if (!CName(path, ref c)) {

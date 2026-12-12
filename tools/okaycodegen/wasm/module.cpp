@@ -96,6 +96,18 @@ struct ModuleState {
     std::map<std::string, std::uint32_t> tableIndex;  // functions whose address is taken
     std::map<std::string, std::uint64_t> dataAddr;    // globals
     std::uint32_t syscallIndex = 0;
+    // env.syscall_wait: the same calls, for the ones that can wait (blockingCall); a loader whose host has JavaScript
+    // Promise Integration suspends the module there while a promise (a timer, a socket, a fetch) settles
+    std::uint32_t syscallWaitIndex = 0;
+    bool waits = false;
+    // Only main and the loader's `waiting` exports run under WebAssembly.promising; a suspending import called from
+    // anything else (an okay.web handler, a plain export) traps in the engine even when it does not suspend. So the
+    // module has a flag, global 2 exported as __okay_can_wait, that the loader sets to 1 only while such a call runs,
+    // and every suspending call is guarded by it: a system call goes through the guard function syscallGuardIndex
+    // (env.syscall_wait when the flag is set, env.syscall when not: a sleep then waits in place), and a JavaScript
+    // import whose name ends in "_wait" answers -38 (ENOSYS, "it cannot wait here") when the flag is not set.
+    bool suspends = false;
+    std::uint32_t syscallGuardIndex = 0;
     // calls through a function value: every one has the same type, MAXI integer and MAXF float arguments (missing ones
     // 0), and reaches the function through a forwarding function of that type (so a function value called with fewer
     // or more arguments than its function takes, as a closure's unused env, still works)
@@ -135,6 +147,19 @@ bool isAtomic(const std::string& n, std::string& kind, int& width) {
         }
     }
     return false;
+}
+
+// The system calls that can wait for the world outside (Linux x86-64 numbers: read, nanosleep, connect, accept4,
+// sendto, recvfrom, ppoll, epoll_pwait, wait4): a call of one of them goes to env.syscall_wait, which a host that can
+// suspend the module answers with a promise. A number not known while compiling also goes there.
+bool blockingCall(const Inst& in) {
+    if (in.args.empty() || in.args[0].kind != Operand::Kind::Imm) return true;
+    switch (in.args[0].imm) {
+    case 0: case 35: case 42: case 288: case 44: case 45: case 271: case 281: case 61:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // ---- One function's code
@@ -846,7 +871,7 @@ bool FuncWriter::emitCall(const Inst& in) {
     if (fn == "syscall") {
         for (std::size_t i = 0; i < 7; ++i) get(i < in.args.size() ? in.args[i] : Operand::none());
         op(kCall);
-        u(ms_.syscallIndex);
+        u(blockingCall(in) ? ms_.syscallGuardIndex : ms_.syscallIndex);
         set(in.dst);
         if (in.b.kind == Operand::Kind::Reg) { i64c(0); set(in.b.reg); }
         return true;
@@ -1736,12 +1761,18 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     const std::uint32_t syscallType = ms.type(Sig::i64s(7, 1));
     std::uint32_t nextFunc = 0;
     ms.syscallIndex = nextFunc++;
+    for (const Function& f : m.funcs)
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Call && in.func == "syscall" && blockingCall(in)) ms.waits = true;
+    if (ms.waits) ms.syscallWaitIndex = nextFunc++;
     struct Import {
         std::string name;
         std::uint32_t type;
     };
     std::vector<Import> imports;
     imports.push_back({"syscall", syscallType});
+    if (ms.waits) imports.push_back({"syscall_wait", syscallType});
     for (const Function& f : m.funcs)
         for (const Block& b : f.blocks)
             for (const Inst& in : b.code)
@@ -1782,6 +1813,15 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         ms.funcIndex[b->symbol] = nextFunc++;
         ms.paramCounts[b->symbol] = {ints, fps};
         funcTypes.push_back(ms.type(Sig::i64s(ints + fps, 2)));
+    }
+    auto suspendingImport = [](const std::string& n) {
+        return n.size() > 5 && n.compare(n.size() - 5, 5, "_wait") == 0;
+    };
+    ms.suspends = ms.waits;
+    for (const WasmOptions::Boundary* b : jsImports) ms.suspends = ms.suspends || suspendingImport(b->name);
+    if (ms.waits) {
+        ms.syscallGuardIndex = nextFunc++;
+        funcTypes.push_back(syscallType);
     }
     // the table: functions whose address is taken (by code or by data), from index 1
     std::vector<std::string> tableFuncs;
@@ -1867,7 +1907,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     // the code
     Bytes code;
     uleb(code, m.funcs.size() + jsImports.size() + options.exports.size() + tableFuncs.size() +
-                   (options.entry.empty() ? 0 : 1) + (ms.threads ? 1 : 0));
+                   (options.entry.empty() ? 0 : 1) + (ms.threads ? 1 : 0) + (ms.waits ? 1 : 0));
     for (const Function& f : m.funcs) {
         FuncWriter w(ms, f);
         if (!w.write(code)) {
@@ -1896,8 +1936,41 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         } else {
             boundaryToIr(c, b.result);
         }
+        if (suspendingImport(b.name)) {  // if (can wait) { the call } else { -38 } (ModuleState::suspends)
+            Bytes g;
+            uleb(g, 0);
+            g.push_back(kGlobalGet);
+            uleb(g, 2);
+            g.push_back(kIf);
+            g.push_back(kI64);
+            g.insert(g.end(), c.begin() + 1, c.end());
+            g.push_back(kElse);
+            g.push_back(kI64Const);
+            sleb(g, -38);
+            g.push_back(kEnd);
+            c = g;
+        }
         c.push_back(kI64Const);
         sleb(c, 0);
+        c.push_back(kEnd);
+        uleb(code, c.size());
+        code.insert(code.end(), c.begin(), c.end());
+    }
+    if (ms.waits) {  // the guard of the calls that can wait (ModuleState::suspends)
+        Bytes c;
+        uleb(c, 0);
+        c.push_back(kGlobalGet);
+        uleb(c, 2);
+        c.push_back(kIf);
+        c.push_back(kI64);
+        for (int k = 0; k < 7; ++k) { c.push_back(kLocalGet); uleb(c, static_cast<std::uint64_t>(k)); }
+        c.push_back(kCall);
+        uleb(c, ms.syscallWaitIndex);
+        c.push_back(kElse);
+        for (int k = 0; k < 7; ++k) { c.push_back(kLocalGet); uleb(c, static_cast<std::uint64_t>(k)); }
+        c.push_back(kCall);
+        uleb(c, ms.syscallIndex);
+        c.push_back(kEnd);
         c.push_back(kEnd);
         uleb(code, c.size());
         code.insert(code.end(), c.begin(), c.end());
@@ -2164,7 +2237,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     }
     {
         Bytes b;
-        uleb(b, 2);
+        uleb(b, ms.suspends ? 3 : 2);
         b.push_back(kI64);  // the stack pointer
         b.push_back(0x01);
         b.push_back(kI64Const);
@@ -2175,6 +2248,13 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         b.push_back(kI64Const);
         sleb(b, 0);
         b.push_back(kEnd);
+        if (ms.suspends) {  // can a call wait now (ModuleState::suspends): 0 until the loader says so
+            b.push_back(kI32);
+            b.push_back(0x01);
+            b.push_back(kI32Const);
+            sleb(b, 0);
+            b.push_back(kEnd);
+        }
         section(out, kSecGlobal, b);
     }
     {
@@ -2192,7 +2272,12 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
             ex.push_back({"__okay_alloc", ms.funcIndex["okay.mem.Alloc"]});
             ex.push_back({"__okay_free", ms.funcIndex["okay.mem.Free"]});
         }
-        uleb(b, ex.size() + 1);
+        uleb(b, ex.size() + 1 + (ms.suspends ? 1 : 0));
+        if (ms.suspends) {
+            name(b, "__okay_can_wait");
+            b.push_back(0x03);
+            uleb(b, 2);
+        }
         for (const auto& e : ex) {
             name(b, e.first);
             if (e.second == 0xFFFFFFFFu) {
@@ -2268,6 +2353,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         std::vector<std::pair<std::uint32_t, std::string>> fns;
         for (const auto& kv : ms.funcIndex) fns.push_back({kv.second, kv.first});
         fns.push_back({ms.syscallIndex, "syscall"});
+        if (ms.waits) fns.push_back({ms.syscallWaitIndex, "syscall_wait"});
         if (!options.entry.empty()) fns.push_back({startIndex, "_start"});
         std::sort(fns.begin(), fns.end());
         Bytes sub;

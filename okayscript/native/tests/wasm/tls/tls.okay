@@ -1,0 +1,68 @@
+module tls_wasm
+import okay.net
+import okay.os
+import okay.tls
+
+// okay.tls on wasm32 (docs/design/okayscript_wasm.md 7a), run by run_tls.js: the loader hands the TLS handshake to the
+// host (Deno.startTls's shape; in the test, Node's TLS with a test certificate authority). A verified connection to
+// the test's TLS echo server; a STARTTLS-style connection (plain text, the server's "S", then TLS on the same socket,
+// as PostgreSQL's SSLRequest does); a name the certificate does not have; and the server side, which wasm32 lacks.
+
+function Port(string_view name) -> unsigned short {
+    string text = string("")
+    if (!os.Env(name, ref text)) {
+        return 0
+    }
+    unsigned int port = 0
+    foreach (c in text.AsStr()) {
+        port = port * 10 + (c as unsigned int - 48)
+    }
+    return port as unsigned short
+}
+
+function Line(ref net.TcpStream s) -> string throws net.NetError {
+    string got = string("")
+    while (!got.AsStr().EndsWith("\n")) {
+        if (try s.Read(ref got, 64) == 0) {
+            break
+        }
+    }
+    return string(got.AsStr().TrimEnd())
+}
+
+function main() {
+    try {
+        net.TcpStream s = try tls.Connect("localhost", Port("TLS_PORT"), 5000)
+        try s.Write("hello over tls\n")
+        print($"tls echo: {(try Line(ref s)).AsStr()}")
+        try s.Close()
+    } catch (net.NetError e) {
+        print($"tls failed: {net.ErrorText(e)}: {tls.LastError().AsStr()}")
+    }
+    try {
+        net.TcpStream s = try net.ConnectHost("localhost", Port("STARTTLS_PORT"), 5000)
+        try s.Write("starttls\n")
+        string answer = string("")
+        try s.ReadExact(ref answer, 1)
+        print($"server said: {answer.AsStr()}")
+        try tls.StartClient(ref s, "localhost")
+        try s.Write("after starttls\n")
+        print($"starttls echo: {(try Line(ref s)).AsStr()}")
+        try s.Close()
+    } catch (net.NetError e) {
+        print($"starttls failed: {net.ErrorText(e)}: {tls.LastError().AsStr()}")
+    }
+    try {
+        net.TcpStream s = try tls.Connect("wrong.test", Port("TLS_PORT"), 5000)
+        print("wrong.test was trusted?")
+    } catch (net.NetError e) {
+        print($"wrong.test: {net.ErrorText(e)}: {tls.LastError().AsStr()}")
+    }
+    try {
+        tls.Server made = try tls.NewServer("cert.pem", "key.pem")
+        tls.Close(ref made)
+        print("a server on wasm32?")
+    } catch (net.NetError e) {
+        print($"server: {net.ErrorText(e)}: {tls.LastError().AsStr()}")
+    }
+}

@@ -1,0 +1,40 @@
+module server
+import okay.net
+import okay.http
+import okay.os
+
+// A server as it would run on a machine (net.Listen, okay.http's Serve: one connection at a time), run by run_edge.js
+// with the loader's requestListener: its connections are the requests the test hands in (how it runs as a Supabase
+// Edge Function, docs/design/okayscript_wasm.md 7a). /stop ends the program in the middle of a request: that request
+// and every later one get 503 from the loader.
+
+function Answer(http.Request q) -> http.Response {
+    if (q.Path() == "/hello") {
+        return http.NewResponse(200, $"hello {q.method.AsStr()} {q.Query()}")
+    }
+    if (q.Path() == "/echo") {
+        http.Response r = http.NewResponse(201, q.body.AsStr(), "application/json")
+        r.headers.Add("X-Okay", "yes")
+        return r
+    }
+    if (q.Path() == "/stop") {
+        os.Exit(3)
+    }
+    return http.NewResponse(404, "no such page")
+}
+
+function main() {
+    net.TcpListener l = net.TcpListener()
+    try {
+        l = try net.Listen(try net.ParseHost("0.0.0.0", 8000))
+    } catch (net.NetError e) {
+        print($"listen failed: {net.ErrorText(e)}")
+        return
+    }
+    print("serving")
+    try {
+        try http.Serve(l, Answer, 0)
+    } catch (http.HttpError e) {
+        print($"serve failed: {http.ErrorText(e).AsStr()}")
+    }
+}

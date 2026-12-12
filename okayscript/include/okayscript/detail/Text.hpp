@@ -104,7 +104,7 @@ template <class V> std::string FormatOne(const V& v, const std::string& spec) {
 
 /// d with exactly `decimals` digits after the point (at most 30), rounded from its exact binary value as C's
 /// printf("%.*f") rounds; nan, inf and -inf as those words; -0.0 keeps its sign. okay.text's AppendFixed.
-inline std::string FixedText(double d, int decimals) {
+inline std::string DecimalsText(double d, int decimals) {
     if (std::isnan(d)) return "nan";
     if (std::isinf(d)) return d < 0 ? "-inf" : "inf";
     char buf[512];
@@ -115,7 +115,7 @@ inline std::string FixedText(double d, int decimals) {
 /// The text one of okay.text's string appends adds (`s.AppendI64(v)` in a script is `s += __text_piece("AppendI64",
 /// v)`, design note 221): Append, Push, PushByte, AppendI64, AppendU64, AppendF64, AppendF32, AppendHex (v, digits,
 /// upper), AppendFixed (v, decimals); Reserve adds nothing.
-template <class V> std::string TextPiece(const std::string& m, const V* a, std::size_t n) {
+template <class V> std::string AppendedText(const std::string& m, const V* a, std::size_t n) {
     auto num = [&](std::size_t k) -> double {
         if (k >= n) return 0.0;
         if constexpr (HasInt<V>::value) return a[k].AsNumber();
@@ -144,7 +144,7 @@ template <class V> std::string TextPiece(const std::string& m, const V* a, std::
         if (digits > out.size() && digits <= 4096) out.insert(0, (std::size_t)digits - out.size(), '0');
         return out;
     }
-    if (m == "AppendFixed") return FixedText(num(0), (int)std::min<std::uint64_t>(bits(1), 30));
+    if (m == "AppendFixed") return DecimalsText(num(0), (int)std::min<std::uint64_t>(bits(1), 30));
     return std::string();   // Reserve
 }
 
@@ -222,7 +222,7 @@ template <class V> std::string FormatHoleMarks(const V& v, const std::string& m)
             const double d = v.AsNumber();
             if (plus && !std::signbit(d) && d == d) body = "+";
             if (decimals >= 0) {
-                body += FixedText(d, decimals);
+                body += DecimalsText(d, decimals);
             } else {
                 body += v.AsString();
             }

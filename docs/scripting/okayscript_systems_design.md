@@ -13704,9 +13704,9 @@ parameter or a List item, whose type the reader knows) with M one of Append, Pus
 AppendF64, AppendF32, AppendHex, AppendFixed or Reserve is read as `s += __text_piece("M", args)`; `s.Clear()` as
 `s = ""`. Each argument is checked while reading where its type is known (`s.AppendI64(2.5)`: OS2002) and converted
 to the parameter's type when it runs (`s.AppendU64(-1)`: "-1 does not fit in unsigned long"), as a call of the
-script's own function is. `detail::TextPiece` (Text.hpp) gives the text each adds, as okay.text writes it: the bits of a whole number
+script's own function is. `detail::AppendedText` (Text.hpp) gives the text each adds, as okay.text writes it: the bits of a whole number
 (so `AppendU64` of the largest unsigned long and `AppendI64` of the smallest long are right), the shortest digits of a
-double or a float (`Value::FormatReal`), hex filled with zeros to `digits`, `AppendFixed` through `FixedText` (also what
+double or a float (`Value::FormatReal`), hex filled with zeros to `digits`, `AppendFixed` through `DecimalsText` (also what
 the `.N` mark uses now, design note 220). `Length()` gives the bytes as an `unsigned long`; `Slice` stops with the
 native messages when the range is outside the text or starts or ends inside a character.
 

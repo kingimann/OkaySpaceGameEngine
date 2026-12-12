@@ -441,7 +441,7 @@ template <class V, class Table> void InstallTextBuiltins(Table& b) {
     // format("hp={} of {}", 7, 9) -> "hp=7 of 9"; format("{0} / {1:.2f}", a, b): positions and format specs.
     // __text_piece("AppendI64", v): what okay.text's string append adds (design note 221)
     b["__text_piece"] = [](std::vector<V>& a) {
-        return a.empty() ? V{std::string()} : V{detail::TextPiece<V>(a[0].AsString(), a.data() + 1, a.size() - 1)};
+        return a.empty() ? V{std::string()} : V{detail::AppendedText<V>(a[0].AsString(), a.data() + 1, a.size() - 1)};
     };
     // __marks(v, "X8"): a hole with native format marks in the typed number model (design note 220)
     b["__marks"] = [](std::vector<V>& a) {

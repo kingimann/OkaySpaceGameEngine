@@ -5256,7 +5256,7 @@ false
 
 ## okay.pop3
 
-File: `okayscript/okay/pop3.okay`; `import okay.pop3`. **Experimental** (2026-12-12, branch `stdlib/mailread`): reading
+File: `okayscript/okay/pop3.okay`; `import okay.pop3`. **Experimental** (2026-12-12, branch `claude/okayscript-stdlib`): reading
 mail with POP3 (RFC 1939), a client on okay.net's TCP, tested on linux-x64 and the Windows stand-ins against a scripted
 server on 127.0.0.1 (`tests/run/pop3_client`) and on Linux over real TLS (`tests/tls/pop3_tls`), not yet against a real
 mail server or on Windows itself. The greeting; replies `+OK` and `-ERR` with their text (`lastOk`, `lastText`);
@@ -5314,7 +5314,7 @@ not connected
 
 ## okay.imap
 
-File: `okayscript/okay/imap.okay`; `import okay.imap`. **Experimental** (2026-12-12, branch `stdlib/mailread`): reading
+File: `okayscript/okay/imap.okay`; `import okay.imap`. **Experimental** (2026-12-12, branch `claude/okayscript-stdlib`): reading
 mail with IMAP, a client on okay.net's TCP for IMAP4rev2 (RFC 9051) and IMAP4rev1 (RFC 3501) servers, tested on
 linux-x64 and the Windows stand-ins against a scripted server on 127.0.0.1 (`tests/run/imap_client`) and on Linux over
 real TLS (`tests/tls/imap_tls`), not yet against a real mail server or on Windows itself. Tagged commands (`A1`,

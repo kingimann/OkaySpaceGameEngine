@@ -363,7 +363,7 @@ function main() {
     Frame(ref few, 0, 0, 2, 1, kNone[0..0], false, 2, Idx([1]))
     few.PushByte(0x3B)
     Show("too few pixels", few.AsStr())
-    // minimum code size 12
+    // minimum code size 12 (above 8)
     string mcs = string()
     Header(ref mcs, 1, 1, [0, 0, 0])
     Bytes(ref mcs, [0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 12, 0, 0x3B])

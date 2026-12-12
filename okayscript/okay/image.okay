@@ -1647,7 +1647,8 @@ function GifDecode(string_view d, bool all) -> List<GifFrame> throws ImageError 
             if (p >= n) { throw ImageError.Invalid("GIF: the file ends before the image data") }
             unsigned long minSize = d[p] as unsigned long
             p++
-            if (minSize < 1 || minSize > 11) { throw ImageError.Invalid("GIF: the LZW minimum code size must be 1 to 11") }
+            // the code size is the bits of a colour index: more than 8 would give indexes no table can hold
+            if (minSize < 1 || minSize > 8) { throw ImageError.Invalid("GIF: the LZW minimum code size must be 1 to 8") }
             string data = string()
             try GifBlocks(d, ref p, ref data, true)
             if (all) {

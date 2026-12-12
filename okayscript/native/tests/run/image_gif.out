@@ -26,7 +26,7 @@ lzw first code: GIF: an LZW code out of range
 index past table: GIF: a colour index is past the colour table
 no table: GIF: a frame has no colour table
 too few pixels: GIF: the image data ends before the frame is full
-code size: GIF: the LZW minimum code size must be 1 to 11
+code size: GIF: the LZW minimum code size must be 1 to 8
 unknown block: GIF: an unknown block
 cuts of the animated file: 132 of 138 refused
 400 changed files: no panic

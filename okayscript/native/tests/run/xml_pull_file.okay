@@ -5,12 +5,14 @@ import okay.os
 import okay.xml
 
 // okay.xml's pull reader (2026-12-12) over a file through an okay.io Reader, in bounded memory: a generated
-// OpenStreetMap-style document of 250000 nodes, each with a tag whose value holds a reference, and one way of two nd
-// elements (24472544 bytes: the lines written below, counted), is written in OKAY_TEST_DIR and read back element by
-// element. What it must give follows from how it was written: 1 + 250000 + 250000 + 1 + 2 = 500004 elements, at most
-// 3 deep, node ids summing to 250000 * 250001 / 2 = 31250125000, the last tag's value with &amp; put in. The Pull
-// takes 64 KiB from the Reader at a time, and its buffer must stay at most 128 KiB for the whole file, which is 186
-// times larger (65542 bytes were measured on linux-x64: one piece and the 6 bytes of a tag cut at its end).
+// OpenStreetMap-style document of 25000 nodes, each with a tag whose value holds a reference, and one way of two nd
+// elements (2396739 bytes: the lines written below, counted), is written in OKAY_TEST_DIR and read back element by
+// element. What it must give follows from how it was written: 1 + 25000 + 25000 + 1 + 2 = 50004 elements, at most
+// 3 deep, node ids summing to 25000 * 25001 / 2 = 312512500, the last tag's value with &amp; put in. The Pull
+// takes 64 KiB from the Reader at a time, and its buffer must stay at most 128 KiB for the whole file, which is 36
+// times larger. (It was 250000 nodes, 24 MB, until the linux-arm64 simulator ran out of steps on it; natively that took
+// well under a second, and 65542 bytes of buffer were measured on linux-x64: one piece and the 6 bytes of a tag cut at
+// its end.)
 
 // The events of the file, counted.
 function Count(ref xml.Pull r) {
@@ -60,7 +62,7 @@ function main() {
         dir.Append(".")
     }
     string path = fs.Join(dir.AsStr(), "xml_pull_file.osm")
-    long nodes = 250000
+    long nodes = 25000
     try {
         var w = try io.CreateWriter(path.AsStr())
         try w.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\">\n")
@@ -73,7 +75,7 @@ function main() {
         try w.Write(" <way id=\"1\"><nd ref=\"1\"/><nd ref=\"2\"/></way>\n</osm>\n")
         try w.Close()
         fs.Info info = try fs.Stat(path.AsStr())
-        print($"file over 20 MB: {info.size > 20000000} ({info.size} bytes)")
+        print($"file over 2 MB: {info.size > 2000000} ({info.size} bytes)")
 
         var r = xml.PullReader(try io.OpenReader(path.AsStr()))
         Count(ref r)

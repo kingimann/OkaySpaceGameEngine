@@ -216,9 +216,25 @@ struct ParticleFrameLight {
     /// added-light systems only (after the composite: adding light does not depend on the order). 2 and 3 draw what the
     /// call before them gathered.
     int oit = 0;
-    /// Round 15: only the part of each puff on one side of the water's level (lit.okayshader's u_refract.w: 0 all; else
-    /// |value| - 10000 the level, > 0 the part below it, < 0 the part above).
+    /// Round 15: only the part of each puff on one side of the waters (lit.okayshader's u_refract.w: 0 all; > 0 the part
+    /// behind a water seen from the eye, < 0 the rest; round 16: the waters in `waterCut`).
     float waterSide = 0.0f;
+    /// Round 16: the waters of the split (lit's u_waterCut: four times (centre x, z, level, used), (x axis x, z, half sizes));
+    /// null: none.
+    const float* waterCut = nullptr;
+    /// Round 16: the lamps' shadow tiles on the particles (lit's): per light of the 16 its (first tile, strength, bias,
+    /// texel size at 1 m) (null: none), the first 16 tiles' world -> tile matrices, the atlas (on, texels per tile, rows from
+    /// the bottom, tiles a side) and its depth picture.
+    const float* localShadow = nullptr;
+    const float* localMatrices = nullptr;
+    float localAtlas[4] = {0, 0, 0, 0};
+    TextureHandle localMap;
+    /// Round 16: the clouds' shadow on the sun (lit's u_cloudShadow): the sun's place among the lights (-1: none), its square
+    /// on the ground (corner x, z, side), its region in the data picture `lightData`.
+    int cloudSun = -1;
+    float cloudRect[4] = {0, 0, 1, 0};
+    float cloudRegion[4] = {0, 0, 0, 0};
+    TextureHandle lightData;
 };
 
 /// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
@@ -240,6 +256,9 @@ public:
     std::size_t LastLit() const { return m_lastLit; }
     std::size_t LastShadowed() const { return m_lastShadowed; }
     std::size_t LastSoft() const { return m_lastSoft; }
+    /// Round 16: of the last Draw, the batches drawn with a lamp's shadow tiles, and with the clouds' shadow.
+    std::size_t LastLampShadowed() const { return m_lastLampShadowed; }
+    std::size_t LastCloudShadowed() const { return m_lastCloudShadowed; }
     /// Whether any live system of `scene` asks for soft edges (the renderer then draws the distance picture first).
     static bool WantsSoftEdges(const Scene& scene);
     /// Round 12: whether any live system of `scene` casts shadows (ParticleSystem::castShadows).
@@ -272,7 +291,7 @@ private:
     VertexBufferHandle m_corners;
     IndexBufferHandle m_indices;
     TextureHandle m_white;
-    std::size_t m_lastBatches = 0, m_lastLit = 0, m_lastShadowed = 0, m_lastSoft = 0;
+    std::size_t m_lastBatches = 0, m_lastLit = 0, m_lastShadowed = 0, m_lastSoft = 0, m_lastLampShadowed = 0, m_lastCloudShadowed = 0;
     std::string m_error;
 };
 

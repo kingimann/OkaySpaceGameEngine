@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 82 headers, 805 names.
+Back to the [code index](../code_index.md). 82 headers, 812 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -36,11 +36,11 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 
 ## `engine/include/okay/Render/CameraStack.hpp`
 
-- `CameraPixelRect` function, line 26: Pixel rectangle of a camera's viewport inside a framebuffer (origin top-left).
-- `CameraPass` struct, line 40: One camera's slice of a stacked frame.
-- `CameraStackPlan` struct, line 57
-- `CameraTarget` function, line 110: Last picture rendered for a camera that named a render target. Empty when
-- `StoreCameraTarget` function, line 118: Copy an ABGR8888 renderer buffer into the named target (RGBA).
+- `CameraPixelRect` function, line 27: Pixel rectangle of a camera's viewport inside a framebuffer (origin top-left).
+- `CameraPass` struct, line 41: One camera's slice of a stacked frame.
+- `CameraStackPlan` struct, line 58
+- `CameraTarget` function, line 111: Last picture rendered for a camera that named a render target. Empty when
+- `StoreCameraTarget` function, line 119: Copy an ABGR8888 renderer buffer into the named target (RGBA).
 
 ## `engine/include/okay/Render/ColorHSV.hpp`
 
@@ -478,7 +478,7 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 - `ScreenQuad` class, line 98: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
 - `SkyPass` class, line 116
 - `ParticleFrameLight` struct, line 192: The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
-- `ParticleFramePass` class, line 227: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+- `ParticleFramePass` class, line 243: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
@@ -540,9 +540,9 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 
 - `RayInstanceFlag` enum, line 45: Instance flags (record 3's z of an instance): which rays see it.
 - `RayMaterial` struct, line 53: How a reflected ray shades an instance it hits: its colour, and optionally its base-colour picture's tile in the
-- `RayHit` struct, line 61
-- `RayScene` class, line 72: The frame's ray-traceable scene. Each frame: Begin, Add every instance, Commit; then upload Data() (or only the
-- `ConeSample` function, line 209: The ray-traced effects' world-space unit directions of a cone around 'axis' (unit) of half angle 'halfAngle'
+- `RayHit` struct, line 70
+- `RayScene` class, line 81: The frame's ray-traceable scene. Each frame: Begin, Add every instance, Commit; then upload Data() (or only the
+- `ConeSample` function, line 219: The ray-traced effects' world-space unit directions of a cone around 'axis' (unit) of half angle 'halfAngle'
 
 ## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
 
@@ -633,7 +633,8 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 - `PlanDdsUpload` function, line 55: A DDS picture's levels from 'baseMip' on (clamped to its last level) as the device takes them: compressed where the
 - `CreateDdsCube` function, line 59: A .dds cube map (DdsImage::faces 6) as a cube texture: the blocks as they are where the device takes them as a cube,
 - `CreateUploadTexture` function, line 61: Make it. Invalid with dev.LastError() when the device refuses.
-- `TextureStreamer` class, line 64: The pictures a SceneRenderer draws with, made on its device and streamed by mip level.
+- `EnvMegabytes` function, line 66: The pictures a SceneRenderer draws with, made on its device and streamed by mip level.
+- `TextureStreamer` class, line 68
 
 ## `engine/include/okay/Render/OkayRenderer/VolumetricFog.hpp`
 
@@ -1042,13 +1043,19 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 ## `engine/include/okay/Render/Visibility.hpp`
 
 - `Item` struct, line 18
-- `Frame` struct, line 29
-- `RenderViewFovY` function, line 71: Vertical field of view (degrees) the host was rendering with. Renderers pass
-- `OcclusionCullingEnabled` function, line 73
-- `ShadowLodBias` function, line 78: How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
-- `StaticBatchingEnabled` function, line 79
-- `DynamicBatchingEnabled` function, line 80
-- `Current` function, line 84
+- `Frame` struct, line 33
+- `RenderViewFovY` function, line 79: Vertical field of view (degrees) the host was rendering with. Renderers pass
+- `OcclusionCullingEnabled` function, line 81
+- `ShadowLodBias` function, line 86: How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
+- `LodBias` function, line 91: How much detail LOD Groups keep with distance (the quality level's "Detail of far objects", DisplaySettings
+- `ViewId` enum, line 96: Which camera a Build is for. Every LOD Group remembers its level (the hysteresis) and its cross-fade once per view
+- `RenderViewId` function, line 102
+- `ViewIdScope` struct, line 104: Sets RenderViewId() for one camera's draw and puts the old one back.
+- `LodFadeFrames` function, line 117
+- `LodDither` function, line 121: The dither value of the pixel (x, y) for the LOD cross-fade: a 4 x 4 ordered dither (Bayer 1973), (rank + 0.5) / 16,
+- `StaticBatchingEnabled` function, line 122
+- `DynamicBatchingEnabled` function, line 123
+- `Current` function, line 128
 
 ## `engine/include/okay/Render/X3dReader.hpp`
 

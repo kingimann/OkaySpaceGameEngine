@@ -147,13 +147,14 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 92 | the opaque scene's full-size distances for the water when view 70 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
 | 93 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
 | 94-98 | round 15: in a frame with water and glass mixed in any order, the frame copied again after the far side's sums, so the water refracts the see-through things under it (`kWaterCopyView`) | `post` copy surfaces |
-| 99 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 99 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`); round 16: without "See-through in any order", the near side of the alpha-blended items (their far side is drawn at the end of view 76) | `lit` (+ `WATER`) |
 | 100 | round 15: the water surfaces' distances, for the particles drawn over the water (their soft edge; `kWaterSoftView`) | `lineardepth` |
 | 101-108 | round 15: the near side of the water's level: the frame copied once more for the glass there (101-105, `kOverCopyView`), then its weighted sums and their composite (106-108, `kOitOverAccumView` .. `kOitOverCompositeView`; without the sums, the particles over the water in 108) | `post` copy surfaces, `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
 | 109+ | round 13's subsurface blur (the widths picture, two passes) and bounced light (the diffuse colour, the gather, round 14's history, the apply), the SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
 | 109+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs and motion blur did not draw it already | `motion` (`DEFORMED`) |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
+| the device's last views - 4 | round 16: the opaque scene's distances at 128 texels across for particles that collide with what the camera sees (`SeenDepthForParticles`, `PassOfView` "seen depth"; read back without waiting) | `lineardepth` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
 | last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
@@ -420,7 +421,7 @@ it from level 2. Direct3D 11 / 12, Vulkan and Metal: compiled or written only, n
 pixel checks). Not measured on a GPU. Not done: the C interface (`OkayRendererC.h`) has no compressed or cube textures
 yet; .dds files with BC6H, BC7 or cube faces are not read (the DDS reader refuses them).
 
-**Geometry streaming (plan, not built).** What exists: `WorldStreamer` (a grid of cell prefabs loaded and unloaded around a
+**Geometry streaming (the plan; built since in stage 6 piece 1).** What existed then: `WorldStreamer` (a grid of cell prefabs loaded and unloaded around a
 target, decided by `optimize::StreamingGrid`, made a few objects a frame through the asset streamer), and OkayRenderer
 uploads a mesh the first time it draws it and forgets meshes not drawn for 300 frames. So cells already stream through
 OkayRenderer; what is missing, in this order: (1) an upload cap per frame for meshes, like the texture cap (a cell's
@@ -1936,7 +1937,7 @@ tinted discs) resembles what photographs and many games show; nothing was taken 
 | Skin (light spreading under the surface) | **done (round 13)** | `subsurface`: wrapped diffuse and light through thin parts; round 13 spreads the diffuse light across the surface in screen space by Light Spread ("Round 13" (c)) |
 | Hair | **done (round 13)** | the Hair shader: Kajiya-Kay with two shifted highlights ("Round 13" (f)); round 14 strands and light through them; round 15 a strand picture's ends and light inside the hair |
 | Cloth sheen, clear coat, brushed metal | **has** | "Decals and richer material models" above |
-| Glowing surfaces lighting the scene without ray tracing | **partly** | `Light.hpp` `ApplySceneLight`: an object with `glowLightRange` becomes a small lamp of its colour (no shape, no shadow); with ray tracing the probes' rays see emission |
+| Glowing surfaces lighting the scene without ray tracing | **partly** | `Light.hpp` `ApplySceneLight`: an object with `glowLightRange` becomes a small lamp of its colour (no shadow); with ray tracing the probes' rays see emission. Round 16: the lamp has the object's size and shape (a ball or a tube) |
 | Bounced light without ray tracing | **done (round 13)** | baked first-order probes; round 13's screen-space bounce ("Round 13" (d)), on screen only |
 | Reflection probes with parallax correction | **has** | lit: the box projection of `ReflectionProbe` (`ReflectionProbes.cpp`) |
 | Terrain: layers blended by a painted map, by height | **done (round 13)** | a Terrain's painted layers blended per pixel with Height Blend ("Round 13" (b)); `terrain.okayshader` (by slope and height) unchanged; no blending of objects into the ground |
@@ -1984,8 +1985,8 @@ behind a surface. Sparks and Rain presets set 0 (too thin for it).
 "Soft Edge") and the property registry; saved as one `particleslight` record only when not the defaults (a file from
 before loads lit, with shadows and 0.3 m); the player's switches "Light and shadow on particles"
 (`RendererSwitch::ParticleLighting`, key `particle_lighting`, `OKAY_PARTICLE_LIGHTING=0`) and "Soft particle edges"
-(`RendererSwitch::SoftParticles`, `soft_particles`, `OKAY_SOFT_PARTICLES=0`), on at every level, shown under "Particles"
-in the editor's Graphics features window; `ScreenSettings::particleLighting` / `softParticles`;
+(`RendererSwitch::SoftParticles`, `soft_particles`, `OKAY_SOFT_PARTICLES=0`), on at every level, shown under "Fog and
+particles" in the editor's Graphics features window and the game's Settings screen; `ScreenSettings::particleLighting` / `softParticles`;
 `Stats::particlesLit` / `particlesShadowed` / `particlesSoft` (batches). The old renderers have neither:
 `okay_renderer_gl` turns both off for its comparisons with them and `check_backend.py` sets both variables to 0.
 **Samplers:** the particle program has three (its picture, the cascades, the distance picture), all bound right before
@@ -2163,7 +2164,7 @@ scene's "casts a shadow" flag.
   from each face's uv. (A face whose uvs the renderer projects along +y, a plain floor, is mirrored.) The normal map
   code is unchanged (it keeps the old renderers' rule).
 - **Settings:** the switch "Depth in flat surfaces" (`RendererSwitch::Relief`, `relief`, `OKAY_RELIEF=0`: flat), on at
-  every level, under "Surfaces" in the Graphics features window; `Stats::reliefDraws`.
+  every level, under "Edges and surfaces" in the Graphics features window; `Stats::reliefDraws`.
 
 **Measured** (`okay_renderer_gl`, OpenGL on Mesa llvmpipe; the plain path, anti-aliasing off):
 - *See-through shadows* (200 x 120; a thin pane, a 2 x 0.05 x 2 m box, 1.5 m over a light floor, the light straight
@@ -2765,8 +2766,8 @@ added-light particles after them. One plane a frame: the level of the water the 
 the nearest visible water's; waves move the surface around it by their height. With "See-through in any order" off, the
 particles are split the same way (the panes are not: they stay in the colour pass, under the water). `ScreenSettings::waterSplit`
 (on; no player switch: part of see-through in any order being right, off only for comparisons), `Stats::waterSplit`.
-**Not in:** several waters at different levels in one view (one level), the waves' own height at a pixel (a flat level), the
-panes with "See-through in any order" off; the water itself is not in the weighted sums (it stays a surface that refracts).
+**Not in:** several waters at different levels in one view (one level; done in round 16 (d)), the waves' own height at a pixel (a flat level), the
+panes with "See-through in any order" off (done in round 16 (d)); the water itself is not in the weighted sums (it stays a surface that refracts).
 
 ### (b) Particles: soft everywhere, the sun's shadow across a puff, flipbooks
 
@@ -2788,7 +2789,8 @@ panes with "See-through in any order" off; the water itself is not in the weight
   frames (`u_pExtra.y`).
 - **Not in:** the lamps' shadow tiles and the clouds' shadow on particles, light per pixel inside a large puff (still at the
   quad's corners, the frame's first 16 lights), particles colliding with the depth picture (the simulation is on the CPU and
-  has no depth picture: its plane and Terrain collisions stay), flipbook motion vectors between frames.
+  has no depth picture: its plane and Terrain collisions stay), flipbook motion vectors between frames. (Round 16 (b): the
+  lamps' and the clouds' shadows, light per pixel and collisions with what the camera sees done.)
 
 ### (c) Hair: a strand picture, light inside the hair
 
@@ -2803,7 +2805,7 @@ panes with "See-through in any order" off; the water itself is not in the weight
   receiver moved 1..4 steps of a quarter of the material's Thickness (0.1 m by default: 2.5 cm steps) toward the sun, weighted
   0.4, 0.3, 0.2, 0.1: a strand just under the hair's lit outside keeps most of the light, one a whole Thickness inside none
   (a deep-opacity approximation from the one depth map); never darker than the shadow itself.
-- **Not in:** the lamps' shadows inside the hair (the sun's cascades only; a frame whose sun shadow the rays trace has no
+- **Not in:** the lamps' shadows inside the hair (done in round 16 (c), with the traced sun; the sun's cascades only; a frame whose sun shadow the rays trace has no
   light inside the hair), alpha-to-coverage with MSAA (TAA does the smoothing), Marschner's exact lobes. The picture's strands
   in the highlights were not measured on their own (no check).
 
@@ -2814,7 +2816,7 @@ repeats, its bend mixed by the normal's shares and added in world space (u along
 its share only). Two picture-tile reads more per layer on cliffs, none on flat ground. **Not done: the ray-traced hits and
 the GI probes still see the baked ground picture** (`raytrace.okayshader` reads one 64 x 64 atlas tile per instance and has no
 sampler or record room for a weights picture and four layer pictures; the bake follows the same blend rule, so the hits' colours
-match at the bake's resolution).
+match at the bake's resolution). Done in round 16 (a).
 
 ### (e) The bounced light's history knows whether it was drawn last frame
 
@@ -2876,6 +2878,134 @@ E. Veach, SIGGRAPH 2000; T.-Y. Kim, U. Neumann, "Opacity Shadow Maps", 2001), ap
 weights); (d) triplanar normal blending (the idea of R. Geiss, GPU Gems 3, chapter 1, as round 14's colours), the bends added in
 world space as a "whiteout"-style blend (our own form); (e) the history rule (our own). Our own code; no other project's code
 read. Possible IP conflicts: none found (published methods; no data tables; no names taken).
+
+## Round 16: terrain layers in the rays, particles lit per pixel and colliding, hair in traced frames, several waters, glowing objects with a size (branch `claude/okayrenderer-r16`, 2026-12-10)
+
+Round 15's gaps and the owner's list after it. Searched first (`rg` over `engine/`, `assets/shaders/okr/`, `editor/` and the
+feature map for each item's words: atlas / tile / weights, particle light / shadow tile / cloud shadow / collision, hair /
+deep opacity, water level / split, glow light; `find_existing.py` not run, as in rounds 10 to 15: it is very slow here). Each
+item extends what existed.
+
+### (a) The ray-traced hits and the GI probes see the painted terrain layers
+
+**What existed:** the rays' atlas (`SceneRenderer::RayAtlasTile`: 256 tiles of 64 x 64 in one 1024 x 1024 picture, a box
+filter of each base-colour picture), one tile per instance (its baked ground picture for a terrain), eight records per
+instance with two free floats.
+**What changed (an atlas and a packed record):** the weights picture and each layer's picture get atlas tiles like any
+other picture (the weights box-filtered to 64 x 64: a lower resolution than lit's, which reads the full weights; at most one
+texel per 2 m on a 128 m terrain); an instance with layers points (record 4's w) at a block of ten records after the
+instances (layers, Height Blend, the weights' size; the weights tile; then each layer's tile and its tint and repeats).
+`raytrace.okayshader` blends them at the hit by lit's rule (`Terrain::BlendLayers`, Height Blend included), in MODE 1
+(reflections) and MODE 4 (the probes' rays). A picture made in memory (`@` names: the bake and the weights) gets its tile made
+again when its serial moves, so a brush stroke reaches the rays (before, a tile was made once, also for the bake).
+`ScreenSettings::rayTerrainLayers` (on; off only for comparisons: the baked tile, as round 15), `Stats::rtTerrainLayers`.
+**Not in:** the cliffs' side projections and the layers' normal pictures in the rays (the flat map's colours only); the
+weights at their full resolution; more than four layers.
+
+### (b) Particles: lit per pixel, the lamps' and the clouds' shadows, colliding with what the camera sees
+
+- **Light per pixel:** the light loop moved from the quad's corners into the fragment (moved, not copied); the corners keep
+  the ambient light and the made-up facing, blended across the quad and normalised per pixel. A lamp near a large puff now
+  lights a spot on it. (Round 10's check of the corner formula now checks the per-pixel one: the middle of a sunlit puff
+  takes 0.25 of the sun where the corners' blend gave their mean.)
+  Every lit puff pays for it, not only large ones (one loop for both, no second copy); the cost is below.
+- **The lamps' shadows:** a spot's or point light's shadow tile (lit's `u_localShadow` / `u_localMatrix`, the first 16
+  tiles) at four points of the puff around the pixel, as the sun's; only for systems that receive shadows.
+  `Stats::particlesLampShadowed`.
+- **The clouds' shadow** on the sun: the data picture's clouds region (lit's), at the pixel's ground point.
+  `Stats::particlesCloudShadowed`.
+- **Collisions with the depth picture, on the CPU (chosen):** the simulation runs on the CPU (`ParticleSystem::Update`, with
+  its plane and Terrain collisions; nothing simulates particles on the GPU), so the renderer draws the opaque scene's distances
+  128 texels across (a 16:9 view 128 x 72) and reads them back without waiting (`SeenDepthForParticles`, one or two frames
+  late, only for a scene with such a live system), into `ParticleSeenDepth`. A system with **Collide with What the Camera
+  Sees** (`ParticleSystem::collideSeen`, with Collision on; saved as `particlesseen 1` only when on; in the Inspector through
+  the property registry) puts a particle that went behind a seen surface (by at most a quarter of its distance plus 0.3 m)
+  back on it, with the normal from the neighbouring texels and the Terrain collision's response (one shared code path).
+  `Stats::particleSeenDepth`. Why not on the GPU: it would need the whole simulation there (positions, life, emission,
+  the CPU's other collisions); the read-back is 37 KB a frame and a draw of the opaque scene at 128 x 72.
+- **Not in:** lamps whose tiles are past the first 16, and lamps the rays trace (they have no tile; in a frame whose lamp
+  shadows are traced, particles take no lamp shadow); particles off the screen or behind something else (they pass
+  through); the water's surface as a collider; the old renderers.
+
+### (c) Light inside hair for lamps and in ray-traced frames
+
+lit: a lamp's shadow tile on a Hair material takes round 15's ladder (the receiver moved 1..4 steps of a quarter of
+Thickness toward the lamp, along its ray so the same texel, compared with the tile's depth; weights 0.4, 0.3, 0.2, 0.1;
+never darker than the shadow). `raytrace.okayshader` MODE 0 and 3: a Hair item's shadow rays (`u_rtHair`, its step) find
+the nearest blocker instead of any, and keep 0.4 + 0.3 + 0.2 + 0.1 of the light for a blocker within 1, 2, 3, 4 steps; the
+trace passes group copies by the step too. **Not in:** a lamp's soft-shadow filter for hair (the ladder is on top of it).
+
+### (d) Several waters in one frame; the panes split without "See-through in any order"
+
+Round 15 split at one level. Now lit and the particles test the line from the eye to the point against up to four water
+squares (`u_waterCut`: centre, level, the square's axis and half sizes; the ones the camera is over or under first, then the
+nearest): a point behind a water from the eye is drawn before the water, the rest after it. With "See-through in any order"
+off, in a frame with water the alpha-blended items keep their back-to-front order and are drawn twice: the far side at the
+end of the colour pass, the near side over the water (view 99). `Stats::waterSplitWaters`, `waterSplitPanes`.
+**Not in:** more than four waters (the four nearest), tilted waters, the waves' height at a pixel (the flat level), glass with
+transmission without the sums (still after the water).
+
+### (e) Picked: a glowing object's light has its size and shape
+
+Of the audit's rows still open (glowing surfaces lighting the scene "partly", displacement of the mesh, objects blended
+into the ground), the glow light is what a game maker sees in most scenes (neon signs, screens, lava, strip lights): a glow
+lamp shone from the object's pivot as a pinpoint, so a 3 m neon tube lit a round spot under its middle. Now
+`ApplySceneLight` puts the lamp at the middle of the shown mesh's box and gives it the object's size through round 10's lamps
+with a size: a tube along the longest side when that is over twice the others, else a ball as big as the object on average.
+No switch (no cost: the same light, a size). **Not in:** shadows from glow lamps (the lamp is inside its own object), the
+panel's one-sided light.
+
+### Measured (`okay_renderer_gl`, OpenGL on Mesa llvmpipe; round 16's parts with `OKAY_TEST_ROUND16_ONLY`)
+
+- *(a)* a 32 m terrain (a 64-texel bake: 50 cm a texel) painted with a 16 x 16 checker at 128 repeats (12.5 cm blocks), seen
+  in a mirror turned 45 degrees down with ray-traced reflections (200 x 120): the luma's spread in the mirror 51.8 with the
+  layers per hit, 0.0 with the baked tile (round 15's way, `rayTerrainLayers` off); the whole terrain painted blue
+  (`FillLayer`, a new serial): the mirror's red / blue 43.9 / 180.7 (129.2 / 129.2 before the stroke). Round 15's shaders: 0.5
+  and the stroke not seen (199.5 / 199.5).
+- *(b)* a 3 m lit puff with a lamp 0.4 m in front of its middle (reach 1 m, every corner out of it): luma 255.0 in the middle,
+  65.1 0.6 m aside (round 15's shaders: 32.6 / 32.6, the corners' blend). A 3 m puff under a spot light 2.2 m above, a board over
+  its left half: luma 59.2 left, 130.8 right (round 15's shaders 48.0 / 48.0). A 2 m puff under a full cloud cover: 77.5 without
+  the clouds' shadow, 21.4 to 39.3 with it (the clouds' history moves from run to run; round 15's shaders 97.6 / 97.6). 40 sparks
+  falling onto a 3 m slab (no Terrain, the plane 5 m below): 0 of 40 on it without Collide with What the Camera Sees, 40 of 40
+  with it (192 put back over 45 frames; 44 distance pictures arrived in the 45 frames, so one frame late).
+- *(c)* round 15's two hair sheets (Thickness 1.2 m), the lower one in the upper's shadow, luma with a 45 cm / 1.8 m gap, open:
+  a spot light's tile 47.2 / 13.8 / 69.4 (round 15's shaders 13.8 / 13.8); the traced sun 35.5 / 15.7 / 80.4 (15.6 / 14.7); a
+  traced spot light 31.6 / 14.8 / 69.4 (14.8 / 14.5). A Standard sheet takes the shadow whole in all three (13.8 to 14.7).
+- *(d)* a low pond (level 0) with a red pane 0.5 m above it, a high pond (level 1.5) with a red pane 0.5 m under its surface,
+  the camera nearer the high one (round 15's single level would have been the high pond's): red minus green on the upper pane
+  202.1 split, 100.3 without the split (under the water); the lower pane 99.6 (seen through its water) both ways. With "See-through
+  in any order" off: 203.0 split, 100.3 not (round 15 drew the panes in the colour pass, under every water); 2 waters in the
+  split, 2 panes split.
+- *(e)* a 3 m glowing tube 0.4 m over a floor: the floor under its middle / 1 m along it 54.3 / 44.2 as a tube, 108.2 / 31.9 as
+  round 15's pinpoint at the pivot.
+- *Cost* (the test's 640 x 400 pictures, 6 frames each read back, mean ms a frame on llvmpipe; round 15's shaders through
+  `OKAY_SHADER_DIR` for the before; the machine was shared with other builds): the lit puff by a lamp 7.5 against 5.7, the puff
+  under a spot light with its shadow 12.4 against 9.0 (the lights per pixel and the lamp's four tile reads: about a third more
+  for a puff filling much of the view); the mirrored terrain 161.3 with the layers in the rays, 178.3 with the baked tile (the
+  same within the noise: four atlas reads more per reflected hit); the two ponds, panes sorted, 34.4 split against 30.8 not split
+  (the panes' second draw and the near side's views). The particles' collision costs a 128 x 72 draw of the opaque scene and a
+  37 KB read-back a frame, only while such a system is alive: not timed on its own. Not run: `okay-render-bench` (not built
+  this round: the disk and the shared machine), so the `particles` scene's cost of the per-pixel light is not measured.
+
+**Checked:** `okay_renderer_gl` round 16 alone 28 checks, 0 failures; the whole program 865 checks, 0 failures (837 in round 15); `okay_renderer` (Noop) 5109 checks, 0 failures
+(the layer block's records). **Fail before:** against round 15's shaders (`OKAY_SHADER_DIR`) 8 of the 28 fail ((a) the spread
+and the stroke, (b) the light per pixel, the lamp's shadow and the clouds' shadow, (c) all three hair cases); (b)'s collision and
+(e) are C++ only and are compared inside the test (without the setting / as a pinpoint); (d) is compared with the split off.
+Not built or run: the editor (no editor file changed: the new particle setting is in the Inspector through the property
+registry), `property_registry`, `display_names`, `save_coverage`, `particles_serialize`, `okr_shaders*` (the shaders were built
+by the renderer at run time on OpenGL only). Pictures (outside the repository, 640 x 400): the mirrored terrain with the baked tile and with the layers; a puff by a lamp and a puff in a spot light's shadow, round
+15's shaders and round 16's; two ponds with panes, not split and split (sorted); a neon tube as a pinpoint and as a tube.
+
+**Not done / unverified:** what "Not in" above lists; Direct3D, Vulkan, Metal: unverified; not measured on a graphics card.
+
+Written from: (a) texture atlases and record packing (our own layout), Terrain::BlendLayers (round 13's rule); (b) the
+same light formulas as round 10, per pixel; shadow-map lookups (L. Williams, SIGGRAPH 1978) at four points as round 15;
+collision against a depth picture (the common real-time idea of colliding particles with what the camera's depth buffer holds;
+the idea only: our CPU form, thickness rule and normal from neighbouring texels);
+(c) deep shadow maps / opacity maps (Lokovic and Veach 2000; Kim and Neumann 2001) as round 15, along the shadow ray;
+(d) a segment-against-rectangle test (plain geometry); (e) sphere and tube lights (round 10's; B. Karis, SIGGRAPH 2013
+course, the idea). Our own code; no other project's code read. Possible IP conflicts: none found (published methods; no
+data tables; no names taken).
 
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 
@@ -3141,6 +3271,172 @@ measured: no editor was built; ray tracing's cost per object (the editor's defau
 sun's shadows) and the lit pass's cost for lights that overlap (each pixel loops over every light of its cluster) are
 unchanged; everything on a graphics card.
 
+## LOD and geometry streaming: the gaps closed (branch `local/okayrenderer-lod`, 2026-12-09)
+
+Both were built already; this round looked for what was missing against the plan ("Next", item 2) and the old row in
+"What is still not done", and finished that. Nothing new was made beside the existing parts: the LOD Group component and
+`Render/Visibility` choose the level, `SceneRenderer`'s mesh cache streams.
+
+**What existed.** LOD Groups with levels from our simplifier, chosen per camera by distance or by size on screen with
+hysteresis (`visibility::Build`, shared by every renderer); shadows one level coarser (`ShadowLodBias`); levels made at
+import; instanced draws grouped per mesh, so per level; the mesh upload cap, coarse levels drawn while a full mesh
+waits, the memory budget dropping the least recently drawn first, and the prefetch of loaded cells (stage 6 piece 1).
+
+**What was missing, and is done now.**
+
+1. **Imported LOD Groups are chosen by their size on screen** (`ImportModelScene` sets `useScreenSize`, no cull size).
+   They were chosen by a distance measured on the unscaled mesh, so a rock placed ten times bigger switched to its
+   coarse mesh at the same distance as the small one. By screen size the bigger one keeps its detail ten times as far,
+   and a zoomed or larger view keeps more. Hand-made groups keep what their author chose.
+2. **A quality setting: "Detail of far objects"** (`RendererSwitch::ObjectDetail`, key `object_detail`, in the Graphics
+   features window under "Speed and memory", part of the quality level). Low / Medium / High / Ultra keep every LOD
+   level 0.5 / 0.75 / 1 / 2 times as far (`DisplaySettings::LodBiasOf` -> `visibility::LodBias()`, which `ChooseLod`
+   passes to `SelectLod` for screen-size groups and divides the distance by for distance groups). High is the groups'
+   own switch points, so nothing changes until someone picks another level. It is the shared rule: the old renderers
+   follow it too.
+3. **An object whose level changes while the upload cap is spent keeps drawing.** `MeshForStreamed` only looked at
+   coarser levels, so an object going from its full mesh to a coarser level that was not on the device yet vanished for
+   the frames that level waited. It now first takes a level that is on the device already, the nearest to the one
+   wanted, finer ones included (`ResidentMesh`), and only then uploads a coarser one, coarsest first.
+4. **A loaded cell's meshes are kept while the cell lives.** The prefetch uploaded them, but a mesh not looked up for
+   300 frames is forgotten, so a cell loaded behind the camera uploaded again when it was finally seen. `StreamMeshes`
+   now keeps every loaded cell's root (`m_cellRoots`) and refreshes its meshes' age every 100 frames; only the budget
+   drops them (least recently drawn first), and an unloaded cell's meshes age out like any deleted object's.
+5. **A shadow drawn while a caster's mesh waited is not kept.** The shadow cache's key did not know whether a caster
+   was really drawn: a cascade (or lamp face) drawn in a frame in which a caster's mesh still waited for the cap was
+   kept, and that object's shadow stayed missing until something moved. Such a view's key is now cleared, so it is
+   drawn again next frame. Found by the new picture test (5,793 of 129,600 pixels wrong before).
+6. **The sizes can be set at start**, as the pictures' can: `OKAY_MESH_STREAM_UPLOAD_MB` (the cap per frame, 32) and
+   `OKAY_MESH_STREAM_MB` (the budget, 512), read by the shared `okr::EnvMegabytes`.
+
+**What is drawn while a mesh waits for the cap.** An object with an LOD Group: the level it has on the device (the one
+it drew last frame, or its coarsest, which goes up first). An object with no LOD Group: nothing until its mesh arrives
+(the first new mesh of a frame always goes, so every object arrives; with the default 32 MB cap a frame takes many
+meshes). Its shadow appears in the same frame as the object. Nothing that was drawn stops being drawn.
+
+**Checked.** `okay_renderer` (Noop): 24 balls with screen-size groups in a near and a far row draw with levels 0 and 3
+in 2 instanced draws of 12 copies each; the detail setting moves the near row to level 1 at Low and the far row to
+level 2 at Ultra; a ball's level 0 is left at 12.1 units and comes back at 9.8, and a camera trembling 2 % between
+them changes the level 0 times in 40 frames (40 times with hysteresis 0); a level change with the cap spent still
+draws the object (before: 1 of 2 items drawn); a loaded cell unseen for 700 frames draws with 0 uploads (before: 6),
+and its meshes are gone 700 frames after it is unloaded; the switches step checks that the renderer follows the
+setting (bias 2 at Ultra, 1 at High, 0.5 at Low). `okay_renderer_gl` (OpenGL on llvmpipe): a bumpy rock far away drawn
+with level 3 (216 of 2,160 triangles) against its full mesh: mean difference 0.058, 29 of 172,800 pixels off by more
+than 40 (its outline and its shadow's edge; the same level up close: 1.88 and 1,187 pixels, so the choice matters);
+60 new meshes under a cap of two a frame: with balls only, settled after 30 frames, 0 pixels that reached their final
+colour changed again and the count of unfinished pixels never rose; with 12 of them rocks with LOD Groups, 27 frames,
+32 such pixels (rock outlines and shadow edges as the levels refine), never a rise; the settled picture equals one
+drawn afresh without the shadow cache (0.000). `import_settings_real`: an imported grid's group is by screen size with
+falling thresholds. `display_settings`: the switch's key, values and levels. The nine bench scenes have no LOD Group
+and stay close (`check_backend.py --expect OpenGL`: 9 compared, 0 different).
+
+**Not done, honestly.** Levels are whole meshes: there is no finer-grained streaming of one mesh. The picture limits
+leave room for Direct3D 11 on WARP but were only measured on OpenGL; Direct3D, Vulkan and Metal are unverified. Speed was
+not measured (owner: features first). The per-camera level and the cross-fade, listed here before, are done: next section.
+
+## LOD: a level per camera, the cross-fade, one settings table (branch `local/okayrenderer-lod2`, 2026-12-09)
+
+Built on the section above; nothing new beside what existed (`Render/Visibility`, the LOD Group component, lit, the
+`DisplaySettings` switches).
+
+**1. Each camera keeps its own remembered level.** The level an LOD Group remembered (the hysteresis) was one number
+on the component, so two cameras on one scene took turns overwriting it: a camera trembling at a switch distance was
+judged from the other camera's level and flipped every frame. `visibility::Build` now takes a view id
+(`visibility::ViewId`) and `LODGroup::viewLevels` keeps one memory per id (at most 8, the least recently used is
+dropped). The hosts say which camera draws: `visibility::RenderViewId()`, set with `ViewIdScope` the way
+`RenderViewFovY` is set. Who passes what:
+
+| Caller | View id |
+|---|---|
+| The five renderers (`SceneRenderer`, `GLRenderer`, `D3D11Renderer`, `D3D12Renderer`, the software renderer) | `RenderViewId()`, whatever the host set (0, `kViewMain`, when it set none) |
+| `SceneRenderer` while it bakes a reflection or light probe (six pictures from one place) | `kViewCapture` (no cross-fade) |
+| The editor: `Render3DTexture` and the camera-stack path | `kViewEditor` + the view's slot (Scene view 0, Game view 1, camera preview 2, animation preview 3) |
+| `CompositeCameraStack` (the player's and the editor's camera stacks, split screen) | `kViewStack` + 16 x the host's id + the camera's place in the stack |
+| The player's single camera, the bench, the tests | `kViewMain` |
+
+Shadow views do not choose levels of their own: they take the camera's level one step coarser (`ShadowLodBias`), so
+they follow their camera's memory. `LODGroup::activeLevel` is still the last camera's choice (the editor's "Active
+level" line); `ActiveLevelFor(view)` gives one camera's. `lodState` is gone (`ForgetLevels()` clears the memories).
+
+**2. A change of level is cross-faded** ("Smooth detail changes", `RendererSwitch::LodCrossFade`, key
+`lod_cross_fade`, on at every level and as shipped; `OKAY_LOD_CROSS_FADE=0` for comparisons). When a camera's level
+changes, `visibility::Build` keeps the old level for 8 frames (`visibility::LodFadeFrames`): the new level's item has
+`Item::fade` = step / 9, the old one is in `Frame::leaving` with `-fade`. OkayRenderer's colour pass draws both with
+lit (`u_lodFade`): each pixel has a fixed dither value (a 4 x 4 ordered dither, Bayer 1973, `visibility::LodDither`),
+the new level draws the pixels whose value is below the fade and the old level the others. Every pixel is drawn by
+exactly one of the two, opaque: no blending, so depth is written as always and nothing sorts differently.
+
+- *Everything else sees one mesh.* Only the colour pass reads `Frame::leaving`. The shadow passes, the motion and
+  depth pictures, the occlusion test and the ray tracing read `Frame::items` and so draw the new level whole from the
+  first frame: a shadow never has holes, and motion vectors (the two levels share one model matrix) stay right.
+- *What does not fade.* A forced level, an object the camera did not draw last frame (first sight, or back in view:
+  it takes its level at once), a see-through or refracting material, a custom surface's own program, skinned meshes
+  (they have no LOD), a probe's capture. A fading object is left out of instancing and static batches for those
+  frames (its two draws carry their own fade value).
+- *The older renderers* (OpenGL, Direct3D, software) ignore the fade and switch in one frame, as before.
+- *The pattern does not move from frame to frame* (the decision for TAA). A pattern that changes every frame would
+  flicker for the 8 frames without TAA, and with TAA it would feed the history a new noise each frame. With the fixed
+  pattern a pixel changes owner exactly once in the fade (the threshold only rises), and under TAA's sub-pixel jitter
+  the two levels, whose colours are close, simply mix in the history. Measured below: 16 frames after a fade under TAA
+  the picture is 0.026 from the one a hard switch gives, 0 pixels off by more than 40.
+- *lit.okayshader* carries two marked blocks ("LOD cross-fade: begin / end"): the uniform just above `fragment {`, and
+  nine lines at the top of the fragment stage that discard the other level's pixels. The uniform is zero outside the
+  two draws of a fading object (set to zero with the frame's uniforms, and again after those draws).
+
+**3. An object with no LOD Group under a spent upload cap: the choice.** It is not drawn until its own mesh is on the
+device. The other choices were worse: a stand-in shape (a box, another mesh) is a wrong object that pops into the
+right one; holding the frame until every mesh is up is a stall, which the cap exists to prevent. So the cap stays, the
+first new mesh of every frame always goes (everything arrives, a frame takes many meshes at the default 32 MB), and
+the object appears a few frames late, complete, and never goes away again. The shadow passes and the colour pass ask
+one mesh cache with one cap, the shadow passes first, so an object and its shadow appear in the same frame (tested
+now per object: next paragraph). To have no delay at all: an LOD Group (imports of 2,000 triangles or more get one),
+a streamed cell (its meshes are uploaded ahead), or a larger cap (`OKAY_MESH_STREAM_UPLOAD_MB`).
+
+**4. Mesh memory is a setting** ("Mesh memory", `RendererSwitch::MeshMemory`, key `mesh_memory`: 256 MB / 512 MB /
+1 GB / 2 GB, the texture memory's sizes and levels; `SceneRenderer::MeshBudgetBytes`; `OKAY_MESH_STREAM_MB` still sets
+an exact size). The editor's Graphics features window and the game's Settings screen now draw every switch from one
+table (`DisplaySettings::SwitchRow`): docs/engine/display_settings.md.
+
+**5. `SceneRenderer::RestartHistory`.** Forgets every view's history (TAA, ambient occlusion, contact shadows, the
+ray tracing's denoise, the ray-traced probes' light, the adapted exposure) and starts the frame-by-frame sequences
+again (the TAA jitter cycle, the noise's turns: `SequenceFrame()`, the frames since the start or the last restart;
+`m_frame` itself now only ages the caches). For a cut to another scene or camera, and for tests. Found through the
+`okay_renderer_gl` step "ray tracing, round 3: a mesh of many triangles skinned for the rays on the GPU": its three
+frames (two on the GPU path, one on the CPU path) were drawn at whatever the renderer's frame count was, so the
+trace's noise turn and the jitter place differed with the number of frames earlier steps had drawn (with
+`OKAY_TEST_SHOTS` they draw more). With 0 to 7 other frames drawn before the step, the channels off by more than 24
+between the GPU and CPU paths were 15, 69, 36, 81, 96, 99, 117, 105 against 75, 69, 51, 66, 24, 42, 72, 69 between two
+GPU frames: one of the eight over the limit (twice the noise + 40), the limit itself was fine. Restarting only the
+sequences made all eight the same; forgetting only the histories did not (30 to 96 against 27 to 75), so the cause
+was the frame number, not a history. The step now calls `RestartHistory` first: 78 against 90 in all eight runs; the
+test keeps three of them (0, 3 and 6 frames before) and checks that they agree.
+
+**Checked.** `visibility_lod`: two cameras on one group, the trembling one changes level 0 times in 40 frames with
+its own memory (39 with one shared id, how it was); the fade's 8 steps, the leaving item, one view's fade not seen by
+another, no fade for a see-through object, a forced level, a capture, a first sight or with the switch off; the dither
+has 16 different values in every 4 x 4 block. `okay_renderer` (Noop): the same two-camera count through the renderer
+with `ViewIdScope` (0 against 39); a level change draws both levels for 8 frames (two colour draws for the one item),
+then one; the renderer follows the two new switches. `okay_renderer_gl` (OpenGL on llvmpipe), a rock close up going
+from its full mesh to level 3 with the camera still: without anti-aliasing the pictures of the two levels are 1.869
+apart (1,123 pixels by more than 40); frames 1, 4, 8 of the fade are 0.371, 0.900, 1.654 from the old level's picture
+and 1.549, 1.002, 0.223 from the new one's; 0 pixels are unlike both (no holes); afterwards 0.000 from a hard switch.
+With TAA: 0.152, 0.364, 0.991 and 1.661, 1.380, 0.635; at most 252 pixels unlike both (the history's mix at the
+outline; the limit is half the pixels in which the two levels differ, plus 40); afterwards 0.026, 0 pixels. With the
+leaving level's side of the dither broken on purpose (both levels drawing the same pixels; lit edited through
+`OKAY_SHADER_DIR`, not committed) the same step fails: 28,784 pixels unlike both levels without anti-aliasing, 32,558 with TAA. The streaming step now watches each ball
+with no LOD Group and its shadow: 33 of 60 balls (22 of 48 with rocks) have a shadow pixel the camera sees; ball and
+shadow settle in different frames: 0. `ui_input_guard`, `display_settings`: the settings table (see
+display_settings.md).
+
+**Not done, honestly.** The fade's length is in frames (8), not seconds: at 30 frames a second it lasts twice as long
+as at 60. Only OkayRenderer draws the fade. A fading object is two draws and leaves its instanced group for 8 frames;
+many objects changing level in one frame (a fast camera) cost that many extra draws for those frames; not measured.
+The dither shows as a fine dot pattern for those frames without anti-aliasing (it is what replaces the pop). Under
+MSAA the discard is per pixel, not per sample. The level memory is per view id, and the ids come from the host: a host
+that draws two cameras without setting `RenderViewId` (none here does) shares one memory as before. The editor's
+"Active level" line shows the last camera's level, not a chosen view's. Direct3D, Vulkan and Metal are unverified
+(the dither reads `fragcoord`, whose rows run the other way there: the pattern is mirrored, still complementary).
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -3151,9 +3447,11 @@ In this order, each behind a switch that is off until it matches the pictures, t
    full-screen pass) and a test per object's bounding box against it; first on the CPU from a small read-back (one frame
    late, no stall), later as a compute pass writing an indirect draw list (`bgfx::dispatch`, indirect buffers) where the
    backend has compute. Written from the hierarchical-Z papers (Greene, Kass, Miller 1993) and the API documentation.
-2. **LOD.** A `MeshLOD` list per mesh (the import makes 2-3 simplified meshes with our own edge-collapse simplifier, from
-   Garland and Heckbert 1997), chosen per object by its screen size with a little hysteresis; shadows use one step coarser.
-   Instancing groups per LOD.
+2. **LOD** (built: stage 4 part 4 slice 1, stage 5 piece 5 and "LOD and geometry streaming: the gaps closed" above). The
+   levels are the LOD Group component's (the import makes 100 / 50 / 25 / 10 % meshes with our own edge-collapse
+   simplifier, from Garland and Heckbert 1997), chosen per object by its screen size with hysteresis; shadows use one
+   step coarser. Instancing groups per level. There is no separate `MeshLOD` list: the LOD Group already was that list.
+   Each camera keeps its own level and a change is cross-faded ("LOD: a level per camera, the cross-fade").
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
    replaces today's fixed view numbers (0-3, 4-67, 68-70, 71, 72-76, 77-79, 80, 81+) and makes per-pass timing and new passes cheap to add.
@@ -3180,7 +3478,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program); the bench scenes 0.5-1.2x the fps (the trace passes draw every item one by one, no instancing yet). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
-| Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | planned (stage 4 part 5, "Geometry streaming"); meshes already go up on first draw and are dropped after 300 frames unseen |
+| Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | **done** (stage 6 piece 1; "LOD and geometry streaming: the gaps closed"; the budget is the "Mesh memory" setting). By design an object with no LOD Group is not drawn until its mesh arrives (a few frames late under a spent cap, with its shadow, never flickering: "LOD: a level per camera", item 3). Left: a mesh outside a loaded cell is still forgotten after 300 frames unseen |
 | BC6H / BC7 decoded on the CPU (software renderer, decode fallback) | - | waits on the owner's approval of the BPTC tables (rule 19a); GPUs that sample them draw them |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 
@@ -3250,7 +3548,7 @@ programs; both a present path instead of read-back.
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
 | 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-5 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade; occlusion against an earlier frame's occluders; the sun's casters culled in a compute pass writing the indirect draws); piece 5 (LOD at import) done |
-| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures; 6: TAA and SSR | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started. Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming planned only. Part 6: TAA as an anti-aliasing mode (not the default) and SSR (off by default), tested on Linux / OpenGL |
+| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures; 6: TAA and SSR | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done here, slices 2-5 done in stage 5; LOD by screen size for imported meshes and the detail setting in "LOD and geometry streaming: the gaps closed". Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming built in stage 6 piece 1. Part 6: TAA as an anti-aliasing mode (not the default) and SSR (off by default), tested on Linux / OpenGL |
 
 ## Tests
 
@@ -3261,6 +3559,7 @@ programs; both a present path instead of read-back.
 | `okay_renderer_gl` (physically based light) | a smooth white metal's sun highlight brighter and at least 4x smaller than a rough one's; a red metal's highlight red and no diffuse, a non-metal's white; `MeshRenderer::roughness` 1 wins over shininess 256; white furnace (no light, an even grey sky and the same ambient: non-metals and a rough white metal show the grey, the metal thanks to the multiple-scattering compensation); the reflection shows the sky above and the ground below, the cube is not baked again for a still scene and is for a changed sky; light probes colour the ambient as `LightProbeGrid::Ambient` does on the CPU, uploaded only when the grid changes; a mirror ball in a red room reflects the room with a reflection probe and the blue sky without, the probe baked once, again when moved and on `Rebake()` | Linux with Xvfb |
 | `okr_shaders` (physically based maths) | `Pbr.hpp`: the shininess mapping, GGX integrates to 1, the split-sum table against a numeric integral of the BRDF, the cube face table and its inverse, cube texel solid angles summing to 4 pi, the data picture's packing (table and probes); `envlight` (two cubes and a picture) and the sky's `CUBE` variant built for every target |
 | `okay_renderer` (roughness field) | a glTF with roughness 0 and 1 imports as `MeshRenderer::roughness` 0 and 1; save, load, save gives the same text; an older material stays -1 | headless, every platform |
+| `okay_renderer`, `okay_renderer_gl` (LOD and geometry streaming) | Noop: levels by screen size, one instanced draw per level, hysteresis, the detail setting, a level change under a spent cap, a loaded cell kept for 700 frames, `EnvMegabytes`. OpenGL: a far coarse level against the full mesh; the upload cap spreading 60 meshes with no pixel going back and the settled shadows equal to fresh ones | headless; Linux with Xvfb |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 | `okr_shaders` (compare textures) | `texture <name> compare;` and `sampleCompare` in every target (GLSL `sampler2DShadow`, HLSL `SampleCmpLevelZero`, MSL `sample_compare`, SPIR-V `OpImageSampleDrefExplicitLod` through our checker), the container's compare bit, `UniformsOf` giving `ShadowSampler`, and the misuse errors; lit's two atlases are compare textures | headless, every platform |
 | Textures (part 5) | `okr_shaders`: cube textures in every target (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube through our checker), the container's dimension, misuse errors. `okay_renderer` (Noop): levels and sizes, refusals, streaming far / near, `PlanDdsUpload` (a short chain completed, from a later level, a size not a multiple of 4 decoded). `okay_renderer_gl`: six cube faces x three levels sampled by direction (face row order), RGBA16F, a solid block of each BC format against our decoder, BC1 / BC3 .dds in a scene against RGBA8 and the old GL renderer, streaming far / near / upload cap / budget | headless; Linux with Xvfb |

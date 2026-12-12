@@ -41,6 +41,7 @@
 #include "Test.hpp"
 #include "WindowsOs.hpp"
 #include "okayscript/Migrate.hpp"
+#include "okayscript/CoreBuiltins.hpp"  // detail::JsonEscape (--report json)
 #include "okayscript/Parser.hpp"
 
 #include "arm64/linux_elf.hpp"
@@ -48,6 +49,7 @@
 #include "x64/linux_elf.hpp"
 #include "x64/listing.hpp"
 #include "x64/windows_pe.hpp"
+#include "wasm/module.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -117,7 +119,7 @@ int Usage(const std::string& why) {
                  "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
                  "                        [--freestanding [--entry <function>]]\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--freestanding [--entry <function>]]\n"
-                 "                        build, check and run also take --warnings-as-errors, --no-warnings and\n"
+                 "                        build, check and run also take --warnings-as-errors, --no-warnings, --report json and\n"
                  "                        -D NAME=VALUE (sets the program's top-level `const NAME`)\n"
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] [-D NAME=VALUE] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
@@ -152,7 +154,8 @@ int Help(bool asked) {
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
       << ProjectHelp() <<
          "build, check, run, profile and debug print every mistake they find and the warnings (codes OS3xxx):\n"
-         "  --warnings-as-errors makes a warning stop the build (exit code 2), --no-warnings prints none.\n"
+         "  --warnings-as-errors makes a warning stop the build (exit code 2), --no-warnings prints none,\n"
+         "  --report json prints each as one line of JSON (file, line, column, severity, code, message, note).\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
          "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
          "targets: "
@@ -162,7 +165,25 @@ int Help(bool asked) {
 
 // "file:line:col: error CODE: message", then the source line and a caret under the column; a note (design note 117:
 // "did you mean `count`?") is one more line after those. `word` is "error" or "warning".
+// Step 13 (2026-12-12): `--report json` prints each mistake and warning as one line of JSON on standard error instead,
+// for editors and tools: {"file":..,"line":..,"column":..,"severity":"error"|"warning","code":..,"message":..} and,
+// when there is one, "note" (the "did you mean" line) and "replace"/"with" (the quick fix: the word on that line and
+// what replaces it).
+bool gJsonReport = false;
+std::string JsonText(const std::string& s) {  // one JSON string: the VM's escaper (CoreBuiltins.hpp), shared with lsp
+    std::string out;
+    okayscript::detail::JsonEscape(s, out);
+    return out;
+}
 void Report(const std::string& path, const std::string& source, const CompileError& e, const char* word = "error") {
+    if (gJsonReport) {
+        std::cerr << "{\"file\":" << JsonText(path) << ",\"line\":" << e.line << ",\"column\":" << e.col
+                  << ",\"severity\":\"" << word << "\",\"code\":" << JsonText(e.code) << ",\"message\":" << JsonText(e.what());
+        if (!e.note.empty()) std::cerr << ",\"note\":" << JsonText(e.note);
+        if (!e.fix.empty()) std::cerr << ",\"replace\":" << JsonText(e.fixOf) << ",\"with\":" << JsonText(e.fix);
+        std::cerr << "}\n";
+        return;
+    }
     std::cerr << path << ":" << e.line << ":" << e.col << ": " << word << " " << e.code << ": " << e.what() << "\n";
     std::istringstream lines(source);
     std::string text;
@@ -188,15 +209,20 @@ int ReportAll(const FrontendResult& r, bool warnings = true) {
         const SourceFile& sf = r.files[static_cast<std::size_t>(d.file)];
         CompileError e(d.code, d.line, d.col, d.message);
         e.note = d.note;
+        e.fix = d.fix;
+        e.fixOf = d.fixOf;
         Report(sf.path, sf.source, e, word);
     };
     for (const Diagnostic& d : r.errors) print(d, "error");
-    if (r.moreErrors > 0)
+    if (r.moreErrors > 0 && gJsonReport)
+        std::cerr << "{\"more\":" << r.moreErrors << "}\n";
+    else if (r.moreErrors > 0)
         std::cerr << "... and " << r.moreErrors << " more " << (r.moreErrors == 1 ? "error" : "errors") << " (the first "
                   << r.errors.size() << " are shown)\n";
     if (warnings && !gNoWarnings) {
         for (const Diagnostic& d : r.warnings) print(d, "warning");
         if (gWarningsAsErrors && r.status == 0 && !r.warnings.empty()) {
+            if (gJsonReport) return 2;
             std::cerr << "okayscript: " << r.warnings.size() << (r.warnings.size() == 1 ? " warning" : " warnings")
                       << ", and --warnings-as-errors makes a warning stop the build\n";
             return 2;
@@ -233,6 +259,38 @@ std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string,
     }
     return names;
 }
+
+// wasm32 (docs/design/okayscript_wasm.md, "JavaScript interop"): the program's `export "C"` functions are the module's
+// exports and its `extern "C"` functions JavaScript functions it imports, each with the JavaScript-facing kind of every
+// parameter and of the result (WasmOptions::Boundary). The checker allowed only one-value types there (OS2264).
+using WasmBoundary = okaycodegen::wasm::WasmOptions::Boundary;
+char WasmKind(const Type* t) {
+    switch (t->kind) {
+    case Type::Kind::Void: return 'v';
+    case Type::Kind::Float: return t->size == 4 ? 'f' : 'd';
+    case Type::Kind::Str: return 's';  // a string_view: its address and length, a JavaScript string to the page
+    case Type::Kind::Int: case Type::Kind::Enum:
+        if (t->size == 8) return 'I';
+        return t->isSigned ? 'i' : 'u';
+    default: return 'u';  // bool, char, ptr<T>, a C function's address
+    }
+}
+std::vector<WasmBoundary> WasmBoundaries(const Program& p, bool imports) {
+    std::vector<WasmBoundary> out;
+    for (const FuncInfo& fi : p.funcs) {
+        if (!fi.cAbi || fi.kernel32 || fi.isExtern != imports) continue;
+        if (!imports && !OwnModule(p, fi)) continue;
+        WasmBoundary b;
+        b.symbol = fi.symbol;
+        b.name = fi.symbol;
+        for (const Type* t : fi.params) b.params.push_back(WasmKind(t));
+        b.result = WasmKind(fi.result);
+        out.push_back(b);
+    }
+    return out;
+}
+std::vector<WasmBoundary> WasmExports(const Program& p) { return WasmBoundaries(p, false); }
+std::vector<WasmBoundary> WasmImports(const Program& p) { return WasmBoundaries(p, true); }
 
 // --windows-stand-ins for a program that imports more than the compiler's own layer without threads does: the stand-ins of those
 // kernel32 functions are OkayScript (okayscript/native/src/kernel32_standins.okay, built into the compiler), compiled
@@ -378,7 +436,16 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         }
         entrySymbol = entry;
         if (o.command == "check") return 0;
-    } else if (!o.emitObj) PruneExecutable(m);
+    } else if (!o.emitObj) {
+        std::set<std::string> roots;  // wasm32: the program's `export "C"` functions are the module's exports
+        if (o.target == Target::Wasm32)
+            for (const WasmBoundary& b : WasmExports(*p)) {
+                roots.insert(b.symbol);
+                // a string_view from JavaScript is copied into the heap by the loader (the module exports these)
+                if (b.params.find('s') != std::string::npos) roots.insert({"okay.mem.Alloc", "okay.mem.Free"});
+            }
+        PruneExecutable(m, roots);
+    }
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); -O and
     // --release also inline small calls and move loop-invariant code, and an inlined call has no frame of its own
     // (section 25). -O keeps the overflow checks; --release also turns them off (design note 115).
@@ -444,6 +511,12 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
                                                po.pdbSourceDir[po.pdbSourceDir.size() - 2] == '\\')))
             po.pdbSourceDir.resize(po.pdbSourceDir.size() - 2);
         exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po, pdb);
+    } else if (o.target == Target::Wasm32) {
+        // a WebAssembly module for a browser (docs/design/okayscript_wasm.md); the loader is written beside it
+        okaycodegen::wasm::WasmOptions wo;
+        wo.exports = WasmExports(*p);
+        wo.imports = WasmImports(*p);
+        exe = okaycodegen::wasm::wasmModule(m, error, wo);
     } else {
         xo.entry = entrySymbol;
         // A hosted program (Program::hosted, design note 60): dynamically linked with the C library. glibc 2.34 and
@@ -483,8 +556,9 @@ bool WriteExecutable(const std::string& path, const std::vector<unsigned char>& 
 std::string DefaultOutput(const std::string& input, Target target) {
     std::string out = input;
     if (out.size() > 5 && out.compare(out.size() - 5, 5, ".okay") == 0) out.resize(out.size() - 5);
-    else if (target != Target::WindowsX64) out += ".out";
+    else if (target != Target::WindowsX64 && target != Target::Wasm32) out += ".out";
     if (target == Target::WindowsX64) out += ".exe";
+    if (target == Target::Wasm32) out += ".wasm";
     return out;
 }
 
@@ -632,6 +706,10 @@ int NativeMain(int argc, char** argv) {
             gWarningsAsErrors = true;
         } else if (a == "--no-warnings") {  // none is printed
             gNoWarnings = true;
+        } else if (a == "--report") {  // step 13: `--report json`, one JSON object per mistake or warning
+            if (i + 1 >= argc || std::string(argv[i + 1]) != "json") return Usage("--report takes `json`");
+            ++i;
+            gJsonReport = true;
         } else if (a == "--visibility-list" && o.command == "check") {
             // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 75): each declaration a
             // use needs made visible, "file:line:col: public" (or internal) on standard output, instead of OS2190
@@ -661,6 +739,9 @@ int NativeMain(int argc, char** argv) {
     if (o.freestanding && (o.emitRuntime || o.sharedRuntime || o.panicHook))
         return Usage("--freestanding has no shared runtime or panic hook: the program sets its own panic handler "
                      "(SetPanicHandler)");
+    if (o.target == Target::Wasm32 && (o.emitObj || o.sharedRuntime || o.freestanding || o.panicHook))
+        return Usage("--target wasm32 writes a WebAssembly module and its JavaScript loader; --emit obj, --emit runtime, "
+                     "--shared-runtime, --freestanding and --panic-hook are not done for it yet");
     if ((o.command == "run" || o.command == "profile" || o.command == "debug") && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
                      TargetName(o.target) +
@@ -696,6 +777,19 @@ int NativeMain(int argc, char** argv) {
         if (!WriteExecutable(o.output, exe)) {
             std::cerr << "okayscript: can't write " << o.output << "\n";
             return 73;
+        }
+        if (o.target == Target::Wasm32 && o.output != "/dev/null") {
+            // the loader beside the module: prog.wasm, prog.js (an ES module: loadOkayScript, runOkayScript)
+            std::string js = o.output;
+            if (js.size() > 5 && js.compare(js.size() - 5, 5, ".wasm") == 0) js.resize(js.size() - 5);
+            js += ".js";
+            std::ofstream jf(js, std::ios::binary);
+            jf << WebLoaderSource();
+            jf.close();
+            if (!jf) {
+                std::cerr << "okayscript: can't write " << js << "\n";
+                return 73;
+            }
         }
         if (!pdb.empty()) {
             std::ofstream pf(o.pdbPath, std::ios::binary);

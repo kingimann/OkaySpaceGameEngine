@@ -27,10 +27,13 @@ file.okay:LINE:COLUMN: error CODE: message
 - One run reports **every independent mistake** it finds (since 2026-12-09), each in this form, the first one found
   first and the others in file order; at most 20, then a line that says how many more. A mistake that only follows
   from an earlier one is not reported: a variable whose declaration failed is not "unknown" where it is used. While
-  the file does not parse, only its syntax mistakes are listed. So fix what is listed and compile again; there may be
-  more behind a mistake in a declaration.
+  the file does not parse, only its syntax mistakes are listed (since 2026-12-12 every broken statement of a function,
+  not only the first). So fix what is listed and compile again; there may be more behind a mistake in a declaration.
 - A line `did you mean \`name\`?` under the caret is the compiler's guess for an unknown name, type, field, method,
-  enum case, named argument or module: the one known name that is close to what was written. It is only a guess.
+  enum case, named argument or module, or for a misspelt keyword at the start of a statement or declaration
+  (`retrun`, `whiel`, `strcut`): the one known word that is close to what was written. It is only a guess.
+- `--report json` prints the same as one line of JSON per mistake, for tools
+  ([Compiler Commands and Options](Compiler-Commands-and-Options#how-mistakes-are-reported)).
 - A line with `warning` instead of `error` (codes `OS3xxx`) does not stop the build: see [Warnings](#warnings).
 - `LINE` and `COLUMN` start at 1. The column points at the token the error is about (an operator, a name, the start
   of a value).
@@ -137,7 +140,7 @@ program. Codes not in this list are not used.
 | OS2096 | `weak` or `class` misused | `\`weak\` goes with a reference to a class`; `a method of the class Node cannot take \`own this\`` |
 | OS2097 | a field of a `shareable class` not safe for threads | `a field of the shareable class Log must be safe to use from several threads at once, and string_view is not` |
 | OS2098 | a `shareable class` field changed after its constructor | `\`level\` is a field of the shareable class Config: it is set by the constructor and then only read` |
-| OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\`, \`debug\`, \`panic_hook\`, \`object\` or \`freestanding\``; `\`linxu\` is not a value of \`os\` (linux or windows)`; `\`import\` goes at the top of the file, not inside \`when\`` |
+| OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\`, \`debug\`, \`panic_hook\`, \`object\` or \`freestanding\``; `\`linxu\` is not a value of \`os\` (linux, windows or web)`; `\`import\` goes at the top of the file, not inside \`when\`` |
 | OS2100 | a type name OkayScript does not have | `\`i32\` is not a type in OkayScript any more: write \`int\``; `\`signed\` alone is not a type in OkayScript: write \`signed char\` (8 bits), or \`short\`, \`int\` or \`long\` (they are signed)`; `\`long long\` is not a type in OkayScript: write \`long\` (64 bits on every target)` |
 | OS2101 | a declaration in the form OkayScript had before 2026-12-05 | `a function is written \`function Name(parameters) -> result\`: write \`function Add(...) -> long\``; `a constructor is written \`constructor(parameters) { ... }\` (no \`function\`, no \`this\`); \`Init\` is not a method name any more`; `leave out \`-> void\`: a function with nothing after its parameters returns nothing` |
 | OS2102 | a library module under its old `std` name | `\`std.math\` is now \`okay.math\`: write \`import okay.math\``; `\`std\` is now \`okay\`: the library's modules are \`okay.<name>\` (write \`import okay.math\`, then \`math.Sqrt\`)` |
@@ -227,6 +230,8 @@ program. Codes not in this list are not used.
 | OS2261 | a type alias that cannot be: it names itself, has the name of a type of the language, is written inside a function, or gives its parameter a constraint | ``the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it``; `` `int` is a type of the language: give the alias another name``; `a type alias is declared in the module, outside functions` |
 | OS2262 | a `const assert` that is false, or whose condition is not known while compiling | `const assert failed: LIMIT must be a multiple of 8`; `const assert failed: Small takes values of at most 8 bytes (in Small<Big>)`; `` `const assert` is checked while compiling, and `n` is a variable: its value is only known when the program runs (use constants, or `if` and `panic`)`` |
 | OS2263 | something done through a `ptr<void>` that needs the pointed-at type: `*p`, `p[i]`, `p[a..b]`, `p + n`, `q - p` | ``reading or writing through it (`*p`) needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)`` |
+| OS2264 | an `export "C"` or `extern "C"` function on wasm32 whose parameter or result is not one value or a `string_view` (a struct, array, `string` or class object), that takes more than six parameters or C's `...`, or a JavaScript function that gives back a `string_view` | `on wasm32 only numbers, bool, char, plain enums, pointers and string_view cross to JavaScript (Point does not); pass a ptr<T> and read the memory` |
+| OS2265 | `import okay.web` in a build for a target other than wasm32 (the module is the web page a browser program runs in) | `okay.web is the web page a program built with --target wasm32 runs in; this build is for linux-x64` |
 
 ## Warnings
 
@@ -244,6 +249,8 @@ build and does not change the exit code. `--warnings-as-errors` makes a warning 
 | OS3004 | code that is never reached | ``this code is never reached: the `return` before it always leaves`` (also `break`, `continue`, `throw`, `panic`) |
 | OS3005 | a local variable that is given values and never read | ``` `x` is given a value that is never read ``` |
 | OS3006 | a comparison that is always true or always false | `this comparison is always true: an unsigned int is never below 0` |
+| OS3007 | a local or parameter that hides a function, a type or `print` | ``the variable `Count` hides the function `Count` (line 1) here (rename it, or name it `_Count`)`` |
+| OS3008 | a dropped result of a call that changes nothing | ``the result of `Doubled` is not used, and the call changes nothing (`Doubled` only works out a value): use the result, or remove the call`` |
 
 Two ways to say "this is meant": start the name with `_` (variables and parameters), or put the comment
 `// allow(OS3002)` on the line the warning points at (any code; several as `// allow(OS3001, OS3005)`).
@@ -354,6 +361,43 @@ An unsigned value is never below 0, so `u < 0` and `0 > u` are always false, and
 Usually the variable was meant to be signed, or the test was meant to be `> 0`. Only a literal `0` beside a value
 that is not a constant is reported, and not inside a generic function (where the same line is right for signed
 types).
+
+### OS3007: a name that hides a function or a type
+
+```okayscript warning=OS3007
+struct Point {
+    public int x
+}
+
+int Point = 3
+print(Point)
+```
+
+A local variable or a parameter with the name of a function or a type of the module (or of a prelude function, or
+`print`) hides it from there on: `Point { x = 1 }` or `Point(..)` below it would mean the variable, and the error
+would be hard to read. Rename the variable. A local that hides another local, a parameter, a field or a module
+variable is not a warning but a mistake (OS2004).
+
+### OS3008: a result that is dropped
+
+```okayscript warning=OS3008
+struct Money {
+    public long cents
+
+    public function Plus(long more) -> Money {
+        return Money { cents = cents + more }
+    }
+}
+
+Money m = Money { cents = 100 }
+m.Plus(50)
+print(m.cents)
+```
+
+`Plus` gives a new value and cannot change `m`, so the call does nothing: it was meant as `m = m.Plus(50)`. Only
+reported where the compiler can see the call changes nothing (a method of a plain struct that takes `this` to read and
+is one `return` of a value worked out from it); a call that may print, write a file or change memory is never
+reported.
 
 ## Common mistakes and fixes
 
@@ -1815,6 +1859,7 @@ Their refusals:
 - **OS2121**: `Self` in a plain function or a type: it names the type in an interface and in a struct's methods only.
 - **OS2122**: a value of an interface whose methods take `Self` (`Ordered`, or your own): such an interface is a
   constraint, `function F<T: Ordered>(T x)`.
+  `okayscript script` refuses OS2121 and OS2122 the same way, while reading the script (since 2026-12-12).
 - **OS2123**: `when T == float` in code that has no type parameter `T`.
 - **OS2124**: inside a generic, an operator, a literal or an `as` that the constraints of `T` do not give: `+` needs
   `math.Number`, `%` and the bit operators `math.Integer`, a float literal `math.Floating`, `<` `Ordered`.
@@ -2309,7 +2354,7 @@ innermost first. Panics cannot be caught.
 | `integer overflow in T addition` (`subtraction`, `multiplication`, `negation`) | `+ - *`, unary `-`, `++`, `--`, `+= -= *=` overflow | no: wraps |
 | `invalid character value (value N)` | `unsigned int as char` with a surrogate or a value above `0x10FFFF` | yes |
 | `Pop on an empty List`, `RemoveLast on an empty List` | `List.Pop()` or `List.RemoveLast()` with no items | yes |
-| `the Map has no such key` | `Map.Get(key)` or `map[key]` for a missing key | yes |
+| `the Map has no such key` | `Map.Get(key)`, `map[key]` or `map[key] += v` for a missing key (`map[key] = v` adds it) | yes |
 | `this slot of the Map is empty` | `KeyAt`/`ValueAt` on an empty slot | yes |
 | `out of memory` | the heap could not get memory from the operating system | yes |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | a class object changed through another reference while it is borrowed | yes |
@@ -2320,7 +2365,7 @@ innermost first. Panics cannot be caught.
 | `an Atomic load cannot take Order.Release or Order.AcqRel`, `an Atomic store cannot take Order.Acquire or Order.AcqRel` | a wrong memory order | yes |
 | `the same List item is given twice to one call that changes it with \`ref\`` | `F(ref xs[i], ref xs[j])` (or `At`, or a field of an item) with i == j; the checker allows two items of one List only with this check | yes |
 | `okay_x: \`p\` is a null pointer` (`... with a count above 0` for a slice) | C gave a function of an `export "C"` list a null pointer for a `ref` parameter, a `ref this` or a slice with items (round E8) | yes |
-| your own text | `panic("text")` | yes |
+| your own text | `panic("text")`, or any text such as `panic($"id {id} is over the limit")` | yes |
 
 ```okayscript panic
 int a = 2147483647

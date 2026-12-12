@@ -1,8 +1,8 @@
 {
   "name": "okayscript",
   "displayName": "OkayScript",
-  "description": "OkayScript (.okay) for VS Code: colours, errors as you type, hover, go to definition, completion, outline, and Build / Run / Check / Run as Script with okayscript.exe.",
-  "version": "0.2.0",
+  "description": "OkayScript (.okay) for VS Code: colours by meaning, errors as you type, hover, go to definition, completion, outline, reference counts, the types of var, and Build / Run / Check / Run as Script with okayscript.exe.",
+  "version": "0.3.0",
   "publisher": "okayspace",
   "engines": {
     "vscode": "^1.75.0"

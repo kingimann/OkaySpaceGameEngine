@@ -69,7 +69,7 @@ public function Post(string_view url, string_view contentType, string_view body,
 // `r` sent to the https `url`, and the response with its body still to read (http.BodyReader).
 public function Open(string_view url, own http.Request r, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.BodyReader throws http.HttpError {
     http.Connection c = try SendHead(url, ref r, ms, cfg)
-    return try http.ResponseReader(c, r.method.AsStr())
+    return try http.StreamBody(c, r.method.AsStr())
 }
 
 // GET the https `url` with the body to read a part at a time.

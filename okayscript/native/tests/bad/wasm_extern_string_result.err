@@ -1,0 +1,1 @@
+bad/wasm_extern_string_result.okay:2:34: error OS2264: a JavaScript function (`extern "C"` on wasm32) cannot give back a string_view: nothing would own its bytes; take a buffer and a length and fill it, or give the length first

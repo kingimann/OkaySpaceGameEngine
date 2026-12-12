@@ -1,0 +1,8 @@
+// A constant array is lent only to a read-only slice (`const T[]`, design note 210): a plain `T[]` may change its items.
+const long[3] kWeights = [1, 2, 3]
+
+function First(long[] xs) -> long {
+    return xs[0]
+}
+
+print(First(kWeights))

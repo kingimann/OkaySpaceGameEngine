@@ -1,0 +1,114 @@
+import okay.window
+import okay.window.controls
+
+// okay.window.controls' TextEdit without a display: the text of a text area, edited by keys as a TextArea gives them
+// (Press), with the caret, the selection, undo and redo, the clipboard, finding, tabs and UTF-8.
+function Key(ref controls.TextEdit t, unsigned int key, unsigned int mods = 0, string_view typed = "", string_view clipboard = "") -> string {
+    window.Event e = window.Event()
+    e.kind = window.EventKind.KeyDown
+    e.key = key
+    e.mods = mods
+    e.text = string(typed)
+    string copied = string("")
+    if (!t.Press(e, 3, clipboard, ref copied)) {
+        return string("(not used)")
+    }
+    return copied
+}
+
+function Type(ref controls.TextEdit t, string_view s) {
+    foreach (c in s) {
+        Key(ref t, c as unsigned int, 0, $"{c}")
+    }
+}
+
+function Show(controls.TextEdit t) {
+    print($"[{t.Text()}] caret {t.caret} line {t.CaretLine()} col {t.CaretColumn()} sel [{t.SelectedText()}] modified {t.modified}")
+}
+
+controls.TextEdit t = controls.TextEdit()
+t.SetText("first line\r\nsecond\n\tthird")
+print(t.LineCount())                                   // 3: "\r\n" became "\n"
+print($"[{t.Line(1)}] {t.LineStart(1)} {t.LineEnd(1)}")
+Show(t)
+Key(ref t, window.KEY_END)
+Key(ref t, window.KEY_DOWN)                            // keeps column 10 as far as it goes: the end of "second"
+Show(t)
+Key(ref t, window.KEY_DOWN)                            // "\tthird": the tab reaches column 4
+print($"col {t.CaretColumn()} shown at {t.VisualColumn(t.caret)}")
+Key(ref t, window.KEY_HOME, window.MOD_CONTROL)
+Type(ref t, "A ")
+Show(t)
+print(t.Undo())                                        // the typed "A " is one step
+Show(t)
+print(t.Redo())
+Show(t)
+Key(ref t, window.KEY_RIGHT, window.MOD_SHIFT)
+Key(ref t, window.KEY_RIGHT, window.MOD_SHIFT | window.MOD_CONTROL)
+Show(t)                                                // "first" selected
+print($"copy [{Key(ref t, 'c' as unsigned int, window.MOD_CONTROL)}]")
+print($"cut [{Key(ref t, 'x' as unsigned int, window.MOD_CONTROL)}]")
+Show(t)
+Key(ref t, window.KEY_END)
+Key(ref t, 'v' as unsigned int, window.MOD_CONTROL, "", " pasted")
+Show(t)
+Key(ref t, window.KEY_ENTER)
+Show(t)
+Key(ref t, window.KEY_BACKSPACE)
+Key(ref t, window.KEY_HOME)
+Key(ref t, window.KEY_DELETE)
+Show(t)
+// find: from the selection on, then from the start again; and without case
+print(t.Find("e"))
+print($"{t.SelectionStart()} {t.SelectionEnd()}")
+print(t.Find("e"))
+print($"{t.SelectionStart()} {t.SelectionEnd()}")
+print(t.Find("THIRD"))
+print(t.Find("THIRD", false))
+print($"[{t.SelectedText()}]")
+print(t.Find("nowhere"))
+// undo everything, then the text is as set (not modified); a save point is remembered
+while (t.Undo()) {
+}
+Show(t)
+print(t.CanUndo())
+Type(ref t, "x")
+t.Saved()
+Show(t)
+Type(ref t, "y")                                       // after a save, typing starts a new step
+print(t.modified)
+t.Undo()
+print(t.modified)                                      // back at the saved text
+t.Undo()
+print(t.modified)
+// UTF-8: the caret moves over whole characters
+t.SetText("añb€")
+Key(ref t, window.KEY_RIGHT)
+Key(ref t, window.KEY_RIGHT)
+print($"caret {t.caret} col {t.CaretColumn()}")
+Key(ref t, window.KEY_END)
+Key(ref t, window.KEY_BACKSPACE)
+Show(t)
+// select all, a word, keys that are not used
+t.SetText("one two_three four")
+t.SelectWord(6)
+print($"[{t.SelectedText()}]")
+Key(ref t, 'a' as unsigned int, window.MOD_CONTROL)
+print($"[{t.SelectedText()}]")
+print(Key(ref t, window.KEY_F1))
+print(Key(ref t, 'q' as unsigned int, window.MOD_CONTROL))
+// page down moves `page` (3) lines; up from the first line goes to the start
+t.SetText("1\n2\n3\n4\n5\n6")
+Key(ref t, window.KEY_PAGE_DOWN)
+print(t.CaretLine())
+Key(ref t, window.KEY_UP)
+Key(ref t, window.KEY_UP)
+Key(ref t, window.KEY_UP)
+Key(ref t, window.KEY_UP)
+print(t.caret)
+// Enter keeps the indentation of its line
+t.SetText("    indented")
+Key(ref t, window.KEY_END)
+Key(ref t, window.KEY_ENTER)
+Type(ref t, "next")
+print($"[{t.Text()}]")

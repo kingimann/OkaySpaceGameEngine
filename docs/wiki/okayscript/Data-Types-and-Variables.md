@@ -418,7 +418,7 @@ Status: **Implemented**.
 | Operation | Result |
 |---|---|
 | `s.length` or `s.Length()` | the length in **bytes**, an `unsigned long` |
-| `s[i]` | the byte at `i`, an `unsigned char`; bounds checked (panic) |
+| `s[i]` | the byte at `i`, an `unsigned char`; bounds checked (panic); the same in `okayscript script` since 2026-12-12 (it gave a one-character text there) |
 | `s[a..b]`, `s[..b]`, `s[a..]` | a `string_view` of bytes `a` to `b - 1`; bounds checked, and must not cut a UTF-8 character (panic `string slice not on a character boundary`) |
 | `s == t`, `s != t`, `<`, `<=`, `>`, `>=` | byte by byte (equality, and byte order, which for UTF-8 is code point order); a `string` on either side compares the same way, as its view (`name == "key"`, design note 101) |
 | `s.StartsWith(t)`, `s.EndsWith(t)` | `bool` (round E5; before: `startsWith`, `endsWith`) |
@@ -1167,8 +1167,11 @@ items are numbers, `bool`, `char`, `string_view` or structs of them, as for a mo
 - Read it: `NAME[i]` (checked against the length like any array), `NAME.length`, `foreach (x in NAME)`, and as a
   value: `var t = NAME` makes a copy that can change. `public const` makes it readable from other modules
   (`tables.NAMES[2]`).
+- Lent as a **read-only slice**: a parameter written `const T[] xs` takes it, and `NAME[a..b]` is a `const T[]`
+  (2026-12-12, design note 210; [Arrays and Collections](Arrays-and-Collections#read-only-slices-const-t)). Threads may
+  read a constant array at once (the race check, OS2084, leaves it out: nothing changes it).
 - Not allowed (OS2022, "is a constant array"): changing an item (`=`, `+=`, `++`), assigning the whole array, `ref` to
-  an item, `&NAME[i]`, lending it where a slice `T[]` is wanted (a slice can change its items) and `NAME[a..b]`. Copy it
+  an item, `&NAME[i]`, and lending it where a plain slice `T[]` is wanted (a plain slice can change its items). Copy it
   into a variable first.
 - `const T[] NAME = []` and `const T[] NAME = F()` are OS2020 (the length comes from a literal with at least one item;
   write `T[N]` for a call).

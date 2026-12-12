@@ -79,6 +79,32 @@ static Mat4 TestView(const Vec3& eye) {
     return Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
 }
 
+// A streaming cell behind the test camera: six crates of different meshes (`salt` makes their content new to the device)
+// under one root, 250 units behind the eye (past the shadows' reach; they cast none, so only the camera would see them),
+// and a cube in front. `front` looks at the cube, `back` at the crates.
+struct CellBehind { GameObject* cell = nullptr; Vec3 eye; Mat4 front, back; };
+static CellBehind BuildCellBehind(Scene& ps, int salt) {
+    CellBehind out;
+    out.cell = ps.CreateGameObject("Cell");
+    for (int i = 0; i < 6; ++i) {
+        GameObject* go = ps.CreateGameObject("Crate");
+        auto* cmr = go->AddComponent<MeshRenderer>();
+        cmr->mesh = Mesh::Sphere(0.4f, 24);
+        for (Vec3& v : cmr->mesh.vertices) v.y += 0.001f * (float)(salt + i);
+        cmr->castShadows = false;
+        go->transform->SetParent(out.cell->transform);
+        go->transform->localPosition = Vec3{(float)i * 4.0f - 10.0f, 0.0f, -250.0f};
+    }
+    GameObject* here = ps.CreateGameObject("Here");
+    here->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+    here->transform->localPosition = Vec3{0, 0, 10};
+    SunAndStart(ps);
+    out.eye = Vec3{0, 2, 5};
+    out.front = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(out.eye, Vec3{0, 0, 10}, Vec3{0, 1, 0});
+    out.back = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(out.eye, Vec3{0, 0, -250}, Vec3{0, 1, 0});
+    return out;
+}
+
 int main() {
     RUN_SUITE("okay_renderer");
     SetEnv("OKAY_RENDERER", nullptr);   // the developer's own setting must not decide these results
@@ -657,22 +683,10 @@ int main() {
                 CHECK(sc->LastStats().meshUploads > 0);
                 // 4. Loaded cells first: objects behind the camera, handed over as a loaded cell, are uploaded before they show.
                 Scene ps{"cell"};
-                GameObject* cell = ps.CreateGameObject("Cell");
-                for (int i = 0; i < 6; ++i) {
-                    GameObject* go = ps.CreateGameObject("Crate");
-                    auto* cmr = go->AddComponent<MeshRenderer>();
-                    cmr->mesh = distinct(100 + i);
-                    cmr->castShadows = false;   // only the camera would see them
-                    go->transform->SetParent(cell->transform);
-                    go->transform->localPosition = Vec3{(float)i * 4.0f - 10.0f, 0.0f, -250.0f};   // past the shadows' reach
-                }
-                GameObject* here = ps.CreateGameObject("Here");
-                here->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
-                here->transform->localPosition = Vec3{0, 0, 10};   // in front of the first view
-                SunAndStart(ps);
-                const Vec3 pe{0, 2, 5};
-                const Mat4 front = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, 10}, Vec3{0, 1, 0});
-                const Mat4 back = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, -250}, Vec3{0, 1, 0});
+                const CellBehind cb = BuildCellBehind(ps, 100);
+                GameObject* cell = cb.cell;
+                const Vec3 pe = cb.eye;
+                const Mat4 front = cb.front, back = cb.back;
                 r->RenderScene(ps, front, pe, 64, 48, clear);   // the crates are behind: not drawn, not uploaded
                 WorldStreamer::LoadedCellRoots().push_back(cell->InstanceId());
                 r->RenderScene(ps, front, pe, 64, 48, clear);
@@ -683,6 +697,230 @@ int main() {
                             pre.meshPrefetched, turned.items, turned.meshUploads);
                 CHECK(pre.meshPrefetched == 6);
                 CHECK(turned.items >= 6 && turned.meshUploads == 0);
+            }
+
+            TEST_STEP("LOD through the renderer: by screen size with hysteresis, one instanced draw per level, the detail setting");
+            {
+                // 24 copies of one ball, each with its own LOD Group chosen by screen size (as the import makes them):
+                // 12 in a near row, 12 in a far one. No shadows, so the counts are the colour pass's.
+                Scene ls{"lod rows"};
+                const Mesh ball = Mesh::Sphere(0.5f, 32);
+                std::vector<LODGroup*> groups;
+                // A ball with its own LOD Group chosen by screen size, with round switch points for the test: below 8 %,
+                // 4 % and 2 % of the view's height.
+                auto lodBall = [&ball](Scene& into) {
+                    auto* mr = into.CreateGameObject("Ball")->AddComponent<MeshRenderer>();
+                    mr->mesh = ball;
+                    mr->castShadows = false;
+                    auto* g = mr->gameObject->AddComponent<LODGroup>();
+                    g->Generate(mr->mesh);
+                    g->useScreenSize = true; g->cullScreen = 0.0f; g->cullDistance = 0.0f;
+                    for (std::size_t k = 0; k < g->levels.size(); ++k) g->levels[k].screenSize = 0.08f / (float)(1 << k);
+                    return g;
+                };
+                for (int i = 0; i < 24; ++i) {
+                    groups.push_back(lodBall(ls));
+                    groups.back()->gameObject->transform->localPosition = Vec3{(float)(i % 12) * 0.8f - 4.4f, 0.0f, i < 12 ? 0.0f : -60.0f};
+                }
+                SunAndStart(ls);
+                const Vec3 eye{0, 1, 9};
+                const Mat4 vp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, -20}, Vec3{0, 1, 0});
+                const float bias0 = visibility::LodBias();
+                visibility::LodBias() = 1.0f;
+                CHECK(r->RenderScene(ls, vp, eye, 640, 480, clear) != nullptr);
+                const SceneRenderer::Stats st = sc->LastStats();
+                int levelsUsed[LODGroup::kMaxLevels] = {};
+                for (LODGroup* g : groups) if (g->activeLevel >= 0 && g->activeLevel < LODGroup::kMaxLevels) ++levelsUsed[g->activeLevel];
+                int distinctLevels = 0, nearLevel = groups[5]->activeLevel, farLevel = groups[17]->activeLevel;
+                for (int n : levelsUsed) distinctLevels += n > 0;
+                std::printf("  24 balls: near row level %d, far row level %d; levels in use %d (%d %d %d %d); colour draws %u,"
+                            " instanced %u with %u copies\n", nearLevel, farLevel, distinctLevels, levelsUsed[0], levelsUsed[1],
+                            levelsUsed[2], levelsUsed[3], st.colorDraws, st.instancedDraws, st.instances);
+                CHECK(st.items == 24);
+                CHECK(farLevel > nearLevel);                               // the far row draws a coarser mesh
+                CHECK(distinctLevels >= 2 && distinctLevels <= 4);
+                CHECK((int)st.colorDraws == distinctLevels);               // one draw per level: instancing groups per level
+                CHECK(st.instances == 24);
+
+                // The detail setting ("Detail of far objects" sets visibility::LodBias; the switches step below checks
+                // that the renderer follows it): Low makes the near row coarser, Ultra the far row finer.
+                auto rowsAt = [&](int detail, int& nearLv, int& farLv) {
+                    visibility::LodBias() = DisplaySettings::LodBiasOf(detail);
+                    for (LODGroup* g : groups) g->ForgetLevels();           // no memory of the other setting's level
+                    r->RenderScene(ls, vp, eye, 640, 480, clear);
+                    nearLv = groups[5]->activeLevel; farLv = groups[17]->activeLevel;
+                };
+                int nearLow = 0, farLow = 0, nearHigh = 0, farHigh = 0, nearUltra = 0, farUltra = 0;
+                rowsAt(0, nearLow, farLow); rowsAt(3, nearUltra, farUltra); rowsAt(2, nearHigh, farHigh);
+                std::printf("  detail setting: near / far row levels %d / %d at Low (x%.2f), %d / %d at High, %d / %d at Ultra (x%.0f)\n",
+                            nearLow, farLow, DisplaySettings::LodBiasOf(0), nearHigh, farHigh, nearUltra, farUltra, DisplaySettings::LodBiasOf(3));
+                CHECK(nearLow > nearHigh && farUltra < farHigh);
+                CHECK(nearLow >= nearHigh && nearHigh >= nearUltra && farLow >= farHigh && farHigh >= farUltra);
+                visibility::LodBias() = bias0;
+
+                // Hysteresis: one ball, the camera walking out and back. The level is left farther out than it comes back,
+                // and a camera trembling inside that band changes nothing (without hysteresis it flips every frame).
+                Scene hs{"lod walk"};
+                LODGroup* og = lodBall(hs);
+                SunAndStart(hs);
+                auto levelAt = [&](float z) {
+                    const Vec3 e{0, 0, z};
+                    r->RenderScene(hs, Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(e, Vec3{0, 0, 0}, Vec3{0, 1, 0}), e, 640, 480, clear);
+                    return og->activeLevel;
+                };
+                auto walk = [&](float& out, float& back) {
+                    og->ForgetLevels(); out = back = 0.0f;
+                    float z = 1.5f;
+                    for (; z < 300.0f && levelAt(z) == 0; z *= 1.01f) {}
+                    out = z;
+                    for (; z > 1.5f && levelAt(z) != 0; z /= 1.01f) {}
+                    back = z;
+                };
+                auto flips = [&](float z) {
+                    int n = 0, last = levelAt(z);
+                    for (int f = 0; f < 40; ++f) { const int lv = levelAt(z * ((f & 1) ? 1.02f : 0.98f)); n += lv != last; last = lv; }
+                    return n;
+                };
+                float outZ = 0, backZ = 0;
+                walk(outZ, backZ);
+                const int steady = flips(std::sqrt(outZ * backZ));
+                const float hyst0 = og->hysteresis;
+                og->hysteresis = 0.0f;
+                float outZ0 = 0, backZ0 = 0;
+                walk(outZ0, backZ0);
+                const int jumpy = flips(outZ0);
+                og->hysteresis = hyst0;
+                std::printf("  hysteresis %.2f: level 0 is left at %.2f and comes back at %.2f; a camera trembling 2 %% between them:"
+                            " %d level changes in 40 frames (without hysteresis, at %.2f: %d)\n", hyst0, outZ, backZ, steady, outZ0, jumpy);
+                CHECK(outZ < 300.0f && backZ < outZ * 0.95f);
+                CHECK(steady == 0);
+                CHECK(jumpy >= 20);
+
+                // Two cameras on the one ball (the editor's Scene and Game views, a split screen): each has its own view
+                // id (visibility::ViewIdScope, as the hosts set it), so each keeps its own remembered level. B stands far
+                // out; A trembles just inside the distance where level 0 comes back, having come from close by. With its
+                // own memory A stays at level 0; under one shared id B's level is what A is judged from and A flips.
+                const int fade0 = visibility::LodFadeFrames();
+                visibility::LodFadeFrames() = 0;
+                auto twoCameras = [&](int idA, int idB) {
+                    og->ForgetLevels();
+                    auto drawAs = [&](int id, float z) { const visibility::ViewIdScope view(id); return levelAt(z); };
+                    int a = drawAs(idA, backZ * 0.5f), changes = 0;
+                    drawAs(idB, outZ * 1.5f);
+                    for (int f = 0; f < 40; ++f) {
+                        const int na = drawAs(idA, backZ * ((f & 1) ? 1.03f : 0.97f));
+                        changes += na != a;
+                        a = na;
+                        if (drawAs(idB, outZ * 1.5f) == 0) changes += 100;   // B must stay on its coarser level
+                    }
+                    return changes;
+                };
+                const int ownMemory = twoCameras(visibility::kViewEditor, visibility::kViewEditor + 1);
+                CHECK(og->ActiveLevelFor(visibility::kViewEditor) == 0 && og->ActiveLevelFor(visibility::kViewEditor + 1) > 0);
+                const int sharedMemory = twoCameras(visibility::kViewMain, visibility::kViewMain);
+                std::printf("  two cameras on one LOD Group: the trembling one changes level %d times in 40 frames with its own"
+                            " memory, %d with one shared\n", ownMemory, sharedMemory);
+                CHECK(ownMemory == 0);
+                CHECK(sharedMemory >= 20);
+                CHECK(visibility::RenderViewId() == visibility::kViewMain);   // the scopes put the id back
+
+                // The cross-fade: a change of level draws both levels for 8 frames (the leaving one a second, dithered
+                // draw; neither in an instanced group), then the new level alone. Off: one draw from the first frame.
+                visibility::LodFadeFrames() = visibility::kLodFadeFrames;
+                og->ForgetLevels();
+                levelAt(backZ * 0.5f);
+                const std::uint32_t drawsBefore = sc->LastStats().colorDraws;
+                int fadeFrames = 0, twoDraws = 0;
+                for (int f = 0; f < 12; ++f) {
+                    levelAt(outZ * 1.5f);
+                    fadeFrames += sc->LastStats().lodFades == 1;
+                    twoDraws += sc->LastStats().colorDraws == drawsBefore + 1 && sc->LastStats().items == 1;
+                }
+                const std::uint32_t drawsAfter = sc->LastStats().colorDraws;
+                visibility::LodFadeFrames() = 0;
+                og->ForgetLevels();
+                levelAt(backZ * 0.5f);
+                levelAt(outZ * 1.5f);
+                std::printf("  cross-fade: both levels drawn for %d frames (%d with two colour draws for the one item), then %u"
+                            " draw; switched off: %u fades\n", fadeFrames, twoDraws, drawsAfter, sc->LastStats().lodFades);
+                CHECK(fadeFrames == visibility::kLodFadeFrames && twoDraws == visibility::kLodFadeFrames && drawsAfter == drawsBefore);
+                CHECK(sc->LastStats().lodFades == 0 && og->activeLevel > 0);
+                visibility::LodFadeFrames() = fade0;
+            }
+
+            TEST_STEP("geometry streaming: a level change while the cap is spent keeps the mesh on the device; loaded cells are not forgotten by age");
+            {
+                const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes();
+                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
+                // 1. A rock drawn with its full mesh; then, in one frame, a new shadow caster takes the frame's upload cap
+                // and the rock's level changes to one that is not on the device. The rock keeps drawing (its full mesh)
+                // instead of vanishing until its new level arrives.
+                Scene fs{"level change"};
+                GameObject* rock = fs.CreateGameObject("Rock");
+                auto* rmr = rock->AddComponent<MeshRenderer>();
+                rmr->mesh = Mesh::Sphere(0.6f, 40);
+                for (Vec3& v : rmr->mesh.vertices) v.x *= 1.07f;   // content no other step uploaded
+                rmr->castShadows = false;
+                auto* rg = rock->AddComponent<LODGroup>();
+                rg->Generate(rmr->mesh);
+                rg->forceLevel = 0;
+                GameObject* pillar = fs.CreateGameObject("Pillar");
+                pillar->AddComponent<MeshRenderer>()->mesh = distinct(300);
+                pillar->transform->localPosition = Vec3{2.0f, 0.0f, 0.0f};
+                pillar->active = false;
+                SunAndStart(fs);
+                const Vec3 fe{0, 1, 5};
+                SceneRenderer::MeshUploadCapBytes() = cap0;
+                r->RenderScene(fs, TestView(fe), fe, 64, 48, clear);
+                CHECK(sc->LastStats().items == 1 && sc->LastStats().lodFallbacks == 0);
+                SceneRenderer::MeshUploadCapBytes() = 1;   // the first new mesh of a frame goes, every other one waits
+                pillar->active = true;
+                rg->forceLevel = 2;
+                r->RenderScene(fs, TestView(fe), fe, 64, 48, clear);
+                const SceneRenderer::Stats sw = sc->LastStats();
+                int framesToLevel = 1;
+                while (framesToLevel < 10 && sc->LastStats().meshDeferred > 0) { r->RenderScene(fs, TestView(fe), fe, 64, 48, clear); ++framesToLevel; CHECK(sc->LastStats().items == 2); }
+                std::printf("  level 0 -> 2 with the cap spent: %u items drawn in that frame (%u with another level, %u uploads put off);"
+                            " the new level is in after %d frames\n", sw.items, sw.lodFallbacks, sw.meshDeferred, framesToLevel);
+                CHECK(sw.meshDeferred >= 1);                 // the rock's new level had to wait
+                CHECK(sw.items == 2);                        // ... and the rock was drawn all the same
+                CHECK(sw.lodFallbacks >= 1);                 // (once per pass that draws it)
+                CHECK(sc->LastStats().lodFallbacks == 0 && sc->LastStats().items == 2 && framesToLevel <= 4);
+                SceneRenderer::MeshUploadCapBytes() = cap0;
+
+                // 2. A loaded cell behind the camera, prefetched, then not looked at for 700 frames (more than twice the 300
+                // frames after which an unseen mesh is forgotten): its meshes are still on the device when it shows.
+                Scene ps{"old cell"};
+                const CellBehind cb = BuildCellBehind(ps, 400);
+                GameObject* cell = cb.cell;
+                const Vec3 pe = cb.eye;
+                const Mat4 front = cb.front, back = cb.back;
+                WorldStreamer::LoadedCellRoots().push_back(cell->InstanceId());
+                r->RenderScene(ps, front, pe, 64, 48, clear);
+                const std::uint32_t prefetched = sc->LastStats().meshPrefetched;
+                for (int f = 0; f < 700; ++f) r->RenderScene(ps, front, pe, 64, 48, clear);
+                const std::uint64_t residentBefore = sc->LastStats().meshResidentBytes;
+                r->RenderScene(ps, back, pe, 64, 48, clear);
+                const SceneRenderer::Stats turned = sc->LastStats();
+                std::printf("  a loaded cell unseen for 700 frames: %u meshes prefetched, %llu bytes on the device; on turning round"
+                            " %u drawn, %u uploads\n", prefetched, (unsigned long long)residentBefore, turned.items, turned.meshUploads);
+                CHECK(prefetched == 6);
+                CHECK(turned.items >= 6 && turned.meshUploads == 0);
+                // Once the cell is unloaded (its root destroyed) its meshes are forgotten by age like any other's.
+                ps.Destroy(cell);
+                ps.Update(0.0f);
+                for (int f = 0; f < 700; ++f) r->RenderScene(ps, front, pe, 64, 48, clear);
+                std::printf("  the cell unloaded: %llu bytes on the device 700 frames later\n", (unsigned long long)sc->LastStats().meshResidentBytes);
+                CHECK(sc->LastStats().meshResidentBytes < residentBefore);
+
+                // 3. The sizes can be given in megabytes at start (OKAY_MESH_STREAM_MB, OKAY_MESH_STREAM_UPLOAD_MB), read
+                // like the pictures' (EnvMegabytes).
+                SetEnv("OKAY_MESH_STREAM_TEST_MB", "1.5");
+                CHECK(okr::EnvMegabytes("OKAY_MESH_STREAM_TEST_MB", 7.0f) == 1.5f * 1024.0f * 1024.0f);
+                SetEnv("OKAY_MESH_STREAM_TEST_MB", "lots");
+                CHECK(okr::EnvMegabytes("OKAY_MESH_STREAM_TEST_MB", 7.0f) == 7.0f);
+                SetEnv("OKAY_MESH_STREAM_TEST_MB", nullptr);
+                CHECK(okr::EnvMegabytes("OKAY_MESH_STREAM_TEST_MB", 7.0f) == 7.0f);
             }
 
             TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
@@ -1002,13 +1240,26 @@ int main() {
                     std::string why;
                     DisplaySettings::SetRendererSupport(RS::VolumetricFog, false, "This graphics device has no compute shaders (test).");
                     CHECK(!DisplaySettings::SetRendererSwitch(RS::VolumetricFog, 1, &why) && why.find("compute") != std::string::npos);
+                    // Detail of far objects: the LOD Groups' bias every renderer's choice reads.
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::ObjectDetail, 3));
+                    frame();
+                    CHECK(visibility::LodBias() == 2.0f);
+                    // Smooth detail changes (the LOD cross-fade) and the mesh memory follow their switches.
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::LodCrossFade, 0) && DisplaySettings::SetRendererSwitch(RS::MeshMemory, 3));
+                    frame();
+                    CHECK(visibility::LodFadeFrames() == 0);
+                    CHECK(std::getenv("OKAY_MESH_STREAM_MB") || SceneRenderer::MeshBudgetBytes() == 2048ull * 1024ull * 1024ull);
                     DisplaySettings::SetQuality(2);   // a level: every switch back to High's (the Generation moves)
                     frame();
+                    CHECK(visibility::LodBias() == 1.0f);
+                    CHECK(visibility::LodFadeFrames() == visibility::kLodFadeFrames);
+                    CHECK(std::getenv("OKAY_MESH_STREAM_MB") || SceneRenderer::MeshBudgetBytes() == 512ull * 1024ull * 1024ull);
                     CHECK(!sc->Screen().fog.on && sc->Screen().ssr.on && sc->Screen().antiAliasing == AntiAliasing::Temporal);
                     CHECK(SceneRenderer::GpuShadowCulling() && sc->Screen().ao && sc->Screen().aoHorizon);
                     CHECK(sc->Screen().camera.bokeh && sc->Screen().camera.motionBlur && sc->Screen().upscale.renderScale == 1.0f);
                     DisplaySettings::SetQuality(0);   // Low: 67 % with sharpening and TAA, no lens blur or motion blur
                     frame();
+                    CHECK(visibility::LodBias() == 0.5f);
                     CHECK(sc->Screen().upscale.renderScale == 0.67f && sc->Screen().upscale.sharpen > 0.0f &&
                           sc->Screen().antiAliasing == AntiAliasing::Temporal && !sc->Screen().camera.bokeh && !sc->Screen().camera.motionBlur);
                     std::printf("  Low: TAA %s, drawn at %.2f (%u x %u), upscaled %s\n", sc->LastStats().taa ? "ran" : "did not run",
@@ -1019,6 +1270,7 @@ int main() {
                     DisplaySettings::ResetToDefaults();
                     frame();
                     CHECK(sc->Screen().fog.on == compute);
+                    CHECK(visibility::LodBias() == 1.0f);   // nobody chose: the groups' own switch points
                     sc->Screen() = before;
                     SceneRenderer::GpuShadowCulling() = cullBefore;
                     SceneRenderer::RayTracedOcclusion() = occBefore; SceneRenderer::RayTracedHistory() = histBefore;
@@ -1229,6 +1481,27 @@ int main() {
                     std::acos(std::min(Vec3::Dot(mean.Normalized(), axis), 1.0f)));
         CHECK(minCos >= std::cos(0.1001f) && minCos < std::cos(0.05f));
         CHECK(Vec3::Dot(mean.Normalized(), axis) > std::cos(0.02f));
+        // Round 16: an instance with painted terrain layers points (record 4's w) at its block after the instances: the
+        // layers, the weights tile, then each layer's tile and (tint, repeats); one without layers points at nothing.
+        rs.Begin();
+        RayMaterial plainMat, layered;
+        layered.layers[0] = 2.0f; layered.layers[1] = 0.5f; layered.layers[2] = 17.0f;
+        layered.weightsTile[0] = 0.25f; layered.weightsTile[2] = layered.weightsTile[3] = 0.0625f;
+        layered.layerTile[1][0] = 0.5f; layered.layerTile[1][2] = 0.0625f;
+        layered.layerInfo[1][0] = 0.2f; layered.layerInfo[1][3] = -64.0f;
+        rs.Add(cube, Mat4::Identity(), plainMat);
+        rs.Add(sphere, Mat4::TRS(Vec3{3, 0, 0}, Quat{}, Vec3{1, 1, 1}), layered);
+        CHECK(rs.Commit(1000000));
+        const std::vector<float>& D = rs.Data();
+        const std::uint32_t inst0 = rs.TopEnd(), inst1 = inst0 + RayScene::kInstanceRecords;
+        const std::uint32_t block = (std::uint32_t)D[(std::size_t)(inst1 + 4) * 4 + 3];
+        std::printf("  layer block: instance 0 points at %.0f, instance 1 at %u (the instances end at %u); %u records in all\n",
+                    D[(std::size_t)(inst0 + 4) * 4 + 3], block, inst1 + RayScene::kInstanceRecords, rs.Records());
+        CHECK(D[(std::size_t)(inst0 + 4) * 4 + 3] == 0.0f && block == inst1 + RayScene::kInstanceRecords);
+        CHECK(rs.Records() == block + RayScene::kLayerRecords);
+        CHECK(D[(std::size_t)block * 4] == 2.0f && D[(std::size_t)block * 4 + 1] == 0.5f && D[(std::size_t)block * 4 + 2] == 17.0f);
+        CHECK(D[(std::size_t)(block + 1) * 4] == 0.25f && D[(std::size_t)(block + 1) * 4 + 2] == 0.0625f);
+        CHECK(D[(std::size_t)(block + 4) * 4] == 0.5f && D[(std::size_t)(block + 5) * 4] == 0.2f && D[(std::size_t)(block + 5) * 4 + 3] == -64.0f);
     }
 
     TEST_STEP("ray tracing: a deforming mesh is refitted, vertex normals are blended, and each ray sees what its mask lets it");

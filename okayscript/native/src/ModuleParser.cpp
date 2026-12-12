@@ -134,12 +134,28 @@ public:
             return;
         }
         const std::size_t start = pos_;
+        const int bodyErrors = bodyErrors_;
         try {
             read();
+            spill_ = bodyErrors_ > bodyErrors || (spill_ && t_[start].column != 1);
             return;
-        } catch (const CompileError& e) {
-            if (!first_) first_ = std::make_unique<CompileError>(e);
-            else if (static_cast<int>(errors_->size()) < kMaxErrorsKept) errors_->push_back(e);
+        } catch (const CompileError& thrown) {
+            CompileError e = thrown;
+            KeywordHint(e, start, program ? 2 : 1);
+            // Not told, as they follow from an earlier mistake: a mistake of a declaration whose body already told one
+            // (StatementRecovering: a '}' it lost, a block closed too early); a declaration that does not start in the
+            // first column, or starts with '}', right after one whose body told a mistake (the rest of that body); a
+            // second mistake on the line of the last one.
+            if (bodyErrors_ > bodyErrors || (spill_ && (t_[start].column != 1 || t_[start].type == Tok::RBrace)) ||
+                (first_ && e.line == lastLine_)) {
+            } else if (!first_) {
+                first_ = std::make_unique<CompileError>(e);
+                lastLine_ = e.line;
+            } else if (static_cast<int>(errors_->size()) < kMaxErrorsKept) {
+                errors_->push_back(e);
+                lastLine_ = e.line;
+            }
+            spill_ = bodyErrors_ > bodyErrors || (spill_ && t_[start].column != 1);
         }
         depth_ = 0;
         noStructAt_ = -1;
@@ -161,6 +177,118 @@ public:
             ++pos_;
         }
     }
+    // Inside a block (2026-12-12, step 13): a mistake in one statement is kept like a declaration's, and reading goes on
+    // at the next statement. The next statement is the first token after the mistake's line that starts a line, is
+    // indented no deeper than the failed statement, is outside any brackets the failed statement opened, and does not
+    // go on with it (`else`, `catch`, `finally`, `.Method()`, `&&`, `||`, `=>`); or the '}' that closes this block (one
+    // indented less than the statement: a '}' at the statement's own depth closes a block the statement opened, its
+    // '{' lost). A mistake in a statement that starts in the first column, or a first-column word met while skipping,
+    // is taken as a missing '}' before a declaration: it is left to the declaration around it (Recovering), so it is
+    // told once, and not at all when this declaration already told a mistake (it would only follow from that one).
+    void StatementRecovering(Stmt& block) {
+        const std::size_t start = pos_;
+        const int depth = depth_, noStruct = noStructAt_, nest = nest_;
+        const bool arm = inArm_, doBody = doBody_, awaitOp = awaitOperand_, noLambda = noLambda_, refused = refusedLit_;
+        const std::size_t types = typeScope_.size(), consts = constScope_.size();
+        try {
+            block.body.push_back(Statement());
+            return;
+        } catch (CompileError& e) {
+            KeywordHint(e, start, 0);
+            const Token& first = t_[start];
+            if (Is(Tok::End) || static_cast<int>(errors_->size()) >= kMaxErrorsKept || first.column == 1) throw;
+            // the block's indentation: its first statement's column (a stray token before a statement moves the statement's)
+            int indent = first.column;
+            if (!block.body.empty() && block.body.front() && block.body.front()->col > 0 &&
+                block.body.front()->line < first.line)
+                indent = block.body.front()->col;
+            int braces = 0, brackets = 0;
+            std::size_t k = start;
+            for (; k + 1 < t_.size(); ++k) {
+                const Token& tk = t_[k];
+                if (tk.type == Tok::End) throw;  // the rest of the file is inside the failed statement
+                const bool lineStart = k > start && t_[k - 1].line < tk.line;
+                if (lineStart && tk.column == 1 && tk.type != Tok::RBrace) throw;
+                if (lineStart && braces == 0 && brackets <= 0 && tk.line > e.line && tk.column <= indent &&
+                    tk.type != Tok::RBrace && tk.type != Tok::Else && tk.type != Tok::Dot && tk.type != Tok::And &&
+                    tk.type != Tok::Or && tk.type != Tok::Arrow &&
+                    !(tk.type == Tok::Ident && (tk.text == "catch" || tk.text == "finally" || tk.text[0] == '.')))
+                    break;
+                // a '{' in the middle of a line that no '}' on that line closes, or a '}' in the middle of a line that
+                // more of the statement follows, is a stray one (`good +{= 1`): it opens and closes nothing
+                if (tk.type == Tok::LBrace && (LastOnLine(k) || ClosedOnLine(k))) ++braces;
+                if (tk.type == Tok::LBrace && LastOnLine(k)) brackets = 0;  // a block opens: `if (a > 1 {` left its '(' open
+                if (tk.type == Tok::RBrace) {
+                    if (braces > 0) {
+                        --braces;
+                    } else if (k > start && (lineStart ? tk.column < indent : EndsBlockHere(k))) {
+                        break;  // the '}' of this block (`{ return 1 }` on one line)
+                    }
+                }
+                if (tk.type == Tok::LParen || tk.type == Tok::LBracket) ++brackets;
+                if (tk.type == Tok::RParen || tk.type == Tok::RBracket) --brackets;
+            }
+            // a second mistake on the line of the last one follows from it
+            if (!first_) first_ = std::make_unique<CompileError>(e);
+            else if (e.line != lastLine_) errors_->push_back(e);
+            lastLine_ = e.line;
+            ++bodyErrors_;
+            pos_ = k;
+        }
+        depth_ = depth;
+        noStructAt_ = noStruct;
+        nest_ = nest;
+        inArm_ = arm;
+        doBody_ = doBody;
+        awaitOperand_ = awaitOp;
+        noLambda_ = noLambda;
+        refusedLit_ = refused;
+        pending_.clear();
+        if (typeScope_.size() > types) typeScope_.resize(types);
+        if (constScope_.size() > consts) constScope_.resize(consts);
+    }
+    // "Did you mean" for a misspelt keyword (step 13): the statement or declaration that failed starts with a word that
+    // is not a keyword but is clearly close to one (`retrun 1`, `whiel (..)`, `strcut P`), and the mistake is on that
+    // word's line. `kind`: 0 a statement, 1 a module file's declaration, 2 a program file's top level (either).
+    void KeywordHint(CompileError& e, std::size_t start, int kind) const {
+        if (!e.note.empty() || start >= t_.size()) return;
+        const Token& w = t_[start];
+        if (w.type != Tok::Ident || w.text.find('.') != std::string::npos || w.line != e.line) return;
+        static const std::vector<std::string> statements = {
+            "return", "while", "for", "foreach", "if", "else", "switch", "match", "break", "continue", "var", "const",
+            "throw", "try", "defer", "repeat", "unsafe", "do", "when", "emit", "await", "spawn"};
+        static const std::vector<std::string> declarations = {
+            "function", "struct", "class", "enum", "interface", "extend", "const", "import", "public", "internal",
+            "private", "async", "unsafe", "extern", "export", "type", "attribute", "threadlocal", "shareable", "module"};
+        std::vector<std::string> words;
+        if (kind != 1) words = statements;
+        if (kind != 0) words.insert(words.end(), declarations.begin(), declarations.end());
+        const std::string k = ClosestName(w.text, words);
+        if (k.empty() || k == w.text) return;
+        e.note = "did you mean `" + k + "`?";
+        e.fix = k;
+        e.fixOf = w.text;
+    }
+    bool LastOnLine(std::size_t k) const { return k + 1 >= t_.size() || t_[k + 1].line != t_[k].line; }
+    bool ClosedOnLine(std::size_t k) const {
+        int open = 0;
+        for (std::size_t j = k; j < t_.size() && t_[j].line == t_[k].line; ++j) {
+            if (t_[j].type == Tok::LBrace) ++open;
+            if (t_[j].type == Tok::RBrace && --open == 0) return true;
+        }
+        return false;
+    }
+    // A '}' that ends a block: the last on its line, or before `else`, `catch`, `finally`, `while`, `)`, `,` or `;`.
+    bool EndsBlockHere(std::size_t k) const {
+        if (LastOnLine(k)) return true;
+        const Token& n = t_[k + 1];
+        return n.type == Tok::Else || n.type == Tok::While || n.type == Tok::RParen || n.type == Tok::Comma ||
+               n.type == Tok::Semicolon || n.type == Tok::RBrace ||
+               (n.type == Tok::Ident && (n.text == "catch" || n.text == "finally"));
+    }
+    int bodyErrors_ = 0;  // mistakes StatementRecovering kept
+    bool spill_ = false;  // the last declaration read had a mistake StatementRecovering kept
+    int lastLine_ = 0;    // the line of the last mistake kept
     void ThrowFirst() {
         if (first_) throw *first_;
     }
@@ -231,11 +359,12 @@ public:
         const Token& value = Peek();
         if (value.type != Tok::Ident) Expected("a value of `" + name.text + "`");
         Next();
-        const bool known = isOs ? (value.text == "linux" || value.text == "windows") : (value.text == "x64" || value.text == "arm64");
+        const bool known = isOs ? (value.text == "linux" || value.text == "windows" || value.text == "web")
+                                : (value.text == "x64" || value.text == "arm64" || value.text == "wasm32");
         if (!known)
             Fail("OS2099", value.line, value.column,
                  "`" + value.text + "` is not a value of `" + name.text + "` (" +
-                     (isOs ? std::string("linux or windows") : std::string("x64 or arm64")) + ")");
+                     (isOs ? std::string("linux, windows or web") : std::string("x64, arm64 or wasm32")) + ")");
         const bool same = value.text == (isOs ? build_.os : build_.arch);
         return eq ? same : !same;
     }
@@ -894,6 +1023,19 @@ private:
     // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `int[3][2]` is
     // 3 arrays of 2: the written sizes read left to right from the outside in, so `a[i][j]` has i < 3 and j < 2.
     std::unique_ptr<TypeRef> Type(bool dims = true) {
+        // `const T[]` (design note 212): a read-only slice, wherever a type is written (a result, a field, a function
+        // type's parameter, a local's type); a declaration's own `const` is read before its type, so it is not this
+        if (IsWord("const") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen) && Peek(1).line == Peek().line) {
+            const Token at = Peek();
+            Next();
+            auto inner = Type(dims);
+            if (inner->kind != TypeRef::Kind::Slice)
+                Fail("OS2002", at.line, at.column,
+                     "`const` before a type is for a slice (`const T[]`, a read-only view of items); a value of any other "
+                     "type is changed only where it is kept, which says so itself");
+            inner->readOnly = true;
+            return inner;
+        }
         Deeper deeper(*this);
         deeper.Add();
         auto ty = std::make_unique<TypeRef>();
@@ -1181,7 +1323,19 @@ private:
                     f.thisMode = p.mode;
                     Next();
                 } else {
+                    // `const T[] xs` (design note 210): a read-only slice; the function only reads its items, so a
+                    // constant array may be lent to it
+                    const bool readOnly = IsWord("const") && Peek(1).type == Tok::Ident && p.mode == ParamMode::Read;
+                    const Token constAt = Peek();
+                    if (readOnly) Next();
                     p.type = Type();
+                    if (readOnly) {
+                        if (p.type->kind != TypeRef::Kind::Slice)
+                            Fail("OS2002", constAt.line, constAt.column,
+                                 "`const` before a parameter's type is for a slice (`const T[] xs`, a read-only view of "
+                                 "items); a parameter of any other type is already read-only");
+                        p.type->readOnly = true;
+                    }
                     p.line = Peek().line;
                     p.col = Peek().column;
                     p.name = ExpectPlainIdent("a parameter name");
@@ -2006,6 +2160,10 @@ private:
         noStructAt_ = -1;
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
+            if (errors_) {
+                StatementRecovering(*b);
+                continue;
+            }
             b->body.push_back(Statement());
         }
         depth_ = saved;
@@ -2409,6 +2567,17 @@ private:
         StmtP s = NewStmt(StmtKind::TryCatch, at);
         Next();  // try
         s->thenS = Block();
+        // `try { .. } finally { F }` (design note 212, the script VM's spelling): F runs however the block is left; it
+        // is `{ defer F; .. }`, so every `defer` rule holds for it (OS2183-OS2186)
+        if (IsWord("finally") && Peek(1).type == Tok::LBrace) {
+            Next();
+            StmtP fin = NewStmt(StmtKind::Defer, t_[pos_ - 1]);
+            fin->body.push_back(Block());
+            StmtP b = NewStmt(StmtKind::Block, at);
+            b->body.push_back(std::move(fin));
+            for (auto& st : s->thenS->body) b->body.push_back(std::move(st));
+            return b;
+        }
         if (!IsWord("catch")) Expected("`catch (ErrorType name) { ... }` after the `try` block");
         Next();
         Expect(Tok::LParen);
@@ -2419,6 +2588,30 @@ private:
         Expect(Tok::RParen);
         if (!Is(Tok::LBrace)) Expected("'{'");
         s->elseS = Block();
+        // `catch (A a) { .. } catch (B b) { .. }` (design note 211): one more clause per error type, kept in `body` as
+        // TryCatch nodes with declType, name and elseS (thenS empty); an error goes to the clause of its type
+        while (IsWord("catch") && Peek(1).type == Tok::LParen) {
+            StmtP c = NewStmt(StmtKind::TryCatch, Peek());
+            Next();
+            Expect(Tok::LParen);
+            c->declType = Type(false);
+            c->nameLine = Peek().line;
+            c->nameCol = Peek().column;
+            c->name = ExpectPlainIdent("a name for the error");
+            Expect(Tok::RParen);
+            if (!Is(Tok::LBrace)) Expected("'{'");
+            c->elseS = Block();
+            s->body.push_back(std::move(c));
+        }
+        if (IsWord("finally") && Peek(1).type == Tok::LBrace) {  // design note 212: `{ defer F; try .. catch .. }`
+            Next();
+            StmtP fin = NewStmt(StmtKind::Defer, t_[pos_ - 1]);
+            fin->body.push_back(Block());
+            StmtP b = NewStmt(StmtKind::Block, at);
+            b->body.push_back(std::move(fin));
+            b->body.push_back(std::move(s));
+            return b;
+        }
         return s;
     }
 

@@ -1,0 +1,4 @@
+// `s.ByteRange(a, b)` past the end panics on both sides (design note 215).
+string_view s = "hello"
+print(s.ByteRange(0, 2))
+print(s.ByteRange(3, 9))

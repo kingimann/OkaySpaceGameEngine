@@ -1,0 +1,40 @@
+// What the typed-error rules allow (S-99), the same on both sides: a `try` call in a function that throws the type, a
+// `from` case taking another error, a `try` block whose catch takes the type, `catch` with a value, and a `try` at the
+// top level.
+enum Low {
+    Gone,
+}
+enum High {
+    Failed,
+    Lower(from Low e),
+}
+
+function Read(long n) -> long throws Low {
+    if (n < 0) {
+        throw Low.Gone
+    }
+    return n
+}
+
+function Load(long n) -> long throws High {
+    long v = try Read(n)
+    if (v > 100) {
+        throw High.Failed
+    }
+    return v * 2
+}
+
+function Safe(long n) -> long {
+    try {
+        return try Read(n) + 1
+    } catch (Low e) {
+        return -1
+    }
+}
+
+print(Load(4) catch 0)
+print(Load(-4) catch 7)
+print(Safe(3))
+print(Safe(-3))
+print(Read(5) catch 0)
+print(try Load(10))

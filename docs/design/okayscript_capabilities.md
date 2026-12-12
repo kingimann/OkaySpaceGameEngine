@@ -29,6 +29,8 @@ through the script API (`scripts/okay_api.json`, one API for OkayScript, C#, Lua
 OkayScript program cannot.
 
 **Being built by other agents now (not merged)** — rows name them in the last column:
+- **wasm**: branch `claude/okayscript-wasm` (`docs/design/okayscript_wasm.md`): the wasm32 back end, its validator and
+  JavaScript loader, JavaScript interop, `okay.web` (DOM, events, storage), server-side wasm on Deno (Edge Functions).
 - **web**: `/home/user/osweb`, branch `local/okayscript-web` (`docs/design/okayscript_web.md`): WebAssembly, JS interop,
   browser and DOM bindings, HTTP server and WebSocket libraries.
 - **systems**: `/home/user/oscrypto`, branch `local/okayscript-systems`: cryptography over libsodium, TLS, response
@@ -58,7 +60,7 @@ Run by this audit on 2026-12-12, with the compiler built from main f4053864f (`o
 | `tests/profile/run_profile.sh` | ok (110 samples) |
 | `tests/commands.sh` | 56 passed, 0 failed |
 | `tests/both/run_both.sh` (native and script VM agree) | 968 passed, 0 failed |
-| `tests/window/run_window.sh` (this work, against Xvfb) | 6 checks passed |
+| `tests/window/run_window.sh` (this work, against Xvfb) | 12 checks passed (events, controls, widgets, Unicode text and its fallback, errors, three authorization cases, the text editor driven from outside: its output, its exit code, the file it saved) |
 
 Not run for this tracker (rows that rest on them say "untested (here)"): the linux-arm64 and windows-x64 runs of
 `run_tests.sh`, the arm64 and Windows interop runs, the VM's C++ tests, and every engine test.
@@ -73,7 +75,7 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 | Script VM (`okayscript script`, the engine's game scripts) | runs game scripts, async tasks once a frame, typed numbers in `okayscript script` | 137 rows where the VM and the compiler differ (section U of the completeness file) | **one language** for scripts and programs: **unify** (work order steps 6 to 9) |
 | Standard library (`okay.*`, 33 modules, about 30k lines) | text, collections, maths, files, folders, processes, clocks, dates (UTC), threads, sync, async, networking, HTTP/1.1, JSON, CSV, INI, TOML, XML, regular expressions, Base64, checksums, logging, random numbers, tests | time zones, Unicode tables, localization, compression and archives (the engine's OkayScript ports exist, not in `okay.*`), images, audio, PDF, email, matrices, a database client; the VM has a different library surface (U-16) | none: modules are the right shape |
 | Module system | `module a.b` / `import a.b`, files found beside the importing file, beside the program, in the standard library; `engine.*` found from the repository; cycles refused (OS2028) | no project manifest, no dependencies, no versions, no library search path (D-29) | a **package system**: In progress (other session) — **workflow** |
-| Targets | linux-x64 (Complete), linux-arm64 and windows-x64 (Experimental: real runners pass a selected set), `--emit obj` on all three, `--freestanding` ELF | windows-arm64, macOS (parked, rule 14), Android, iOS, WebAssembly (**web**), 32-bit microcontrollers | a WebAssembly back end in OkayCodegen (**web**) |
+| Targets | linux-x64 (Complete), linux-arm64 and windows-x64 (Experimental: real runners pass a selected set), `--emit obj` on all three, `--freestanding` ELF | windows-arm64, macOS (parked, rule 14), Android, iOS, 32-bit microcontrollers; wasm32 is Experimental (**wasm**) | none for wasm32: OkayCodegen has its back end (**wasm**) |
 | Package management | - | everything (D-29): manifest, dependencies, lock file, server, publishing | In progress (other session) — **workflow** |
 | Tooling | `okayscript lsp` (diagnostics, hover, completion, rename, references, signature help), `fmt`, `doc`, `test`, `debug` (gdb, PDB), `profile` (Linux x86-64), `migrate`; a VS Code extension written | the extension never run in VS Code (D-15); semantic tokens and inlay hints (D-12, **diag**); no REPL, no linter beyond warnings OS3001 to OS3006, no benchmark runner, no project templates, no SDK manager | none |
 | Documentation | the wiki source `docs/wiki/okayscript/` (24 pages), every example compiled and run by `scripts/wiki_examples.py` | tutorials per kind of development are not written; the wiki has no Packages page before phase 1 | none |
@@ -82,10 +84,10 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 
 | Capability | Status | Evidence | Note |
 |---|---|---|---|
-| WebAssembly compilation | Not implemented | `src/Target.hpp` (three targets) | P-9; **web** |
-| JavaScript interoperability | Not implemented | - | **web** |
-| Browser API bindings | Not implemented | - | **web** |
-| DOM manipulation | Not implemented | - | **web** |
+| WebAssembly compilation | Tested and functional (Chromium only) | `okayscript build --target wasm32` (`tools/okaycodegen/wasm/`, our own validator `check_wasm`); `tests/wasm/run_wasm.sh`: 642 of 674 native test programs give the native output in headless Chromium; negative `tests/bad/web_on_linux.okay` | P-9; **wasm** (`docs/design/okayscript_wasm.md`); no files or processes in a page, not yet Firefox/Safari |
+| JavaScript interoperability | Tested and functional (numbers, bool, char, enums, pointers, strings) | `export "C"`/`extern "C"` as the module's exports and imports; `tests/wasm/interop/` (108 checks); negative `tests/bad/wasm_boundary_struct.okay`, `tests/bad/wasm_extern_string_result.okay` (OS2264) | **wasm**; structs and arrays across the boundary not yet |
+| Browser API bindings | Partially implemented | `okay/web.okay` (events, timers, frame calls, title, console, storage), the loader's `okay_web_*` imports; `tests/wasm/web/counter.okay` | **wasm**; no fetch, canvas or WebSockets yet |
+| DOM manipulation | Tested and functional (Chromium only) | `okay.web` `Element` (find, make, text, attributes, styles, classes, values, append, remove, focus, events); `tests/wasm/web/run_web.js` and the reference app `examples/okayscript_web/todo` (`run_todo.js`); negative `tests/bad/web_on_linux.okay` (OS2265) | **wasm** |
 | Reactive user interfaces | Not implemented | - | **web** |
 | Reusable UI components | Not implemented | - | **web** |
 | HTML and CSS generation | Not implemented | - | `engine:core/css_color.okay` reads CSS colours only |
@@ -93,7 +95,7 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 | Server-side routing | Partially implemented | `okay/http.okay` (`Serve` takes one handler) | no router: the handler reads `Request.target` itself |
 | Server-side rendering | Not implemented | - | **web** |
 | Forms and validation | Not implemented | `okay/text.okay` has percent-decoding only | **web** |
-| Browser storage | Not implemented | - | **web** |
+| Browser storage | Tested and functional (localStorage) | `web.Store`, `Stored`, `Forget`; `tests/wasm/web/run_web.js` | **wasm**; no IndexedDB |
 | HTTP clients and servers | Tested and functional (HTTP/1.1, no https) | `tests/run/http_server.okay`, `tests/run/http_messages.okay`; negative `tests/bad/http_get_without_try.okay` | https: **systems** (TLS) |
 | REST APIs | Partially implemented | `okay/http.okay` + `okay/json.okay` | no router, no JSON body binding helper |
 | WebSockets | Not implemented | - | **web** |
@@ -106,29 +108,37 @@ Not run for this tracker (rows that rest on them say "untested (here)"): the lin
 
 ## 2. Desktop applications (section 2)
 
-Before this work no OkayScript program could open a window. Now `okay.window` and `okay.window.controls` (branch
-`local/okayscript-domains`, not merged) open windows on Linux through our own X11 protocol code, without OkayEngine,
-tested against a private Xvfb display by `okayscript/native/tests/window/run_window.sh` (6 checks: events, controls,
-four bad display names, a refused and an accepted MIT-MAGIC-COOKIE-1) plus `tests/run/window_canvas.okay` (linux-x64,
-the ARM64 simulator, the Windows stand-ins) and `tests/bad/window_open_without_try.okay`,
-`tests/bad/controls_field_without_ref.okay`. Not yet: Windows (a program reaches kernel32 only; user32/gdi32 next), macOS
-(parked), Wayland, a local X server through its Unix socket (Unix sockets: **systems**). OkayUI stays the C++ toolkit of
-the engine's tools; `okay.window.controls` is the programs' side, in OkayScript, until a program can call OkayUI (a C
-library call from a program: **systems**) and the two can be compared.
+Before this work no OkayScript program could open a window. Now `okay.window` and `okay.window.controls` (branches
+`local/okayscript-domains` and `local/okayscript-desktop`, not merged) open windows on Linux through our own X11
+protocol code, without OkayEngine, tested against a private Xvfb display by
+`okayscript/native/tests/window/run_window.sh` (12 checks: events, controls, widgets, Unicode text and its fallback,
+four bad display names, a refused and an accepted MIT-MAGIC-COOKIE-1, and the reference text editor run as its own
+program and driven from outside by `editor_driver.okay`, with the files it saved compared on disk) plus
+`tests/run/window_canvas.okay` and `tests/run/window_textedit.okay` (linux-x64, the ARM64 simulator, the Windows
+stand-ins) and `tests/bad/window_open_without_try.okay`, `tests/bad/controls_field_without_ref.okay`,
+`controls_textarea_without_ref.okay`, `controls_list_state_without_ref.okay`, `controls_dialog_result_ignored.okay`.
+Windows: the same API over user32, gdi32 and comdlg32 loaded while the program runs (okay.os.layer's loader, shared with
+okay.dylib), built for windows-x64 and started through the kernel32 stand-ins, which have no user32
+(`tests/run/window_windows.okay` stops at Open there); **unverified** until it runs on a real Windows machine
+(`window_windows.real.out`, through `target_programs.sh` in `okaycodegen-run`). Text beyond Latin-1 on X11: drawn with a
+Unicode server font when there is one (`tests/window/unicode.okay`); `?` with `fixed`. Not yet: macOS (parked), Wayland,
+a local X server through its Unix socket (Unix sockets: **systems**). OkayUI stays the C++ toolkit of the engine's
+tools; `okay.window.controls` is the programs' side, in OkayScript, until a program can call OkayUI (a C library call
+from a program: **systems**) and the two can be compared.
 
 | Capability | Status | Evidence | Note |
 |---|---|---|---|
-| Windows and application management | Partially implemented | `okay/window.okay`: open, title, place and size, close, Close/Resize/Redraw/focus events; `tests/window/events.okay` | Linux X11 only |
-| Buttons, text fields, menus, UI controls | Partially implemented | `okay/window/controls.okay`: label, button, check box, one-line text field; `tests/window/controls.okay` | no menus, lists, scroll areas, text selection |
+| Windows and application management | Partially implemented | `okay/window.okay`: open, title, place and size, close, Close/Resize/Redraw/focus events; `tests/window/events.okay`; Windows back end (user32, gdi32) built, `tests/run/window_windows.okay` | tested on Linux X11; Windows unverified (stand-ins have no user32); no macOS |
+| Buttons, text fields, menus, UI controls | Tested and functional (Linux X11) | `okay/window/controls.okay`: label, button, check box, one-line text field, multi-line `TextArea` (caret, selection by mouse and keys, scrolling, copy/cut/paste, undo/redo, line numbers), `ListBox`, scroll areas, menu bar, context menus, status line; `tests/window/controls.okay`, `widgets.okay`, `tests/run/window_textedit.okay`, the text editor's run | no caret in the one-line field, no Tab focus order, no keyboard menus; Windows unverified |
 | Responsive layouts | Partially implemented | `okay.window.controls` rows and fields that reach the window's edge, `Resize` events | no grid or constraints |
-| File and folder dialogs | Not implemented | - | |
+| File and folder dialogs | Partially implemented | `controls.FileDialog` + `Form.ShowFileDialog` (Open, Save as; drawn from okay.fs on X11), `Display.ChooseFile`; `tests/window/widgets.okay` (a missing file refused, a folder gone into, Up, a file chosen), the text editor's run | no folder-only dialog; the Windows system dialogs: see the Windows row |
 | Notifications | Not implemented | - | |
 | System tray applications | Not implemented | - | |
-| Clipboard access | Partially implemented | `Display.SetClipboard`, `Display.Clipboard` (ICCCM CLIPBOARD, UTF-8), tested through the server in `tests/window/events.okay` | Linux X11 only |
+| Clipboard access | Partially implemented | `Display.SetClipboard`, `Display.Clipboard` (ICCCM CLIPBOARD, UTF-8), tested through the server in `tests/window/events.okay`; text areas copy, cut and paste through it (`tests/window/widgets.okay`, the text editor); Windows: CF_UNICODETEXT, unverified | tested on Linux X11 only |
 | Drag and drop | Not implemented (for programs) | OkayUI C++: `okayui/src/OkayUI_DragDrop.cpp` | |
 | Printing | Not implemented | - | |
 | Accessibility | Not implemented | - | |
-| Multiple windows | Partially implemented | several windows on one `Display`, events say which (`tests/window/events.okay`) | Linux X11 only |
+| Multiple windows | Tested and functional (Linux X11) | several windows on one `Display`, events say which (`tests/window/events.okay`); the text editor's File > New window, each window with its own form and file, driven in its run | Windows unverified |
 | Hardware-accelerated graphics | Not implemented (for programs) | `okay.window` draws with the CPU and sends pixels; OkayRenderer is C++ (bgfx) | |
 | Native operating system integration | Partially implemented | `okay/os.okay`, `okay/process.okay`, `okay/fs.okay` (files, processes, environment) | no shell integration, registry, desktop files |
 | Application packaging and installers | Not implemented (for programs) | OkayInstaller is C++ (`docs/engine/okayinstaller_plan.md`) | |
@@ -385,7 +395,7 @@ section: In progress (other session) — **db**.
 | Python | Not implemented | - | |
 | Java and Kotlin | Not implemented | - | needs JNI over the C ABI and an Android target |
 | Swift and Objective-C | Not implemented | - | needs macOS/iOS |
-| Native operating system libraries | Partially implemented | kernel32 on Windows; system calls on Linux | **systems** |
+| Native operating system libraries | Partially implemented | kernel32 on Windows; user32, gdi32 and comdlg32 loaded while running (okay.window, unverified on Windows); system calls on Linux | **systems** |
 | Existing shared libraries | Partially implemented | `okay/dylib.okay` on Windows (`tests/run/dylib_windows.okay`); refused on Linux (`tests/bad/dylib_linux_program.okay`) | **systems** |
 | REST APIs | Partially implemented | HTTP client (`okay.http.Get/Post`) and JSON | https: **systems** |
 | Standard binary and data formats | Tested and functional | JSON, CSV, XML, TOML, INI, Base64, binary records (section 10) | |
@@ -416,7 +426,7 @@ section: In progress (other session) — **db**.
 |---|---|---|
 | A complete website | Not implemented | **web** |
 | A full-stack web application | Not implemented | **web**, a database client |
-| A desktop text editor | Not implemented | phase 3: `okay.window` exists (Linux); needs a multi-line text control, file dialogs |
+| A desktop text editor | Tested and functional (Linux X11; branch `local/okayscript-desktop`) | a real Windows run (built, never run there), packaging; it is `examples/okayscript_desktop/text_editor/text_editor.okay` (open, edit, save, save as, find, undo/redo, clipboard, context menu, more windows), run by `tests/window/run_window.sh` as its own program, driven with simulated keys and clicks, and its saved files compared |
 | An Android application | Not implemented | phase 5 (android-arm64) |
 | An iOS application | Not implemented | macOS/iOS un-parked (rule 14) |
 | A multiplayer game | Partially implemented | the engine's sample games use scripts; no standalone one |
@@ -451,10 +461,10 @@ Counted by row (sections 1 to 16): see the table below; recount when rows move.
 
 | Status | Rows |
 |---|---|
-| Not implemented | 120 |
-| Partially implemented | 55 |
+| Not implemented | 118 |
+| Partially implemented | 54 |
 | Implemented but untested | 20 |
-| Tested and functional | 55 |
+| Tested and functional | 58 |
 | Production-ready | 0 |
 | total | 250 |
 
@@ -471,7 +481,7 @@ Foundations that unlock several categories come first (the request's final parag
 | 0 | Diagnostics and the language server | developer experience (11) | `tests/lsp/test_lsp.py`, `tests/bad/` | **diag** |
 | 1 | **Packages and projects**: the project file, dependencies with versions, `okayscript new <template>`, build/run/test/publish on a project | every category: reusable libraries (11, 12); the engine's compression and other OkayScript modules shared as packages | the session's tests; templates built and run | In progress (other session) — **workflow** |
 | 2 | Package lock file with SHA-256 sums, then our package server (Supabase storage, rule 19b) with `publish`/`fetch` and libsodium signatures (rule 18) | publishing (12), dependency management (11) | lock-file tests; a published and fetched package | **workflow**, after **systems** (crypto) |
-| 3 | `okay.window` (Win32 user32/gdi32 imports on Windows; X11 over a Unix socket on Linux), then OkayUI reached from programs, then the desktop rows of section 2 one by one | desktop (2), data visualization (9), tools with a window (8) | the desktop text editor (section 16) | in progress on `local/okayscript-domains` (not merged) |
+| 3 | `okay.window` (Win32 user32/gdi32 imports on Windows; X11 over a Unix socket on Linux), then OkayUI reached from programs, then the desktop rows of section 2 one by one | desktop (2), data visualization (9), tools with a window (8) | the desktop text editor (section 16): runs on Linux X11, driven end to end | in progress on `local/okayscript-domains` and `local/okayscript-desktop` (not merged); Windows back end built, unverified |
 | 4 | Database clients: Redis (RESP), then Postgres (protocol v3, SCRAM through libsodium, TLS), then an own file database with an SQL reader; prepared statements, transactions, pooling, migrations | databases (6), backend (5) | the database-backed REST API (section 16), tests against a local Postgres | In progress (other session) — **db** |
 | 5 | New targets: android-arm64 shared objects (AAPCS64 objects exist), windows-arm64; then the mobile rows (camera, sensors... through the platform's own APIs) | mobile (3), Windows on ARM | an Android application (section 16) on a device | |
 | 6 | Freestanding runtime: a heap over a given memory block, `volatile`, sections and a linker map, inline assembly, a 32-bit Arm target | embedded and kernels (7) | a freestanding program in a simulator, then on a board | |

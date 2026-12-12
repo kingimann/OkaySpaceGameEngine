@@ -1,0 +1,12 @@
+module readonly_slice_write
+
+// The items of a read-only slice (`const T[]`, design note 210) cannot be changed (OS2019).
+function Clear(const long[] xs) {
+    xs[0] = 0
+}
+
+function main() {
+    long[2] a = [1, 2]
+    Clear(a)
+    print(a[0])
+}

@@ -1,0 +1,1 @@
+bad/multi_cascade_stray_open.okay:8:16: error OS1002: expected an expression, found '='

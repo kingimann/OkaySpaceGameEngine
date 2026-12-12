@@ -13,6 +13,7 @@
 
 namespace okayscript {
 namespace detail {
+template <class V> int TupleOrder(const V& a, const V& b);   // detail/Eval.ipp (design note 217)
 
 template <class V>
 bool ValueProperty(const V& v, const std::string& prop, V& out) {
@@ -87,6 +88,58 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         if (m == "ToUpper" || m == "ToUpperInvariant") { out = V{up(str, true)}; return true; }
         if (m == "ToLower" || m == "ToLowerInvariant") { out = V{up(str, false)}; return true; }
         if (m == "Contains")   { out = V{str.find(arg(0).AsString()) != std::string::npos}; return true; }
+        // okay.text's ByteRange, Compare and IsValidUtf8 as text methods, as natively (design note 215)
+        if (m == "ByteRange" && a.size() == 2) {
+            const long long from = (long long)NumOf(arg(0)), to = (long long)NumOf(arg(1));
+            if (from < 0 || to < from || to > (long long)str.size())
+                throw PanicError("slice range out of bounds (range " + std::to_string(from) + ".." + std::to_string(to) +
+                                 ", length " + std::to_string(str.size()) + ")", 0);
+            out = V{str.substr((std::size_t)from, (std::size_t)(to - from))};
+            return true;
+        }
+        if (m == "Compare" && a.size() == 1 && arg(0).IsString()) {
+            const int c = str.compare(arg(0).AsString());
+            out = MakeInt<V>(c < 0 ? -1 : c > 0 ? 1 : 0);
+            if constexpr (HasInt<V>::value) out = V::Int(c < 0 ? -1 : c > 0 ? 1 : 0, IntKind::I32);
+            return true;
+        }
+        if (m == "Hash" && a.empty()) {   // okay.hash's HashStr, the same number as natively (design note 216)
+            const std::uint64_t spread = 0x9E3779B97F4A7C15ull;
+            std::uint64_t h = (std::uint64_t)str.size() * spread;
+            for (unsigned char c : str) {
+                h = (h ^ (std::uint64_t)c) * spread;
+                h = h ^ (h >> 27);
+            }
+            std::uint64_t x = h ^ (h >> 31);
+            x *= spread;
+            x = x ^ (x >> 29);
+            x *= spread;
+            x = x ^ (x >> 32);
+            out = MakeInt<V>((std::int64_t)x);
+            if constexpr (HasInt<V>::value) out = V::Int((std::int64_t)x, IntKind::U64);
+            return true;
+        }
+        if (m == "IsValidUtf8" && a.empty()) {   // RFC 3629: no overlong forms, no surrogates, nothing past U+10FFFF
+            bool ok = true;
+            for (std::size_t i = 0; i < str.size() && ok;) {
+                const unsigned char c = (unsigned char)str[i];
+                std::size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+                if (n == 0 || i + n > str.size()) { ok = false; break; }
+                unsigned long cp = n == 1 ? c : n == 2 ? (c & 0x1Fu) : n == 3 ? (c & 0x0Fu) : (c & 0x07u);
+                for (std::size_t k = 1; k < n; ++k) {
+                    const unsigned char d = (unsigned char)str[i + k];
+                    if ((d & 0xC0) != 0x80) { ok = false; break; }
+                    cp = (cp << 6) | (d & 0x3Fu);
+                }
+                if (!ok) break;
+                if ((n == 2 && cp < 0x80) || (n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+                    (cp >= 0xD800 && cp <= 0xDFFF))
+                    ok = false;
+                i += n;
+            }
+            out = V{ok};
+            return true;
+        }
         if (m == "StartsWith") { out = V{str.rfind(arg(0).AsString(), 0) == 0}; return true; }
         if (m == "EndsWith")   { std::string e = arg(0).AsString(); out = V{str.size() >= e.size() && str.compare(str.size() - e.size(), e.size(), e) == 0}; return true; }
         if (m == "IndexOf")    { auto p = str.find(arg(0).AsString()); out = V{p == std::string::npos ? -1.0f : (float)p}; return true; }
@@ -260,7 +313,50 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         }
         if (m == "Length" && a.empty()) { out = CountValue<V>(arr->size()); return true; }
         if (m == "Contains") { out = V{find(arg(0)) >= 0}; return true; }
-        if (m == "IndexOf")  { out = V{(float)find(arg(0))}; return true; }
+        if (m == "IndexOf")  {
+            const int i = find(arg(0));
+            if constexpr (HasInt<V>::value) {   // natively a `long?`: Has(the index) or None (design note 214)
+                if (strict) {
+                    const V at = V::Int((std::int64_t)i, IntKind::I64);
+                    out = MakeOptional<V>(i >= 0 ? &at : nullptr);
+                    return true;
+                }
+            }
+            out = V{(float)i};
+            return true;
+        }
+        // the native List's other methods (L-52, design note 214): an item, two items swapped, room kept, a new
+        // length with a value for the new items, every item set, and a copy
+        if (m == "At" && a.size() == 1) {
+            const int i = SafeInt(arg(0).AsFloat());
+            if (i < 0 || i >= (int)arr->size()) { if (strict) IndexPanic(arg(0), arr->size()); return true; }
+            out = (*arr)[(std::size_t)i];
+            return true;
+        }
+        if (m == "Swap" && a.size() == 2) {
+            const int i = SafeInt(arg(0).AsFloat()), j = SafeInt(arg(1).AsFloat());
+            if (i < 0 || i >= (int)arr->size()) { if (strict) IndexPanic(arg(0), arr->size()); return true; }
+            if (j < 0 || j >= (int)arr->size()) { if (strict) IndexPanic(arg(1), arr->size()); return true; }
+            std::swap((*arr)[(std::size_t)i], (*arr)[(std::size_t)j]);
+            return true;
+        }
+        if (m == "Reserve" && a.size() == 1) {
+            const int n = SafeInt(arg(0).AsFloat());
+            if (n > 0 && n < (1 << 20)) arr->reserve((std::size_t)n);
+            return true;
+        }
+        if (m == "Resize" && a.size() == 2) {
+            const int n = SafeInt(arg(0).AsFloat());
+            if (n < 0 || n > (1 << 24)) throw RuntimeError("Resize: " + std::to_string(n) + " items is out of range", 0);
+            arr->resize((std::size_t)n, ItemFor(v, arg(1)));
+            return true;
+        }
+        if (m == "Fill" && a.size() == 1) {
+            const V item = ItemFor(v, arg(0));
+            for (V& x : *arr) x = item;
+            return true;
+        }
+        if (m == "Copy" && a.empty()) { out = V::MakeArray(); *out.AsArray() = *arr; return true; }
         if (m == "Clear")    { arr->clear(); return true; }
         if (m == "Dequeue")  { if (!arr->empty()) { out = arr->front(); arr->erase(arr->begin()); } return true; }
         if (m == "First")    { if (!arr->empty()) out = arr->front(); return true; }
@@ -268,6 +364,13 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         if (m == "Count")    { out = CountValue<V>(arr->size()); return true; }
         if (m == "Reverse")  { std::reverse(arr->begin(), arr->end()); return true; }
         if (m == "Sort") {
+            bool tuples = false;   // tuples in order item by item (design note 217)
+            if constexpr (HasInt<V>::value) for (auto& x : *arr) if (auto t = x.AsArray(); t && t->tuple) tuples = true;
+            if (tuples) {
+                std::stable_sort(arr->begin(), arr->end(), [](const V& x, const V& y) {
+                    return x.AsArray() && y.AsArray() && TupleOrder<V>(x, y) < 0; });
+                return true;
+            }
             bool nums = true; for (auto& x : *arr) nums = nums && !x.IsString();
             std::stable_sort(arr->begin(), arr->end(), [&](const V& x, const V& y) {
                 return nums ? x.AsFloat() < y.AsFloat() : x.AsString() < y.AsString(); });

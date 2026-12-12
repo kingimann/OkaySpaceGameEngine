@@ -61,6 +61,10 @@ TextureHandle CreateDdsCube(Device& dev, const tex::DdsImage& img, const Sampler
 TextureHandle CreateUploadTexture(Device& dev, const TextureUpload& up, const SamplerDesc& s);
 
 /// The pictures a SceneRenderer draws with, made on its device and streamed by mip level.
+/// The size in bytes an environment variable gives in megabytes ("64", "0.5"), or `fallback` when it is not set or not
+/// a number. The streaming budgets and upload caps of pictures and meshes read theirs through it.
+float EnvMegabytes(const char* name, float fallback);
+
 class TextureStreamer {
 public:
     struct Settings {

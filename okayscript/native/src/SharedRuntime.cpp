@@ -194,10 +194,12 @@ void PruneRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::
     KeepReachable(m, [&](const std::string& name) { return roots.count(name) != 0; });
 }
 
-void PruneExecutable(okaycodegen::Module& m) {
+void PruneExecutable(okaycodegen::Module& m, const std::set<std::string>& roots) {
     // main, and the compiler's own functions (__okay_*: global initializers and finalizers the start code calls, the
     // operating system layer and stand-ins of windows-x64 that the program writer calls by name)
-    KeepReachable(m, [](const std::string& name) { return name == "main" || StartsWith(name, "__okay"); }, true);
+    KeepReachable(m, [&](const std::string& name) {
+        return name == "main" || StartsWith(name, "__okay") || roots.count(name) > 0;
+    }, true);
 }
 
 void PruneFreestanding(okaycodegen::Module& m, const std::string& entry) {

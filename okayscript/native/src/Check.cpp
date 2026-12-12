@@ -190,6 +190,7 @@ std::unique_ptr<TypeRef> CloneType(const TypeRef* t) {
     c->size = CloneExpr(t->size.get());
     c->args = CloneTypes(t->args);
     c->cFunc = t->cFunc;
+    c->readOnly = t->readOnly;
     c->error = CloneType(t->error.get());
     c->line = t->line;
     c->col = t->col;
@@ -493,7 +494,7 @@ public:
             ms.file = static_cast<int>(i);
             mods.push_back(ms);
         }
-        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { LoaderNeedsC(*P.files[i]); });
+        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ImportsTheTargetLacks(*P.files[i]); });
         // Design note 117: each pass over the declarations goes on after a mistake in one item (Item); the next pass
         // runs only when this one found none (PassEnd), since it builds on what this one made.
         for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
@@ -861,6 +862,7 @@ private:
     const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT, *f32T, *f64T, *charT;
     std::map<const Type*, const Type*> ptrs;
     std::map<const Type*, const Type*> slices;
+    std::map<const Type*, const Type*> readOnlySlices;   // `const T[]` (design note 210)
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
     std::map<std::tuple<std::vector<const Type*>, const Type*, const Type*>, const Type*> funcTypes;
     std::map<std::tuple<std::vector<const Type*>, const Type*, const Type*>, const Type*> cFuncTypes;
@@ -921,9 +923,23 @@ private:
     // The `try { } catch (E e)` blocks around the statement being checked (design note 35), innermost last: the error
     // type their `try` calls and `throw`s must give, and the flow at each of those (merged where the catch starts).
     struct TryCtx {
-        const Type* error = nullptr;
+        const Type* error = nullptr;  // the first `catch`'s type
         std::vector<Flow> fails;
+        std::vector<const Type*> errors;     // every `catch`'s type, in order (design note 211: several clauses)
+        std::vector<const Type*> failTypes;  // the error type of each entry of `fails`
     };
+    // The type a `try` block's clause takes for an error `err`: its own when one catches it, else the first (the one
+    // the messages and `Case(from E e)` are worked out against).
+    const Type* TryWant(const Type* err) const {
+        const TryCtx& t = tries.back();
+        for (const Type* e : t.errors) if (e == err) return e;
+        return t.error;
+    }
+    std::string TryCatches() const {
+        std::string out;
+        for (std::size_t i = 0; i < tries.back().errors.size(); ++i) out += (i ? ", " : "") + tries.back().errors[i]->name;
+        return out;
+    }
     std::vector<TryCtx> tries;
     // Round E8 (`defer`): the `defer`s of the blocks around the statement being checked, oldest first, with the variables
     // each uses (they cannot move until it has run); and, while a deferred statement is checked (deferDepth_ > 0), the
@@ -1031,6 +1047,17 @@ private:
         const Type* t = Make(Type::Kind::Slice, WithDim(elem->name, "[]"), 16, 8);
         const_cast<Type*>(t)->elem = elem;
         slices[elem] = t;
+        return t;
+    }
+    // `const T[]` (design note 210): a slice whose items are only read; laid out and lowered as `T[]`. A `T[]`, an
+    // array and a constant array may be given where one is wanted; it is given on only where a read-only slice is.
+    const Type* ReadOnlySliceOf(const Type* elem) {
+        auto it = readOnlySlices.find(elem);
+        if (it != readOnlySlices.end()) return it->second;
+        const Type* t = Make(Type::Kind::Slice, "const " + WithDim(elem->name, "[]"), 16, 8);
+        const_cast<Type*>(t)->elem = elem;
+        const_cast<Type*>(t)->readOnly = true;
+        readOnlySlices[elem] = t;
         return t;
     }
     // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
@@ -1699,7 +1726,7 @@ private:
                      "a slice inside an array or another slice is not in the language yet (stage 5: borrows)");
             if (el->kind == Type::Kind::Struct) Layout(el->structId);
             if (el->kind == Type::Kind::Enum) LayoutEnum(el->enumId);
-            if (r.kind == TypeRef::Kind::Slice) return SliceOf(el);
+            if (r.kind == TypeRef::Kind::Slice) return r.readOnly ? ReadOnlySliceOf(el) : SliceOf(el);
             if (const Type* en = SizeEnum(*r.size, ms)) return EnumArrayOf(el, en);  // `T[E]` (round E3)
             i128 n = SizeConst(*r.size, ms);
             if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
@@ -2667,7 +2694,9 @@ private:
         auto key = std::make_pair(templ, args);
         auto it = funcInst.find(key);
         if (it != funcInst.end()) {
-            if (!at.empty()) P.funcs[static_cast<std::size_t>(it->second)].templateCheck = false;  // a real call uses it too
+            // a real call uses it too (not one in a body that is itself only checked, design note 211)
+            const FuncInfo* o = Outermost();
+            if (!at.empty() && !(o && o->templateCheck)) P.funcs[static_cast<std::size_t>(it->second)].templateCheck = false;
             return it->second;
         }
         const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
@@ -2714,6 +2743,10 @@ private:
         P.funcs.push_back(std::move(fi));
         funcInst[key] = id;
         FuncInfo& f = P.funcs[static_cast<std::size_t>(id)];
+        // A copy made for a lambda of a body that is only checked against its constraints (templateCheck, never
+        // compiled) is never compiled either: its lambda has no code (design note 211; `Start(() => ..)` inside a
+        // `thread.Scope` lambda of a constrained generic left "missing symbol ..lambda#2" at link time).
+        if (const FuncInfo* o = Outermost(); lambdaArg && o && o->templateCheck) f.templateCheck = true;
         InFile(f.file, [&] { InInstance(f, [&] { Signature(f); }); });
         return id;
     }
@@ -2771,7 +2804,15 @@ private:
     // library's dlopen on Linux. A linux-x64 program that imports it is hosted (Program::hosted: it starts through the C
     // library). A linux-arm64 program OkayScript writes has no C library (it is static, design note 8), so there
     // okay.dylib is for objects (`--emit obj`) linked into a C or C++ program; the import says so, at its line.
-    void LoaderNeedsC(const ModuleFile& file) {
+    // Library modules a target cannot have, refused at the import: okay.web is the web page of a wasm32 program
+    // (OS2265); okay.dylib needs a system loader (below).
+    void ImportsTheTargetLacks(const ModuleFile& file) {
+        if (target != native::Target::Wasm32)
+            for (const ImportDecl& im : file.imports)
+                if (im.path == "okay.web")
+                    Fail("OS2265", im.line, im.col,
+                         "okay.web is the web page a program built with `--target wasm32` runs in; this build is for " +
+                             std::string(TargetName(target)) + " (docs/design/okayscript_wasm.md)");
         if (target == native::Target::WindowsX64 || P.objectMode || P.hosted) return;
         for (const ImportDecl& im : file.imports)
             if (im.path == "okay.dylib")
@@ -2896,7 +2937,8 @@ private:
                                   fd.name.compare(0, 11, "okayscript_") != 0;
             // A hosted program (Program::hosted): the standard library's `extern "C"` functions are the C library's.
             const bool libc = fd.cExtern && P.hosted && IsLibraryModule(ms.name);
-            if (fd.cExtern && !CObject() && !kernel32 && !libc)
+            // wasm32: an `extern "C"` function is a JavaScript function the page gives the loader (options.imports)
+            if (fd.cExtern && !CObject() && !kernel32 && !libc && target != Target::Wasm32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
             // windows-x64 and linux-arm64: objects only (sections 33 and 37: the Microsoft x64 convention, or AAPCS64's
@@ -2982,10 +3024,22 @@ private:
             fi.symbol = ms.name + "." + fd.name;
             return;
         }
-        if (!kernel32 && target != Target::LinuxX64 && !CObject())
+        // wasm32: the program's `export "C"` functions are the module's exports for JavaScript, its `extern "C"` ones
+        // JavaScript functions it imports (docs/design/okayscript_wasm.md, "JavaScript interop")
+        if (!kernel32 && target != Target::LinuxX64 && target != Target::Wasm32 && !CObject())
             Fail("OS2040", fd.line, fd.col,
-                 "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
-                 "(`--emit obj`) (sections 21, 33 and 37)");
+                 "`export \"C\"` and `extern \"C\"` are for linux-x64 and wasm32, and for linux-arm64 and windows-x64 "
+                 "objects (`--emit obj`) (sections 21, 33 and 37)");
+        if (target == Target::Wasm32) {
+            const std::size_t count = fd.params.size();
+            if (fd.variadic)
+                Fail("OS2264", fd.line, fd.col,
+                     "a JavaScript function on wasm32 takes a fixed list of values: no C `...` at the JavaScript boundary");
+            if (count > 6)
+                Fail("OS2264", fd.line, fd.col,
+                     "a function at the JavaScript boundary on wasm32 takes at most 6 parameters (it has " +
+                         std::to_string(count) + "); pass a pointer to a struct of them");
+        }
         auto prev = cSymbols.find(fd.name);
         if (prev != cSymbols.end())
             Fail("OS2042", fd.line, fd.col, "the C name `" + fd.name + "` is already used (" + prev->second + ")");
@@ -4661,6 +4715,14 @@ private:
         }
     }
     void NeedCType(const Type* t, int line, int col) {
+        // wasm32: a string_view crosses to JavaScript as its address and length, which the loader turns into a
+        // JavaScript string (and back)
+        if (target == Target::Wasm32 && t->kind == Type::Kind::Str) return;
+        // wasm32: what crosses to JavaScript is one number each (the loader's wrapper gives it a JavaScript type)
+        if (target == Target::Wasm32 && (t->IsAggregate() || t->isClass))
+            Fail("OS2264", line, col,
+                 "on wasm32 only numbers, bool, char, plain enums, pointers and string_view cross to JavaScript (" +
+                     t->name + " does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)");
         bool ok = CLayout(t, false);
         if (t->isClass)
             Fail("OS2041", line, col,
@@ -4751,6 +4813,11 @@ private:
         f.refResult = f.decl->refResult;
         if (f.refResult && f.cAbi)
             Fail("OS2040", f.decl->line, f.decl->col, "a `ref` result cannot cross the C boundary: return a pointer");
+        // wasm32: a JavaScript function may not give back a string_view: nothing would own its bytes
+        if (f.cAbi && f.isExtern && target == Target::Wasm32 && f.result->kind == Type::Kind::Str)
+            Fail("OS2264", f.decl->result->line, f.decl->result->col,
+                 "a JavaScript function (`extern \"C\"` on wasm32) cannot give back a string_view: nothing would own its "
+                 "bytes; take a buffer and a length and fill it, or give the length first");
         if (f.cAbi && f.result != voidT) NeedCType(f.result, f.decl->result->line, f.decl->result->col);
         if (ContainsSlice(f.result) && f.cAbi)  // round E6 (X22): a slice result is a view, checked by the view rule
             Fail("OS2041", f.decl->result->line, f.decl->result->col,
@@ -5543,6 +5610,7 @@ private:
         case StmtKind::Assign:
         case StmtKind::IncDec: {
             if (PropertyWrite(s)) return;  // design note 75: a property's `set`
+            if (MapIndexSet(s)) return;    // design note 215: `m[k] = v` adds a missing key, as `m.Set(k, v)`
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             topTarget_ = plain ? &target : nullptr;
@@ -5645,11 +5713,17 @@ private:
                 return;
             }
             if (InterpAppendStmt(s)) return;  // `s.Append($"..")`: the pieces straight into s (round E5)
-            if (s.expr->kind != ExprKind::Call && s.expr->kind != ExprKind::Await && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?."))
+            if (s.expr->kind != ExprKind::Call && s.expr->kind != ExprKind::Await && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?.")) {
+                // a lone word that is a misspelt keyword (`retun`, `brek`): say which (step 13)
+                if (s.expr->kind == ExprKind::Name)
+                    FailMeant("OS2013", s.line, s.col, "this statement does nothing", s.expr->text,
+                              {"return", "break", "continue"});
                 Fail("OS2013", s.line, s.col, "this statement does nothing");
+            }
             Check(*s.expr, nullptr);
             Consume(*s.expr, false);
             if (s.expr->builtin == kPanic) flow.dead = true;  // the program ends there
+            UnusedResult(*s.expr);
             return;
         case StmtKind::If: {
             // `if (x is Circle c)`, `if (x is Has(v) && v > 0)`: the names are in the `then` part only
@@ -5779,6 +5853,9 @@ private:
                 if (dyn || ct == strT || IsTextString(ct))
                     FailAt("OS2161", *s.expr, "`foreach (ref ..)` changes items in place: it walks a List, a Map, an array "
                                               "or a slice, found " + ct->name);
+                if (ct->readOnly)
+                    FailAt("OS2019", *s.expr, "`foreach (ref ..)` changes items in place, and the items of a `" + ct->name +
+                                                  "` are only read: leave `ref` out");
                 if (ct->kind != Type::Kind::Slice && !IsTemporary(*s.expr)) {
                     int root = Changeable(*s.expr);
                     if (root >= 0 && s.expr->kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
@@ -5928,10 +6005,12 @@ private:
         }
         case StmtKind::Throw: {  // design note 35
             if (deferDepth_ > 0 && tries.empty()) LeaveDefer(s.line, s.col, "`throw` would leave the `defer`");
+            const bool several = !tries.empty() && tries.back().errors.size() > 1;
             const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
-            const Type* et = Check(*s.expr, want);
+            const Type* et = Check(*s.expr, several ? nullptr : want);
             if (!want && TakesTopLevelError()) ErrorType(et, s.expr->line, s.expr->col);
-            if (want) Require(*s.expr, et, want);
+            if (several) want = TryWant(et);  // the clause of its type, or OS2092 below (PassError)
+            if (want && (!several || want == et)) Require(*s.expr, et, want);
             if (fn && s.expr->ty && SeesText(s.expr->ty)) ReturnView(*s.expr, true, !tries.empty());   // design note 194
             Consume(*s.expr, true);
             PassError(et, s.line, s.col, "`throw`");
@@ -5941,26 +6020,50 @@ private:
         case StmtKind::TryCatch: {
             const Type* et = Resolve(*s.declType, *mod);
             ErrorType(et, s.declType->line, s.declType->col);
-            tries.push_back(TryCtx{et, {}});
+            TryCtx open{et, {}, {et}, {}};
+            // more clauses, `catch (A a) { } catch (B b) { }` (design note 211): one per error type
+            for (auto& c : s.body) {
+                const Type* ct = Resolve(*c->declType, *mod);
+                ErrorType(ct, c->declType->line, c->declType->col);
+                for (const Type* seen : open.errors)
+                    if (seen == ct)
+                        Fail("OS2004", c->declType->line, c->declType->col,
+                             "this `try` already has a `catch` for " + ct->name + ": one clause per error type");
+                open.errors.push_back(ct);
+            }
+            tries.push_back(std::move(open));
             const int failsBefore = failCount_;
             Scoped(*s.thenS);
             TryCtx ctx = std::move(tries.back());
             tries.pop_back();
             // design note 117: a statement of the block failed, and it may have been the one that can fail
-            if (ctx.fails.empty() && failCount_ != failsBefore) ctx.fails.push_back(flow);
-            if (ctx.fails.empty())
-                Fail("OS2094", s.line, s.col, "nothing in this `try` block can fail with " + et->name +
-                                                  " (no `try` call or `throw` in it)");
+            const bool recovered = failCount_ != failsBefore;
             Flow afterTry = flow;
-            flow = ctx.fails[0];
-            for (std::size_t i = 1; i < ctx.fails.size(); ++i) flow = Merge(flow, ctx.fails[i]);
-            scopes.emplace_back();
-            CheckNewName(s.name, s.nameLine, s.nameCol);
-            s.var = NewVar(s.name, et, s.nameLine, false);
-            MarkSet(s.var);
-            Scoped(*s.elseS);
-            scopes.pop_back();
-            flow = Merge(afterTry, flow);
+            Flow end = afterTry;
+            for (std::size_t k = 0; k < ctx.errors.size(); ++k) {
+                Stmt& clause = k == 0 ? s : *s.body[k - 1];
+                const Type* ct = ctx.errors[k];
+                bool any = false;
+                Flow in;
+                for (std::size_t i = 0; i < ctx.fails.size(); ++i) {
+                    if (i < ctx.failTypes.size() && ctx.failTypes[i] != ct) continue;
+                    in = any ? Merge(in, ctx.fails[i]) : ctx.fails[i];
+                    any = true;
+                }
+                if (!any && recovered) { in = afterTry; any = true; }
+                if (!any)
+                    Fail("OS2094", clause.line, clause.col, "nothing in this `try` block can fail with " + ct->name +
+                                                                " (no `try` call or `throw` in it)");
+                flow = in;
+                scopes.emplace_back();
+                CheckNewName(clause.name, clause.nameLine, clause.nameCol);
+                clause.var = NewVar(clause.name, ct, clause.nameLine, false);
+                MarkSet(clause.var);
+                Scoped(*clause.elseS);
+                scopes.pop_back();
+                end = Merge(end, flow);
+            }
+            flow = end;
             return;
         }
         case StmtKind::Return: {
@@ -6352,6 +6455,9 @@ private:
         if (e.kind == ExprKind::Index && e.kids[0]->ty == strT) FailAt("OS2019", e, "a string_view cannot be changed: it is read-only");
         const Expr* root = &e;
         for (;;) {
+            if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->readOnly)
+                FailAt("OS2019", e, "the items of a `" + root->kids[0]->ty->name + "` cannot be changed: it is a read-only "
+                                    "slice (take `" + root->kids[0]->ty->elem->name + "[]` to change them)");
             if (root->kind == ExprKind::Field) {
                 if (root->isLength) FailAt("OS2019", *root, "`length` cannot be changed");
                 const Type* bt = root->kids[0]->ty;
@@ -6474,11 +6580,14 @@ private:
             return;
         }
         if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
-            if (const Expr* ca = ConstArrayRoot(e))
-                ConstArrayChanged(*ca, e, "it is not lent as a slice (a slice can change its items)");
+            if (const Expr* ca = ConstArrayRoot(e); ca && !to->readOnly)
+                ConstArrayChanged(*ca, e, "it is lent only as a read-only slice, `const " + to->name +
+                                              "` (a slice can change its items)");
             e.toSlice = true;
             return;
         }
+        // a slice where a read-only one (`const T[]`, design note 210) is wanted: the same view, now only read
+        if (to->kind == Type::Kind::Slice && to->readOnly && from->kind == Type::Kind::Slice && from->elem == to->elem) return;
         if (to == strT && IsTextString(from)) {
             // round E5 (X28, owner default 9): a string where a string_view is wanted is read as its view, `s.AsStr()`;
             // the view rule (ViewRoots) keeps that view from outliving the string or seeing it change
@@ -7167,14 +7276,20 @@ private:
         if (deferDepth_ > 0 && tries.empty()) LeaveDefer(line, col, what + " would pass its error out of the `defer`");
         if (TakesTopLevelError()) fn->error = err;
         if (fn && fn->inferError && !fn->error && tries.empty()) fn->error = err;  // design note 71: a task's error
-        const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
+        const Type* want = !tries.empty() ? TryWant(err) : fn ? fn->error : nullptr;
         if (want && want != err && call) {
-            // round E1 (X14): a case of the error type written `Case(from E e)` takes the error E of a `try` call
-            int fc = FromCase(want, err);
-            if (fc >= 0) {
+            // round E1 (X14): a case of the error type written `Case(from E e)` takes the error E of a `try` call (of
+            // any clause's type, design note 211)
+            std::vector<const Type*> targets = !tries.empty() ? tries.back().errors : std::vector<const Type*>{want};
+            for (const Type* to : targets) {
+                int fc = FromCase(to, err);
+                if (fc < 0) continue;
                 call->errFrom = fc;
-                call->errTo = want;
-                if (!tries.empty()) tries.back().fails.push_back(flow);
+                call->errTo = to;
+                if (!tries.empty()) {
+                    tries.back().fails.push_back(flow);
+                    tries.back().failTypes.push_back(to);
+                }
                 return;
             }
         }
@@ -7189,12 +7304,15 @@ private:
         if (want != err)
             Fail("OS2092", line, col,
                  what + " gives an error " + err->name + ", but " +
-                     (!tries.empty() ? "this `try` block catches " + want->name
+                     (!tries.empty() ? "this `try` block catches " + TryCatches()
                       : fn->decl && fn->decl->generated ? "the top-level code throws " + want->name
                                                         : "`" + fn->display + "` throws " + want->name) +
                      ": an error changes type only where the code says how (`try { .. } catch (" + err->name +
                      " e) { throw .. }`, or a case of " + want->name + " written `Case(from " + err->name + " e)`)");
-        if (!tries.empty()) tries.back().fails.push_back(flow);
+        if (!tries.empty()) {
+            tries.back().fails.push_back(flow);
+            tries.back().failTypes.push_back(err);
+        }
     }
 
     const Type* CheckInner(Expr& e, const Type* want) {
@@ -7263,8 +7381,7 @@ private:
                 if (e.text == "None") return NoneValue(e, want);  // round E1 (X13)
                 if (e.text == "os" || e.text == "arch") {  // design note 157 (C-18): the build values as text
                     e.kind = ExprKind::Str;
-                    e.text = e.text == "os" ? (target == Target::WindowsX64 ? "windows" : "linux")
-                                            : (target == Target::LinuxArm64 ? "arm64" : "x64");
+                    e.text = e.text == "os" ? TargetOs(target) : TargetArch(target);
                     e.qual.clear();
                     return strT;
                 }
@@ -7461,9 +7578,8 @@ private:
             }
             if (haveLo && haveHi && lo > hi)
                 FailAt("OS2023", *e.kids[1], "the range " + Dec(lo) + ".." + Dec(hi) + " runs backwards");
-            if (bt->kind == Type::Kind::Array)
-                if (const Expr* ca = ConstArrayRoot(*e.kids[0]))
-                    ConstArrayChanged(*ca, e, "a part of it is not lent as a slice (a slice can change its items)");
+            // a part of a read-only slice or of a constant array is a read-only slice (design note 210)
+            if (bt->readOnly || (bt->kind == Type::Kind::Array && ConstArrayRoot(*e.kids[0]))) return ReadOnlySliceOf(bt->elem);
             return bt == strT ? strT : SliceOf(bt->elem);
         }
         case ExprKind::ArrayLit: {
@@ -7617,6 +7733,71 @@ private:
         d.col = e.col;
         d.warning = true;
         d.message = std::string("this comparison is always ") + answer + ": " + A(t->name) + " is never below 0";
+        report_->warnings.push_back(std::move(d));
+    }
+    // Step 13 (warning OS3008): the result of a call is dropped, and the call can change nothing, so dropping it is a
+    // mistake (`v.Normalized()` written for `v = v.Normalized()`). "Changes nothing" is kept narrow so the warning is
+    // never wrong: a method of a struct (not a class) whose fields hold no pointer, class object, slice or function
+    // value, that takes `this` and every other parameter to read only (none of them such a value either), and whose
+    // body is one `return` of an expression that calls nothing but other such methods (no `unsafe`, no print, no
+    // library call). Only in code a person wrote for one type (not a generic's copy); a call with `try` is left alone.
+    static bool PlainType(const Program& P, const Type* t, int depth = 0) {
+        if (!t || depth > 8) return false;
+        switch (t->kind) {
+        case Type::Kind::Int: case Type::Kind::Bool: case Type::Kind::Float: case Type::Kind::Char: case Type::Kind::Enum:
+            return true;
+        case Type::Kind::Array:
+            return PlainType(P, t->elem, depth + 1);
+        case Type::Kind::Struct: {
+            if (t->isClass) return false;
+            for (const StructInfo& si : P.structs)
+                if (si.type == t) {
+                    for (const FieldInfo& f : si.fields)
+                        if (!PlainType(P, f.type, depth + 1)) return false;
+                    return true;
+                }
+            return false;
+        }
+        default:
+            return false;  // strings, pointers, slices, functions, interfaces, class objects: they reach other memory
+        }
+    }
+    bool PureMethod(int callee, int depth = 0) const {
+        if (callee < 0 || depth > 4) return false;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(callee)];
+        if (g.methodOf < 0 || !g.result || g.result == voidT || g.refResult || g.isUnsafe || !g.decl || !g.decl->body ||
+            g.decl->cExtern || P.structs[static_cast<std::size_t>(g.methodOf)].isClass || !PlainType(P, g.result))
+            return false;
+        for (std::size_t i = 0; i < g.params.size(); ++i)
+            if ((i < g.modes.size() && g.modes[i] != ParamMode::Read) || !PlainType(P, g.params[i])) return false;
+        const Stmt& b = *g.decl->body;
+        if (b.kind != StmtKind::Block || b.body.size() != 1 || !b.body[0] || b.body[0]->kind != StmtKind::Return ||
+            !b.body[0]->expr)
+            return false;
+        return PureExpr(*b.body[0]->expr, depth);
+    }
+    bool PureExpr(const Expr& e, int depth) const {
+        if (e.kind == ExprKind::Call && !PureMethod(e.callee, depth + 1)) return false;
+        if (e.lambda || e.stmt || e.tryKind != 0) return false;
+        for (std::size_t i = e.kind == ExprKind::Call ? 1 : 0; i < e.kids.size(); ++i)
+            if (e.kids[i] && !PureExpr(*e.kids[i], depth)) return false;
+        if (e.kind == ExprKind::Call && !e.kids.empty() && e.kids[0] && e.kids[0]->kind == ExprKind::Field &&
+            !e.kids[0]->kids.empty() && e.kids[0]->kids[0] && !PureExpr(*e.kids[0]->kids[0], depth))
+            return false;
+        return !e.orElse || PureExpr(*e.orElse, depth);
+    }
+    void UnusedResult(const Expr& e) {
+        if (!report_ || !fn || !fn->tbind.empty() || e.kind != ExprKind::Call || e.tryKind != 0) return;
+        if (!PureMethod(e.callee)) return;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        Diagnostic d;
+        d.code = "OS3008";
+        d.file = fn->file;
+        d.line = e.line;
+        d.col = e.col;
+        d.warning = true;
+        d.message = "the result of `" + g.decl->name + "` is not used, and the call changes nothing (`" + g.decl->name +
+                    "` only works out a value): use the result, or remove the call";
         report_->warnings.push_back(std::move(d));
     }
     const Type* Binary(Expr& e, const Type* want) {
@@ -8142,6 +8323,10 @@ private:
         }
         if (bt->kind == Type::Kind::Slice && member == "Data") {  // round E8: a slice's first item, as string_view's
             if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`Data` takes no arguments, got " + std::to_string(nargs));
+            if (bt->readOnly && unsafeDepth == 0)
+                Fail("OS2019", callee.line, callee.col, "the `Data` of a `" + bt->name + "` is taken only in `unsafe` code: "
+                                                         "a pointer could change its items, and a read-only slice's items "
+                                                         "are only read");
             e.builtin = kStrData;  // the pointer is the first word of both
             return PtrTo(bt->elem);
         }
@@ -8450,6 +8635,16 @@ private:
             if (arg.refArg) FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `ref`: leave `ref` out");
             if (arg.ownArg && mode != ParamMode::Own)
                 FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `own`: leave `own` out");
+            // A text literal given to a `Map<string, V>`'s method where a `string` is wanted (a key, or a value of
+            // `Map<string, string>`): the `string` made from it, as `okayscript script` reads `m["key"]` (design note 215)
+            if (!done && arg.kind == ExprKind::Str && IsTextString(pt) && g.methodOf >= 0 &&
+                IsMapStruct(g.methodOf)) {
+                auto lit = std::make_unique<Expr>(std::move(arg));
+                Expr made = MakeNode(ExprKind::Call, lit->line, lit->col);
+                made.kids.push_back(MetaLiteral(ExprKind::Name, *lit, "string"));
+                made.kids.push_back(std::move(lit));
+                arg = std::move(made);
+            }
             Require(arg, done ? done : Check(arg, pt), pt);
             Consume(arg, mode == ParamMode::Own);
         }
@@ -9629,8 +9824,9 @@ private:
         }
         if (name == "panic") {
             args(1);
-            if (e.kids[1]->kind != ExprKind::Str) FailAt("OS2002", *e.kids[1], "`panic` takes a literal \"...\": the message");
-            Check(*e.kids[1], strT);
+            // The message: a literal (kept in the program's data with its place), or since design note 211 any text
+            // (a string_view, a string, `$".."`), written out when the panic happens.
+            Require(*e.kids[1], Check(*e.kids[1], strT), strT);
             e.builtin = kPanic;
             return voidT;
         }
@@ -12080,7 +12276,8 @@ private:
             const std::size_t p = i + shift;
             const bool own = a.ownArg || e.builtin == kEnumMake || (g && p < g->modes.size() && g->modes[p] == ParamMode::Own);
             const bool object = a.ty->isClass || a.ty->kind == Type::Kind::Iface;
-            if (object && e.ty && (e.ty->isClass || e.ty->kind == Type::Kind::Iface || e.ty->kind == Type::Kind::Func))
+            if (object && e.ty && (e.ty->isClass || e.ty->kind == Type::Kind::Iface || e.ty->kind == Type::Kind::Func ||
+                                   !ViewsInsideFields(e.ty)))
                 continue;  // an object in, an object out (`Shape t = Bigger(c)`): a reference, not a view of its text
             if (!placesOnly && SeesText(a.ty)) ViewRoots(a, out);
             if (!own && (OwnsText(a.ty) || (sliceOut && OwnsItems(a.ty)))) {
@@ -12088,6 +12285,27 @@ private:
                 PlaceRoots(a, out);
             }
         }
+    }
+    // Whether a value of type t can hold a view (a string_view, a slice, an interface value) other than through a
+    // function value kept in a field, which is always an owning lambda (its captures are copies and counted
+    // references; a lambda that borrows is a local only): a struct of plain values and function fields made from a
+    // class object (`Routes(site) -> Router`) holds the object, not a view of its text (design note 211).
+    bool ViewsInsideFields(const Type* t, int depth = 0) {
+        if (!t || depth > 16) return false;
+        if (t->kind == Type::Kind::Func) return depth == 0;
+        if (t->kind == Type::Kind::Struct && !t->isClass) {
+            for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (ViewsInsideFields(fi.type, depth + 1)) return true;
+            return false;
+        }
+        if (t->kind == Type::Kind::Array || t->kind == Type::Kind::Ptr) return ViewsInsideFields(t->elem, depth + 1);
+        if (t->kind == Type::Kind::Enum) {
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& fi : v.fields)
+                    if (ViewsInsideFields(fi.type, depth + 1)) return true;
+            return false;
+        }
+        return t->kind == Type::Kind::Str || t->kind == Type::Kind::Iface || t->kind == Type::Kind::Slice;
     }
     // Round E6 (X22): whether a value of type t holds a slice (a view of items); and whether it owns items a slice
     // could look into (an array, a List or Map, a pointer's memory, or a struct holding one).
@@ -12616,7 +12834,7 @@ private:
                 FailAt("OS2161", place, "`ref` names a place inside a variable: call this on a variable (`ref var x = items.At(i)`)");
         } else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Slice) {
             lent = RootVar(root->kids[0].get());
-            changeable = true;  // a slice's items can be changed through it
+            changeable = !root->kids[0]->ty->readOnly;  // a slice's items can be changed through it (not `const T[]`'s)
         } else if (root->kind == ExprKind::Unary && root->op == "*") {
             changeable = true;  // unsafe code's own memory
         } else if (root->kind == ExprKind::Name && root->global >= 0) {
@@ -13802,6 +14020,10 @@ private:
         return R;
     }
     // Round E6: 1 for okay.collections' List<T>, 2 for its Map<K, V>, else 0; and their type arguments.
+    bool IsMapStruct(int structId) const {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(structId)];
+        return si.templ >= 0 && si.module == "okay.collections" && P.structs[static_cast<std::size_t>(si.templ)].name == "Map";
+    }
     int CollectionKind(const Type* t) const {
         if (!t || t->kind != Type::Kind::Struct || t->isClass) return 0;
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
@@ -13958,6 +14180,26 @@ private:
     }
     // `s.Append($"..")` as a statement, s a string in a plain place: the pieces are appended to s one by one, the code a
     // person writes by hand (no string in between).
+    // `m[k] = v` on an okay.collections Map (design note 215): `m.Set(k, v)`, which adds the key when it is missing
+    // (it panicked: `At` gives a place only for a key that is there), as the script VM does; one statement, the same
+    // lookup. Only a plain `=`: `m[k] += 1` changes a value that must be there, as before.
+    bool MapIndexSet(Stmt& s) {
+        if (s.kind != StmtKind::Assign || s.op != "=" || !s.target || s.target->kind != ExprKind::Index || !fn) return false;
+        Expr& target = *s.target;
+        std::unique_ptr<Expr> probe = CloneExpr(target.kids[0].get());
+        if (CollectionKind(Check(*probe, nullptr)) != 2) return false;
+        std::vector<std::unique_ptr<Expr>> args;
+        args.push_back(std::move(target.kids[1]));
+        args.push_back(std::move(s.expr));
+        auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, s.line, s.col));
+        ToMethodCall(*call, std::move(target.kids[0]), "Set", std::move(args));
+        s.kind = StmtKind::ExprStmt;
+        s.target.reset();
+        s.op.clear();
+        s.expr = std::move(call);
+        Statement(s);
+        return true;
+    }
     bool InterpAppendStmt(Stmt& s) {
         Expr& c = *s.expr;
         if (c.kind != ExprKind::Call || c.kids.size() != 2 || c.tryKind || c.spawn || c.kids[0]->kind != ExprKind::Field ||

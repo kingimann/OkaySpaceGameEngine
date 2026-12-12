@@ -118,6 +118,10 @@ struct CArgs {
 };
 
 void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bool hasFloat[2]) {
+    if (t->kind == Type::Kind::Str && off == 0) {  // a string_view (wasm32's JavaScript boundary): address, length
+        hasInt[0] = hasInt[1] = true;
+        return;
+    }
     if (t->kind == Type::Kind::Struct) {
         for (const FieldInfo& f : p.structs[static_cast<std::size_t>(t->structId)].fields)
             ClassifyLeaves(p, f.type, off + f.offset, hasInt, hasFloat);
@@ -1338,11 +1342,25 @@ private:
         int errReg = -1;
         std::size_t mark = 0;
         int slot = -1;  // an error over 8 bytes is written here (design note 52)
+        // design note 211: the other `catch` clauses of the block, one per error type (the first is the fields above)
+        struct Clause {
+            const Type* type = nullptr;
+            std::string catchTo;
+            int errReg = -1;
+            int slot = -1;
+        };
+        const Type* type = nullptr;
+        std::vector<Clause> more;
+        // The clause that takes an error of type `et` (the first when none names it: the checker allows no other).
+        const Clause Pick(const Type* et) const {
+            for (const Clause& c : more) if (c.type == et) return c;
+            return Clause{type, catchTo, errReg, slot};
+        }
     };
     int errSlot_ = -1;  // where this function writes an error over 8 bytes: the caller's slot (or main's own)
     bool MainEntry() const { return F.symbol == "main" && !opt_.objectFile; }
     // The slot an error over 8 bytes that leaves here now is written to: the innermost `try` block's, or the caller's.
-    int TargetSlot() const { return tries_.empty() ? errSlot_ : tries_.back().slot; }
+    int TargetSlot(const Type* et) const { return tries_.empty() ? errSlot_ : tries_.back().Pick(et).slot; }
     std::vector<TryLabels> tries_;
     // Values that need cleanup and are on their way into something that is not made yet: arguments that move into a
     // call, the fields of a struct, enum or array literal. Nothing owns them while the rest of the expression is worked
@@ -1419,7 +1437,7 @@ private:
     bool BigError(const Type* et) const { return et && (et->size > 8 || TypeNeedsCleanup(P, et)); }
     Operand ErrorWord(Operand v, const Type* et) {
         if (BigError(et)) {
-            Copy(R(TargetSlot()), v, et);
+            Copy(R(TargetSlot(et)), v, et);
             return I(1);
         }
         Operand raw = et->IsAggregate() ? R(Load(v, et->size, true)) : R(Mov(v, Width(et), true));
@@ -1435,13 +1453,13 @@ private:
     }
     // The error `word` leaves here: to the innermost `try` block's catch, or to the caller (after the cleanups that a
     // return runs).
-    void SendError(Operand word) {
+    void SendError(Operand word, const Type* et) {
         for (std::size_t i = inflight_.size(); i-- > 0;) DropAt(Plus(inflight_[i].base, inflight_[i].offset), inflight_[i].type);
         if (!tries_.empty()) {
-            const TryLabels& t = tries_.back();
-            MovTo(t.errReg, word);
-            CleanTo(t.mark, false);
-            Jump(t.catchTo);
+            const TryLabels::Clause c = tries_.back().Pick(et);
+            MovTo(c.errReg, word);
+            CleanTo(tries_.back().mark, false);
+            Jump(c.catchTo);
             return;
         }
         CleanTo(0, false);
@@ -1892,7 +1910,8 @@ private:
     void SetThreadPointer(Operand block) {
         if (opt_.target == Target::WindowsX64) CallNamed("__okay_os_tp_set", {block}, false);
         else if (P.hosted) CallNamed("syscall", {I(158), I(0x1001), block});  // arch_prctl(ARCH_SET_GS, block)
-        else if (opt_.target == Target::LinuxArm64) CallNamed("__okay_tp_set", {block}, false);
+        // linux-arm64 (TPIDR_EL0) and wasm32 (the module's thread pointer global, one per worker) set it themselves
+        else if (opt_.target == Target::LinuxArm64 || opt_.target == Target::Wasm32) CallNamed("__okay_tp_set", {block}, false);
         else CallNamed("syscall", {I(158), I(0x1002), block});  // arch_prctl(ARCH_SET_FS, block)
     }
     Operand ThreadBuiltin(const Expr& e) {
@@ -2112,7 +2131,7 @@ private:
         MovTo(word, I(0));
         int scratch = -1;
         int slot = -1;
-        if (BigError(err)) slot = e.tryKind == 1 && e.errFrom < 0 ? TargetSlot() : (scratch = Local(err->size));
+        if (BigError(err)) slot = e.tryKind == 1 && e.errFrom < 0 ? TargetSlot(err) : (scratch = Local(err->size));
         std::string bad = NewLabel(), join = NewLabel();
         Branch(R(failed), bad, join);
         StartBlock(bad);
@@ -3455,35 +3474,56 @@ private:
         case StmtKind::Throw: {  // design note 35
             const Type* et = s.expr->ty;
             Operand word = ErrorWord(Value(*s.expr), et);
-            SendError(word);
+            SendError(word, et);
             StartBlock(NewLabel());  // anything after the throw is never run
             return;
         }
         case StmtKind::TryCatch: {
-            const Type* et = F.vars[static_cast<std::size_t>(s.var)].type;
-            std::string handler = NewLabel(), end = NewLabel();
-            int errReg = NewReg();
-            const int slot = BigError(et) ? Local(et->size) : -1;
-            tries_.push_back(TryLabels{handler, errReg, owned_.size(), slot});
+            // one handler per `catch` clause (design note 211: `catch (A a) { } catch (B b) { }`); an error goes to
+            // the one of its type
+            std::vector<const Stmt*> clauses{&s};
+            for (const auto& c : s.body) clauses.push_back(c.get());
+            TryLabels labels;
+            labels.mark = owned_.size();
+            std::string end = NewLabel();
+            for (std::size_t k = 0; k < clauses.size(); ++k) {
+                const Type* ct = F.vars[static_cast<std::size_t>(clauses[k]->var)].type;
+                TryLabels::Clause c{ct, NewLabel(), NewReg(), BigError(ct) ? Local(ct->size) : -1};
+                if (k == 0) {
+                    labels.type = c.type;
+                    labels.catchTo = c.catchTo;
+                    labels.errReg = c.errReg;
+                    labels.slot = c.slot;
+                } else {
+                    labels.more.push_back(c);
+                }
+            }
+            tries_.push_back(labels);
             Statement(*s.thenS);
             tries_.pop_back();
             Jump(end);
-            StartBlock(handler);
-            pos_ = SrcPos{F.file, s.nameLine, s.nameCol};
-            std::size_t v = static_cast<std::size_t>(s.var);
-            Operand ev = slot >= 0 ? R(slot) : ErrorValue(R(errReg), et);
-            varReg_[v] = ev.reg;
-            varMem_[v] = et->IsAggregate() ? 1 : 0;
-            if (!et->IsAggregate() && F.vars[v].addrTaken) {
-                varReg_[v] = Local(8);
-                varMem_[v] = 1;
-                Store(R(varReg_[v]), ev, Width(et));
+            for (std::size_t k = 0; k < clauses.size(); ++k) {
+                const Stmt& cl = *clauses[k];
+                const TryLabels::Clause c = k == 0 ? TryLabels::Clause{labels.type, labels.catchTo, labels.errReg, labels.slot}
+                                                   : labels.more[k - 1];
+                const Type* et = c.type;
+                StartBlock(c.catchTo);
+                pos_ = SrcPos{F.file, cl.nameLine, cl.nameCol};
+                std::size_t v = static_cast<std::size_t>(cl.var);
+                Operand ev = c.slot >= 0 ? R(c.slot) : ErrorValue(R(c.errReg), et);
+                varReg_[v] = ev.reg;
+                varMem_[v] = et->IsAggregate() ? 1 : 0;
+                if (!et->IsAggregate() && F.vars[v].addrTaken) {
+                    varReg_[v] = Local(8);
+                    varMem_[v] = 1;
+                    Store(R(varReg_[v]), ev, Width(et));
+                }
+                const std::size_t mark = owned_.size();
+                if (TypeNeedsCleanup(P, et)) Own(v, true);  // the caught error is cleaned up at the block's end (note 54)
+                Statement(*cl.elseS);
+                CleanTo(mark, true);
+                Jump(end);
             }
-            const std::size_t mark = owned_.size();
-            if (TypeNeedsCleanup(P, et)) Own(v, true);  // the caught error is cleaned up at the block's end (note 54)
-            Statement(*s.elseS);
-            CleanTo(mark, true);
-            Jump(end);
             StartBlock(end);
             return;
         }
@@ -4726,7 +4766,9 @@ private:
             return R(SymAddr(kArgsGlobal));
         }
         if (e.builtin == kTraceTable) {
-            if (opt_.objectFile) return I(0);  // no trace table in an object (core.okay's PanicSite checks)
+            // no trace table in an object (core.okay's PanicSite checks), nor yet in a wasm32 module (the failed check's
+            // own position is printed; the browser's own stack trace names the functions, from the module's name section)
+            if (opt_.objectFile || opt_.target == Target::Wasm32) return I(0);
             return R(SymAddr(okaycodegen::kTraceGlobal));
         }
         if (e.builtin >= kAddOverflows && e.builtin <= kDivOverflows) return IntOverflows(e);
@@ -4771,8 +4813,17 @@ private:
             return I(0);
         }
         if (e.builtin == kPanic) {
+            if (e.kids[1]->kind == ExprKind::Str) {
+                pos_ = SrcPos{F.file, e.line, e.col};
+                PanicIf(I(1), 0, e.kids[1]->text);
+                return I(0);
+            }
+            // a message worked out while running (design note 211): okay.core's PanicSite writes the text at a, b
+            // (its address and length) after the site's empty message (shape 7)
+            Operand s = Value(*e.kids[1]);
+            Operand at = R(Load(s, 8, true)), length = R(Load(Plus(s, 8), 8, true));
             pos_ = SrcPos{F.file, e.line, e.col};
-            PanicIf(I(1), 0, e.kids[1]->text);
+            PanicIf(I(1), 7, "", at, length);
             return I(0);
         }
         if (e.builtin == kCheckIndex) {
@@ -4950,7 +5001,7 @@ private:
         }
         int scratch = -1;  // `catch value`: the slot of an error that is not used (dropped there, design note 54)
         if (BigError(err))  // note 52; an error that becomes a `from` case (round E1) is read from a slot of its own
-            in.args.push_back(R(e.tryKind == 1 && e.errFrom < 0 ? TargetSlot() : (scratch = Local(err->size))));
+            in.args.push_back(R(e.tryKind == 1 && e.errFrom < 0 ? TargetSlot(err) : (scratch = Local(err->size))));
         if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
@@ -5000,9 +5051,9 @@ private:
             ZeroFill(R(tmp), to);
             Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
             StoreValue(Plus(R(tmp), vi.fields[0].offset), ev, err);
-            SendError(ErrorWord(R(tmp), to));
+            SendError(ErrorWord(R(tmp), to), to);
         } else if (e.tryKind == 1) {
-            SendError(word);
+            SendError(word, err);
         } else if (e.orElse->kind == ExprKind::Leave) {
             if (scratch >= 0) DropAt(R(scratch), err);  // the error is not used: it ends here
             Value(*e.orElse);  // `catch return v`, `catch break`, `catch continue` (round E1)

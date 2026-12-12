@@ -998,7 +998,8 @@ Round E6 (X18, owner default 12). `(T, U)` is a value of two items (up to four) 
 back by a function (`-> (long, long)`) and taken apart by `var (a, b) = value` (`_` skips an item; an item that owns
 something, such as a `string`, names its place in the hidden tuple, which cleans it up). `==`, `<`, Hash and Copy come
 from the items, `print` writes `(a, b)`, and a tuple can be a Map key. Its items cannot be read by name (OS2162): take it
-apart, or use a struct, whose fields have names.
+apart, or use a struct, whose fields have names. `okayscript script` has them too since 2026-12-12 (design note 217): the
+same values, unpacking, `==`, order, printing, Map keys and sorting, and the same refusals (OS2162).
 
 ```okayscript run
 function DivMod(long a, long b) -> (long, long) {
@@ -1178,7 +1179,7 @@ Status: **Implemented**. These need no import.
 | Function | What it does |
 |---|---|
 | `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; `print(a, b, ..)` writes the values with a space between them, as `print($"{a} {b} ..")` (2026-12-10; the script VM writes the same); anything else is OS2002 |
-| `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
+| `panic(message)` | ends the program with `panic: message`, a stack trace and exit code 70; the message is any text (a literal, a `string_view`, a `string`, `$".."`; since 2026-12-12), a number is OS2002 |
 | `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant (an array size may be one directly, 2026-12-10) |
 | `AlignOf<T>()` | the alignment of `T` in bytes (its address is always a multiple of it), an `unsigned long` constant (2026-12-10, design note 150) |
 | `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |

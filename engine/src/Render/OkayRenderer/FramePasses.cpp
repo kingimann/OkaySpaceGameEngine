@@ -636,7 +636,7 @@ std::size_t ParticleFramePass::DrawShadowTint(std::uint16_t view, const Scene& s
 std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut,
                                     const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user,
                                     const ParticleFrameLight& light) {
-    m_lastBatches = m_lastLit = m_lastShadowed = m_lastSoft = 0;
+    m_lastBatches = m_lastLit = m_lastShadowed = m_lastSoft = m_lastLampShadowed = m_lastCloudShadowed = 0;
     if (!m_dev || !m_prog.Valid()) return 0;
     Impl& I = *m_impl;
     if (light.oit < 2) Gather(scene, vp, eye, linearOut, ignore, textureFor, user);   // (2, 3: the gathering of the call before)
@@ -657,6 +657,13 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
     const bool cascadesOk = lightsOk && light.cascades > 0 && light.cascadeMatrices && light.cascadeSpheres && light.shadowMap.Valid() &&
                             light.sun >= 0 && light.sun < lightCount;
     const bool distOk = light.soft && light.distance.Valid();
+    // Round 16: the lamps' shadow tiles and the clouds' shadow (each only with its picture).
+    const bool localOk = lightsOk && light.localShadow && light.localMatrices && light.localAtlas[0] > 0.5f && light.localMap.Valid();
+    const bool cloudsOk = lightsOk && light.cloudSun >= 0 && light.cloudSun < lightCount && light.lightData.Valid();
+    static const float kNoTiles[16 * 16] = {};
+    static const float kNoShadow[16 * 4] = {-1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0,
+                                            -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0,
+                                            -1, 0, 0, 0, -1, 0, 0, 0};   // (every light: no tile)
     std::size_t drawn = 0;
     for (std::size_t bi : I.order) {
         const rhi::ParticlePass::Batch& b = batches[bi];
@@ -682,7 +689,7 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         m_prog.Uniform4("u_particle", linearOut ? 1.0f : 0.0f, pic.Valid() ? 0.0f : 1.0f, lighting, softness);
         m_prog.Uniform4("u_pAmbientSky", light.ambientSky[0], light.ambientSky[1], light.ambientSky[2], 0.0f);
         m_prog.Uniform4("u_pAmbientGround", light.ambientGround[0], light.ambientGround[1], light.ambientGround[2], 0.0f);
-        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, light.waterSide, 0.0f);
+        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, light.waterCut ? light.waterSide : 0.0f, 0.0f);
         m_prog.Uniform("u_pLightPos", lightsOk ? light.pos : kZero, 16);
         m_prog.Uniform("u_pLightDir", lightsOk ? light.dir : kZero, 16);
         m_prog.Uniform("u_pLightColor", lightsOk ? light.color : kZero, 16);
@@ -692,6 +699,14 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         m_prog.Uniform("u_pCascade", cascadesOk ? light.cascadeMatrices : kNoCascades, 4);
         m_prog.Uniform("u_pCascadeSphere", cascadesOk ? light.cascadeSpheres : kZero, 4);
         m_prog.Uniform4("u_pExtra", distOk && light.waterDistance.Valid() ? 1.0f : 0.0f, b.sheetBlend ? 1.0f : 0.0f, 0.0f, 0.0f);
+        const bool lampsHere = localOk && lighting > 0.0f && b.shadows, cloudsHere = cloudsOk && lighting > 0.0f && b.shadows;
+        m_prog.Uniform("u_pLocalShadow", lampsHere ? light.localShadow : kNoShadow, 16);
+        m_prog.Uniform("u_pLocalMatrix", lampsHere ? light.localMatrices : kNoTiles, 16);
+        m_prog.Uniform4("u_pLocalAtlas", lampsHere ? 1.0f : 0.0f, light.localAtlas[1], light.localAtlas[2], light.localAtlas[3]);
+        m_prog.Uniform("u_waterCut", light.waterCut ? light.waterCut : kNoTiles, 8);   // (round 16; zeros: no water)
+        m_prog.Uniform4("u_pClouds", cloudsHere ? 1.0f : 0.0f, cloudsHere ? (float)light.cloudSun : -1.0f, 0.0f, 0.0f);
+        m_prog.Uniform4("u_pCloudRect", light.cloudRect[0], light.cloudRect[1], std::max(light.cloudRect[2], 1e-3f), 0.0f);
+        m_prog.Uniform4("u_pCloudRegion", light.cloudRegion[0], light.cloudRegion[1], light.cloudRegion[2], light.cloudRegion[3]);
         m_prog.Uniform4("u_pScreen", distOk ? 1.0f : 0.0f, light.distanceFar, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f,
                         light.oit == 1 || light.oit == 2 ? (float)light.oit : 0.0f);
         // Every slot right before the submit (bgfx forgets a draw's textures after each submit; Direct3D 11 then reads
@@ -703,6 +718,10 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
         m_prog.Texture("sceneDist", distOk ? light.distance : m_white, nearest);
         m_prog.Texture("waterDist", distOk && light.waterDistance.Valid() ? light.waterDistance : m_white, nearest);
+        // (round 16: the lamps' tiles need a depth texture even when unused: the cascades' stand-in, as the shadow slot)
+        if (lampsHere) m_prog.Texture("localShadowMap", light.localMap, cmp);
+        else if (light.shadowMap.Valid()) m_prog.Texture("localShadowMap", light.shadowMap, cmp);
+        m_prog.Texture("lightData", cloudsHere ? light.lightData : m_white, nearest);
         m_dev->SetVertexBuffer(m_corners);
         m_dev->SetIndexBuffer(m_indices);
         RenderState st;
@@ -718,6 +737,8 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         if (lighting > 0.0f) ++m_lastLit;
         if (shadowed) ++m_lastShadowed;
         if (softness > 0.0f) ++m_lastSoft;
+        if (lampsHere) ++m_lastLampShadowed;
+        if (cloudsHere) ++m_lastCloudShadowed;
     }
     return drawn;
 }

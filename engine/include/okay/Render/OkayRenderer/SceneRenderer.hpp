@@ -174,6 +174,9 @@ public:
         std::uint32_t particleBatches = 0;
         // Round 10: of those batches, the ones drawn with the scene's light, with the sun's shadow and with soft edges.
         std::uint32_t particlesLit = 0, particlesShadowed = 0, particlesSoft = 0;
+        // Round 16: of those batches, the ones drawn with the lamps' shadow tiles and with the clouds' shadow.
+        std::uint32_t particlesLampShadowed = 0, particlesCloudShadowed = 0;
+        std::uint32_t particleSeenDepth = 0;   ///< round 16: a distance picture for collideSeen particles arrived this frame
         // Round 11, shadows from see-through things: the see-through shadow casters of the frame (alpha under 1, glass),
         // and their draws into the sun's and the local lights' tint maps (shadow_tint.okayshader).
         std::uint32_t tintCasters = 0, sunTintDraws = 0, localTintDraws = 0;
@@ -215,6 +218,8 @@ public:
         std::uint32_t oitGlass = 0;            ///< round 14: of them, glass with transmission (the sums after the frame copy)
         std::uint32_t oitParticleBatches = 0;  ///< round 14: alpha-blended particle systems drawn into the sums
         bool waterSplit = false;               ///< round 15: see-through things split at the water's level (ScreenSettings::waterSplit)
+        std::uint32_t waterSplitWaters = 0;    ///< round 16: the waters the split used (at most 4)
+        std::uint32_t waterSplitPanes = 0;     ///< round 16: alpha-blended items drawn split without "See-through in any order"
         std::uint32_t hairDraws = 0;           ///< round 13: colour-pass draws with the Hair shader
         bool cloudMotion = false;              ///< round 13: the clouds' own motion drawn into the motion picture
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
@@ -232,6 +237,7 @@ public:
         std::uint64_t meshUploadBytes = 0;       ///< mesh bytes sent to the device this frame
         std::uint32_t meshDeferred = 0;          ///< mesh uploads put off to a later frame by MeshUploadCapBytes()
         std::uint32_t lodFallbacks = 0;          ///< objects drawn with a coarser, already uploaded LOD level meanwhile
+        std::uint32_t lodFades = 0;              ///< LOD levels drawn a second time this frame while they fade out (dithered)
         std::uint32_t meshEvicted = 0;           ///< mesh entries dropped this frame to keep under MeshBudgetBytes()
         std::uint32_t meshPrefetched = 0;        ///< meshes of loaded streaming cells uploaded before they were seen
         std::uint64_t meshResidentBytes = 0;     ///< mesh bytes on the device after this frame
@@ -257,6 +263,7 @@ public:
         std::uint32_t rtLocalLights = 0;         ///< spot / point lights whose shadows the rays traced (no shadow tiles)
         std::uint32_t rtSeeThrough = 0;          ///< see-through items traced for their sun shadow
         std::uint32_t rtPictures = 0;            ///< base-colour pictures in the reflection atlas
+        std::uint32_t rtTerrainLayers = 0;       ///< round 16: traced instances with painted terrain layers (hits blend them)
         bool rtGI = false;                       ///< the ray-traced probes lit this frame's ambient (RayTracedGI)
         std::uint32_t rtGIProbes = 0;            ///< probes in their grid
         std::uint32_t rtGIUpdated = 0;           ///< probes that shot their rays this frame
@@ -299,9 +306,11 @@ public:
     /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
     /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
     /// Group draws with a coarser level that is already there meanwhile (levels upload coarsest first).
-    static std::uint64_t& MeshUploadCapBytes() { static std::uint64_t bytes = 32ull << 20; return bytes; }
+    /// 32 MB; OKAY_MESH_STREAM_UPLOAD_MB gives another size at start (tests, comparisons), as the pictures' cap has.
+    static std::uint64_t& MeshUploadCapBytes();
     /// Mesh memory on the device: past this, the entries unused for longest (not drawn this frame) are dropped.
-    static std::uint64_t& MeshBudgetBytes() { static std::uint64_t bytes = 512ull << 20; return bytes; }
+    /// 512 MB; OKAY_MESH_STREAM_MB gives another size at start.
+    static std::uint64_t& MeshBudgetBytes();
     /// The sun's instanceable casters culled on the GPU (stage 5, piece 4): gathered once per frame instead of tested on
     /// the CPU against every cascade; a compute pass (assets/shaders/okr/cull.okayshader) tests each against each
     /// cascade's frustum and the small-caster rule and writes the draw commands and copies; one indirect draw per mesh
@@ -435,6 +444,10 @@ public:
         /// Round 14: with terrainLayers, cliffs read the layers along the world's axes too (triplanar; OKAY_TERRAIN_CLIFFS=0:
         /// along the terrain's flat map only, as round 13).
         bool terrainCliffs = true;
+        /// Round 16: with terrainLayers, the ray-traced hits and the GI probes' rays blend the painted layers too (their
+        /// pictures and the weights as atlas tiles; raytrace.okayshader). No player switch: part of "Sharp painted ground";
+        /// off only for comparisons (the baked picture's tile, as round 15).
+        bool rayTerrainLayers = true;
         /// Round 13: the diffuse light of Subsurface materials is spread across their surface in screen space by their
         /// Light Spread (sss.okayshader; OKAY_SUBSURFACE_BLUR=0: lit's wrapped light only, as before).
         bool subsurfaceBlur = true;
@@ -446,7 +459,8 @@ public:
         /// Round 15: in a frame with water, the see-through items, glass and particles are split at the water's level: the
         /// far side of it is mixed and composited before the water's frame copy (so the water refracts it), the near side
         /// after the water (so it shows in front of it). No player switch: part of "See-through in any order" being right
-        /// (particles are split also when that switch is off); off only for comparisons (round 14's order).
+        /// (particles are split also when that switch is off); off only for comparisons (round 14's order). Round 16: by up
+        /// to four waters at once, and with that switch off the alpha-blended items are split too (drawn sorted, each side).
         bool waterSplit = true;
         /// Round 13: the clouds' own motion (their drift) written into the motion picture over the sky's, so TAA and motion
         /// blur follow them. No player switch: part of TAA being right; off only for comparisons.
@@ -547,8 +561,15 @@ private:
     void GpuCastersDraw(std::uint16_t view, int c, const Mat4& toDeviceLightVp);
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     /// The mesh an object draws with this frame: `mesh` when it is on the device or may go up now, else a coarser level
-    /// of its LOD Group that is (or fits) — the coarsest first. Null when neither (drawn when it arrives).
+    /// of its LOD Group: first one that is on the device already (the nearest level to the one wanted, finer or coarser,
+    /// so an object that was drawn last frame is drawn this frame too), else a coarser one that fits, the coarsest
+    /// first. Null when neither (an object with no LOD Group, or none of its levels: drawn when its mesh arrives).
     const MeshEntry* MeshForStreamed(const GameObject* go, const Mesh& mesh);
+    /// `mesh`'s entry when it is on the device as it was last looked up (no upload, no hashing); null otherwise.
+    const MeshEntry* ResidentMesh(const Mesh& mesh);
+    /// The meshes object `go` can draw with, in upload order: its LOD Group's levels coarsest first, then its own mesh.
+    /// Empty for a skinned or Character object (those are not cached).
+    static void StreamedMeshesOf(const GameObject& go, std::vector<const Mesh*>& order);
     /// Geometry streaming's per-frame work: meshes of newly loaded cells uploaded before they are seen (with the upload
     /// left in this frame's cap), and the memory budget kept by dropping the least recently drawn entries.
     void StreamMeshes();
@@ -580,6 +601,10 @@ private:
     /// view's occluders (the editor's Game view, a camera preview, viewport.screenshot) would hide what this one shows.
     const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye,
                                                        int w, int h);
+    /// Round 16: for particles that collide with what the camera sees: the picture that has arrived goes into
+    /// ParticleSeenDepth::Current(); this frame's opaque distances are drawn small (128 across) and read back without waiting.
+    /// Only for a scene with such a live system. True when a picture arrived this frame.
+    bool SeenDepthForParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
@@ -791,11 +816,20 @@ private:
     std::vector<std::uint8_t> m_occPixels;
     std::vector<float> m_occInv;
     std::vector<visibility::Item> m_occItems;
+    // Round 16: the coarse distance picture particles collide with (ParticleSystem::collideSeen; ParticleSeenDepth).
+    RenderTargetHandle m_seenRt;
+    bool m_seenReading = false;
+    int m_seenW = 0, m_seenH = 0;
+    Mat4 m_seenVp;
+    Vec3 m_seenEye{0, 0, 0};
+    const Scene* m_seenScene = nullptr;
+    std::vector<std::uint8_t> m_seenPixels;
     // Geometry streaming
     std::uint64_t m_frameUploadBytes = 0;   // mesh bytes uploaded this frame
     std::uint64_t m_meshBytes = 0;          // mesh bytes on the device
     bool m_lastDeferred = false;            // the last MeshFor put its upload off (the cap)
     std::vector<std::uint64_t> m_prefetchRoots;   // loaded cells' roots still to upload (WorldStreamer::LoadedCellRoots)
+    std::vector<std::uint64_t> m_cellRoots;       // every loaded cell's root while it lives: its meshes are not forgotten by age
     // The capped light list's choice (ShadowSetup.hpp ChooseLights): steady across frames
     std::vector<std::uint8_t> m_lightKept;
     std::vector<std::uint8_t> m_fogLightKept;   // the volumetric fog's choice last frame (VolumetricFog::ChooseLights)
@@ -1044,7 +1078,8 @@ private:
     RenderTargetHandle m_rtLocalRt, m_rtClearRt;
     TextureHandle m_rtAtlas;                   // base-colour pictures, 64 x 64 tiles in 1024 x 1024 (reflected hits)
     std::vector<std::uint8_t> m_rtAtlasPixels;
-    std::unordered_map<std::string, int> m_rtTiles;   // picture name -> tile (-1: could not be made)
+    struct RtTile { int k = -1; std::uint64_t serial = 0; };   // the tile (-1: could not be made), the picture's serial in it
+    std::unordered_map<std::string, RtTile> m_rtTiles;   // picture name -> tile
     bool m_rtAtlasDirty = false;
     int m_rtLocal[4] = {-1, -1, -1, -1};       // the traced local lights (light indices) this frame
     float m_rtLocalU[4] = {-1, -1, -1, -1};    // lit's u_rtLocal

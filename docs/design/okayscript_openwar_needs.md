@@ -116,7 +116,7 @@ module is kept in the table below.
 | `okay.sync` topics | Tested and functional (all three targets) | `run/sync_topic` | our design (on okay.sync's Channel and Mutex) |
 | `okay.jobs` | Tested and functional (all three targets) | `run/jobs_cron`, `run/jobs_queue` | POSIX crontab field syntax; queue and scheduler our design |
 | `okay.os` signals | Tested and functional (linux-x64; arm64 built, not run: the test simulator lacks these calls; Windows: NotSupported, tested) | `run/os_signals`, `run/os_signals_windows` | Linux man pages signal(7), signalfd(2), rt_sigprocmask(2), kill(2) |
-| `okay.log` fields | Not implemented | — | our design (JSON lines per RFC 8259) |
+| `okay.log` fields | Tested and functional (all three targets) | `run/log_fields` | our design (JSON lines per RFC 8259) |
 | `okay.metrics` | Not implemented | — | Prometheus text exposition format 0.0.4 |
 | `okay.cache` | Not implemented | — | our design (LRU with expiry) |
 | `okay.decimal` | Not implemented | — | IEEE 754-2008 rounding directions for decimal; our design |

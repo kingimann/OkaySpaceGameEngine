@@ -1066,6 +1066,42 @@ WARNING low on memory
 2023-11-14T22:13:20.123Z
 ```
 
+### Fields and JSON lines (2026-12-12)
+
+Status: **Implemented**, tested on all three targets (`run/log_fields`). Key/value fields go on every line of a logger
+(`With`) or on one message (`At(level)`, then `Str`, `Int`, `Float`, `Bool`, then `Send`). Plain lines get
+` key=value` after the message; a value that is empty or holds a space, a control character, `"`, `=` or `\` is quoted
+and escaped as a JSON string (`path="/maps/a b.json"`). With `JsonLines()` each line is one JSON object:
+`{"time":..,"level":..,"msg":..,` then the fields`}` (RFC 8259 escaping, okay.json's `AppendQuoted`; `"time"` only with
+`WithTimes`; a number that is not finite is `null`). `At` on a level that is off gives an Entry that does nothing: no
+copy is made and no text is built. Keys should be plain words (the plain form writes them as they are).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `JsonLines` | `function JsonLines(ref this, bool on = true)` | write each line as one JSON object (false: plain lines again) |
+| `With`, `WithInt`, `WithFloat`, `WithBool` | `function With(this, string_view key, string_view value) -> Logger` | a copy of the logger whose every line carries the field (after the ones it has); the logger itself is unchanged |
+| `At` | `function At(this, Level level) -> Entry` | a message at `level` to add fields to |
+| `Entry.Str`, `Int`, `Float`, `Bool` | `function Str(own this, string_view key, string_view value) -> Entry` | adds a field (nothing when the level is off) |
+| `Entry.Send` | `function Send(this, string_view message)` | writes the message with the logger's and the entry's fields |
+| `Entry.Line`, `Entry.Enabled` | `function Line(this, string_view message) -> string` | the line `Send` would write (`""` when off); whether the level is on |
+
+```okayscript run
+import okay.log
+
+var lg = log.Logger()
+lg.ToStdout()
+var req = lg.With("request", "r-17")
+req.At(log.Level.Warning).Str("path", "/maps/a b.json").Int("bytes", 512).Send("slow read")
+req.At(log.Level.Debug).Str("never", "built").Send("not written")
+req.JsonLines()
+req.At(log.Level.Error).Str("error", "line1\nline2").Bool("retry", true).Send("upstream failed")
+```
+
+```output
+WARNING slow read request=r-17 path="/maps/a b.json" bytes=512
+{"level":"ERROR","msg":"upstream failed","request":"r-17","error":"line1\nline2","retry":true}
+```
+
 ## okay.dynamic
 
 File: `okayscript/okay/dynamic.okay`. Since 2026-12-04 (design note section 62). All three targets. The module is part of
@@ -3034,6 +3070,8 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 ## Sources
 
+- `okayscript/okay/log.okay` fields (2026-12-12): RFC 8259 section 7 (string escaping, through okay.json's
+  `AppendQuoted`); the plain `key=value` form is our own design.
 - `okayscript/okay/jobs.okay` (okay.jobs): the POSIX crontab description (XCU "crontab", the five fields and the rule
   for the two day fields); the job queue and scheduler are our own design.
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,

@@ -968,6 +968,16 @@ public:
                 (i == 0 || m_toks[i - 1].line != m_toks[i].line || m_toks[i - 1].text == "public"))
             {
                 m_interfaces.insert(m_toks[i + 1].text);
+                if (m_toks[i + 2].type == Tok::Lt) {   // `interface Source<T>`: its type parameters (T-42)
+                    std::string list;
+                    int n = 0;
+                    for (std::size_t q = i + 3; m_toks[q].type != Tok::Gt && m_toks[q].type != Tok::End && m_toks[q].line == m_toks[i].line; ++q)
+                        if (m_toks[q].type == Tok::Ident && (m_toks[q - 1].type == Tok::Lt || m_toks[q - 1].type == Tok::Comma)) {
+                            list += (n ? ", " : "") + m_toks[q].text;
+                            ++n;
+                        }
+                    if (n) m_genericIfaces[m_toks[i + 1].text] = {n, list};
+                }
                 // one whose methods take or give `Self` is a constraint only (OS2122, T-45; design note 213)
                 std::size_t q = i + 2;
                 while (m_toks[q].type != Tok::LBrace && m_toks[q].type != Tok::End) ++q;
@@ -979,6 +989,7 @@ public:
             }
     }
     std::set<std::string> m_selfIfaces;
+    std::map<std::string, std::pair<int, std::string>> m_genericIfaces;   // interface -> its type parameters (count, list)
     bool m_inInterface = false;
     /// `Self` written outside an interface and a struct's or class's methods (OS2121), and an interface whose methods
     /// use `Self` as a value's type (OS2122), as natively (T-45, design note 213).
@@ -988,6 +999,11 @@ public:
         if (t.type == Tok::Ident && t.text == "Self" && m_classNames.empty() && !m_inInterface)
             throw ScriptError("error OS2121: `Self` is the type a method belongs to: it can be written in an interface and "
                               "in the methods of a struct or class, not here", t.line, t.column);
+        if (t.type == Tok::Ident && m_toks[typeAt + 1].type != Tok::Lt)   // `Source s` of `interface Source<T>` (T-42)
+            if (auto g = m_genericIfaces.find(t.text); g != m_genericIfaces.end())
+                throw ScriptError("error OS2056: `" + t.text + "` takes " + std::to_string(g->second.first) +
+                                  (g->second.first == 1 ? " type argument" : " type arguments") + " (" + t.text + "<" +
+                                  g->second.second + ">), got 0", t.line, t.column);
         if (!iface.empty() && m_selfIfaces.count(iface))
             throw ScriptError("error OS2122: " + iface + " is a constraint only (its methods take or give `Self`, the type "
                               "that implements it): write a generic, `function F<T: " + iface + ">(T x)`", t.line, t.column);

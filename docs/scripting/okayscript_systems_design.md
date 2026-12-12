@@ -13412,7 +13412,7 @@ words. **Possible IP conflicts:** none found.
 
 ## 213. `extend`, generic structs' methods and `Self` in the script VM (2026-12-12)
 
-`LANGUAGE_COMPLETENESS.md` T-45, T-47, T-49 (work order step 8).
+`LANGUAGE_COMPLETENESS.md` T-42, T-45, T-47, T-49 (work order step 8).
 
 **Existing code (rules 19c, 19d).** The VM reader's token passes before parsing (type aliases, design note 150), its
 class reader (ParseUserClass) and generic machinery (design note 153: `__tp_` arguments, `GenericArg`,
@@ -13440,6 +13440,11 @@ methods take or give `Self` (which natively is a constraint only, since such a v
 type). The reader now refuses both while reading with the native words (OS2121 at `Self`, OS2122 at the type;
 `CheckSelfType`), from the interfaces found by the first scan.
 
+**A generic interface named without its type arguments (T-42).** `function Use(Source s)` for `interface Source<T>`
+ran in the VM (the type parameters were erased); natively OS2056. The first scan records each interface's type
+parameters, and a parameter's or declaration's type that names one without `<..>` is refused with the native words.
+Still not checked in the VM: a method's types against the interface's with its type arguments put in.
+
 **A method's slice parameter** is lent an array as a function's is (design note 212's `__lend`): the first scan records
 each method's slice parameters (after its `this`), and a call whose receiver's class the reader knows lends to them.
 
@@ -13447,7 +13452,8 @@ each method's slice parameters (after its `this`), and a call whose receiver's c
 generic struct looks its object's type arguments up once per call.
 
 **Tests.** `both/agree/extend_methods`, `generic_struct_methods`, `self_constraint`, `slice_param_method`;
-`both/refuse/extend_method_twice`, `generic_method_param_wrong`, `self_interface_value`, `self_outside`;
+`both/refuse/extend_method_twice`, `generic_method_param_wrong`, `self_interface_value`, `self_outside`,
+`generic_interface_args`; `both/agree/generic_interface_impl`;
 `both/vm_refuses/extend_list`; `test_bytecode` (a generic struct's method marks).
 
 **Written from, and IP.** Written from our native compiler's `extend` and generic rules (design note section 47, round

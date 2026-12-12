@@ -13344,3 +13344,56 @@ characters. okay.https lives on the web branch and needs the same change there.
 **Written from, and IP.** Written from our own checker, lowering, runtime and library code and RFC 9112's note that a
 message's bytes are octets (field values may hold any visible octet and obs-text), in our own words. **Possible IP
 conflicts:** none found.
+
+## 212. One error model: typed-error checks in the script VM, `finally` natively; read-only slices in every place (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` S-99, S-102, S-103, U-15, T-68 (work order step 8). Design note 182 gave `okayscript script`
+the native spellings (`throws E`, `try F(..)`, `F(..) catch v`) but checked none of them: a throwing call with neither
+`try` nor `catch` ran, and an error could leave a function that did not say `throws`. Natively `finally` did not exist.
+
+**Existing code (rules 19c, 19d).** The VM reader's prepass (`ScanDeclaredTypes`, design note 190) and its type of a
+call (`KnownType`, `DottedType`); the native checker's rules and words (`Check.cpp` CallError, PassError, FromCase);
+the native `defer` (round E8, design note 143) and the VM's `CheckDeferLeaves`; design notes 210 and 211's read-only
+slice type and several catch clauses. Extended in place.
+
+**Typed errors in `okayscript script`** (typed model only; the engine's scripts are unchanged):
+- The prepass records each of the file's functions and methods (not `async` ones, whose call gives a task), which
+  say `throws E`, and which give no value, and each enum case written `Case(from E e)`.
+- A call the reader can name (the file's function, or a method of a value whose class it knows; `CalleeOf`, through a
+  `ref` argument's write-back too) that can fail waits for the end of its statement, where it must have been written
+  with `try` or `catch` (OS2090; for `catch` after a function with no result, "gives no value"). `try` or `catch` on one
+  that cannot fail is OS2094.
+- `try F(..)` and `throw E.Case` pass the error (`PassError`): to the innermost `try` block, whose catch types are read
+  ahead from its clauses (`CatchTypesAhead`; `catch (e)` or a type that is no enum of the file takes anything), or out of
+  the function, which must say `throws` it (OS2091; a lambda's words when it has no name) or a type with a `from` case
+  for it (OS2092); the top level takes the type of its first error, as natively.
+- Not checked in the VM: calls through function or interface values and the library's functions, generic calls written
+  with type arguments, a lambda's own body (it reads its function's rules), OS2094 for a `try` block where nothing can
+  fail (scripts catch run-time errors with it), and `throw` of a value that is no enum case (scripts throw text and
+  maps). `catch (e)` without a type stays script-only (S-101).
+- **Compiled before and after:** every tracked `.okay` file with `okayscript --compile`: the only new OS2090-OS2094
+  refusals are native `bad/` tests that natively refuse at the same line (`toplevel_two_errors`,
+  `thread_start_error_mismatch`). An `async` function was first counted as throwing (`examples/okayscript_async`);
+  fixed before this note.
+
+**`finally` natively.** `try { B } catch .. finally { F }` is read as `{ defer { F }; try { B } catch .. }`, and `try { B }
+finally { F }` as `{ defer { F }; B }`: the same code path, so every `defer` rule applies (OS2183-OS2186) and F runs on
+each way out. The script VM's own `finally` now refuses what a `defer` may not do (OS2184), so both sides agree.
+
+**Read-only slices in every place.** `const T[]` is read by the type reader wherever a type is written (a field, a
+result; before, only a parameter): `const` before a type that is no slice is OS2002. A declaration's own `const` is read
+before its type, so `const T[N] K = [..]` stays a constant array; a local takes a read-only slice with `var`. In the
+VM: a `const T[]` field or result is read, a change of an item of a read-only field or parameter is OS2019 while reading,
+and a plain `T[]` parameter may now change its items (natively allowed; before, the VM refused every change through a
+parameter), its name still read only (OS2006).
+
+**Speed.** Nothing changes while running in the VM; natively a `finally` is the `defer` code it was always lowered to.
+
+**Tests.** `both/agree/errors_typed_allowed`, `finally_blocks`, `slice_param_items`, `readonly_slice_places`;
+`both/refuse/err_call_ignored`, `err_method_ignored`, `err_try_cannot_fail`, `err_catch_cannot_fail`, `err_throw_no_throws`,
+`err_try_no_throws`, `err_wrong_type`, `err_wrong_type_in_block`, `err_catch_void`, `err_toplevel_two_types`,
+`finally_return`, `slice_param_name`, `readonly_field_write`; `run/readonly_slice_places`; `bad/readonly_result_to_slice`,
+`readonly_type_not_slice`.
+
+**Written from, and IP.** Written from our native checker's error rules and messages and our own VM reader, in our own
+words. **Possible IP conflicts:** none found.

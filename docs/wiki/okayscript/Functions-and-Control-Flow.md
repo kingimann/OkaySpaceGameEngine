@@ -1690,6 +1690,36 @@ try {
 no such slot
 ```
 
+### finally
+
+Status: **Implemented** (2026-12-12, design note 212) in compiled programs; the script VM has always had it.
+
+`try { .. } finally { .. }` (with or without `catch` clauses before `finally`) runs the `finally` block however the
+`try` block is left: at its end, by an error a clause takes or one that goes on, by `return`, `break` or `continue`. In
+compiled programs it is exactly a `defer` of the block (`{ defer { .. }; try { .. } catch .. }`), so a `finally` block
+may not leave itself (`return`, or `break` out of it, OS2184), as a `defer` may not; `okayscript script` refuses the
+same.
+
+```okayscript run
+function Early(long n) -> long {
+    try {
+        if (n > 0) {
+            return n * 10
+        }
+    } finally {
+        print("left")
+    }
+    return 0
+}
+
+print(Early(4))
+```
+
+```output
+left
+40
+```
+
 ### Several catch clauses
 
 Status: **Implemented** (2026-12-12, design note 211), in compiled programs and `okayscript script`.

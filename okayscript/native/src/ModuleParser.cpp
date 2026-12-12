@@ -134,12 +134,28 @@ public:
             return;
         }
         const std::size_t start = pos_;
+        const int bodyErrors = bodyErrors_;
         try {
             read();
+            spill_ = bodyErrors_ > bodyErrors || (spill_ && t_[start].column != 1);
             return;
-        } catch (const CompileError& e) {
-            if (!first_) first_ = std::make_unique<CompileError>(e);
-            else if (static_cast<int>(errors_->size()) < kMaxErrorsKept) errors_->push_back(e);
+        } catch (const CompileError& thrown) {
+            CompileError e = thrown;
+            KeywordHint(e, start, program ? 2 : 1);
+            // Not told, as they follow from an earlier mistake: a mistake of a declaration whose body already told one
+            // (StatementRecovering: a '}' it lost, a block closed too early); a declaration that does not start in the
+            // first column, or starts with '}', right after one whose body told a mistake (the rest of that body); a
+            // second mistake on the line of the last one.
+            if (bodyErrors_ > bodyErrors || (spill_ && (t_[start].column != 1 || t_[start].type == Tok::RBrace)) ||
+                (first_ && e.line == lastLine_)) {
+            } else if (!first_) {
+                first_ = std::make_unique<CompileError>(e);
+                lastLine_ = e.line;
+            } else if (static_cast<int>(errors_->size()) < kMaxErrorsKept) {
+                errors_->push_back(e);
+                lastLine_ = e.line;
+            }
+            spill_ = bodyErrors_ > bodyErrors || (spill_ && t_[start].column != 1);
         }
         depth_ = 0;
         noStructAt_ = -1;
@@ -161,6 +177,118 @@ public:
             ++pos_;
         }
     }
+    // Inside a block (2026-12-12, step 13): a mistake in one statement is kept like a declaration's, and reading goes on
+    // at the next statement. The next statement is the first token after the mistake's line that starts a line, is
+    // indented no deeper than the failed statement, is outside any brackets the failed statement opened, and does not
+    // go on with it (`else`, `catch`, `finally`, `.Method()`, `&&`, `||`, `=>`); or the '}' that closes this block (one
+    // indented less than the statement: a '}' at the statement's own depth closes a block the statement opened, its
+    // '{' lost). A mistake in a statement that starts in the first column, or a first-column word met while skipping,
+    // is taken as a missing '}' before a declaration: it is left to the declaration around it (Recovering), so it is
+    // told once, and not at all when this declaration already told a mistake (it would only follow from that one).
+    void StatementRecovering(Stmt& block) {
+        const std::size_t start = pos_;
+        const int depth = depth_, noStruct = noStructAt_, nest = nest_;
+        const bool arm = inArm_, doBody = doBody_, awaitOp = awaitOperand_, noLambda = noLambda_, refused = refusedLit_;
+        const std::size_t types = typeScope_.size(), consts = constScope_.size();
+        try {
+            block.body.push_back(Statement());
+            return;
+        } catch (CompileError& e) {
+            KeywordHint(e, start, 0);
+            const Token& first = t_[start];
+            if (Is(Tok::End) || static_cast<int>(errors_->size()) >= kMaxErrorsKept || first.column == 1) throw;
+            // the block's indentation: its first statement's column (a stray token before a statement moves the statement's)
+            int indent = first.column;
+            if (!block.body.empty() && block.body.front() && block.body.front()->col > 0 &&
+                block.body.front()->line < first.line)
+                indent = block.body.front()->col;
+            int braces = 0, brackets = 0;
+            std::size_t k = start;
+            for (; k + 1 < t_.size(); ++k) {
+                const Token& tk = t_[k];
+                if (tk.type == Tok::End) throw;  // the rest of the file is inside the failed statement
+                const bool lineStart = k > start && t_[k - 1].line < tk.line;
+                if (lineStart && tk.column == 1 && tk.type != Tok::RBrace) throw;
+                if (lineStart && braces == 0 && brackets <= 0 && tk.line > e.line && tk.column <= indent &&
+                    tk.type != Tok::RBrace && tk.type != Tok::Else && tk.type != Tok::Dot && tk.type != Tok::And &&
+                    tk.type != Tok::Or && tk.type != Tok::Arrow &&
+                    !(tk.type == Tok::Ident && (tk.text == "catch" || tk.text == "finally" || tk.text[0] == '.')))
+                    break;
+                // a '{' in the middle of a line that no '}' on that line closes, or a '}' in the middle of a line that
+                // more of the statement follows, is a stray one (`good +{= 1`): it opens and closes nothing
+                if (tk.type == Tok::LBrace && (LastOnLine(k) || ClosedOnLine(k))) ++braces;
+                if (tk.type == Tok::LBrace && LastOnLine(k)) brackets = 0;  // a block opens: `if (a > 1 {` left its '(' open
+                if (tk.type == Tok::RBrace) {
+                    if (braces > 0) {
+                        --braces;
+                    } else if (k > start && (lineStart ? tk.column < indent : EndsBlockHere(k))) {
+                        break;  // the '}' of this block (`{ return 1 }` on one line)
+                    }
+                }
+                if (tk.type == Tok::LParen || tk.type == Tok::LBracket) ++brackets;
+                if (tk.type == Tok::RParen || tk.type == Tok::RBracket) --brackets;
+            }
+            // a second mistake on the line of the last one follows from it
+            if (!first_) first_ = std::make_unique<CompileError>(e);
+            else if (e.line != lastLine_) errors_->push_back(e);
+            lastLine_ = e.line;
+            ++bodyErrors_;
+            pos_ = k;
+        }
+        depth_ = depth;
+        noStructAt_ = noStruct;
+        nest_ = nest;
+        inArm_ = arm;
+        doBody_ = doBody;
+        awaitOperand_ = awaitOp;
+        noLambda_ = noLambda;
+        refusedLit_ = refused;
+        pending_.clear();
+        if (typeScope_.size() > types) typeScope_.resize(types);
+        if (constScope_.size() > consts) constScope_.resize(consts);
+    }
+    // "Did you mean" for a misspelt keyword (step 13): the statement or declaration that failed starts with a word that
+    // is not a keyword but is clearly close to one (`retrun 1`, `whiel (..)`, `strcut P`), and the mistake is on that
+    // word's line. `kind`: 0 a statement, 1 a module file's declaration, 2 a program file's top level (either).
+    void KeywordHint(CompileError& e, std::size_t start, int kind) const {
+        if (!e.note.empty() || start >= t_.size()) return;
+        const Token& w = t_[start];
+        if (w.type != Tok::Ident || w.text.find('.') != std::string::npos || w.line != e.line) return;
+        static const std::vector<std::string> statements = {
+            "return", "while", "for", "foreach", "if", "else", "switch", "match", "break", "continue", "var", "const",
+            "throw", "try", "defer", "repeat", "unsafe", "do", "when", "emit", "await", "spawn"};
+        static const std::vector<std::string> declarations = {
+            "function", "struct", "class", "enum", "interface", "extend", "const", "import", "public", "internal",
+            "private", "async", "unsafe", "extern", "export", "type", "attribute", "threadlocal", "shareable", "module"};
+        std::vector<std::string> words;
+        if (kind != 1) words = statements;
+        if (kind != 0) words.insert(words.end(), declarations.begin(), declarations.end());
+        const std::string k = ClosestName(w.text, words);
+        if (k.empty() || k == w.text) return;
+        e.note = "did you mean `" + k + "`?";
+        e.fix = k;
+        e.fixOf = w.text;
+    }
+    bool LastOnLine(std::size_t k) const { return k + 1 >= t_.size() || t_[k + 1].line != t_[k].line; }
+    bool ClosedOnLine(std::size_t k) const {
+        int open = 0;
+        for (std::size_t j = k; j < t_.size() && t_[j].line == t_[k].line; ++j) {
+            if (t_[j].type == Tok::LBrace) ++open;
+            if (t_[j].type == Tok::RBrace && --open == 0) return true;
+        }
+        return false;
+    }
+    // A '}' that ends a block: the last on its line, or before `else`, `catch`, `finally`, `while`, `)`, `,` or `;`.
+    bool EndsBlockHere(std::size_t k) const {
+        if (LastOnLine(k)) return true;
+        const Token& n = t_[k + 1];
+        return n.type == Tok::Else || n.type == Tok::While || n.type == Tok::RParen || n.type == Tok::Comma ||
+               n.type == Tok::Semicolon || n.type == Tok::RBrace ||
+               (n.type == Tok::Ident && (n.text == "catch" || n.text == "finally"));
+    }
+    int bodyErrors_ = 0;  // mistakes StatementRecovering kept
+    bool spill_ = false;  // the last declaration read had a mistake StatementRecovering kept
+    int lastLine_ = 0;    // the line of the last mistake kept
     void ThrowFirst() {
         if (first_) throw *first_;
     }
@@ -2032,6 +2160,10 @@ private:
         noStructAt_ = -1;
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
+            if (errors_) {
+                StatementRecovering(*b);
+                continue;
+            }
             b->body.push_back(Statement());
         }
         depth_ = saved;

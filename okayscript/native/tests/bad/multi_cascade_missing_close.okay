@@ -1,0 +1,17 @@
+// No cascade (step 13): a lost '}' before the next function: the mistake is told once, and the functions after it are
+// read again from their first column.
+module multi_cascade_missing_close
+
+function First(int a) -> int {
+    if (a > 1) {
+        return a + )
+    return 0
+}
+
+function Second() -> int {
+    return 2
+}
+
+function main() {
+    print(First(1) + Second() +)
+}

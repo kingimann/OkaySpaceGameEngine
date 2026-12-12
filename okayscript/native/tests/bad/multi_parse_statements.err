@@ -1,0 +1,1 @@
+bad/multi_parse_statements.okay:6:17: error OS1002: expected an expression, found ')'

@@ -1,0 +1,1 @@
+bad/multi_cascade_open_paren.okay:9:5: error OS1002: expected ')', found 'return'

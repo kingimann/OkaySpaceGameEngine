@@ -3,6 +3,7 @@
 #include "Warn.hpp"
 
 #include <cstring>
+#include <map>
 #include <set>
 
 namespace okayscript {
@@ -17,6 +18,12 @@ bool WordChar(char c) {
 class Walker {
 public:
     Walker(int file, WarnList& out) : file_(file), out_(out) {}
+
+    // What a local name would hide (OS3007): the module's functions and types, the prelude's functions, `print` and
+    // `panic`; each with the words that say what it is. (Hiding a local, a parameter, a field or a module variable is
+    // already a mistake, OS2004; an import's name is not listed: `text` beside `import okay.text` is too common, and a
+    // use of `text.Name` under the local is refused anyway.)
+    std::map<std::string, std::string> hidden;
 
     // One function (or method). `params`: whether an unused parameter is reported (not for a method of a type that
     // lists interfaces, a C function, an accessor: their shape is fixed by something else).
@@ -69,6 +76,11 @@ private:
 
     void Declare(const std::string& name, int line, int col, bool param) {
         if (name.empty() || name[0] == '_' || name.find('$') != std::string::npos) return;
+        auto h = hidden.find(name);
+        if (h != hidden.end() && !collect_ && line > 0)
+            out_.ready.push_back(Make("OS3007", line, col,
+                                      std::string(param ? "the parameter `" : "the variable `") + name + "` hides " +
+                                          h->second + " here (rename it, or name it `_" + name + "`)"));
         Decl d;
         d.name = name;
         d.line = line;
@@ -304,6 +316,19 @@ void Imports(const ModuleFile& m, int file, const std::string& source, const std
 void WarnFile(const ModuleFile& m, int file, const std::string& source, const std::vector<const ModuleFile*>& imported,
               WarnList& out) {
     Walker w(file, out);
+    auto at = [](int line) { return line > 0 ? " (line " + std::to_string(line) + ")" : std::string(); };
+    w.hidden["print"] = "the built-in `print`";
+    w.hidden["panic"] = "the built-in `panic`";
+    for (const ModuleFile* f : imported)
+        if (f && f->name == "okay.core" && &m != f)
+            for (const FuncDecl& d : f->funcs)
+                if (d.vis == Visibility::Public && !d.generated) w.hidden[d.name] = "the library function `" + d.name + "`";
+    for (const StructDecl& d : m.structs) w.hidden[d.name] = "the type `" + d.name + "`" + at(d.line);
+    for (const EnumDecl& d : m.enums) w.hidden[d.name] = "the type `" + d.name + "`" + at(d.line);
+    for (const InterfaceDecl& d : m.interfaces) w.hidden[d.name] = "the interface `" + d.name + "`" + at(d.line);
+    for (const AliasDecl& d : m.aliases) w.hidden[d.name] = "the type `" + d.name + "`" + at(d.line);
+    for (const FuncDecl& d : m.funcs)
+        if (!d.generated && d.name != "main") w.hidden[d.name] = "the function `" + d.name + "`" + at(d.line);
     if (m.generatedMain) {
         for (const FuncDecl& f : m.funcs) w.Names(f);
         for (const StructDecl& s : m.structs)

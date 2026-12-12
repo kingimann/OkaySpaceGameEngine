@@ -1,0 +1,6 @@
+bad/multi_cascade_lost_open.okay:7:21: error OS1002: expected an expression, found ')'
+            int b = a * )
+                        ^
+bad/multi_cascade_lost_open.okay:15:5: error OS1002: expected ')', found 'print'
+        print("x")
+        ^

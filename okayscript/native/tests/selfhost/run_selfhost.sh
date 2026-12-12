@@ -86,7 +86,8 @@ if (( FULL )); then
     if ! "$OK" build "$ROOT/okayscript/native/selfhost/lexdump.okay" --release -o "$OUT/lexdump_rel" 2> "$OUT/build.err" ||
      ! g++ -std=c++17 -O2 -I "$ROOT/okayscript/include" -I "$ROOT/okayscript/native/src" \
          -o "$OUT/lexdump_o2" \
-         lexdump.cpp "$ROOT/okayscript/src/Lexer.cpp" "$ROOT/okayscript/native/src/ModuleParser.cpp" 2> "$OUT/cc.err"; then
+         lexdump.cpp "$ROOT/okayscript/src/Lexer.cpp" "$ROOT/okayscript/native/src/ModuleParser.cpp" \
+         "$ROOT/okayscript/native/src/Diag.cpp" 2> "$OUT/cc.err"; then
     echo "FAIL selfhost: the timing builds failed: $(head -n 1 "$OUT/build.err" "$OUT/cc.err" | tr '\n' '|')"
     exit 1
   fi

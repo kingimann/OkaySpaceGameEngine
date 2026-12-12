@@ -1,9 +1,9 @@
 module db_threads
 // okay.db on threads started with spawn: a SQLite database in memory per thread with REAL values (read from SQL text
 // and from a parameter), and okay.db.postgres's float8 reading (pg.ValueOf, what the driver does with a float8 or
-// numeric column). SKIPPED on every target for now (db_threads.targets names none): the compiler refuses it with OS2084,
-// because okay.text's ParseF64Status reads the shared table kPow10 and both drivers read numbers with it. The
-// thread-safe ParseF64 is another session's fix (the unify work); when it lands, delete db_threads.targets so this runs.
+// numeric column). Refused (OS2084) until okay.text's ParseF64Status became thread-safe (#1759); since then it runs. It
+// imports okay.db.postgres, which imports okay.crypto and okay.tls, so it is hosted on linux-x64 and not built for
+// linux-arm64 (db_threads.targets, db_threads.hosted).
 // Expected output worked out by hand: thread 1: 1.25 * 2, 1.5 + 1, 2.5; thread 2: 2.25 * 2, 1.5 + 2, 2.5.
 import okay.db
 import okay.db.sqlite

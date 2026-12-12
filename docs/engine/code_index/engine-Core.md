@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 88 headers, 599 names.
+Back to the [code index](../code_index.md). 88 headers, 600 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -239,9 +239,10 @@ Back to the [code index](../code_index.md). 88 headers, 599 names.
 ## `engine/include/okay/Core/DisplaySettings.hpp`
 
 - `RendererSwitch` enum, line 10: OkayRenderer's feature switches, part of the quality level (docs/engine/display_settings.md, "Renderer features").
-- `RendererSwitchInfo` struct, line 74: One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
-- `QualityPreset` struct, line 86: What a quality level sets in the renderer's shared switches (declared in
-- `DisplaySettings` struct, line 113: The values the Settings screen drives: window mode, resolution, vsync and the
+- `RendererSwitchInfo` struct, line 78: One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
+- `RendererSwitchRow` struct, line 92: Where a switch stands in a settings list: its group (DisplaySettings::SwitchGroupName) and the switch it works
+- `QualityPreset` struct, line 103: What a quality level sets in the renderer's shared switches (declared in
+- `DisplaySettings` struct, line 130: The values the Settings screen drives: window mode, resolution, vsync and the
 
 ## `engine/include/okay/Core/DrivingSettings.hpp`
 

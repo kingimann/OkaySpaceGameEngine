@@ -1,0 +1,3 @@
+# The front end built from client.okay (okayscript build --target wasm32 --no-threads client.okay -o site/app.wasm)
+app.wasm
+app.js

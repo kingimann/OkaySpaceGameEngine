@@ -1,0 +1,115 @@
+module okay.web.route
+import okay.http.form
+import okay.http.pattern
+import okay.web as web
+
+// okay.web.route: client-side routing (docs/design/okayscript_web.md, stage W12). The page's path chooses which view a
+// program built for wasm32 shows, and moving between views changes the address without loading a page again: the
+// Back and Forward buttons, bookmarks and shared links keep working.
+//
+//   route.Routes r = route.Routes()
+//   r.Add("/", own (route.Params p) => { ShowHome() })
+//   r.Add("/notes/:id", own (route.Params p) => { ShowNote(p.Get("id") ?? "") })
+//   r.NotFound(own () => { ShowMissing() })
+//   route.Start(r)            the view for the page's path now, and again each time the path changes
+//   ...
+//   route.Go("/notes/7")      from a handler: a new history entry, and its view
+//   web.Run()
+//
+// In the page, a link written <a href="/notes/7" data-okay-link> moves the same way when clicked (okay.web's
+// OnNavigate); a link without data-okay-link loads its page as usual. The server should answer every path the routes
+// take with the same page, so that a reload or a shared link opens the right view.
+//
+// Patterns follow okay.http.router's rules exactly (okay.http.pattern, which both use): segments matched as written,
+// ":name" for any one segment, "*name" last for the rest of the path. The page's path is cut into percent-decoded
+// segments by okay.http.form's Segments, as a server's request path is; a path it refuses (a bad '%', a segment "." or
+// "..") is shown by NotFound. The first route that matches wins, in the order they were added.
+//
+// For wasm32 only (it imports okay.web). Our own code, written from the WHATWG HTML Living Standard (session history:
+// pushState and popstate; the Location interface; following hyperlinks).
+
+// The named parts of the path a route matched (Get("id")), the same type as okay.http.router's Params.
+public type Params = pattern.Params
+
+struct Entry {
+    public List<string> parts
+    public (Params) => void show
+}
+
+// The page's routes: path patterns and what each shows.
+public struct Routes {
+    internal List<Entry> entries
+    internal () => void notFound
+
+    public constructor() {
+        entries = List<Entry>()
+        notFound = () => {}
+    }
+
+    // `show` for the paths that match `path` (a pattern). False (and nothing added) for a pattern okay.http.pattern
+    // refuses: not a path ("/..."), an empty name, or a "*name" before its last segment.
+    public function Add(ref this, string_view path, own (Params) => void show) -> bool {
+        List<string> parts = List<string>()
+        if (!pattern.Parse(path, ref parts)) {
+            return false
+        }
+        entries.Push(Entry { parts = parts, show = show })
+        return true
+    }
+
+    // What shows a path no route matches (nothing until this is called).
+    public function NotFound(ref this, own () => void show) {
+        notFound = show
+    }
+
+    // The view for `path` (as location.pathname has it: percent-encoded) shown: the first matching route's handler
+    // runs, or NotFound's. True when a route matched.
+    public function Show(this, string_view path) -> bool {
+        List<string> segs = List<string>()
+        if (form.Segments(path, ref segs)) {
+            for (unsigned long i = 0; i < entries.Length(); i++) {
+                Params p = Params()
+                if (pattern.Matches(entries[i].parts, segs, ref p)) {
+                    entries[i].show(p)
+                    return true
+                }
+            }
+        }
+        notFound()
+        return false
+    }
+}
+
+// The routes Start was given, kept for the page's life by the handler that shows them (a class: shared, not copied).
+class Table {
+    public Routes routes
+}
+// Which Start is the page's now: a handler of an earlier Start does nothing once a later one has replaced its routes.
+// (A number, not the routes themselves: a module variable holding a class object is not allowed in a program that may
+// start threads, as one using okay.http may.)
+unsigned long current = 0
+
+// `routes` as the page's: the view for the page's path (web.Path) is shown now, and again each time the path changes
+// without a page load (Go, Back and Forward, a click on a data-okay-link link). A second Start replaces the routes.
+public function Start(own Routes routes) {
+    current = current + 1
+    unsigned long mine = current
+    Table t = Table { routes = routes }
+    ShowPath(t)
+    web.OnNavigate(own () => {
+        if (mine == current) {
+            ShowPath(t)
+        }
+    })
+}
+
+// The view for the page's path, by `t`'s routes.
+function ShowPath(Table t) {
+    string path = web.Path()
+    t.routes.Show(path.AsStr())
+}
+
+// A move to `path` inside the page: a new history entry with that address, then the view for it (okay.web's Go).
+public function Go(string_view path) {
+    web.Go(path)
+}

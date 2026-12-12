@@ -418,7 +418,7 @@ Status: **Implemented**.
 | Operation | Result |
 |---|---|
 | `s.length` or `s.Length()` | the length in **bytes**, an `unsigned long` |
-| `s[i]` | the byte at `i`, an `unsigned char`; bounds checked (panic) |
+| `s[i]` | the byte at `i`, an `unsigned char`; bounds checked (panic); the same in `okayscript script` since 2026-12-12 (it gave a one-character text there) |
 | `s[a..b]`, `s[..b]`, `s[a..]` | a `string_view` of bytes `a` to `b - 1`; bounds checked, and must not cut a UTF-8 character (panic `string slice not on a character boundary`) |
 | `s == t`, `s != t`, `<`, `<=`, `>`, `>=` | byte by byte (equality, and byte order, which for UTF-8 is code point order); a `string` on either side compares the same way, as its view (`name == "key"`, design note 101) |
 | `s.StartsWith(t)`, `s.EndsWith(t)` | `bool` (round E5; before: `startsWith`, `endsWith`) |

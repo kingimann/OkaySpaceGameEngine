@@ -815,7 +815,7 @@ slots are in use. A Map owns its keys and values.
 | `function Has(this, K key) -> bool` | is `key` there? | |
 | `function Get(this, K key) -> ref V` | the value, to read | `the Map has no such key` |
 | `function At(ref this, K key) -> ref V` | the value, to change in place | same |
-| `map[key]`, `map[key] += v` | `Get` / `At` through the index operator: **the key must already be there** | same |
+| `map[key]`, `map[key] += v` | `Get` / `At` through the index operator: **the key must already be there** (in `okayscript script` too since 2026-12-12) | same |
 | `map[key] = v` | `Set(key, v)`: adds the key when it is missing, changes its value when it is there (since 2026-12-12, design note 215; as `okayscript script`) | |
 | `function Add(ref this, own K key, own V value) -> bool` | sets the key only when it is missing: `true` when added; otherwise nothing changes (the key and value passed are cleaned up) | |
 | `function Contains(this, K key) -> bool` | the same as `Has` | |

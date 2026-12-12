@@ -187,6 +187,14 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
     if (a.IsString()) {   // "hello"[1] is "e"; outside the text: ""
         const std::string s = a.AsString();
         const int i = SafeInt(index.AsFloat());
+        if constexpr (detail::HasInt<V>::value) {
+            // the typed number model (one language, design note 216): a byte, an `unsigned char`, as natively; past the
+            // end the native panic
+            if (detail::TypedNumbersOn()) {
+                if (i < 0 || i >= (int)s.size()) detail::IndexPanic(index, s.size());
+                return V::Int((std::int64_t)(unsigned char)s[(std::size_t)i], IntKind::U8);
+            }
+        }
         if (i < 0 || i >= (int)s.size()) return V{std::string()};
         return V{std::string(1, s[(std::size_t)i])};
     }
@@ -871,6 +879,8 @@ V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok o
         if (detail::TypedNumbersOn()) detail::IndexPanic(index, v->size());
     } else if (auto m = a.AsMap()) {
         const std::string k = index.AsString();
+        // `m[k] += v` changes a value that must be there, as natively (design note 216)
+        if (!m->count(k) && detail::TypedNumbersOn()) throw PanicError("the Map has no such key", 0);
         V cur = m->count(k) ? (*m)[k] : V{};
         (*m)[k] = detail::ItemFor(a, apply(cur));
         return (*m)[k];

@@ -13580,3 +13580,26 @@ script change that would need its own owner decision), and `s.Hash()` is native 
 `coalesce_not_optional`; `both/panic/text_byte_range_out`; `bad/map_key_view_variable`.
 
 **Written from, and IP.** Written from our own checker and `okay.collections`. **Possible IP conflicts:** none found.
+
+## 216. One library surface, third step: `s[i]` is a byte in scripts, `s.Hash()`, `m[k] += v` (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-27, L-53 (work order step 9). The owner's decisions (2026-12-12, through the
+coordinator): the compiled behaviour is the language.
+
+- **`s[i]` of a `string_view` is a byte** in `okayscript script` as natively: an `unsigned char` (`"hello"[1]` is 101),
+  and an index past the end is the native panic (`index out of bounds (index i, length n)`, exit 70). The VM gave a
+  one-character text and "" past the end, a wrong answer for any program that adds or compares the byte. Every tracked
+  `.okay` script and example (96 outside the native tests and the library) was searched for indexing that used the
+  text, and the VM's own tests and the command-line cases run unchanged: none relied on it. The engine's rules keep the
+  text (their scripts are not typed).
+- **`s.Hash()`** is okay.hash's `HashStr` in the VM too (its byte loop and mixing, written again from our own
+  `hash.okay`), the same number on both sides.
+- **`m[k] += v` of a missing key** panics on both sides ("the Map has no such key"): it changes a value that must be
+  there. The VM added the key with the value treated as nothing; `m[k] = v` adds a key on both sides (design note 215).
+
+**Speed.** The VM's `s[i]` makes a number instead of a text (no allocation); the compiled side is unchanged.
+
+**Tests.** `both/agree/string_view_bytes`; `both/panic/string_view_index_out`, `map_compound_missing`.
+
+**Written from, and IP.** Written from our own `okay.hash` and the VM's index code. **Possible IP conflicts:** none
+found.

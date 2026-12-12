@@ -111,7 +111,7 @@ module is kept in the table below.
 | `okay.geometry` | Not implemented | — | Douglas & Peucker 1973; Visvalingam & Whyatt 1993; Sutherland & Hodgman 1974; Liang & Barsky 1984; shoelace formula; even-odd rule |
 | `okay.mvt` | Tested and functional | `run/mvt_encode`, `run/mvt_decode` | Mapbox Vector Tile Specification 2.1 |
 | `okay.spatial` | Not implemented | — | Guttman 1984 (R-tree); Leutenegger et al. 1997 (STR packing); geohash (public description) |
-| `okay.osm` | Not implemented | — | OSM wiki "PBF Format", fileformat.proto / osmformat.proto field numbers |
+| `okay.osm` | Partially implemented (raw blocks tested and functional; zlib blocks wait for `okay.compress`, through the `Decompressor` interface) | `run/osm_read`, `run/osm_stream`, `run/osm_errors` | OSM wiki "PBF Format", fileformat.proto / osmformat.proto field numbers |
 | `okay.xml` pull reader | Not implemented | — | XML 1.0 (Fifth Edition) |
 | `okay.sync` topics | Not implemented | — | our design |
 | `okay.jobs` | Not implemented | — | POSIX crontab field syntax |

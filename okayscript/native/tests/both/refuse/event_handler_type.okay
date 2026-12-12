@@ -1,0 +1,9 @@
+// A handler has the event's function type: OS2002 on both sides (design note 237).
+event Tick(int n)
+
+function Show(string_view s) {
+    print(s)
+}
+
+Tick += Show
+emit Tick(1)

@@ -1,6 +1,6 @@
 module foo
-// A module file (first line `module name`) is for the native compiler (`okayscript run` / `okayscript build`). The
-// script runner used to ignore the `module` line and run it with its own rules: this printed 5000000000, not
-// 5000000001 (script numbers are floats). Now it is refused at the `module` line.
+// A module file (first line `module name`) runs under the script runner as the native compiler runs it (design note
+// 242): its `main` runs, with the native numbers (a long sum, 5000000001). The script runner once ignored the `module`
+// line and printed 5000000000 (floats), then refused the file; under the engine's rules it is still refused.
 function Big() -> long { return 5000000000 }
 function main() { print(Big() + 1) }

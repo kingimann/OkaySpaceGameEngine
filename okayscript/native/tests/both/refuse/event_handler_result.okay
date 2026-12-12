@@ -1,0 +1,9 @@
+// A handler gives no result: a function with one is another type, OS2002 on both sides (design note 237).
+event Tick(int n)
+
+function Twice(int n) -> int {
+    return n * 2
+}
+
+Tick += Twice
+emit Tick(1)

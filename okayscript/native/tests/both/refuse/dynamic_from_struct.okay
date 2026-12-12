@@ -1,0 +1,10 @@
+// A struct is no dynamic: OS2002 on both sides (design note 236).
+struct Point {
+    public long x
+}
+
+function main() {
+    Point p = Point(1)
+    dynamic d = p
+    print(d)
+}

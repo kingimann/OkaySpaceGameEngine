@@ -179,6 +179,9 @@ struct ValueList : std::vector<Value> {
     ValueList(std::vector<Value> items) : std::vector<Value>(std::move(items)) {}
     ValueList& operator=(const std::vector<Value>& items) { std::vector<Value>::operator=(items); return *this; }
     unsigned char itemKind = 0;
+    /// A fixed array `T[N]` (T-29, design note 212): a value, copied where it is kept (assigned, passed, returned, a
+    /// struct copied), as natively; a List stays shared. Only the typed number model sets it.
+    bool fixed = false;
 };
 /// A map's entries. `valueKind` is the type every value must have (`Map<string, int> m = ..`), as ValueList's itemKind.
 struct ValueMap : std::map<std::string, Value> {

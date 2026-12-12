@@ -5162,9 +5162,10 @@ the extensions; MAIL FROM, RCPT TO (the transaction goes on when one recipient i
 `refused`; when all are refused it sends RSET and throws), DATA with CRLF line ends and dot-stuffing (RFC 5321 4.5.2),
 QUIT; replies of one or many lines with their code checked; a timeout on every read and write; BODY=8BITMIME for 8-bit
 bodies when offered. AUTH (RFC 4954) with PLAIN (RFC 4616) or LOGIN. **Encryption** (2026-12-12, **Implemented** on
-Linux; `tests/tls/smtp_starttls` against real TLS): `StartTls` upgrades the connection with STARTTLS (RFC 3207: then
+Linux; `tests/tls/smtp_starttls` against real TLS) is in its own module, `okay.smtps` (`import okay.smtps`), as
+okay.https is, so a program that sends mail without TLS does not load the TLS library: `smtps.StartTls` upgrades the connection with STARTTLS (RFC 3207: then
 EHLO again, the earlier extensions forgotten; bytes the server sends between its 220 and the handshake are refused),
-`OpenTls` uses TLS from the first byte (port 465, RFC 8314), both through [okay.tls](#okaytls) with the server's
+`smtps.OpenTls` uses TLS from the first byte (port 465, RFC 8314), both through [okay.tls](#okaytls) with the server's
 certificate always verified. `Login` refuses to send a password over a connection that is not encrypted
 (`NeedsEncryption`) unless the program sets `allowPlainAuth` (for a server on the same machine or a test). On Windows
 okay.tls is not done yet, so neither works there.
@@ -5175,9 +5176,9 @@ okay.tls is not done yet, so neither works there.
 | `Open` | `function Open(ref this, string_view host, unsigned short port, string_view helloName, long ms) throws SmtpError` | connect, read the greeting, EHLO (or HELO); `ms` the timeout of each step |
 | `Start` | `function Start(ref this, own net.TcpStream s, string_view helloName, long ms) throws SmtpError` | the same on a connection made by the caller |
 | `HasExtension`, `OffersAuth`, `OffersStartTls` | `function OffersAuth(this, string_view mechanism) -> bool` | what the EHLO reply listed (without case) |
-| `StartTls` | `function StartTls(ref this, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws SmtpError` | STARTTLS, the handshake (certificate verified for `host` against `cfg`'s CAs, the system's by default), EHLO again; `NoStartTls` when not offered or already encrypted; a refused certificate is `Net(Tls)` (`tls.LastError()` says why) |
-| `OpenTls` | `function OpenTls(ref this, string_view host, unsigned short port, string_view helloName, long ms, tls.ClientConfig cfg = tls.ClientConfig()) throws SmtpError` | `Open` with TLS from the first byte (465) |
-| `IsEncrypted` | `function IsEncrypted(this) -> bool` | after `StartTls` or `OpenTls` |
+| `smtps.StartTls` | `function StartTls(ref smtp.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws SmtpError` | STARTTLS, the handshake (certificate verified for `host` against `cfg`'s CAs, the system's by default), EHLO again; `NoStartTls` when not offered or already encrypted; a refused certificate is `Net(Tls)` (`tls.LastError()` says why) |
+| `smtps.OpenTls` | `function OpenTls(ref smtp.Client c, string_view host, unsigned short port, string_view helloName, long ms, tls.ClientConfig cfg = tls.ClientConfig()) throws SmtpError` | `Open` with TLS from the first byte (465) |
+| `IsEncrypted` | `function IsEncrypted(this) -> bool` | after `smtps.StartTls` or `smtps.OpenTls` |
 | `Login` | `function Login(ref this, string_view user, string_view password) throws SmtpError` | AUTH PLAIN, else AUTH LOGIN; `NeedsEncryption` on a connection that is not encrypted unless `allowPlainAuth` |
 | `Send` | `function Send(ref this, string_view from, List<string> to, string_view data) -> unsigned long throws SmtpError` | one message to bare addresses; how many recipients were accepted |
 | `SendMessage` | `function SendMessage(ref this, mime.Message m) -> unsigned long throws SmtpError` | an okay.mime Message to its Recipients(), from its From |

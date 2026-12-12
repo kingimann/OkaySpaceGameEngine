@@ -1,0 +1,47 @@
+module okay.smtps
+import okay.net as net
+import okay.smtp as smtp
+import okay.tls as tls
+
+// okay.smtps: okay.smtp's client over okay.tls (the system's TLS library, CLAUDE.md rule 18). Everything about the mail
+// (commands, replies, AUTH, the message) is okay.smtp's; this module only makes the connection encrypted. The server's
+// certificate is always verified for the name the program connected to (okay.tls's rules: TLS 1.2 or newer, the
+// system's certificate authorities or ClientConfig's); there is no option to turn that off. It is a module of its own,
+// as okay.https is, so a program that sends mail without TLS does not load the TLS library.
+//
+//   smtp.Client c = smtp.Client()
+//   try c.Open("mail.example.com", 587, "me.example.com", 10000)
+//   try smtps.StartTls(ref c, "mail.example.com")          STARTTLS (RFC 3207), then EHLO again
+//   try smtps.OpenTls(ref c, "mail.example.com", 465, "me.example.com", 10000)   TLS from the first byte (RFC 8314)
+//
+// Where: as okay.tls (Linux, with libssl; Windows not yet). Our own code, written from RFC 3207 and RFC 8314 section
+// 3.3. No other project's code was read or followed.
+
+// Make `c`'s plain connection encrypted (RFC 3207): STARTTLS, the server's 220, the TLS handshake with the server's
+// certificate verified for `host` against `cfg`'s certificate authorities, then EHLO again. NoStartTls when the server
+// does not offer it or the connection is already encrypted; bytes the server sent between its 220 and the handshake are
+// refused (BadReply). A TLS failure is Net(Tls), with tls.LastError() saying why, and the connection is closed.
+public function StartTls(ref smtp.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws smtp.SmtpError {
+    try c.BeginStartTls()
+    try {
+        try tls.StartClient(ref c.stream, host, cfg)
+    } catch (net.NetError e) {
+        c.Close()
+        throw smtp.SmtpError.Net(e)
+    }
+    try c.EndStartTls()
+}
+
+// Connect `c` to `host` on `port` (465: submission over implicit TLS, RFC 8314 section 3.3) with TLS from the first
+// byte, the server's certificate verified for `host` against `cfg`'s certificate authorities, then the greeting and
+// EHLO as smtp.Client.Open. A TLS failure is Net(Tls), with tls.LastError() saying why.
+public function OpenTls(ref smtp.Client c, string_view host, unsigned short port, string_view helloName, long ms,
+                        tls.ClientConfig cfg = tls.ClientConfig()) throws smtp.SmtpError {
+    net.TcpStream s = net.TcpStream()
+    try {
+        s = try tls.Connect(host, port, ms, cfg)
+    } catch (net.NetError e) {
+        throw smtp.SmtpError.Net(e)
+    }
+    try c.Start(s, helloName, ms)
+}

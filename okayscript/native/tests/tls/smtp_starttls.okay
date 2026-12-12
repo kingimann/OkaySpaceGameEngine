@@ -2,6 +2,7 @@ module smtp_starttls
 import okay.net as net
 import okay.tls as tls
 import okay.smtp as smtp
+import okay.smtps as smtps
 import okay.fs as fs
 import okay.os as os
 import okay.thread
@@ -125,14 +126,14 @@ function Run(int mode, string_view ca) {
     var c = smtp.Client()
     try {
         if (mode == 4) {
-            try c.OpenTls("localhost", at.port, "client.example", 5000, Trusting(ca))
+            try smtps.OpenTls(ref c, "localhost", at.port, "client.example", 5000, Trusting(ca))
             print($"case 4: encrypted {c.IsEncrypted()} from the start")
         } else {
             try c.Open("127.0.0.1", at.port, "client.example", 5000)
             print($"case {mode}: offers STARTTLS {c.OffersStartTls()}, AUTH PLAIN {c.OffersAuth("PLAIN")}")
             if (mode == 5) {
                 try {
-                    try c.StartTls("localhost", Trusting(ca))
+                    try smtps.StartTls(ref c, "localhost", Trusting(ca))
                 } catch (smtp.SmtpError e) {
                     Show("case 5", e)
                 }
@@ -140,10 +141,10 @@ function Run(int mode, string_view ca) {
                 print($"case 5: server steps {h.Join()}")
                 return
             }
-            try c.StartTls("localhost", Trusting(ca))
+            try smtps.StartTls(ref c, "localhost", Trusting(ca))
             print($"case {mode}: encrypted {c.IsEncrypted()}, offers STARTTLS {c.OffersStartTls()}, AUTH PLAIN {c.OffersAuth("PLAIN")}")
             try {
-                try c.StartTls("localhost", Trusting(ca))
+                try smtps.StartTls(ref c, "localhost", Trusting(ca))
             } catch (smtp.SmtpError e) {
                 Show($"case {mode}, again".AsStr(), e)
             }

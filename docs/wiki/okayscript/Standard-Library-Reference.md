@@ -3519,7 +3519,7 @@ elements already there, so nothing is drawn again. Tested in headless Chromium (
 the page made by a native OkayScript program, hydrated by the same component module built for wasm32; the test checks
 that no element was added, removed or replaced and that clicks count on from the server's numbers).
 
-Reactive state (2026-12-12, branch `claude/okayscript-web-7`, **in review**): the server marks the elements that
+Reactive state (2026-12-12, merged, #1782): the server marks the elements that
 show a field of a component's state (`Page.Bind` for the text, `Page.BindAttribute` for one attribute); in the browser
 `Patch` compares the old and new state field by field (okay.meta) and sets only the elements bound to fields that
 changed, and `Live<T>` keeps a component's state and patches on every `Set`. Nothing is drawn again: the hydration test
@@ -3635,7 +3635,7 @@ web.Run()
 ### okay.web.route
 
 File: `okayscript/okay/web/route.okay`; `import okay.web.route as route`. **Experimental** (2026-12-12, branch
-`claude/okayscript-web-7`, **in review**): client-side routing (stage W12), for `--target wasm32` only. The page's
+merged #1782): client-side routing (stage W12), for `--target wasm32` only. The page's
 path chooses the view, and moving between views changes the address without loading a page, so Back, Forward,
 bookmarks and shared links keep working. Patterns follow `okay.http.router`'s rules exactly (both use
 `okay.http.pattern`): words matched as written, `:name` for one segment, a last `*name` for the rest; the path is cut

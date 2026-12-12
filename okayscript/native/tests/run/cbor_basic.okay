@@ -1,0 +1,257 @@
+module cbor_basic
+import okay.cbor
+import okay.math
+import okay.random
+
+// okay.cbor (RFC 8949). The vectors in Show are RFC 8949 Appendix A's examples (encoded bytes and the value they hold,
+// copied from the RFC as facts); each is read, printed as JSON, and written again: "same" when Write gives back the
+// RFC's bytes (the RFC's preferred encodings), else the bytes Write gives (worked out by hand from section 4.2.1).
+// Then values written from code, damaged and hostile input, the depth limit, and random round trips.
+
+function Bytes(string_view hex) -> string {
+    string out = string()
+    if (!HexDecode(hex, ref out)) {
+        print("bad hex in the test")
+    }
+    return out
+}
+
+function Show(string_view hex) {
+    string b = Bytes(hex)
+    try {
+        dynamic v = try cbor.Read(b.AsStr())
+        string w = cbor.Write(v) catch string("write failed")
+        string back = HexEncode(w.AsStr())
+        if (back.AsStr() == hex) {
+            print($"{hex}: {v.ToJson()} same")
+        } else {
+            print($"{hex}: {v.ToJson()} -> {back}")
+        }
+    } catch (cbor.ReadError e) {
+        print($"{hex}: {cbor.Describe(e)}")
+    }
+}
+
+function Put(dynamic v) {
+    string w = cbor.Write(v) catch string("write failed")
+    print($"{v.ToJson()} -> {HexEncode(w.AsStr())}")
+}
+
+function Bad(string_view hex) {
+    string b = Bytes(hex)
+    BadBytes(hex, b.AsStr())
+}
+
+function BadBytes(string_view label, string_view b) {
+    try {
+        dynamic v = try cbor.Read(b)
+        print($"{label}: read as {v.ToJson()} (should fail)")
+    } catch (cbor.ReadError e) {
+        print($"{label}: {cbor.Describe(e)}")
+    }
+}
+
+function RandomValue(ref random.Rng r, long depth) -> dynamic {
+    unsigned int pick = r.Below(if (depth > 0) 9 else 7)
+    if (pick == 0) {
+        return FromBool(r.Bool())
+    }
+    if (pick == 1) {
+        long[6] edges = [0, -1, 9223372036854775807, -9223372036854775807 - 1, 4294967296, -65537]
+        if (r.Bool()) {
+            return FromLong(edges[r.Below(6) as unsigned long])
+        }
+        return FromLong(r.RangeI64(-100000000000, 100000000000))
+    }
+    if (pick == 2) {
+        double[6] floats = [0.0, -0.0, 1.5, 1.0e300, 5.960464477539063e-8, -1.0 / 0.0]
+        if (r.Bool()) {
+            return FromDouble(floats[r.Below(6) as unsigned long])
+        }
+        return FromDouble(math.FromBits(r.NextUInt64() & 0x7FEFFFFFFFFFFFFF))
+    }
+    if (pick == 3) {
+        string_view[5] texts = ["", "plain", "é ünïcode", "水", "line\nbreak"]
+        return FromText(texts[r.Below(5) as unsigned long])
+    }
+    if (pick == 4) {
+        string raw = string()
+        for i in 0..r.Below(6) {
+            raw.PushByte(((r.NextUInt32() & 255) | 128) as unsigned char)  // high bytes: mostly not UTF-8
+        }
+        return FromString(raw)
+    }
+    if (pick == 5) {
+        return dynamic()
+    }
+    if (pick == 6) {
+        return FromLong(r.RangeI64(-30, 30))
+    }
+    if (pick == 7) {
+        dynamic list = DynamicList()
+        for i in 0..r.Below(5) {
+            list.Push(RandomValue(ref r, depth - 1))
+        }
+        return list
+    }
+    string_view[6] keys = ["a", "b", "", "longer key", "ключ", "1"]
+    dynamic m = DynamicMap()
+    for i in 0..r.Below(5) {
+        m.Set(keys[r.Below(6) as unsigned long], RandomValue(ref r, depth - 1))
+    }
+    return m
+}
+
+function Nested(unsigned long n, string_view open, string_view inner) -> string {
+    string hex = string()
+    for i in 0..n {
+        hex.Append(open)
+    }
+    hex.Append(inner)
+    return Bytes(hex.AsStr())
+}
+
+function main() {
+    print("-- RFC 8949 Appendix A")
+    string_view[82] vectors = [
+        "00", "01", "0a", "17", "1818", "1819", "1864", "1903e8", "1a000f4240", "1b000000e8d4a51000",
+        "1bffffffffffffffff", "c249010000000000000000", "3bffffffffffffffff", "c349010000000000000000",
+        "20", "29", "3863", "3903e7",
+        "f90000", "f98000", "f93c00", "fb3ff199999999999a", "f93e00", "f97bff", "fa47c35000", "fa7f7fffff",
+        "fb7e37e43c8800759c", "f90001", "f90400", "f9c400", "fbc010666666666666",
+        "f97c00", "f97e00", "f9fc00", "fa7f800000", "fa7fc00000", "faff800000", "fb7ff0000000000000",
+        "fb7ff8000000000000", "fbfff0000000000000",
+        "f4", "f5", "f6", "f7", "f0", "f818", "f8ff",
+        "c074323031332d30332d32315432303a30343a30305a", "c11a514b67b0", "c1fb41d452d9ec200000", "d74401020304",
+        "d818456449455446", "d82076687474703a2f2f7777772e6578616d706c652e636f6d",
+        "40", "4401020304", "60", "6161", "6449455446", "62225c", "62c3bc", "63e6b0b4", "64f0908591",
+        "80", "83010203", "8301820203820405",
+        "98190102030405060708090a0b0c0d0e0f101112131415161718181819",
+        "a0", "a201020304", "a26161016162820203", "826161a161626163", "a56161614161626142616361436164614461656145",
+        "5f42010243030405ff", "7f657374726561646d696e67ff", "9fff", "9f018202039f0405ffff", "9f01820203820405ff",
+        "83018202039f0405ff", "83019f0203ff820405",
+        "9f0102030405060708090a0b0c0d0e0f101112131415161718181819ff",
+        "bf61610161629f0203ffff", "826161bf61626163ff", "bf6346756ef563416d7421ff"]
+    for k in 0..82 {
+        Show(vectors[k])
+    }
+
+    print("-- written from values")
+    long[17] ints = [0, 23, 24, 255, 256, 65535, 65536, 4294967295, 4294967296, 9223372036854775807,
+        -1, -24, -25, -256, -257, -4294967297, -9223372036854775807 - 1]
+    for k in 0..17 {
+        Put(FromLong(ints[k]))
+    }
+    double[14] floats = [0.0, -0.0, 1.0, 65504.0, 65505.0, 100000.0, 1.1, 5.960464477539063e-8, 2.9802322387695312e-8,
+        1.401298464324817e-45, 3.4028234663852886e38, 3.402823466385289e38, 1.0 / 0.0, 0.0 / 0.0]
+    for k in 0..14 {
+        Put(FromDouble(floats[k]))
+    }
+    dynamic m = DynamicMap()  // keys sorted by their encodings: shorter first, then by bytes; byte strings (major 2) first
+    m.Set("bb", FromLong(1))
+    m.Set("a", FromLong(2))
+    m.Set("b", FromLong(3))
+    m.Set("", FromLong(4))
+    m.Set(Bytes("ff").AsStr(), FromLong(5))
+    Put(m)
+    string raw = Bytes("ff00")
+    dynamic bytes = FromString(raw)
+    string w = cbor.Write(bytes) catch string()
+    print($"text that is not UTF-8 -> {HexEncode(w.AsStr())}")
+    dynamic again = cbor.Read(w.AsStr()) catch dynamic()
+    print($"read back the same: {again.Equals(bytes)}")
+
+    print("-- not well-formed, invalid or hostile")
+    string_view[30] bad = [
+        "", "18", "1900", "1c", "1d", "1e", "3f", "df", "ff", "f801", "f81f", "fc", "fd", "fe",
+        "5f4100ff00", "5f6100ff", "5f5f4100ffff", "7f4161ff", "61ff", "62c328", "6863", "9b7fffffffffffffff",
+        "5bffffffffffffffff00", "bb4000000000000000", "8301", "a16161", "a2616101616102", "a1f501", "bf6161ff",
+        "0000"]
+    for k in 0..30 {
+        Bad(bad[k])
+    }
+    Show("c24101")      // bignum 1: fine, the long 1, written as an integer
+    Show("c2420100")    // bignum 256
+    Show("c34100")      // bignum -1 - 0
+    Show("c3487fffffffffffffff")  // -1 - (2^63 - 1): a long's lowest value
+    Bad("c2a0")         // bignum of a map
+    Bad("c3c2")         // tag of a tag with nothing after
+    string big = string("c25818ff")  // (2^8 - 1) * 2^184 + 1 in 24 bytes: the nearest double, 255 * 2^184
+    for i in 0..22 {
+        big.Append("00")
+    }
+    big.Append("01")
+    Show(big.AsStr())
+    Show("c249010000000000000800")  // 2^64 + 2^11, exactly halfway between two doubles: to the even one, 2^64
+    Show("c249010000000000000801")  // 2^64 + 2^11 + 1: up, to 2^64 + 2^12
+    string huge = string("c259010101")  // a bignum of 257 bytes, 2^2048: beyond any double
+    for i in 0..256 {
+        huge.Append("00")
+    }
+    BadBytes("2^2048 as a bignum", Bytes(huge.AsStr()).AsStr())
+    Bad("a2010261310a")  // keys 1 and "1": the same after the change
+
+    print("-- truncated vectors")
+    long refused = 0
+    long prefixes = 0
+    for k in 0..82 {
+        string b = Bytes(vectors[k])
+        for n in 0..b.Length() {
+            prefixes++
+            string cut = string()
+            unsafe {
+                cut.AppendBytes(b.AsStr().Data(), n)
+            }
+            dynamic v = cbor.Read(cut.AsStr()) catch FromText("refused")
+            if (v.IsString() && v.AsString() == "refused") {
+                refused++
+            }
+        }
+    }
+    print($"{refused} of {prefixes} cut-short vectors refused")
+
+    print("-- depth")
+    dynamic deep = cbor.Read(Nested(512, "81", "00").AsStr()) catch FromText("refused")
+    print($"512 nested arrays: {deep.IsList()}")
+    BadBytes("513 nested arrays", Nested(513, "81", "00").AsStr())
+    BadBytes("600 nested tags", Nested(600, "c1", "00").AsStr())
+    BadBytes("100000 open indefinite arrays", Nested(100000, "9f", "").AsStr())
+    dynamic tooDeep = DynamicList()
+    for i in 0..513 {
+        dynamic outer = DynamicList()
+        outer.Push(tooDeep)
+        tooDeep = outer
+    }
+    try {
+        string never = try cbor.Write(tooDeep)
+        print("wrote 514 levels (should fail)")
+    } catch (cbor.WriteError e) {
+        print(cbor.DescribeWriteError(e))
+    }
+
+    print("-- random values")
+    random.Rng r = random.Rng(8949)
+    long lost = 0
+    long changed = 0
+    for round in 0..400 {
+        dynamic v = RandomValue(ref r, 4)
+        string first = cbor.Write(v) catch string("x")
+        dynamic back = cbor.Read(first.AsStr()) catch FromText("refused")
+        if (!back.Equals(v)) {
+            lost++
+        }
+        string second = cbor.Write(back) catch string("y")
+        if (second.AsStr() != first.AsStr()) {
+            changed++
+        }
+    }
+    print($"values that did not come back: {lost}, encodings that changed: {changed}")
+    for round in 0..3000 {
+        string junk = string()
+        for i in 0..r.Below(12) {
+            junk.PushByte((r.NextUInt32() & 255) as unsigned char)
+        }
+        dynamic v = cbor.Read(junk.AsStr()) catch dynamic()
+    }
+    print("3000 random byte strings read without a panic")
+}

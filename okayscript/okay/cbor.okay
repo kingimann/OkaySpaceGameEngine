@@ -1,0 +1,552 @@
+module okay.cbor
+import okay.math
+import okay.text
+
+// CBOR, the Concise Binary Object Representation (RFC 8949), to and from `dynamic` values (okay.dynamic), in the same
+// shape as okay.toml: `cbor.Read(bytes) -> dynamic throws cbor.ReadError` and `cbor.Write(value) -> string throws
+// cbor.WriteError`. Bytes are held in a string (it may hold any bytes), as okay.compress and okay.binary do.
+//
+// Reading takes every major type, in definite and indefinite lengths:
+//   unsigned and negative integers  a long; one outside a long's range (up to 2^64 - 1 and down to -2^64) is the
+//                                   nearest double, as dynamic.FromUnsigned does
+//   byte strings                    text holding the bytes (dynamic has no kind for bytes; see Write for the way back)
+//   text strings                    text; each string (each chunk of an indefinite one) must be valid UTF-8
+//   arrays, maps                    lists and maps; map keys must be text, bytes (taken as text) or integers in a
+//                                   long's range (taken as their decimal digits, 1 -> "1"); any other key, and a key
+//                                   given twice (after that change), is a ReadError
+//   tags                            tags 2 and 3 (bignums, RFC 8949 section 3.4.3) are read as the number: a long when
+//                                   it fits, else the nearest double, and a ReadError when even a double cannot hold
+//                                   it; every other tag is dropped and its content kept (1(1363896240) reads as
+//                                   1363896240, 0("2013-...") as the text)
+//   simple values                   false, true, null; undefined (23) reads as null; every other simple value has no
+//                                   meaning here and is a ReadError
+//   floats                          half (16-bit), single and double, all as a double (NaN payloads kept as far as a
+//                                   double carries them)
+// Everything RFC 8949 calls not well-formed is a ReadError with the offset of the byte where reading stopped: the
+// reserved additional information 28 to 30, an indefinite length on an integer or a tag, a two-byte simple value below
+// 32, a break (0xFF) outside an indefinite item, an indefinite string whose chunks are not definite strings of its own
+// type, bytes that end in the middle of an item, and bytes left after the one item. Against hostile input: a length or
+// count larger than the bytes left is refused before anything is made from it (each item takes at least one byte, a
+// map entry two), and arrays, maps and tags nest at most kMaxDepth deep. No input makes Read panic.
+//
+// Writing gives the "core deterministic encoding" of RFC 8949 section 4.2.1, all of it: every head in its shortest
+// form, definite lengths only, map keys sorted by the bytes of their encodings, and each float in the shortest of
+// half, single and double that keeps its value exactly (section 4.1's preferred serialization; NaN is written as
+// the half 0xF97E00 of section 4.2.2, so NaN payloads are not kept; a whole-number double stays a float). A long is
+// an integer (major type 0 or 1), text that is valid UTF-8 a text string, other text a byte string, a list an array, a
+// map a map with text keys, null, true and false the simple values. So Read(Write(v)) gives v back, but for the order
+// of map keys (sorted), and text that was a byte string holding valid UTF-8 comes back as a text string.
+// Our own code, written from RFC 8949 (sections 3, 4.1, 4.2 and Appendix B's jump table for checking).
+
+public const long kMaxDepth = 512
+
+// What Read throws: the offset of the byte where reading stopped (from 0) and what was wrong.
+public enum ReadError {
+    Invalid(unsigned long offset, string_view reason)
+}
+
+// "byte N: reason".
+public function Describe(ReadError e) -> string {
+    string out = string()
+    match (e) {
+        Invalid(offset, reason) => {
+            out.Append($"byte {offset}: {reason}")
+        }
+    }
+    return out
+}
+
+// What Write throws: lists and maps nested more than kMaxDepth deep (Read would refuse them).
+public enum WriteError {
+    TooDeep
+}
+
+public function DescribeWriteError(WriteError e) -> string_view {
+    return match (e) {
+        TooDeep => "lists and maps are nested more than 512 deep"
+    }
+}
+
+// ---- reading
+
+struct Reader {
+    internal string_view src
+    internal unsigned long at
+    internal long depth
+}
+
+function Fail(ref Reader r, unsigned long at, string_view reason) -> ReadError {
+    return ReadError.Invalid(at, reason)
+}
+
+function Left(ref Reader r) -> unsigned long {
+    return r.src.length - r.at
+}
+
+function Enter(ref Reader r, unsigned long start) throws ReadError {
+    r.depth++
+    if (r.depth > kMaxDepth) {
+        throw Fail(ref r, start, "arrays, maps and tags are nested more than 512 deep")
+    }
+}
+
+// The head of an item (section 3): its major type (0 to 7), its argument, and whether the length is indefinite
+// (additional information 31). For major type 7, `arg` is the simple value or the float's bits.
+function Head(ref Reader r, ref int major, ref unsigned long arg, ref int info) throws ReadError {
+    unsigned long start = r.at
+    if (r.at >= r.src.length) {
+        throw Fail(ref r, start, "the bytes end where an item should start")
+    }
+    int b = r.src[r.at] as int
+    r.at++
+    major = b >> 5
+    info = b & 31
+    arg = 0
+    if (info < 24) {
+        arg = info as unsigned long
+        return
+    }
+    if (info >= 28 && info <= 30) {
+        throw Fail(ref r, start, "additional information 28 to 30 is reserved (not well-formed)")
+    }
+    if (info == 31) {
+        if (major == 0 || major == 1 || major == 6) {
+            throw Fail(ref r, start, "an integer or a tag with an indefinite length (not well-formed)")
+        }
+        return
+    }
+    unsigned long n = 1 << ((info - 24) as unsigned long)  // 24..27: 1, 2, 4 or 8 bytes follow
+    if (n > Left(ref r)) {
+        throw Fail(ref r, start, "the bytes end inside an item's head")
+    }
+    for k in 0..n {
+        arg = (arg << 8) | (r.src[r.at + k] as unsigned long)
+    }
+    r.at += n
+}
+
+// Append `n` bytes of the input at the cursor to `out` (through their address: the bytes are not trusted to be UTF-8).
+function TakeBytes(ref Reader r, ref string out, unsigned long n) {
+    unsafe {
+        out.AppendBytes(r.src.Data() + r.at, n)
+    }
+    r.at += n
+}
+
+// One definite string's bytes into `out`; for a text string (major 3), the bytes must be valid UTF-8 on their own.
+function Chunk(ref Reader r, ref string out, int major, unsigned long n, unsigned long start) throws ReadError {
+    if (n > Left(ref r)) {
+        throw Fail(ref r, start, "a string length larger than the bytes left")
+    }
+    if (major == 3) {
+        string piece = string()
+        TakeBytes(ref r, ref piece, n)
+        if (!IsValidUtf8(piece.AsStr())) {
+            throw Fail(ref r, start, "a text string that is not valid UTF-8")
+        }
+        out.Append(piece.AsStr())
+    } else {
+        TakeBytes(ref r, ref out, n)
+    }
+}
+
+// A byte or text string (major 2 or 3), definite or indefinite (section 3.2.3: chunks that are definite strings of
+// the same major type, until a break).
+function ReadString(ref Reader r, int major, unsigned long arg, int info, unsigned long start) -> string throws ReadError {
+    string out = string()
+    if (info != 31) {
+        try Chunk(ref r, ref out, major, arg, start)
+        return out
+    }
+    while (true) {
+        if (r.at >= r.src.length) {
+            throw Fail(ref r, r.at, "the bytes end inside an indefinite-length string")
+        }
+        if (r.src[r.at] as int == 255) {
+            r.at++
+            return out
+        }
+        unsigned long chunkStart = r.at
+        int m = 0
+        unsigned long n = 0
+        int i = 0
+        try Head(ref r, ref m, ref n, ref i)
+        if (m != major || i == 31) {
+            throw Fail(ref r, chunkStart, "a chunk of an indefinite-length string that is not a definite string of its type")
+        }
+        try Chunk(ref r, ref out, major, n, chunkStart)
+    }
+    return out
+}
+
+// -1 - n for a CBOR negative integer's argument n: a long when it fits, else the nearest double.
+function Negative(unsigned long n) -> dynamic {
+    if (n <= 9223372036854775807) {
+        return FromLong(-1 - (n as long))
+    }
+    if (n == 18446744073709551615) {
+        return FromDouble(-18446744073709551616.0)
+    }
+    return FromDouble(-((n + 1) as double))
+}
+
+// A bignum's magnitude (big-endian bytes, tag 2 or 3) as a number; tag 3's value is -1 - magnitude.
+function Bignum(string_view b, bool negative, unsigned long start) -> dynamic throws ReadError {
+    unsigned long first = 0
+    while (first < b.length && b[first] == 0) {
+        first++
+    }
+    unsigned long n = b.length - first
+    if (n <= 8) {
+        unsigned long m = 0
+        for k in first..b.length {
+            m = (m << 8) | (b[k] as unsigned long)
+        }
+        if (negative) {
+            return Negative(m)
+        }
+        return FromUnsigned(m)
+    }
+    // At least 2^64: the nearest double. The top 8 bytes hold at least 57 significant bits; any bit below them is
+    // folded into the lowest one (a sticky bit), which is below the rounding position, so the conversion rounds right.
+    // For -1 - m, m + 1 is rounded instead (adding one can only carry into the bytes kept, or make them all zero and
+    // add a byte in front).
+    List<unsigned char> mag = List<unsigned char>()
+    for k in first..b.length {
+        mag.Push(b[k])
+    }
+    if (negative) {
+        unsigned long k = mag.Length()
+        bool carry = true
+        while (carry && k > 0) {
+            k--
+            unsigned char d = mag.Get(k)
+            if (d == 255) {
+                mag.At(k) = 0
+            } else {
+                mag.At(k) = d + 1
+                carry = false
+            }
+        }
+        if (carry) {
+            mag.Insert(0, 1)
+        }
+    }
+    unsigned long top = 0
+    for k in 0..8 {
+        top = (top << 8) | (mag.Get(k as unsigned long) as unsigned long)
+    }
+    for k in 8..mag.Length() {
+        if (mag.Get(k) != 0) {
+            top = top | 1
+        }
+    }
+    long shift = ((mag.Length() - 8) * 8) as long
+    if (shift > 1100) {
+        throw ReadError.Invalid(start, "a bignum too large for a double")
+    }
+    double v = math.Ldexp(top as double, shift)
+    if (math.IsInf(v)) {
+        throw ReadError.Invalid(start, "a bignum too large for a double")
+    }
+    if (negative) {
+        return FromDouble(-v)
+    }
+    return FromDouble(v)
+}
+
+// A half-precision float's 16 bits (IEEE 754 binary16) as a double.
+function HalfToDouble(unsigned long h) -> double {
+    unsigned long sign = (h >> 15) & 1
+    unsigned long e = (h >> 10) & 31
+    unsigned long m = h & 1023
+    double v = 0.0
+    if (e == 0) {
+        v = math.Ldexp(m as double, -24)  // subnormal: m * 2^-24
+    } else if (e == 31) {
+        return math.FromBits((sign << 63) | (2047 << 52) | (m << 42))  // infinity, or NaN with its payload
+    } else {
+        v = math.Ldexp((1024 + m) as double, (e as long) - 25)
+    }
+    if (sign == 1) {
+        return -v
+    }
+    return v
+}
+
+// A map key as text: text and byte strings as they are, integers in a long's range as their decimal digits.
+function KeyText(ref Reader r, dynamic k, unsigned long start) -> string throws ReadError {
+    if (k.IsString()) {
+        return string(k.AsString())
+    }
+    if (k.IsLong()) {
+        string s = string()
+        s.AppendI64(k.AsLong())
+        return s
+    }
+    throw Fail(ref r, start, "a map key that is not text, bytes or an integer a long holds")
+}
+
+function ReadItem(ref Reader r) -> dynamic throws ReadError {
+    unsigned long start = r.at
+    int major = 0
+    unsigned long arg = 0
+    int info = 0
+    try Head(ref r, ref major, ref arg, ref info)
+    switch (major) {
+    case 0: return FromUnsigned(arg)
+    case 1: return Negative(arg)
+    case 2: return FromString(try ReadString(ref r, major, arg, info, start))
+    case 3: return FromString(try ReadString(ref r, major, arg, info, start))
+    case 4: {
+        try Enter(ref r, start)
+        dynamic list = DynamicList()
+        if (info == 31) {
+            while (true) {
+                if (r.at >= r.src.length) {
+                    throw Fail(ref r, r.at, "the bytes end inside an indefinite-length array")
+                }
+                if (r.src[r.at] as int == 255) {
+                    r.at++
+                    break
+                }
+                list.Push(try ReadItem(ref r))
+            }
+        } else {
+            if (arg > Left(ref r)) {
+                throw Fail(ref r, start, "an array count larger than the bytes left")
+            }
+            for k in 0..arg {
+                list.Push(try ReadItem(ref r))
+            }
+        }
+        r.depth--
+        return list
+    }
+    case 5: {
+        try Enter(ref r, start)
+        dynamic map = DynamicMap()
+        if (info != 31 && arg > Left(ref r) / 2) {
+            throw Fail(ref r, start, "a map count larger than the bytes left")
+        }
+        unsigned long k = 0
+        while (true) {
+            if (info == 31) {
+                if (r.at >= r.src.length) {
+                    throw Fail(ref r, r.at, "the bytes end inside an indefinite-length map")
+                }
+                if (r.src[r.at] as int == 255) {
+                    r.at++
+                    break
+                }
+            } else if (k == arg) {
+                break
+            }
+            unsigned long keyStart = r.at
+            dynamic key = try ReadItem(ref r)
+            string name = try KeyText(ref r, key, keyStart)
+            if (map.Has(name.AsStr())) {
+                throw Fail(ref r, keyStart, "a map key given twice")
+            }
+            if (info == 31 && r.at < r.src.length && r.src[r.at] as int == 255) {
+                throw Fail(ref r, r.at, "an indefinite-length map that ends after a key with no value")
+            }
+            map.Set(name.AsStr(), try ReadItem(ref r))
+            k++
+        }
+        r.depth--
+        return map
+    }
+    case 6: {
+        try Enter(ref r, start)
+        dynamic v = dynamic()
+        if (arg == 2 || arg == 3) {
+            unsigned long contentStart = r.at
+            int m = 0
+            unsigned long n = 0
+            int i = 0
+            try Head(ref r, ref m, ref n, ref i)
+            if (m != 2) {
+                throw Fail(ref r, contentStart, "a bignum tag (2 or 3) whose content is not a byte string")
+            }
+            string bytes = try ReadString(ref r, m, n, i, contentStart)
+            v = try Bignum(bytes.AsStr(), arg == 3, start)
+        } else {
+            v = try ReadItem(ref r)
+        }
+        r.depth--
+        return v
+    }
+    default: {
+        if (info == 20) {
+            return FromBool(false)
+        }
+        if (info == 21) {
+            return FromBool(true)
+        }
+        if (info == 22 || info == 23) {
+            return dynamic()
+        }
+        if (info == 24 && arg < 32) {
+            throw Fail(ref r, start, "a two-byte simple value below 32 (not well-formed)")
+        }
+        if (info == 25) {
+            return FromDouble(HalfToDouble(arg))
+        }
+        if (info == 26) {
+            return FromDouble(math.FromBits(arg as unsigned int) as double)
+        }
+        if (info == 27) {
+            return FromDouble(math.FromBits(arg))
+        }
+        if (info == 31) {
+            throw Fail(ref r, start, "a break (0xFF) outside an indefinite-length item")
+        }
+        throw Fail(ref r, start, "a simple value with no meaning here (only false, true, null and undefined)")
+    }
+    }
+}
+
+// The one CBOR item in `bytes` as a dynamic value (see the top of this file). Bytes after it are a ReadError.
+public function Read(string_view bytes) -> dynamic throws ReadError {
+    var r = Reader { src = bytes, at = 0, depth = 0 }
+    dynamic v = try ReadItem(ref r)
+    if (r.at != bytes.length) {
+        throw Fail(ref r, r.at, "bytes after the end of the item")
+    }
+    return v
+}
+
+// ---- writing
+
+// An item's head in its shortest form (section 4.2.1).
+function AppendHead(ref string out, int major, unsigned long arg) {
+    unsigned char m = (major << 5) as unsigned char
+    if (arg < 24) {
+        out.PushByte(m | (arg as unsigned char))
+        return
+    }
+    unsigned long n = 8
+    unsigned char info = 27
+    if (arg < 256) {
+        n = 1
+        info = 24
+    } else if (arg < 65536) {
+        n = 2
+        info = 25
+    } else if (arg < 4294967296) {
+        n = 4
+        info = 26
+    }
+    out.PushByte(m | info)
+    unsigned long k = n
+    while (k > 0) {
+        k--
+        out.PushByte(((arg >> (8 * k)) & 255) as unsigned char)
+    }
+}
+
+// A double in the shortest of half, single and double that keeps it exactly (sections 4.1 and 4.2.2).
+function AppendFloat(ref string out, double d) {
+    if (d != d) {
+        out.PushByte(249)  // the half 0x7E00, NaN
+        out.PushByte(126)
+        out.PushByte(0)
+        return
+    }
+    bool single = math.IsInf(d) || (math.Abs(d) <= 3.4028234663852886e38 && ((d as float) as double) == d)
+    if (!single) {
+        unsigned long db = math.Bits(d)
+        out.PushByte(251)
+        for k in 0..8 {
+            out.PushByte(((db >> (8 * (7 - k))) & 255) as unsigned char)
+        }
+        return
+    }
+    unsigned long fb = math.Bits(d as float) as unsigned long
+    unsigned long sign = (fb >> 31) << 15
+    unsigned long e8 = (fb >> 23) & 255
+    unsigned long m23 = fb & 8388607
+    long half = -1
+    if (e8 == 255) {
+        half = (sign | 31744) as long  // infinity
+    } else if (e8 == 0 && m23 == 0) {
+        half = sign as long  // zero
+    } else if (e8 != 0) {
+        long e = (e8 as long) - 127
+        if (e >= -14 && e <= 15 && (m23 & 8191) == 0) {
+            half = (sign | (((e + 15) as unsigned long) << 10) | (m23 >> 13)) as long
+        } else if (e >= -24 && e < -14) {
+            unsigned long full = 8388608 | m23
+            unsigned long shift = (-(e + 1)) as unsigned long
+            if ((full & (((1 as unsigned long) << shift) - 1)) == 0) {
+                half = (sign | (full >> shift)) as long
+            }
+        }
+    }
+    if (half >= 0) {
+        out.PushByte(249)
+        out.PushByte(((half >> 8) & 255) as unsigned char)
+        out.PushByte((half & 255) as unsigned char)
+        return
+    }
+    out.PushByte(250)
+    for k in 0..4 {
+        out.PushByte(((fb >> (8 * (3 - k))) & 255) as unsigned char)
+    }
+}
+
+function AppendItem(ref string out, dynamic v, long depth) throws WriteError {
+    if (v.IsNull()) {
+        out.PushByte(246)
+    } else if (v.IsBool()) {
+        out.PushByte(if (v.AsBool()) 245 else 244)
+    } else if (v.IsLong()) {
+        long n = v.AsLong()
+        if (n >= 0) {
+            AppendHead(ref out, 0, n as unsigned long)
+        } else {
+            AppendHead(ref out, 1, (-(n + 1)) as unsigned long)
+        }
+    } else if (v.IsDouble()) {
+        AppendFloat(ref out, v.AsDouble())
+    } else if (v.IsString()) {
+        string_view s = v.AsString()
+        AppendHead(ref out, if (IsValidUtf8(s)) 3 else 2, s.length)
+        out.Append(s)
+    } else {
+        if (depth >= kMaxDepth) {
+            throw WriteError.TooDeep
+        }
+        if (v.IsList()) {
+            AppendHead(ref out, 4, v.Count())
+            for k in 0..v.Count() {
+                try AppendItem(ref out, v.Get(k as long), depth + 1)
+            }
+        } else {
+            // Each key's encoding followed by its value's, sorted by bytes: keys are all different and no key's
+            // encoding is the start of another's (a head gives its length), so this sorts by the keys' encodings.
+            List<string> entries = List<string>()
+            for k in 0..v.Count() {
+                string_view key = v.KeyAt(k)
+                string e = string()
+                AppendHead(ref e, if (IsValidUtf8(key)) 3 else 2, key.length)
+                e.Append(key)
+                try AppendItem(ref e, v.GetKey(key), depth + 1)
+                entries.Push(e)
+            }
+            entries.Sort()
+            AppendHead(ref out, 5, v.Count())
+            for k in 0..entries.Length() {
+                out.Append(entries.Get(k).AsStr())
+            }
+        }
+    }
+}
+
+// `value` as CBOR bytes in the core deterministic encoding (see the top of this file).
+public function Write(dynamic value) -> string throws WriteError {
+    string out = string()
+    try AppendItem(ref out, value, 0)
+    return out
+}

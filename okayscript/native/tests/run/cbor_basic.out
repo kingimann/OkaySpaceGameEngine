@@ -1,0 +1,171 @@
+-- RFC 8949 Appendix A
+00: 0 same
+01: 1 same
+0a: 10 same
+17: 23 same
+1818: 24 same
+1819: 25 same
+1864: 100 same
+1903e8: 1000 same
+1a000f4240: 1000000 same
+1b000000e8d4a51000: 1000000000000 same
+1bffffffffffffffff: 1.8446744073709552e19 -> fa5f800000
+c249010000000000000000: 1.8446744073709552e19 -> fa5f800000
+3bffffffffffffffff: -1.8446744073709552e19 -> fadf800000
+c349010000000000000000: -1.8446744073709552e19 -> fadf800000
+20: -1 same
+29: -10 same
+3863: -100 same
+3903e7: -1000 same
+f90000: 0.0 same
+f98000: -0.0 same
+f93c00: 1.0 same
+fb3ff199999999999a: 1.1 same
+f93e00: 1.5 same
+f97bff: 65504.0 same
+fa47c35000: 100000.0 same
+fa7f7fffff: 3.4028234663852886e38 same
+fb7e37e43c8800759c: 1e300 same
+f90001: 5.960464477539063e-8 same
+f90400: 0.00006103515625 same
+f9c400: -4.0 same
+fbc010666666666666: -4.1 same
+f97c00: null same
+f97e00: null same
+f9fc00: null same
+fa7f800000: null -> f97c00
+fa7fc00000: null -> f97e00
+faff800000: null -> f9fc00
+fb7ff0000000000000: null -> f97c00
+fb7ff8000000000000: null -> f97e00
+fbfff0000000000000: null -> f9fc00
+f4: false same
+f5: true same
+f6: null same
+f7: null -> f6
+f0: byte 0: a simple value with no meaning here (only false, true, null and undefined)
+f818: byte 0: a two-byte simple value below 32 (not well-formed)
+f8ff: byte 0: a simple value with no meaning here (only false, true, null and undefined)
+c074323031332d30332d32315432303a30343a30305a: "2013-03-21T20:04:00Z" -> 74323031332d30332d32315432303a30343a30305a
+c11a514b67b0: 1363896240 -> 1a514b67b0
+c1fb41d452d9ec200000: 1363896240.5 -> fb41d452d9ec200000
+d74401020304: "\u0001\u0002\u0003\u0004" -> 6401020304
+d818456449455446: "dIETF" -> 656449455446
+d82076687474703a2f2f7777772e6578616d706c652e636f6d: "http://www.example.com" -> 76687474703a2f2f7777772e6578616d706c652e636f6d
+40: "" -> 60
+4401020304: "\u0001\u0002\u0003\u0004" -> 6401020304
+60: "" same
+6161: "a" same
+6449455446: "IETF" same
+62225c: "\"\\" same
+62c3bc: "ü" same
+63e6b0b4: "水" same
+64f0908591: "𐅑" same
+80: [] same
+83010203: [1,2,3] same
+8301820203820405: [1,[2,3],[4,5]] same
+98190102030405060708090a0b0c0d0e0f101112131415161718181819: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25] same
+a0: {} same
+a201020304: {"1":2,"3":4} -> a2613102613304
+a26161016162820203: {"a":1,"b":[2,3]} same
+826161a161626163: ["a",{"b":"c"}] same
+a56161614161626142616361436164614461656145: {"a":"A","b":"B","c":"C","d":"D","e":"E"} same
+5f42010243030405ff: "\u0001\u0002\u0003\u0004\u0005" -> 650102030405
+7f657374726561646d696e67ff: "streaming" -> 6973747265616d696e67
+9fff: [] -> 80
+9f018202039f0405ffff: [1,[2,3],[4,5]] -> 8301820203820405
+9f01820203820405ff: [1,[2,3],[4,5]] -> 8301820203820405
+83018202039f0405ff: [1,[2,3],[4,5]] -> 8301820203820405
+83019f0203ff820405: [1,[2,3],[4,5]] -> 8301820203820405
+9f0102030405060708090a0b0c0d0e0f101112131415161718181819ff: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25] -> 98190102030405060708090a0b0c0d0e0f101112131415161718181819
+bf61610161629f0203ffff: {"a":1,"b":[2,3]} -> a26161016162820203
+826161bf61626163ff: ["a",{"b":"c"}] -> 826161a161626163
+bf6346756ef563416d7421ff: {"Fun":true,"Amt":-2} -> a263416d74216346756ef5
+-- written from values
+0 -> 00
+23 -> 17
+24 -> 1818
+255 -> 18ff
+256 -> 190100
+65535 -> 19ffff
+65536 -> 1a00010000
+4294967295 -> 1affffffff
+4294967296 -> 1b0000000100000000
+9223372036854775807 -> 1b7fffffffffffffff
+-1 -> 20
+-24 -> 37
+-25 -> 3818
+-256 -> 38ff
+-257 -> 390100
+-4294967297 -> 3b0000000100000000
+-9223372036854775808 -> 3b7fffffffffffffff
+0.0 -> f90000
+-0.0 -> f98000
+1.0 -> f93c00
+65504.0 -> f97bff
+65505.0 -> fa477fe100
+100000.0 -> fa47c35000
+1.1 -> fb3ff199999999999a
+5.960464477539063e-8 -> f90001
+2.9802322387695313e-8 -> fa33000000
+1.401298464324817e-45 -> fa00000001
+3.4028234663852886e38 -> fa7f7fffff
+3.402823466385289e38 -> fb47efffffe0000001
+null -> f97c00
+null -> f97e00
+{"bb":1,"a":2,"b":3,"":4,"�":5} -> a541ff05600461610261620362626201
+text that is not UTF-8 -> 42ff00
+read back the same: true
+-- not well-formed, invalid or hostile
+: byte 0: the bytes end where an item should start
+18: byte 0: the bytes end inside an item's head
+1900: byte 0: the bytes end inside an item's head
+1c: byte 0: additional information 28 to 30 is reserved (not well-formed)
+1d: byte 0: additional information 28 to 30 is reserved (not well-formed)
+1e: byte 0: additional information 28 to 30 is reserved (not well-formed)
+3f: byte 0: an integer or a tag with an indefinite length (not well-formed)
+df: byte 0: an integer or a tag with an indefinite length (not well-formed)
+ff: byte 0: a break (0xFF) outside an indefinite-length item
+f801: byte 0: a two-byte simple value below 32 (not well-formed)
+f81f: byte 0: a two-byte simple value below 32 (not well-formed)
+fc: byte 0: additional information 28 to 30 is reserved (not well-formed)
+fd: byte 0: additional information 28 to 30 is reserved (not well-formed)
+fe: byte 0: additional information 28 to 30 is reserved (not well-formed)
+5f4100ff00: byte 4: bytes after the end of the item
+5f6100ff: byte 1: a chunk of an indefinite-length string that is not a definite string of its type
+5f5f4100ffff: byte 1: a chunk of an indefinite-length string that is not a definite string of its type
+7f4161ff: byte 1: a chunk of an indefinite-length string that is not a definite string of its type
+61ff: byte 0: a text string that is not valid UTF-8
+62c328: byte 0: a text string that is not valid UTF-8
+6863: byte 0: a string length larger than the bytes left
+9b7fffffffffffffff: byte 0: an array count larger than the bytes left
+5bffffffffffffffff00: byte 0: a string length larger than the bytes left
+bb4000000000000000: byte 0: a map count larger than the bytes left
+8301: byte 0: an array count larger than the bytes left
+a16161: byte 3: the bytes end where an item should start
+a2616101616102: byte 4: a map key given twice
+a1f501: byte 1: a map key that is not text, bytes or an integer a long holds
+bf6161ff: byte 3: an indefinite-length map that ends after a key with no value
+0000: byte 1: bytes after the end of the item
+c24101: 1 -> 01
+c2420100: 256 -> 190100
+c34100: -1 -> 20
+c3487fffffffffffffff: -9223372036854775808 -> 3b7fffffffffffffff
+c2a0: byte 1: a bignum tag (2 or 3) whose content is not a byte string
+c3c2: byte 1: a bignum tag (2 or 3) whose content is not a byte string
+c25818ff0000000000000000000000000000000000000000000001: 6.2525818067328265e57 -> fb4befe00000000000
+c249010000000000000800: 1.8446744073709552e19 -> fa5f800000
+c249010000000000000801: 1.8446744073709556e19 -> fb43f0000000000001
+2^2048 as a bignum: byte 0: a bignum too large for a double
+a2010261310a: byte 3: a map key given twice
+-- truncated vectors
+509 of 509 cut-short vectors refused
+-- depth
+512 nested arrays: true
+513 nested arrays: byte 512: arrays, maps and tags are nested more than 512 deep
+600 nested tags: byte 512: arrays, maps and tags are nested more than 512 deep
+100000 open indefinite arrays: byte 512: arrays, maps and tags are nested more than 512 deep
+lists and maps are nested more than 512 deep
+-- random values
+values that did not come back: 0, encodings that changed: 0
+3000 random byte strings read without a panic

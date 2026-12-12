@@ -212,7 +212,8 @@ public struct Page {
     }
 
     // The server's half of hydration (W12): `element` marked as the root of component `component` (an identifier) with
-    // `key` (any text), so a front end finds it again: data-okay-component and data-okay-key. False when refused.
+    // `key` (any text), so a front end finds it again (okay.web.hydrate on wasm32): data-okay-component and
+    // data-okay-key. False when refused.
     public function Mark(ref this, long element, string_view component, string_view key) -> bool {
         if (!GoodTag(component)) {
             refused++

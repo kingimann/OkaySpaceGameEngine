@@ -3408,7 +3408,7 @@ simulator and the windows-x64 stand-ins (`tests/run/html_page`). Not in the scri
 | `Page` | `struct Page`, `.Root() -> long`, `.Add(parent, tag) -> long`, `.Text(element, s) -> bool`, `.Set(element, name, value) -> bool`, `.Flag(element, name) -> bool`, `.Render() -> string`, `.RenderNode(n) -> string`, `.Count()`, `refused` | a tree whose root is `<html>` (node 0); `Add` gives the new element's number (-1 refused); `Render` writes `<!DOCTYPE html>` and the tree, `RenderNode` one element and what is under it |
 | `AddText`, `Insert` | `.AddText(parent, tag, s) -> long`, `.Insert(parent, Page part, long node) -> long` | templates and components (W4): a template is a function that adds its piece to a page (`AddText` makes an element with escaped text in one call); a component builds its piece in a `Page` of its own and any page copies it in with `Insert` (refused where `Add` or `Text` would refuse it) |
 | `Style` | `struct Style`, `.Rule(selector) -> long`, `.Set(rule, property, value) -> bool`, `.Render() -> string`, `refused`; `Page.AddStyle(parent, Style) -> long`, `Page.SetStyle(element, property, value) -> bool`; `GoodSelector`, `GoodProperty`, `GoodCssValue` | CSS built as values: a selector may not hold `{`, `}`, `;`, `@`, `<` or `</` and keeps its quotes, brackets and parentheses balanced; a property is letters, digits and `-` (custom `--name` too; `behavior` and `-moz-binding` refused); a value may not hold `;`, braces, `<`, `>`, `\`, `!` but a final `!important`, `expression(`, `javascript:` or `vbscript:`, and each `url(...)` must be a URL an image may load (no `data:`). Refused calls change nothing and count in `refused`. `AddStyle` writes the sheet into a `<style>` element, `SetStyle` one declaration into an element's `style` attribute |
-| `Mark`, `State`, `ScriptSafeJson` | `Page.Mark(element, component, key) -> bool`, `Page.State(parent, id, json) -> long`, `function ScriptSafeJson(string_view json) -> string` | the server's half of hydration (W12): a component's root marked (`data-okay-component`, `data-okay-key`) and the state a front end starts from as `<script type="application/json" id="...">`, with `<`, `>`, `&`, U+2028 and U+2029 written as JSON escapes so the text can never end the element. The browser's half (reading them, taking over the page) waits on W12 |
+| `Mark`, `State`, `ScriptSafeJson` | `Page.Mark(element, component, key) -> bool`, `Page.State(parent, id, json) -> long`, `function ScriptSafeJson(string_view json) -> string` | the server's half of hydration (W12): a component's root marked (`data-okay-component`, `data-okay-key`) and the state a front end starts from as `<script type="application/json" id="...">`, with `<`, `>`, `&`, U+2028 and U+2029 written as JSON escapes so the text can never end the element. The browser's half is `okay.web.hydrate` (wasm32) |
 | `AppendText`, `AppendAttr`, `Escape` | `function AppendText(ref string out, string_view s)`, `function AppendAttr(ref string out, string_view s)`, `function Escape(string_view s) -> string` | text escaped for between tags (`& < >` and U+00A0) or for a double-quoted attribute value (`& "` and U+00A0) |
 | `GoodTag`, `GoodAttrName`, `IsVoid`, `IsRawText`, `SafeUrl` | | the checks `Page` makes, for code that writes HTML itself |
 
@@ -3497,6 +3497,23 @@ web.Run()
 | `EventTarget`, `EventKey`, `PreventDefault` | `function EventTarget() -> Element`, `function EventKey() -> string`, `function PreventDefault()` | inside a handler of `On`: the element the event happened on (one handler on a list hears clicks on its items), a keyboard event's key (`"Enter"`; `""` otherwise), and stopping the browser's own action; outside a handler: no element, `""`, nothing |
 | `Log` | `function Log(string_view text)` | a line on the browser's console |
 | `Run` | `function Run()` | ends main here and leaves the program running for its handlers |
+
+### okay.web.hydrate
+
+File: `okayscript/okay/web/hydrate.okay`; `import okay.web.hydrate as hydrate`. **Experimental** (2026-12-12, branch
+`local/okayscript-web-6`): the browser's half of hydration (stage W12 of `docs/design/okayscript_web.md`), for
+`--target wasm32` only. A page made on the server with `okay.html` marks each component's root (`Page.Mark`) and puts
+its state in a JSON block (`Page.State`); the program reads the state, finds each root and attaches its handlers to the
+elements already there, so nothing is drawn again. Tested in headless Chromium (`okayscript/native/tests/wasm/hydrate/`:
+the page made by a native OkayScript program, hydrated by the same component module built for wasm32; the test checks
+that no element was added, removed or replaced and that clicks count on from the server's numbers).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `State` | `function State<T>(string_view id) -> T throws json.ReadError` | the state block `id` read into a `T` (okay.json); a missing block is a ReadError |
+| `Root` | `function Root(string_view component, string_view key) -> web.Element` | the root marked `data-okay-component`/`data-okay-key` (`Exists()` is false when there is none) |
+| `Selector`, `Inside` | `function Selector(component, key) -> string`, `function Inside(component, key, inner) -> string` | the root's attribute selector (`"` and `\` escaped as CSS strings need), and a descendant selector inside it, for `web.Find` |
+| `Done` | `function Done(web.Element root)` | the root marked `data-okay-hydrated="yes"` |
 
 ## okay.os.cmdline
 

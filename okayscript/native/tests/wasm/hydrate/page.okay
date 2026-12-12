@@ -1,0 +1,16 @@
+// The server's side of the hydration test: the page made with okay.html from a Board, each counter drawn by
+// counter_view.Render and marked, and the Board as the page's state block (Page.State). Prints the body.
+import counter_view as view
+import okay.html
+import okay.json
+
+view.Board board = view.Board { counters = List<view.Counter>() }
+board.counters.Push(view.Counter { key = string("a"), label = string("Apples </script> & <b>"), count = 5 })
+board.counters.Push(view.Counter { key = string("b\"q"), label = string("Pears"), count = 0 })
+html.Page p = html.Page()
+long body = p.Add(p.Root(), "body")
+foreach (c in board.counters) {
+    long _root = view.Render(ref p, body, c)
+}
+long _state = p.State(body, "okay-state", json.Write(board).AsStr())
+print(p.RenderNode(body))

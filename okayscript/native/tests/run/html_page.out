@@ -25,3 +25,19 @@ true
 -1
 -1
 refused 3
+body > main, .note[data-done="yes"]{color:#223344;font-family:"Noto Sans", sans-serif;--gap:4px;background:url(/img/paper.png) repeat;margin:0 auto !important;}
+
+true
+true
+false
+false
+false
+false
+false
+false
+false
+style refused 9
+false
+<!DOCTYPE html><html><head><style>body > main, .note[data-done="yes"]{color:#223344;font-family:"Noto Sans", sans-serif;--gap:4px;background:url(/img/paper.png) repeat;margin:0 auto !important;}
+</style></head><body><div style="padding: 2px; border: 1px solid &quot;x&quot;; " data-okay-component="note-card" data-okay-key="7"></div><script type="application/json" id="okay-state">{"title":"\u003c/script\u003e\u003cb\u003e\u0026\u2028","n":1}</script></body></html>
+page refused 1

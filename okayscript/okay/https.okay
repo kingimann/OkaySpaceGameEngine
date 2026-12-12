@@ -154,8 +154,9 @@ public function ConnectTls(string_view host, unsigned short port, long ms = 1000
 
 // The proxy URL to reach `host` through: HTTPS_PROXY (or https_proxy, which wins when both are set), unless NO_PROXY
 // (or no_proxy) names the host; "" for none. NO_PROXY is a comma-separated list: "*" (every host), a name (that host
-// and every name under it: "example.com" and ".example.com" both match "api.example.com"), or an address (that address
-// exactly); a ":port" after an entry is ignored, as are spaces around entries and case.
+// and every name under it: "example.com" and ".example.com" both match "api.example.com"), an address (that address
+// exactly), or an address block ("10.0.0.0/8", "fd00::/8": a host given as an address inside it); a ":port" after an
+// entry is ignored, as are spaces around entries and case.
 public function ProxyFor(string_view host) -> string {
     string proxy = string("")
     if (!os.Env("https_proxy", ref proxy) || proxy.Length() == 0) {
@@ -211,6 +212,19 @@ public function Bypassed(string_view host, string_view list) -> bool {
         string_view hv = h.AsStr()
         if (hv == e) {
             return true
+        }
+        // an address block (CIDR): the host, when it is an address, inside it
+        net.Address block = net.Address()
+        int bits = 0
+        if (net.ParsePrefix(e, ref block, ref bits)) {
+            try {
+                net.Address a = try net.ParseHost(hv, 0)
+                if (a.Within(block, bits)) {
+                    return true
+                }
+            } catch (net.NetError err) {
+            }
+            continue
         }
         if (hv.length > e.length && hv.ByteRange((hv.length - e.length), hv.length) == e && hv[hv.length - e.length - 1] == 46) {
             return true

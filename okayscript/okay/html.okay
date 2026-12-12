@@ -183,6 +183,61 @@ public struct Page {
         return n
     }
 
+    // A <style> element with `sheet`'s rules as the last child of `parent` (usually the <head>). Its number, or -1.
+    public function AddStyle(ref this, long parent, Style sheet) -> long {
+        long e = Add(parent, "style")
+        if (e >= 0 && !Text(e, sheet.Render().AsStr())) {
+            return -1
+        }
+        return e
+    }
+
+    // One CSS declaration added to `element`'s style attribute ("property: value; "), checked as Style.Set checks it.
+    // False when refused.
+    public function SetStyle(ref this, long element, string_view property, string_view value) -> bool {
+        if (!IsElement(element) || !GoodProperty(property) || !GoodCssValue(value)) {
+            refused++
+            return false
+        }
+        ref Node e = nodes.At(element as unsigned long)
+        for (unsigned long i = 0; i < e.attrNames.Length(); i++) {
+            if (text.ToLower(e.attrNames[i].AsStr()) == "style") {
+                e.attrValues[i].Append($"{property}: {value}; ".AsStr())
+                return true
+            }
+        }
+        e.attrNames.Push(string("style"))
+        e.attrValues.Push($"{property}: {value}; ")
+        return true
+    }
+
+    // The server's half of hydration (W12): `element` marked as the root of component `component` (an identifier) with
+    // `key` (any text), so a front end finds it again: data-okay-component and data-okay-key. False when refused.
+    public function Mark(ref this, long element, string_view component, string_view key) -> bool {
+        if (!GoodTag(component)) {
+            refused++
+            return false
+        }
+        return Set(element, "data-okay-component", component) && Set(element, "data-okay-key", key)
+    }
+
+    // The state a front end starts from, as JSON in a `<script type="application/json" id="id">` under `parent`, written
+    // so that it cannot end its element or be read as anything but data: '<', '>' and '&' as \u003c, \u003e and \u0026,
+    // and U+2028 and U+2029 as \u2028 and \u2029 (JSON allows these escapes in strings, and outside strings these
+    // characters are not in JSON at all). `json` must be JSON (okay.json's Write); the element's number, or -1.
+    public function State(ref this, long parent, string_view id, string_view json) -> long {
+        long e = Add(parent, "script")
+        if (e < 0) {
+            return -1
+        }
+        Set(e, "type", "application/json")
+        Set(e, "id", id)
+        if (!Text(e, ScriptSafeJson(json).AsStr())) {
+            return -1
+        }
+        return e
+    }
+
     // The page: "<!DOCTYPE html>" and the tree from <html>.
     public function Render(this) -> string {
         string out = string("<!DOCTYPE html>")
@@ -373,6 +428,199 @@ public function SafeUrl(string_view url, string_view tag, string_view attr) -> b
             return true   // a relative URL: no scheme
         }
         scheme.PushByte(l)
+    }
+    return true
+}
+
+// `json` with the characters that could end a <script> element or be read by an older parser as a line end written as
+// JSON escapes (Page.State).
+public function ScriptSafeJson(string_view json) -> string {
+    string out = string("")
+    unsigned long i = 0
+    while (i < json.length) {
+        unsigned char c = json[i]
+        if (c == 60) {
+            out.Append("\\u003c")
+        } else if (c == 62) {
+            out.Append("\\u003e")
+        } else if (c == 38) {
+            out.Append("\\u0026")
+        } else if (c == 0xE2 && i + 2 < json.length && json[i + 1] == 0x80 && (json[i + 2] == 0xA8 || json[i + 2] == 0xA9)) {
+            out.Append(if (json[i + 2] == 0xA8) "\\u2028" else "\\u2029")
+            i = i + 2
+        } else {
+            out.PushByte(c)
+        }
+        i++
+    }
+    return out
+}
+
+// ---- CSS as values (2026-12-12)
+
+// One rule of a Style: a selector and its declarations.
+struct StyleRule {
+    public string selector
+    public List<string> names
+    public List<string> values
+}
+
+// A style sheet built as values, as a Page is: rules with a selector each, declarations with a property and a value,
+// each checked so that text from outside cannot leave its place (end the rule or the <style> element, start another
+// rule, run script through an old browser's expression(), or load a javascript: URL). Refused calls do nothing and are
+// counted in `refused`. Written out by Render (Page.AddStyle puts it in a <style> element; Page.SetStyle writes one
+// declaration into an element's style attribute).
+// What is checked (CSS Syntax Module Level 3's tokens, kept to a safe part): a selector may hold no '{', '}', ';', '<',
+// '>' is allowed (the child combinator) but not "</", no '@', no '\' (escapes), no control character, and its quotes,
+// brackets and parentheses must be balanced; a property is a name of ASCII letters, digits and '-' (a custom property
+// "--name" too), and not `behavior` or `-moz-binding` (they load code in old browsers); a value has no ';', '{', '}',
+// '<', '>', '\', '!' but in "!important" at its end, or control character, balanced quotes and parentheses, no
+// expression( and no javascript: or vbscript:, and each url(...) must hold a URL SafeUrl takes for an image.
+public struct Style {
+    internal List<StyleRule> rules
+    public unsigned long refused
+
+    public constructor() {
+        rules = List<StyleRule>()
+        refused = 0
+    }
+
+    // A new rule for `selector`; its number, or -1 when the selector is refused.
+    public function Rule(ref this, string_view selector) -> long {
+        if (!GoodSelector(selector)) {
+            refused++
+            return -1
+        }
+        rules.Push(StyleRule { selector = string(selector), names = List<string>(), values = List<string>() })
+        return (rules.Length() - 1) as long
+    }
+
+    // `property: value` added to rule `rule`. False when refused.
+    public function Set(ref this, long rule, string_view property, string_view value) -> bool {
+        if (rule < 0 || (rule as unsigned long) >= rules.Length() || !GoodProperty(property) || !GoodCssValue(value)) {
+            refused++
+            return false
+        }
+        ref StyleRule r = rules.At(rule as unsigned long)
+        r.names.Push(string(property))
+        r.values.Push(string(value))
+        return true
+    }
+
+    // The sheet: "selector{property:value;...}" for each rule, one per line.
+    public function Render(this) -> string {
+        string out = string("")
+        foreach (r in rules) {
+            out.Append(r.selector.AsStr())
+            out.Append("{")
+            for (unsigned long i = 0; i < r.names.Length(); i++) {
+                out.Append(r.names[i].AsStr())
+                out.Append(":")
+                out.Append(r.values[i].AsStr())
+                out.Append(";")
+            }
+            out.Append("}\n")
+        }
+        return out
+    }
+}
+
+// Quotes, brackets and parentheses balanced in `s` (a quote's inside is not looked at but for its end), and no character
+// in `refused` outside quotes, no "</", no '\' or control character anywhere.
+function Balanced(string_view s, string_view refusedChars, bool brackets) -> bool {
+    int parens = 0
+    int squares = 0
+    unsigned char quote = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c < 32 || c == 127 || c == 92) {
+            return false
+        }
+        if (c == 60 && i + 1 < s.length && s[i + 1] == 47) {
+            return false   // "</": could end the <style> element
+        }
+        if (quote != 0) {
+            if (c == quote) {
+                quote = 0
+            }
+            continue
+        }
+        if (c == 34 || c == 39) {
+            quote = c
+            continue
+        }
+        if (refusedChars.Find(s.ByteRange(i, i + 1)) >= 0) {
+            return false
+        }
+        if (c == 40) {
+            parens++
+        } else if (c == 41) {
+            parens--
+        } else if (brackets && c == 91) {
+            squares++
+        } else if (brackets && c == 93) {
+            squares--
+        }
+        if (parens < 0 || squares < 0) {
+            return false
+        }
+    }
+    return quote == 0 && parens == 0 && squares == 0
+}
+
+// Whether `selector` may be a rule's selector (Style's rules).
+public function GoodSelector(string_view selector) -> bool {
+    return text.Trim(selector).length > 0 && Balanced(selector, "{};@<", true)
+}
+
+// Whether `property` may be a declaration's property (Style's rules).
+public function GoodProperty(string_view property) -> bool {
+    if (property.length == 0) {
+        return false
+    }
+    for (unsigned long i = 0; i < property.length; i++) {
+        unsigned char c = LowerAt(property, i)
+        if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45)) {
+            return false
+        }
+    }
+    string low = text.ToLower(property)
+    return low.AsStr() != "behavior" && low.AsStr() != "-moz-binding" && !(property[0] >= 48 && property[0] <= 57)
+}
+
+// Whether `value` may be a declaration's value (Style's rules).
+public function GoodCssValue(string_view value) -> bool {
+    string_view v = text.Trim(value)
+    string low = text.ToLower(v)
+    string_view l = low.AsStr()
+    // "!important" only at the end
+    if (l.EndsWith("!important")) {
+        l = l.ByteRange(0, l.length - 10)
+    }
+    if (l.length == 0 || !Balanced(l, "{};<>!@", false)) {
+        return false
+    }
+    if (l.Find("expression(") >= 0 || l.Find("javascript:") >= 0 || l.Find("vbscript:") >= 0) {
+        return false
+    }
+    // every url(...) must be a URL an image may load
+    long at = l.Find("url(")
+    while (at >= 0) {
+        unsigned long start = (at as unsigned long) + 4
+        long end = l.ByteRange(start, l.length).Find(")")
+        if (end < 0) {
+            return false
+        }
+        string_view inner = text.Trim(l.ByteRange(start, start + (end as unsigned long)))
+        if (inner.length >= 2 && (inner[0] == 34 || inner[0] == 39) && inner[inner.length - 1] == inner[0]) {
+            inner = inner.ByteRange(1, inner.length - 1)
+        }
+        if (!SafeUrl(inner, "img", "src") || inner.StartsWith("data:")) {
+            return false
+        }
+        unsigned long next = start + (end as unsigned long) + 1
+        long more = l.ByteRange(next, l.length).Find("url(")
+        at = if (more < 0) -1 else (next as long) + more
     }
     return true
 }

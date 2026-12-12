@@ -13924,3 +13924,124 @@ short).
 (special values, 1e-300, 1e300, past exp's range): every value agrees except `math.Sin(2.5)`, which is 1 ulp apart
 (natively 0.5984721441039564 from okay.math's own Sin, in the script 0.5984721441039565 from the C library the VM
 calls). A bit-for-bit match needs the VM to run okay.math's own algorithms; listed on L-46, not done.
+
+## 231. Queries in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-60 (work order step 9). `okayscript script` had none of the native query steps
+(`xs.Keep(..)` was "'Keep' isn't a method"), `foreach (i, x in xs.Indexed())` was a parse error, and `(0..5)` and
+`Iterate` could not start a query.
+
+**What changed.** `detail/Query.ipp` (new) runs a query in the script VM: a view step (Keep, Convert, Indexed, First,
+After, Reversed, Paired) gives a view, a map naming the source and the steps; a result step (Total, Combine, CountOf
+and Count, Any, All, FindFirst and Find, IndexOf, Smallest, Largest, SmallestBy, LargestBy, ToList, Sorted, SortedBy,
+Unique, Grouped, Joined) or a foreach walks it with a cursor that takes one item at a time through every step before
+reading the next. So the lambdas run in the native order and as often (First and the results that stop at a match stop
+reading; `xs.Convert(Loud).First(2).Total()` calls Loud three times on both sides). The sources are a List or array,
+text (its characters), a Map (a key and a value), a struct with Next() (walked on a copy, as natively), `(a..b)` and
+`Iterate(start, step)`. A lambda gets the item's values one each, or one tuple when it takes one; another count is
+OS2164. Results take the native types: counts and indexes `unsigned long`, FindFirst, Smallest and the rest a `T?`,
+Total the item type's zero plus the items. `foreach (a, b in x)` (a Map, or a query of two values or more per turn)
+unpacks each turn's tuple; a different count is OS2163. Only the typed number model has queries (the engine's VM keeps
+its own Where/Select).
+
+The reader refuses, as natively: a lambda of statements in a query step (OS2164), a view left at the end of an
+expression when its source is known (a List or Map variable, text, a range, Iterate, another step; OS2165), and
+`(a..b)` not followed by a query step (OS2161). The runtime refuses `Reversed()` after another step and a result of
+`Iterate` with no end (OS2165), and a step given the wrong count of arguments (OS2005).
+
+**Not done.** In a script a Map's key is text and a Map is walked in the order of that text (the VM Map, L-53), so an
+unsorted result over a Map can differ; a view kept in a variable whose source the reader does not know (a struct
+array, a call's result) is refused only when it is used. `Unique` compares item by item (natively a hash map).
+
+**Tests.** `both/agree/lib_queries` (every step, every source, the order the lambdas run in, empty Lists, -0.0);
+`both/refuse/query_view_kept`, `query_lambda_arity`, `query_map_lambda_arity`, `query_lambda_statements`,
+`query_reversed_not_first`, `query_foreach_names`, `query_range_kept`, `query_iterate_endless`,
+`query_step_arguments`.
+
+**Written from, and IP.** The native compiler's query rules (native/src/Check.cpp, round E6). **Possible IP
+conflicts:** none found.
+
+## 232. Events in scripts, the native form (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-65 (work order step 9). Natively an event is okay.core's `Event<F>`: `event Died(string_view
+who, int hit)`, `+=`, `-=`, `emit`, `Count()`, `Clear()`, `Subscribe(f)` (a number), `Cancel(n)`, `Unsubscribe(f)`, and
+handlers are functions or `own` lambdas. `okayscript script` read only `event Died` with no parameters ("write
+`function Died(...) -> event`" for the native form), had none of the methods, kept a top-level event's handlers in the
+runtime's own list, and read `own (n) => ..` as a parse error.
+
+**What changed.** The reader takes `event Name(T a, U b)` at the top level and in structs and classes, with OS2222 (a
+`ref` or `own` parameter) and OS2223 (a result) as natively. In the typed number model every event is one value that
+keeps its handlers and their numbers ("__subs", "__ids", "__last"; detail/Runtime.ipp's EventAdd, EventDrop,
+EventUnsubscribe), a top-level one too; `emit` with another count of arguments is OS2221. Count, Clear, Subscribe,
+Cancel and Unsubscribe are BasicRuntime::EventMethod, with okay.core's rules: numbers count from 1 per event, Cancel
+and Unsubscribe say whether one was there, `-=` and Unsubscribe take the most recently added equal handler, a handler
+removed while an emit runs is blanked and erased when the outermost emit ends. `own (..) => ..` makes a lambda whose
+closure boxes are copied when it is made (BasicRuntime::OwnedEnv), so a later change to a name it uses is not seen
+and its own changes stay in it, as natively.
+
+**Not done.** A handler's type checked against the event's (OS2002), the borrowing rule (OS2064), OS2224, and OS2112
+(a top-level variable used in a function, missing in scripts for every variable); `own` does not copy the top level's
+globals (the VM keeps them by name) and does not move a List (natively OS2059 after it).
+
+**Tests.** `both/agree/events_methods`, `events_own_handlers`; `both/refuse/event_emit_count`, `event_result`,
+`event_ref_param`, `event_emit_not_event`, `event_emit_no_call`. `run/events_basic` and `run/events_order` now give the
+native output under `okayscript script` too (checked by hand, not in a harness).
+
+**Written from, and IP.** Our own okay/core.okay Event and the native checker's event rules. **Possible IP
+conflicts:** none found.
+
+## 233. okay.async in scripts; an import before a type declaration (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-77 (work order step 9). The native async tests were run under `okayscript script`:
+`run/async_basic` and `async_tasks` already agreed; `async_errors` stopped at "call to undefined function
+'async.Delay'"; `async_files`, `async_net`, `async_process` are module files (programs only); `async_values` needs
+okay.sync (not in scripts).
+
+**What changed.**
+- `import okay.async` is a library module in `okayscript script` (StdlibModules.cpp InstallAsync): `Delay(ms)` is the
+  VM's delay task, `Offload()` a task that ends at once (one thread: no blocking pool to move to). The engine's VM
+  keeps its built-in `import okay.async` (nothing to load).
+- `await F(x) catch v` catches the awaited task's error, as natively; the VM had put the `catch` on the call, which
+  gives a task and never fails.
+- An `import okay.x` line followed by an enum, struct or class declaration was dropped: the reader took its words for
+  the declaration's modifiers (`import okay.math` + `struct P` read as `import okay.math struct P`), so `math.Abs`
+  was "undefined". Modifiers are now only the words on the declaration's own line.
+
+**Not done.** okay.async's file tasks, okay.sync, a worker pool (scripts run tasks on one thread, so output that
+depends on two tasks' timing can differ where timers are close), and refusing `await` at the top level (OS2202
+natively): the engine's scripts, the CLI cases and examples use it, so that is a separate migration.
+
+**Tests.** `both/agree/async_library` (Delay, Offload, Done, Wait, `await .. catch`, `try await`, typed errors through
+tasks, an import before an enum); `both/refuse/async_delay_arguments`.
+
+**Written from, and IP.** Our own okay/async.okay and the native checker's async rules. **Possible IP conflicts:**
+none found.
+
+## 234. Typed errors in scripts: `from` cases, one clause takes its own errors only (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-101 (work order step 9). The 21 native `run/err_*` programs (all but `err_thread`) were run
+under `okayscript script` with their `module` line taken out: 7 already gave the native output.
+
+**What changed.**
+- A case that takes another error, `Low(from Small s)`, had the type "from Small" in the script VM, so `throw
+  Wrapped.Low(e)` stopped with "expected from Small, found Small". The reader now takes the word after `from` as the
+  type (`err_several_catches` now agrees).
+- `catch (E e)` with one clause took every error in the script VM, the VM's own too (a call too deep, an unknown
+  function), and a `match` over E then failed with "no arm takes the value". In the typed model one clause of an enum of
+  the file now goes the way several do (design note 211): it takes E's errors only, and anything else goes on; an
+  error of the VM itself goes on as it was, with its own message and line (`__rethrow_error`).
+- `try F(x)` where F throws E, in code that throws W with a case `Case(from E e)`, passed E on unchanged in the
+  script VM (the wiki said "not in the script VM"). The reader now marks that call (CatchExpr with fromEnum and
+  fromCase), and the compiler wraps it: an E becomes W.Case(e) and is thrown on (`__error_from`); any other error
+  goes on as it was.
+
+**Not done (listed on L-101).** Recursion past the VM's 200 calls (`err_recursion` recurses 2,000 deep), `Box`, `ref`
+results, `okay.mem`, errors through generic functions and interfaces (`err_generic`, `err_interface`), the order of
+`defer` cleanups when an error passes (`err_cleanup`), OS2094 ("nothing in this `try` can fail with E"), `throw` as a
+value (`err_from`), a function type with `throws` (`err_func_value`), and `c < '0'` of an unsigned char
+(`err_catch_return`).
+
+**Tests.** `both/agree/err_from_clauses` (also `try F()` turned into the `from` case); `both/refuse/err_try_block_other_type` (OS2092 on both sides, already in
+the VM); a VM test in `test_errors.cpp` (a VM error passes a typed `catch`).
+
+**Written from, and IP.** The native checker's typed-error rules. **Possible IP conflicts:** none found.

@@ -126,6 +126,7 @@ function Answer(http.Request q) -> http.Response {
 
 function main() {
     print($"bypassed: {https.Bypassed("api.example.com", "example.com")} {https.Bypassed("api.example.com", " .Example.com:443 ")} {https.Bypassed("badexample.com", "example.com")} {https.Bypassed("10.0.0.1", "10.0.0.1,x")} {https.Bypassed("::1", "[::1]")} {https.Bypassed("any", "*")} {https.Bypassed("a.b", "")}")
+    print($"blocks: {https.Bypassed("10.1.2.3", "10.0.0.0/8")} {https.Bypassed("10.1.2.3", "11.0.0.0/8")} {https.Bypassed("fd00::5", "fd00::/8")} {https.Bypassed("[::1]", "::1/128")} {https.Bypassed("example.com", "10.0.0.0/8")} {https.Bypassed("192.168.1.130", "x, 192.168.1.128/25")} {https.Bypassed("192.168.1.127", "192.168.1.128/25")} {https.Bypassed("10.0.0.1", "10.0.0.0/40")}")
     tls.Server srv = tls.NewServer(Dir("server.pem").AsStr(), Dir("server.key").AsStr()) catch tls.Server()
     tls.ClientConfig cfg = tls.ClientConfig()
     cfg.caFile = Dir("ca.pem")

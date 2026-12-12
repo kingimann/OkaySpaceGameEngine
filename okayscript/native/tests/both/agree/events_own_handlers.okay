@@ -1,0 +1,37 @@
+// Events (L-65, design note 232): events of a struct and a class, `own` handlers that keep copies, two values.
+struct Counter {
+    public long seen
+    public event Changed(long v)
+    public function Bump(ref this) {
+        seen += 1
+        emit Changed(seen)
+    }
+}
+Counter c = Counter { seen = 0 }
+c.Changed += own (v) => print($"changed {v}")
+c.Bump()
+c.Bump()
+print(c.Changed.Count())
+function Twice(long v) {
+    print(v * 2)
+}
+c.Changed += Twice
+c.Changed += Twice
+print(c.Changed.Unsubscribe(Twice))
+c.Bump()
+print(c.Changed.Count())
+class Bus {
+    public event Moved(long n)
+}
+function Setup(Bus b) {
+    long base = 10
+    b.Moved += own (n) => print(base + n)
+    base = 50
+    b.Moved += own (n) => print(base + n)
+}
+Bus bus = Bus()
+Setup(bus)
+emit bus.Moved(1)
+event Tick(int n, string_view why)
+Tick += own (n, why) => print($"{why}: {n}")
+emit Tick(3, "go")

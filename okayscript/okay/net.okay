@@ -143,6 +143,25 @@ public struct Address : Equality, Hashing {
         a.port = p
         return a
     }
+    // Whether this address is in the block of `network` whose first `bits` bits are fixed (CIDR, RFC 4632 3.1 for IPv4,
+    // RFC 4291 2.3 for IPv6): the same family and the same first `bits` bits. The port and the zone are not compared.
+    public function Within(this, Address network, int bits) -> bool {
+        if (family != network.family || bits < 0 || bits > (if (family == 4) 32 else 128)) {
+            return false
+        }
+        int whole = bits / 8
+        for (int i = 0; i < whole; i++) {
+            if (bytes[i as unsigned long] != network.bytes[i as unsigned long]) {
+                return false
+            }
+        }
+        int rest = bits % 8
+        if (rest == 0) {
+            return true
+        }
+        unsigned char mask = ((255 << ((8 - rest) as unsigned int)) & 255) as unsigned char
+        return (bytes[whole as unsigned long] & mask) == (network.bytes[whole as unsigned long] & mask)
+    }
     // 127.0.0.0/8 or ::1.
     public function IsLoopback(this) -> bool {
         if (family == 4) {
@@ -469,6 +488,37 @@ public function ParseHost(string_view text, unsigned short port) -> Address thro
 }
 
 // An address with a port: "127.0.0.1:80" or "[::1]:80" (RFC 3986 3.2.2), the port 0 to 65535.
+// "10.0.0.0/8" or "fd00::/8" (CIDR: an address, '/', how many of its first bits are fixed) into `network` and `bits`.
+// False when it is not one (no '/', a bad address, or more bits than the address has).
+public function ParsePrefix(string_view text, ref Address network, ref int bits) -> bool {
+    long slash = text.Find("/")
+    if (slash <= 0) {
+        return false
+    }
+    string_view head = text.ByteRange(0, slash as unsigned long)
+    string_view tail = text.ByteRange((slash as unsigned long) + 1, text.length)
+    if (tail.length == 0 || tail.length > 3) {
+        return false
+    }
+    int n = 0
+    for (unsigned long i = 0; i < tail.length; i++) {
+        if (tail[i] < 48 || tail[i] > 57) {
+            return false
+        }
+        n = n * 10 + (tail[i] - 48) as int
+    }
+    try {
+        network = try ParseHost(head, 0)
+    } catch (NetError e) {
+        return false
+    }
+    if (n > (if (network.IsV4()) 32 else 128)) {
+        return false
+    }
+    bits = n
+    return true
+}
+
 public function ParseAddress(string_view text) -> Address throws NetError {
     long colon = -1
     for (unsigned long i = 0; i < text.length; i++) {

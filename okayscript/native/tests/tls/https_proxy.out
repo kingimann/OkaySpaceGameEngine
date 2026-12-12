@@ -1,4 +1,5 @@
 bypassed: true true false true true true false
+blocks: true false true true false true false false
 proxy for localhost: true
 through the proxy: 200 [secure /through]
 no credentials: the proxy refused the tunnel: 407

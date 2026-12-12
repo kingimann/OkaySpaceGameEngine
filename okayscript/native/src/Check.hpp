@@ -42,6 +42,7 @@ struct Type {
     // 16 bytes, `count` lanes of `elem`; indexed, copied and laid out like the array it is, with its own operators and
     // methods that work on all lanes at once.
     bool simd = false;
+    bool readOnly = false;       // Slice: `const T[]` (design note 210), whose items are only read
     // Array: `T[E]` (round E3, design note 67): one element per case of the plain enum E, indexed by E's values.
     const Type* indexEnum = nullptr;
     int structId = -1;           // Struct

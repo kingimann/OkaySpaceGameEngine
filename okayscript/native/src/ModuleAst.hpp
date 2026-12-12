@@ -41,6 +41,7 @@ struct TypeRef {
     std::unique_ptr<Expr> size;     // Array: the N, a constant expression
     std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<int>`); Func: parameters
     bool cFunc = false;  // Func written `extern "C" (T, U) => R`: a C function pointer (design note 41)
+    bool readOnly = false;  // Slice written `const T[]` (a parameter's type, design note 210): its items are only read
     std::unique_ptr<TypeRef> error;  // Func written `(T) => R throws E`: a function value whose call can fail (note 50)
     int line = 0;
     int col = 0;

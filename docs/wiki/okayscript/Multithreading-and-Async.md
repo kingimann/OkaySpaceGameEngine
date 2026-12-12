@@ -848,6 +848,15 @@ method of every type in the program that implements the interface), and the dest
 function it reaches run when they end (a struct's own, and those of what it holds: fields, List and Box items, every
 type that implements an interface it holds). `unsafe` code is trusted.
 
+A **constant array** (`const T[N] NAME = ..`) is not a data race: nothing changes it after the program starts, so any
+number of threads may read it (2026-12-12, design note 210). This is what lets the standard library run on threads:
+its tables (float printing and `ParseF64`, okay.math's Log, Exp, trigonometry, Erfc, LogGamma, Gamma, okay.json's
+number reading, okay.base64's decoding tables, okay.checksum's CRC-32 table) are constant arrays, lent to their helpers
+as read-only slices (`const T[]`), and okay.net's DNS query counter is `threadlocal`. `run/thread_stdlib_shared` parses
+and prints numbers (`ParseF64`, `ParseF64Status`), calls okay.math, reads and writes JSON, encodes and decodes Base64,
+takes a CRC-32 and looks up `localhost` on four threads at once (linux-x64; windows-x64 through the kernel32
+stand-ins, not on a real Windows PC).
+
 An interface value goes to another thread (spawn, a Channel, Shared, a lambda thread.Gather runs) only when every type
 in the program that implements the interface could go itself; otherwise the error names the type (OS2082, OS2083). A
 type the checker meets later (a generic struct's instance) is checked against those earlier uses.

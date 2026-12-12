@@ -1,0 +1,5 @@
+// `const` before a parameter type is for slices only (design note 210).
+function F(const long x) -> long {
+    return x
+}
+print(F(2))

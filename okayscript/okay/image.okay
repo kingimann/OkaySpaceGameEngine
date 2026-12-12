@@ -859,6 +859,11 @@ public function ReadTga(string_view d) -> Image throws ImageError {
     unsigned long height = h as unsigned long
     unsigned long total = width * height
     if (!rle && (p > n || (n - p) / bytes < total)) { throw ImageError.Invalid("TGA: the pixels are cut short") }
+    // a run-length packet is at least 1 + bytes long and gives at most 128 pixels: a file far too short for its size is
+    // refused before the image is made
+    if (rle && (p > n || (n - p) / (1 + bytes) < (total + 127) / 128)) {
+        throw ImageError.Invalid("TGA: the run-length data is cut short")
+    }
     Image img = Blank(w as int, h as int, channels)
     bool rightToLeft = (desc & 0x10) != 0
     bool topFirst = (desc & 0x20) != 0

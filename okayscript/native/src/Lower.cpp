@@ -4724,7 +4724,9 @@ private:
             return R(SymAddr(kArgsGlobal));
         }
         if (e.builtin == kTraceTable) {
-            if (opt_.objectFile) return I(0);  // no trace table in an object (core.okay's PanicSite checks)
+            // no trace table in an object (core.okay's PanicSite checks), nor yet in a wasm32 module (the failed check's
+            // own position is printed; the browser's own stack trace names the functions, from the module's name section)
+            if (opt_.objectFile || opt_.target == Target::Wasm32) return I(0);
             return R(SymAddr(okaycodegen::kTraceGlobal));
         }
         if (e.builtin >= kAddOverflows && e.builtin <= kDivOverflows) return IntOverflows(e);

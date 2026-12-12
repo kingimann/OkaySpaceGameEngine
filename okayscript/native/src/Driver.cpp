@@ -47,6 +47,7 @@
 #include "x64/linux_elf.hpp"
 #include "x64/listing.hpp"
 #include "x64/windows_pe.hpp"
+#include "wasm/module.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -441,6 +442,10 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
                                                po.pdbSourceDir[po.pdbSourceDir.size() - 2] == '\\')))
             po.pdbSourceDir.resize(po.pdbSourceDir.size() - 2);
         exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po, pdb);
+    } else if (o.target == Target::Wasm32) {
+        // a WebAssembly module for a browser (docs/design/okayscript_wasm.md); the loader is written beside it
+        okaycodegen::wasm::WasmOptions wo;
+        exe = okaycodegen::wasm::wasmModule(m, error, wo);
     } else {
         xo.entry = entrySymbol;
         exe = okaycodegen::x64::elfExecutable(m, error, xo);
@@ -477,8 +482,9 @@ bool WriteExecutable(const std::string& path, const std::vector<unsigned char>& 
 std::string DefaultOutput(const std::string& input, Target target) {
     std::string out = input;
     if (out.size() > 5 && out.compare(out.size() - 5, 5, ".okay") == 0) out.resize(out.size() - 5);
-    else if (target != Target::WindowsX64) out += ".out";
+    else if (target != Target::WindowsX64 && target != Target::Wasm32) out += ".out";
     if (target == Target::WindowsX64) out += ".exe";
+    if (target == Target::Wasm32) out += ".wasm";
     return out;
 }
 
@@ -655,6 +661,9 @@ int NativeMain(int argc, char** argv) {
     if (o.freestanding && (o.emitRuntime || o.sharedRuntime || o.panicHook))
         return Usage("--freestanding has no shared runtime or panic hook: the program sets its own panic handler "
                      "(SetPanicHandler)");
+    if (o.target == Target::Wasm32 && (o.emitObj || o.sharedRuntime || o.freestanding || o.panicHook))
+        return Usage("--target wasm32 writes a WebAssembly module and its JavaScript loader; --emit obj, --emit runtime, "
+                     "--shared-runtime, --freestanding and --panic-hook are not done for it yet");
     if ((o.command == "run" || o.command == "profile" || o.command == "debug") && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
                      TargetName(o.target) +
@@ -690,6 +699,19 @@ int NativeMain(int argc, char** argv) {
         if (!WriteExecutable(o.output, exe)) {
             std::cerr << "okayscript: can't write " << o.output << "\n";
             return 73;
+        }
+        if (o.target == Target::Wasm32 && o.output != "/dev/null") {
+            // the loader beside the module: prog.wasm, prog.js (an ES module: loadOkayScript, runOkayScript)
+            std::string js = o.output;
+            if (js.size() > 5 && js.compare(js.size() - 5, 5, ".wasm") == 0) js.resize(js.size() - 5);
+            js += ".js";
+            std::ofstream jf(js, std::ios::binary);
+            jf << WebLoaderSource();
+            jf.close();
+            if (!jf) {
+                std::cerr << "okayscript: can't write " << js << "\n";
+                return 73;
+            }
         }
         if (!pdb.empty()) {
             std::ofstream pf(o.pdbPath, std::ios::binary);

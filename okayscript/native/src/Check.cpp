@@ -7236,8 +7236,7 @@ private:
                 if (e.text == "None") return NoneValue(e, want);  // round E1 (X13)
                 if (e.text == "os" || e.text == "arch") {  // design note 157 (C-18): the build values as text
                     e.kind = ExprKind::Str;
-                    e.text = e.text == "os" ? (target == Target::WindowsX64 ? "windows" : "linux")
-                                            : (target == Target::LinuxArm64 ? "arm64" : "x64");
+                    e.text = e.text == "os" ? TargetOs(target) : TargetArch(target);
                     e.qual.clear();
                     return strT;
                 }

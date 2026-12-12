@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# The wasm32 target's test (docs/design/okayscript_wasm.md): the native compiler's own test programs built with
+# `okayscript build --target wasm32`, every module checked by our own validator (check_wasm), then all of them run in
+# the pre-installed headless Chromium (browser_run.js) and their output compared with what the native programs print.
+#   run_wasm.sh <okayscript> <check_wasm> [name-filter]
+# The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
+# is the wasm32 answer where the target shows, as build_values prints os and arch), and panic/ of both/ (exit 70, the
+# output without its "  at" lines = .out).
+# expect_fail.txt lists the programs that are known not to work on wasm32 yet, each with the reason (threads, files,
+# sockets, SIMD ...): they must still fail (a listed program that passes is reported, so the list only shrinks).
+# WASM_KEEP=<folder> keeps the modules and outputs there. Our own code.
+set -u
+OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+CHECK="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+FILTER="${3:-}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+TESTS="$(cd "$HERE/.." && pwd)"
+if [[ -n "${WASM_KEEP:-}" ]]; then W="$WASM_KEEP"; mkdir -p "$W"; else W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT; fi
+declare -A expectFail
+while read -r name _; do
+  [[ -z "$name" || "$name" == \#* ]] && continue
+  expectFail["$name"]=1
+done < "$HERE/expect_fail.txt"
+
+pass=0; fail=0; known=0; fixed=0
+progs=()        # module files to run
+declare -A kind expect wantCode
+add() {  # add <id> <source dir> <file> <expected output file> <expected code> <kind>
+  local id="$1" dir="$2" file="$3" out="$4" code="$5" k="$6"
+  [[ -n "$FILTER" && "$id" != *"$FILTER"* ]] && return
+  local flags=()
+  local base="${file%.okay}"
+  [[ -f "$dir/$base.flags" ]] && read -r -a flags < "$dir/$base.flags"
+  local mod="$W/${id//\//_}.wasm"
+  if ! (cd "$dir" && timeout 120 "$OK" build --target wasm32 "${flags[@]}" "$file" -o "$mod" > "$W/build.txt" 2>&1); then
+    result "$id" "build: $(grep -m1 -E 'error|wasm32|could not' "$W/build.txt" | cut -c1-200)"
+    return
+  fi
+  if ! "$CHECK" "$mod" > "$W/check.txt"; then
+    result "$id" "invalid module: $(cut -c1-200 "$W/check.txt")"
+    return
+  fi
+  progs+=("$mod"); kind["$mod"]="$k"; expect["$mod"]="$out"; wantCode["$mod"]="$code"; ids["$mod"]="$id"
+}
+declare -A ids errs
+result() {  # result <id> [why it failed]
+  local id="$1" why="${2:-}"
+  if [[ -z "$why" ]]; then
+    if [[ -n "${expectFail[$id]:-}" ]]; then echo "FIXED wasm $id (passes now: take it off expect_fail.txt)"; fixed=$((fixed + 1)); fail=$((fail + 1))
+    else pass=$((pass + 1)); fi
+  elif [[ -n "${expectFail[$id]:-}" ]]; then known=$((known + 1))
+  else echo "FAIL wasm $id: $why"; fail=$((fail + 1)); fi
+}
+
+for src in "$TESTS"/both/agree/*.okay; do
+  f="$(basename "$src")"; n="${f%.okay}"
+  out="$TESTS/both/agree/$n.out"; [[ -f "$out.wasm32" ]] && out="$out.wasm32"
+  add "agree/$n" "$TESTS/both/agree" "$f" "$out" 0 exact
+done
+for src in "$TESTS"/both/panic/*.okay; do
+  f="$(basename "$src")"; n="${f%.okay}"
+  add "bothpanic/$n" "$TESTS/both/panic" "$f" "$TESTS/both/panic/$n.out" 70 notrace
+done
+for src in "$TESTS"/run/*.okay "$TESTS"/run/*/main.okay; do
+  [[ -f "$src" ]] || continue
+  if [[ "$(basename "$src")" == main.okay ]]; then dir="$(dirname "$src")"; n="$(basename "$dir")"; f=main.okay; stem="$dir/main"
+  else dir="$TESTS"; f="run/$(basename "$src")"; n="$(basename "$src" .okay)"; stem="$TESTS/run/$n"; fi
+  if [[ -f "$stem.only" ]] && ! grep -qx wasm32 "$stem.only"; then continue; fi
+  if [[ -f "$stem.targets" ]] && ! grep -qx wasm32 "$stem.targets"; then continue; fi
+  out="$stem.out"; [[ -f "$stem.out.wasm32" ]] && out="$stem.out.wasm32"
+  [[ -f "$out" ]] || out=/dev/null
+  code=0; [[ -f "$stem.code" ]] && code="$(cat "$stem.code")"
+  errs["run/$n"]=/dev/null; [[ -f "$stem.err" ]] && errs["run/$n"]="$stem.err"
+  add "run/$n" "$dir" "$f" "$out" "$code" split
+done
+
+if (( ${#progs[@]} > 0 )); then
+  cp "$(dirname "${progs[0]}")/$(basename "${progs[0]}" .wasm).js" "$W/okay_loader.js"
+  if ! (cd "$W" && timeout 1200 node "$HERE/browser_run.js" "$W/okay_loader.js" "${progs[@]}" > "$W/browser.txt" 2>&1); then
+    echo "FAIL wasm: the browser run did not finish:"; head -n 20 "$W/browser.txt"
+    exit 1
+  fi
+fi
+for mod in "${progs[@]}"; do
+  id="${ids[$mod]}"
+  got="$(cat "$mod.code" 2>/dev/null)"
+  if [[ "$got" != "${wantCode[$mod]}" ]]; then
+    result "$id" "exit $got, want ${wantCode[$mod]}; output: $(head -c 300 "$mod.out" | tr '\n' '|')"
+    continue
+  fi
+  if [[ "${kind[$mod]}" == notrace ]]; then grep -v '^  at ' "$mod.out" > "$mod.cmp"
+  elif [[ "${kind[$mod]}" == split ]]; then
+    # run/: standard output is .out; standard error is .err (its "  at" lines left out on both sides: the wasm32 trace
+    # has only the failed check's own position) or empty
+    cp "$mod.stdout" "$mod.cmp"
+    if ! cmp -s <(grep -v '^  at ' "$mod.stderr") <(grep -v '^  at ' "${errs[$id]}"); then
+      result "$id" "standard error differs: $(diff <(grep -v '^  at ' "$mod.stderr") <(grep -v '^  at ' "${errs[$id]}") | head -n 4 | tr '\n' '|' | cut -c1-300)"
+      continue
+    fi
+  else cp "$mod.out" "$mod.cmp"; fi
+  if cmp -s "$mod.cmp" "${expect[$mod]}"; then result "$id"
+  else result "$id" "output differs: $(diff "$mod.cmp" "${expect[$mod]}" | head -n 4 | tr '\n' '|' | cut -c1-300)"; fi
+done
+echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"
+[[ "$fail" == 0 ]]

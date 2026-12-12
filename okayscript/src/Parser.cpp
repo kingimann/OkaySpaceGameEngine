@@ -52,6 +52,7 @@ public:
             m_aliasError = std::make_unique<ScriptError>(e);
         }
         m_scoped = detail::TypedNumbersOn();   // design note 144
+        m_importedModule = ParsingImportedModule();   // design note 237
         ScanEnums(); ScanInterfaces(); ScanUserClasses(); ScanGenerics();
         for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
             if (m_toks[i].type == Tok::Function && m_toks[i + 1].type == Tok::Ident) m_fnNames.insert(m_toks[i + 1].text);
@@ -1270,6 +1271,132 @@ public:
     // A module file (first line `module name`) is the native compiler's kind of file, with other rules (64-bit whole
     // numbers, static types): run as a script it would give wrong answers without a word, so it is refused at the
     // `module` line (the native compiler's own test, IsModuleSource: the first two tokens, on one line).
+    // ---- events' handlers, as natively (design note 237): each event's parameter types and each top-level function's
+    // type, spelled as written (`(int, string_view) => void`), read before the file is, so a handler can be checked
+    // where it is subscribed (OS2002), a lambda that borrows names cannot be one (OS2064), and an event is named by a
+    // name or a field (OS2224).
+    std::unordered_map<std::string, std::unordered_map<std::string, std::vector<std::string>>> m_eventTypes;   // owner -> event
+    std::set<std::string> m_eventNames;                                       // every event's name (a field's too)
+    std::unordered_map<std::string, std::string> m_fnTypes;                   // top-level function -> its type
+    // tokens [from, to) as written: a space only between two words (`unsigned int`, `List<int>`)
+    std::string SpellTokens(std::size_t from, std::size_t to) const {
+        std::string out;
+        for (std::size_t i = from; i < to; ++i) {
+            if (i > from && m_toks[i].type == Tok::Ident && m_toks[i - 1].type == Tok::Ident) out += ' ';
+            out += m_toks[i].type == Tok::Comma ? std::string(", ") : m_toks[i].text;
+        }
+        return out;
+    }
+    // The parameters' types of the list that opens at token `open` ('('); `close` gets its ')'. False when one cannot be
+    // spelled (a function type, a default value).
+    bool ParamTypesAt(std::size_t open, std::vector<std::string>& types, std::size_t& close) const {
+        int depth = 0;
+        std::size_t start = open + 1;
+        bool ok = true;
+        for (std::size_t i = open; m_toks[i].type != Tok::End; ++i) {
+            const Tok t = m_toks[i].type;
+            if (t == Tok::LParen || t == Tok::LBracket || t == Tok::Lt) { ++depth; continue; }
+            if ((t == Tok::RParen || t == Tok::RBracket || t == Tok::Gt) && --depth > 0) continue;
+            if (t == Tok::Assign || t == Tok::Arrow) ok = false;
+            if (depth == 1 && t == Tok::Comma) {
+                if (i > start + 1) types.push_back(ParamType(start, i)); else ok = false;
+                start = i + 1;
+            } else if (depth == 0) {
+                if (i > start + 1) types.push_back(ParamType(start, i)); else if (i > start) ok = false;
+                close = i;
+                return ok;
+            }
+        }
+        return false;
+    }
+    std::string ParamType(std::size_t from, std::size_t to) const {   // the tokens of `T name` without the name
+        while (from + 1 < to && m_toks[from].type == Tok::Ident && (m_toks[from].text == "ref" || m_toks[from].text == "own")) ++from;
+        return SpellTokens(from, to - 1);
+    }
+    void ScanEventTypes() {
+        if (!m_scoped) return;
+        std::vector<std::string> owners;   // the type (or "") each open '{' belongs to
+        std::string pendingType;
+        for (std::size_t i = 0; m_toks[i].type != Tok::End; ++i) {
+            const Token& t = m_toks[i];
+            if (t.type == Tok::LBrace) { owners.push_back(pendingType); pendingType.clear(); continue; }
+            if (t.type == Tok::RBrace) { if (!owners.empty()) owners.pop_back(); continue; }
+            if ((t.type != Tok::Ident && t.type != Tok::Function) || m_toks[i + 1].type != Tok::Ident) continue;
+            if (t.text == "struct" || t.text == "class") { pendingType = m_toks[i + 1].text; continue; }
+            const bool atTop = owners.empty(), inType = owners.size() == 1 && !owners[0].empty();
+            if (t.text == "event" && (atTop || inType)) {
+                m_eventNames.insert(m_toks[i + 1].text);
+                std::vector<std::string> types;
+                std::size_t close = 0;
+                if (m_toks[i + 2].type == Tok::LParen && ParamTypesAt(i + 2, types, close))
+                    m_eventTypes[atTop ? std::string() : owners[0]][m_toks[i + 1].text] = types;
+            } else if (t.type == Tok::Function && atTop && m_toks[i + 2].type == Tok::LParen) {
+                std::vector<std::string> types;
+                std::size_t close = 0;
+                if (!ParamTypesAt(i + 2, types, close)) continue;
+                std::string result = "void";
+                std::size_t j = close + 1;
+                if (m_toks[j].type == Tok::ResultArrow) {
+                    std::size_t k = j + 1;
+                    while (m_toks[k].type != Tok::LBrace && m_toks[k].type != Tok::End && m_toks[k].line == m_toks[j].line) ++k;
+                    result = SpellTokens(j + 1, k);
+                    j = k;
+                }
+                if (m_toks[j].type == Tok::Ident && m_toks[j].text == "throws") continue;   // not checked here
+                std::string spelled = "(";
+                for (std::size_t q = 0; q < types.size(); ++q) spelled += (q ? ", " : "") + types[q];
+                m_fnTypes[m_toks[i + 1].text] = spelled + ") => " + result;
+            }
+        }
+    }
+    // The handler `value` given to an event with these parameter types (`E += value`, natively Check.cpp's events):
+    // a function of the file must have the event's type (OS2002); a lambda that is not `own` and uses names of the code
+    // around it borrows them, and an event keeps its handlers longer (OS2064).
+    void CheckHandler(const std::vector<std::string>* types, const Expr* value, const Token& at) const {
+        if (const auto* v = dynamic_cast<const VarExpr*>(value); v && types && !v->dotted && !SeenLine(v->n)) {
+            auto f = m_fnTypes.find(v->n);
+            if (f == m_fnTypes.end()) return;
+            std::string want = "(";
+            for (std::size_t q = 0; q < types->size(); ++q) want += (q ? ", " : "") + (*types)[q];
+            want += ") => void";
+            if (f->second != want)
+                throw ScriptError("error OS2002: expected " + want + ", found " + f->second, at.line, at.column);
+        }
+        if (const auto* l = dynamic_cast<const LambdaExpr*>(value); l && !l->owning) {
+            auto b = m_lambdaBorrowed.find(l);
+            if (b != m_lambdaBorrowed.end() && !b->second.empty())
+                throw ScriptError("error OS2064: this lambda borrows `" + b->second.front() + "`: it can only be passed to a "
+                                  "parameter or kept in a local variable, not kept longer (write `own (..) => ..` to keep "
+                                  "copies)", at.line, at.column);
+        }
+    }
+    // An event named through something that is no name or field (`Make().Opened`, `doors[0].Opened`): OS2224.
+    static bool NamesOrFields(const Expr* e) {
+        while (e) {
+            if (dynamic_cast<const VarExpr*>(e)) return true;
+            const auto* m = dynamic_cast<const MemberExpr*>(e);
+            if (!m) return false;
+            e = m->obj.get();
+        }
+        return false;
+    }
+    // ---- the names a lambda borrows (design note 237): a variable of the code around it that it reads or changes
+    struct LambdaBorrows { std::size_t body; std::vector<std::string> names; };
+    mutable std::vector<LambdaBorrows> m_borrowing;                                   // the lambdas being read
+    std::unordered_map<const Expr*, std::vector<std::string>> m_lambdaBorrowed;      // each lambda read: what it borrows
+    void NoteBorrow(const std::string& name) const {
+        for (std::size_t b = m_names.size(); b-- > 0;) {
+            bool here = false;
+            for (const auto& blk : m_names[b].blocks) if (blk.count(name)) { here = true; break; }
+            if (here) {
+                if (NameIsConst(name) > 0) return;   // a constant is no variable
+                for (LambdaBorrows& l : m_borrowing)
+                    if (l.body > b && std::find(l.names.begin(), l.names.end(), name) == l.names.end()) l.names.push_back(name);
+                return;
+            }
+            if (!m_names[b].lambda) return;
+        }
+    }
     void RefuseModuleFile() const {
         const Token& t = m_toks[0];
         if (t.type == Tok::Ident && t.text == "module" && m_toks[1].type == Tok::Ident && m_toks[1].line == t.line)
@@ -1279,6 +1406,7 @@ public:
 
     std::vector<StmtPtr> ParseProgram(std::unordered_map<std::string, FunctionDecl>& funcs) {
         RefuseModuleFile();
+        ScanEventTypes();
         if (m_aliasError) throw *m_aliasError;
         std::vector<StmtPtr> top;
         ParseMembers(top, funcs);
@@ -2088,11 +2216,15 @@ private:
         if (auto* c = dynamic_cast<CallExpr*>(e.get())) {
             for (const std::string& n : c->argNames)
                 if (!n.empty()) throw ScriptError("`emit` passes its arguments in order, without names", line, col);
+            NoteRead(c->name, line, col + 5);   // a top-level event raised in a function: OS2112 (design note 237)
             auto target = std::make_unique<VarExpr>(c->name);
             target->emitTarget = true;
             out->args.push_back(std::move(target));
             for (auto& a : c->args) out->args.push_back(std::move(a));
         } else if (auto* m = dynamic_cast<MethodCallExpr*>(e.get())) {
+            if (m_scoped && !NamesOrFields(m->obj.get()))   // `emit Make().Opened(1)` (design note 237)
+                throw ScriptError("error OS2224: `emit` raises an event named by a name or a field (`emit player.Died(5)`)",
+                                  line, col + 5);
             out->args.push_back(std::make_unique<MemberExpr>(std::move(m->obj), m->name, m->safe));
             for (auto& a : m->args) out->args.push_back(std::move(a));
         } else {
@@ -4034,6 +4166,15 @@ private:
         lam->line = Peek().line;
         lam->column = Peek().column;
         BodyScope names(*this, true);   // a lambda's names hide none around it (design note 144)
+        m_borrowing.push_back({m_names.size() - 1, {}});   // the names it borrows (design note 237)
+        struct PopBorrows {
+            ParserImpl& p;
+            LambdaExpr* lam;
+            ~PopBorrows() {
+                if (lam) p.m_lambdaBorrowed[lam] = std::move(p.m_borrowing.back().names);
+                p.m_borrowing.pop_back();
+            }
+        } popBorrows{*this, m_scoped ? lam.get() : nullptr};
         if (Check(Tok::Ident)) {
             DeclareName(Peek().text, Peek().line, Peek().column, true);
             lam->params.push_back(m_toks[m_pos++].text);
@@ -4207,6 +4348,32 @@ private:
             if (auto* var = dynamic_cast<VarExpr*>(left.get()))   // `x += 2.5` for a long x (design note 190)
                 if (const KnownTy target = KnownType(var); target.opt.empty() && target.kind != KChar && target.kind != KBool)
                     CheckValue(target.kind, value.get(), valueAt.line, valueAt.column);
+            if (m_scoped && t == Tok::PlusEq) {   // a handler subscribed to an event of the file (design note 237)
+                if (auto* var = dynamic_cast<VarExpr*>(left.get()); var && !var->dotted && m_eventNames.count(var->n)) {
+                    auto top = m_eventTypes[""].find(var->n);
+                    CheckHandler(top != m_eventTypes[""].end() ? &top->second : nullptr, value.get(), valueAt);
+                } else if (auto* mem = dynamic_cast<MemberExpr*>(left.get()); mem && m_eventNames.count(mem->name)) {
+                    if (!NamesOrFields(mem->obj.get()))
+                        throw ScriptError("error OS2224: subscribe to an event through a name or a field (`player.Died += f`)",
+                                          targetAt.line, targetAt.column);
+                    const KnownTy o = KnownType(mem->obj.get());
+                    const std::vector<std::string>* types = nullptr;
+                    if (auto c = m_eventTypes.find(o.cls); !o.cls.empty() && c != m_eventTypes.end())
+                        if (auto e = c->second.find(mem->name); e != c->second.end()) types = &e->second;
+                    CheckHandler(types, value.get(), valueAt);
+                } else if (auto* dv = dynamic_cast<VarExpr*>(left.get()); dv && dv->dotted) {
+                    const std::size_t dot = dv->n.rfind('.');
+                    if (m_eventNames.count(dv->n.substr(dot + 1))) {
+                        VarExpr base(dv->n.substr(0, dot));
+                        base.dotted = base.n.find('.') != std::string::npos;
+                        const KnownTy o = KnownType(&base);
+                        const std::vector<std::string>* types = nullptr;
+                        if (auto c = m_eventTypes.find(o.cls); !o.cls.empty() && c != m_eventTypes.end())
+                            if (auto e = c->second.find(dv->n.substr(dot + 1)); e != c->second.end()) types = &e->second;
+                        CheckHandler(types, value.get(), valueAt);
+                    }
+                }
+            }
             if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
                 std::string name = var->n;
                 // += / -= on a name may subscribe a function. A number still adds.
@@ -5915,6 +6082,7 @@ private:
     /// (OS2186), and a `ref string_view` parameter it uses may not be set again before it runs (OS2185).
     enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4, kReadOnlySlice = 8, kOwnedText = 16 };   // 8: design note 210; 16: a `string` (note 225)
     bool m_scoped = false;                   // the typed number model was on when the parser was made
+    bool m_importedModule = false;           // a file `import "file.okay"` loads: its variables are its functions' too
     std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
     std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too
     std::set<std::string> m_fnNames;         // every `function Name` of the file (a name read after a block)
@@ -6620,6 +6788,7 @@ private:
         if (!m_scoped || written.compare(0, 5, "this.") == 0) return;
         const std::size_t dot = written.find('.');
         const std::string name = dot == std::string::npos ? written : written.substr(0, dot);
+        if (!m_borrowing.empty() && !IsHiddenName(name) && name != "this") NoteBorrow(name);   // design note 237
         if (IsHiddenName(name) || name == "this" || SeenLine(name)) return;
         if (m_fnNames.count(name) || m_userClasses.count(name) || m_enums.count(name)) return;
         for (std::size_t b = m_names.size(); b-- > 0;) {
@@ -6645,6 +6814,16 @@ private:
                 (!first || r.line < first->line || (r.line == first->line && r.column < first->column)))
                 first = &r;
         if (first) throw ScriptError("error OS2001: unknown name `" + first->name + "`", first->line, first->column);
+        // a variable of the top-level code read or changed in a function: natively it is a local of the program's `main`,
+        // which no function sees (OS2112; design note 237). A `const`, a function, a type and an event's own handlers
+        // are not variables.
+        for (const FreeRead& r : m_freeReads)
+            if (!m_importedModule && top.blocks[0].count(r.name) && !m_fnNames.count(r.name) && !m_topConsts.count(r.name) &&
+                (!first || r.line < first->line || (r.line == first->line && r.column < first->column)))
+                first = &r;
+        if (first)
+            throw ScriptError("error OS2112: `" + first->name + "` is a variable of the program's top-level code; a function "
+                              "cannot use it: pass it as a parameter, or make it a `const`", first->line, first->column);
     }
 
     std::vector<Token> m_toks;
@@ -6937,6 +7116,10 @@ std::string ReadBuildFlag(const std::string& text, std::string& name, std::strin
     return std::string();
 }
 
+bool& ParsingImportedModule() {
+    thread_local bool on = false;
+    return on;
+}
 std::map<std::string, std::string>& NextProgramBuildFlags() {
     static std::map<std::string, std::string> flags;
     return flags;

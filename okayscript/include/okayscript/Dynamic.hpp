@@ -33,8 +33,8 @@ inline bool IsDynamic(const Value& v) {
 Value From(const Value& v);
 /// A null dynamic, an empty list, an empty map.
 Value Null();
-Value NewList();
-Value NewMap();
+Value EmptyList();
+Value EmptyMap();
 /// The value's JSON text, with no spaces (ToJson), added to `out`.
 void AppendJson(const Value& d, std::string& out);
 /// `a op b` with a dynamic on one side or both: + - * / % and the comparisons.

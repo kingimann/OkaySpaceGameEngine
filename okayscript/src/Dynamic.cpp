@@ -182,13 +182,13 @@ V Arithmetic(Tok op, const V& a, const V& b, const char* need) {
 V Copy(const V& d) {
     switch (KindOf(d)) {
         case kList: {
-            V out = NewList();
+            V out = EmptyList();
             auto to = Payload(out).AsArray();
             for (const V& x : *ListPart(d)) to->push_back(Copy(x));
             return out;
         }
         case kMap: {
-            V out = NewMap();
+            V out = EmptyMap();
             const MapParts from = MapPart(d), to = MapPart(out);
             for (const V& k : *from.keys) {
                 to.keys->push_back(k);
@@ -410,7 +410,7 @@ struct Reader {
     V Array() {
         Enter();
         ++at;
-        V list = NewList();
+        V list = EmptyList();
         auto items = Payload(list).AsArray();
         SkipSpace();
         if (at < s.size() && C(at) == ']') { ++at; --depth; return list; }
@@ -428,7 +428,7 @@ struct Reader {
     V Object() {
         Enter();
         ++at;
-        V map = NewMap();
+        V map = EmptyMap();
         const MapParts m = MapPart(map);
         SkipSpace();
         if (at < s.size() && C(at) == '}') { ++at; --depth; return map; }
@@ -488,8 +488,8 @@ V ParseJson(const std::string& s) {
 } // namespace
 
 Value Null() { return Box(kNull); }
-Value NewList() { return Box(kList, V::MakeArray()); }
-Value NewMap() {
+Value EmptyList() { return Box(kList, V::MakeArray()); }
+Value EmptyMap() {
     V d = Box(kMap, V::MakeMap());
     (*d.AsMap())["keys"] = V::MakeArray();
     return d;
@@ -790,8 +790,8 @@ void InstallDynamic(BasicInterpreter<Value>& in) {
         const auto& it = *(*m)["items"].AsArray();
         return V{"line " + it[0].AsString() + ", column " + it[1].AsString() + ": " + it[2].AsString()};
     };
-    b["DynamicList"] = [count](std::vector<V>& a) { count(a, 0, "DynamicList"); return dyn::NewList(); };
-    b["DynamicMap"] = [count](std::vector<V>& a) { count(a, 0, "DynamicMap"); return dyn::NewMap(); };
+    b["DynamicList"] = [count](std::vector<V>& a) { count(a, 0, "DynamicList"); return dyn::EmptyList(); };
+    b["DynamicMap"] = [count](std::vector<V>& a) { count(a, 0, "DynamicMap"); return dyn::EmptyMap(); };
     // `dynamic()` (null) and the parser's __dynamic(v): v where a dynamic is wanted (a declaration, a parameter, a field,
     // a `-> dynamic` result)
     b["dynamic"] = [count](std::vector<V>& a) { count(a, 0, "dynamic"); return dyn::Null(); };

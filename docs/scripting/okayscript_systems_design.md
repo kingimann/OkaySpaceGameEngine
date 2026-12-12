@@ -14167,3 +14167,43 @@ native output under `okayscript script` (with their `module` line and `LiveBlock
 
 **Written from, and IP.** Our own okay/dynamic.okay and okay/json.okay, and RFC 8259 (JSON text) and the Unicode
 standard's table 3-7 (well-formed UTF-8). **Possible IP conflicts:** none found.
+
+## 237. Events' handlers checked in scripts; a function cannot use a top-level variable in `okayscript script` (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-65, S-79, M-38, U-9 (work order step 9; design note 232 left these out). Natively a handler
+is a value of the event's function type, an event keeps it longer than the code that subscribes it, and a program file's
+top-level variables are its generated `main`'s locals, so no function sees them (OS2112). `okayscript script` ran all
+of these: `Tick += Show` with `Show(string_view s)` failed only when the event was raised, a lambda that changed a
+top-level variable was kept, `emit Make().Opened(1)` raised the event of a copy, and functions read and changed the
+top level's variables as globals.
+
+**What changed (Parser.cpp, while the file is read; only in the typed number model).**
+- Before the file is read, each event's parameter types (top-level and in a struct or class) and each top-level
+  function's type are spelled as written (`(int, string_view) => void`; ScanEventTypes). At `E += f` with a known event,
+  a function of the file of another type is OS2002 with the native words ("expected (int) => void, found (string_view)
+  => void"; a function with a result is another type too). A field's event is found through the type the reader knows
+  of its object.
+- A lambda records the variables of the code around it that it reads or changes (NoteRead, NoteBorrow; a `const` is
+  no variable). Given to an event's `+=` without `own`, a lambda that borrows one is OS2064 with the native words.
+- An event named through a call or an item (`emit Make().Opened(1)`, `doors[0].Opened += f`) is OS2224.
+- A function (or a lambda in one) that reads or changes a variable of the top-level code is OS2112, the earliest such
+  use in the file, as natively. A file an `import "file.okay"` loads is not a program's top level: its variables stay
+  its functions' (natively a module's variables), so Import marks its parse (ParsingImportedModule). This settles
+  design note 191's question for `okayscript script` only; the engine's rules keep globals, which game scripts use.
+- `tests/okayscript_cli/async_events.okay` used top-level variables in functions: its handlers are now top-level
+  lambdas (and its top level waits with `t.Wait()`, design note 238); its output is unchanged.
+
+**Not checked in scripts yet.** A typed lambda's parameter types against the event's; a borrowing lambda held in a
+variable and then subscribed (natively OS2064 too); a method as a handler.
+
+**Speed.** Reading only: one pass over the tokens for the event and function types, and a scope walk per name a lambda
+reads. Running is unchanged.
+
+**Tests.** `both/refuse/event_handler_type`, `event_handler_result`, `event_borrowing_handler`, `event_emit_call_place`,
+`event_subscribe_item_place`, `toplevel_variable_in_function`, `toplevel_event_in_function`; `both/agree/
+event_handlers_checked` (a function of the event's type, a field's event, an `own` lambda, a lambda that uses only its own
+names and a constant). The CLI cases (`tests/okayscript_cli`, run with the native build's okayscript) fail the same 6 as
+before the change and no more.
+
+**Written from, and IP.** The native checker's event and top-level rules (okayscript/native/src/Check.cpp). **Possible IP
+conflicts:** none found.

@@ -93,7 +93,7 @@ and changing that is the owner's decision. Where the two ways still differ:
 | `1.0 / 0.0` | `inf` | `inf` | `0` |
 | `print(0.1 + 0.2)` | `0.30000000000000004` | `0.30000000000000004` | `0.3` |
 | mixing types (`int` with `unsigned int`, an `int` variable with a `double`) | refused while compiling (OS2012) | not checked yet: the wider type or a double | floats |
-| a top-level variable | a local variable of the program; functions cannot see it (OS2112) | a global; every function sees it | a global |
+| a top-level variable | a local variable of the program; functions cannot see it (OS2112) | the same since 2026-12-12 (OS2112 while reading, design note 237); a file `import "file.okay"` loads keeps its variables for its functions | a global; every function sees it |
 | a name nobody declared | refused while compiling (OS2001) | an error with its line and column | reads as `0` (null) |
 | `a[99]` outside a list | a panic: index out of range | reads as `0` | reads as `0` |
 | `"HP " + 3` | refused: `+` does not join text; write `$"HP {3}"` | `"HP 3"` | `"HP 3"` |

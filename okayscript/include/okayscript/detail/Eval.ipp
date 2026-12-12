@@ -932,6 +932,11 @@ template <class V> V BasicRuntime<V>::Import(const std::string& path, int line, 
     modules->byId.push_back(&r);
     mod->prog = std::make_unique<Program>();
     try {
+        struct ModuleParse {   // its top-level variables are its own functions' (design note 237)
+            bool saved = ParsingImportedModule();
+            ModuleParse() { ParsingImportedModule() = true; }
+            ~ModuleParse() { ParsingImportedModule() = saved; }
+        } moduleParse;
         LoadProgram(source, *mod->prog);   // a module may be source or a bytecode file
     } catch (const ScriptError& e) {
         modules->byId.back() = nullptr;

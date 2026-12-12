@@ -1,0 +1,84 @@
+## okay.db.postgres
+
+File: `okayscript/okay/db/postgres.okay`; `import okay.db.postgres as pg` (with `import okay.db`). **Implemented** on
+linux-x64, linux-arm64 and windows-x64 (Windows checked through the stand-ins and a built `.exe`, not yet run on a real
+Windows PC). Not merged yet. A PostgreSQL client, the driver `pg.Client : db.Driver`, over `okay.net`'s TCP; written
+from PostgreSQL's documentation, chapter "Frontend/Backend Protocol" (protocol 3.0). Not in the script VM. Tested
+against a pretend server in `tests/run/db_postgres_protocol.okay` and against a real PostgreSQL 16 server by
+`tests/db/live_postgres.sh`.
+
+```text
+var c = db.Open(try pg.Connect(o))          // o: pg.Options; or pg.ConnectUrl("postgres://ann:pw@127.0.0.1:5432/game")
+db.Result r = try c.Query("SELECT id, name FROM players WHERE score > ?", db.Args().Real(10.0))
+long id = (try c.Query("INSERT INTO players (name) VALUES (?) RETURNING id", db.Args().Text(name))).lastId
+```
+
+`pg.Connect` gives the driver and `db.Open` wraps it in a `db.Connection<pg.Client>` (a function signature that names
+`db.Connection<pg.Client>` is refused today, OS2062, because the compiler checks constraints in signatures before it
+reads structs' interfaces; generic code takes `ref db.Connection<D>` with `<D: db.Driver>`).
+
+**Values are never put into the SQL text.** A statement with values goes through the extended query protocol: Parse
+(the text), Bind (the values, apart), Describe, Execute, Sync. Int and Real are sent as decimal text (`NaN`,
+`Infinity`, `-Infinity` for those doubles), Text as it is, Blob as binary bytes typed `bytea`, Null as NULL; the
+other parameters' types are left to the server, which works them out from where each `$n` stands (`SELECT ?` alone
+gives text). A statement with no values goes as one Query message, so several statements separated by `;` are allowed
+there (`Script`); the result is the last one's.
+
+**`?` and `$n` marks.** Write `?` as for every okay.db driver; they become `$1`, `$2`... (`db.NumberMarks`) outside quotes
+and comments. A statement that already has PostgreSQL's own `$n` marks is sent as written and takes as many values as
+its highest `$n` (`db.ParamCount`), so jsonb's `?`, `?|` and `?&` operators can be used: `SELECT doc ? $1`. A `?`
+inside dollar-quoted text (`$$...$$`) is taken as a mark: send such text without values.
+
+**Results.** Columns come as text and are read by their type: int2, int4, int8 and oid give Int (a number that does
+not fit a long gives Text); float4, float8 and numeric give Real (numeric rounded to the nearest double); bool gives
+Int 1 or 0; bytea gives Blob (the hex form, which the client asks for at start-up); every other type gives its text
+(dates, times, json, uuid, arrays); NULL gives Null. `affected` is the number in the command tag (INSERT, UPDATE,
+DELETE, SELECT, MERGE, FETCH, MOVE, COPY). **`lastId`**: PostgreSQL does not say which id an INSERT made: write
+`INSERT ... RETURNING id`, and `lastId` is the first column of the INSERT's last row; otherwise 0.
+
+**Errors.** An ErrorResponse gives `db.DbError.Constraint(code, message)` for SQLSTATE class 23 (unique, foreign key,
+not null, check) and `db.DbError.Query(code, message)` otherwise; the message has the server's detail in brackets. The
+client reads on to ReadyForQuery first, so the connection is ready for the next statement (in a failed transaction
+only ROLLBACK works, as in every PostgreSQL client). A start-up error is `Connect`; a message the protocol does not have
+is `Protocol`, after which the connection refuses every call. Notices are skipped.
+
+**Sign-in.** Trust and a clear-text password work. **MD5 and SCRAM-SHA-256 throw `Unsupported`**: they need hashing,
+which waits for the engine's crypto module (we do not write cryptography). No TLS for the same reason: use a server on
+the same machine or a trusted network. **Not done:** COPY (refused with `Unsupported`; the connection stays usable),
+LISTEN/NOTIFY (skipped), cancel requests (the key is kept), binary results.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Options` | `struct Options { host; port; user; database; password; application; connectTimeoutMs }`, `Options()` | `localhost`, 5432, a 10-second connect timeout; `database` empty: the user's name; `application` is `application_name` |
+| `Connect` | `function Connect(Options o) -> Client throws db.DbError` | a TCP connection and the start-up; `Connect` when the server cannot be reached or refuses |
+| `ConnectUrl` | `function ConnectUrl(string_view url) -> Client throws db.DbError` | the same from `postgres://user:password@host:port/database` (or `postgresql://`, `[v6]` hosts; percent-decoded; text after `?` not read) |
+| `ParseUrl` | `function ParseUrl(string_view url) -> Options throws db.DbError` | the Options an address gives |
+| `Start` | `function Start(own net.TcpStream s, Options o) -> Client throws db.DbError` | the start-up on a stream that is already connected |
+| `Client` | `.Execute`, `.Prepare`, `.Run`, `.Forget`, `.Close`, `.Kind()` (`db.Driver`), `.TransactionStatus() -> char`, `.ServerParameter(name) -> string`, `.BackendPid()`, `.BackendSecret()` | the driver; `TransactionStatus` is `'I'`, `'T'` or `'E'` (a failed transaction) as the last ReadyForQuery said. `Prepare` makes the server-side statement `okay_s<N>`; `Forget` closes it |
+| `Numbered` | `function Numbered(string_view sql) -> string` | the text as sent: `?` numbered, unless it has `$n` marks |
+| `ValueOf` | `function ValueOf(string_view text, unsigned long type) -> db.Value` | a column's text read by its type number |
+| `ErrorOf` | `function ErrorOf(string_view fields) -> db.DbError` | an ErrorResponse's fields as a `db.DbError` |
+
+`okay.db` gained for this driver: `db.Open<D: Driver>(own D d) -> Connection<D>`, `db.ParamCount(sql, dialect)` and
+`db.DollarMarks(sql)`; a Connection counts a PostgreSQL statement's parameters with `ParamCount`.
+
+```okayscript run
+module pg_url
+import okay.db
+import okay.db.postgres as pg
+
+function main() {
+    try {
+        pg.Options o = try pg.ParseUrl("postgres://ann:s%40cret@127.0.0.1:6543/game")
+        print($"{o.user} at {o.host}:{o.port}, database {o.database}")
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+    print(pg.Numbered("SELECT * FROM t WHERE a = ? AND b = '?'"))
+}
+```
+
+```output
+ann at 127.0.0.1:6543, database game
+SELECT * FROM t WHERE a = $1 AND b = '?'
+```

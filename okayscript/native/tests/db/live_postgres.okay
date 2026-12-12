@@ -1,0 +1,211 @@
+module live_postgres
+import okay.db
+import okay.db.postgres as pg
+import okay.os
+
+// okay.db.postgres against a real server (live_postgres.sh starts one and gives its port): types both ways, values as
+// data (never SQL), several statements, prepared statements, transactions and savepoints, errors (the connection stays
+// usable), $n marks, typed rows, clear-text passwords, SCRAM refused until the crypto module, an address.
+
+struct Player : db.Row {
+    public long id
+    public string name
+    public double? score
+}
+
+function Row(ref db.Result r, unsigned long i) -> string {
+    string line = string("")
+    for (unsigned long c = 0; c < r.rows[i].Length(); c++) {
+        if (c > 0) {
+            line.Append(" | ")
+        }
+        db.AppendShown(ref line, r.rows[i][c])
+    }
+    return line
+}
+
+function Show(ref db.Result r) {
+    string head = string("")
+    for (unsigned long c = 0; c < r.columns.Length(); c++) {
+        if (c > 0) {
+            head.Append(", ")
+        }
+        head.Append(r.columns[c].AsStr())
+    }
+    print($"  columns: {head}; {r.rows.Length()} rows, affected {r.affected}, lastId {r.lastId}")
+    for (unsigned long i = 0; i < r.rows.Length(); i++) {
+        print($"  {Row(ref r, i)}")
+    }
+}
+
+function Options(unsigned short port, string_view user, string_view password) -> pg.Options {
+    pg.Options o = pg.Options()
+    o.host = string("127.0.0.1")
+    o.port = port
+    o.user = string(user)
+    o.password = string(password)
+    o.database = string("postgres")
+    o.application = string("okay live test")
+    return o
+}
+
+function Main(unsigned short port) throws db.DbError {
+    var c = db.Open(try pg.Connect(Options(port, "postgres", "")))
+    print($"connected: {c.IsOpen()}, dialect postgres: {c.Dialect() == db.Dialect.Postgres}")
+
+    try c.Script("""
+        DROP TABLE IF EXISTS players;
+        CREATE TABLE players (id serial PRIMARY KEY, name text NOT NULL UNIQUE, score double precision, alive boolean,
+                              data bytea, big bigint, price numeric(10, 2), born date)
+        """)
+    db.Result r = try c.Query("INSERT INTO players (name, score, alive, data, big, price, born) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        db.Args().Text("Ann").Real(2.5).Bool(true).Blob("\x00\x01\xFFz").Int(9223372036854775807).Text("12.34").Text("2000-02-29"))
+    print("insert with RETURNING id:")
+    Show(ref r)
+    string evil = string("'; DROP TABLE players; --")
+    r = try c.Query("INSERT INTO players (name, score, alive, big) VALUES (?, ?, ?, ?) RETURNING id", db.Args().Text(evil.AsStr()).Null().Bool(false).Int(-9223372036854775807 - 1))
+    print($"the injection text went in as data: lastId {r.lastId}")
+    long n = try c.Execute("INSERT INTO players (name) VALUES (?), (?)", db.Args().Text("Cy").Text("Dee \u{1F600} é"))
+    print($"two rows inserted: {n}")
+
+    r = try c.Query("SELECT id, name, score, alive, data, big, price, born FROM players ORDER BY id")
+    print("all rows:")
+    Show(ref r)
+    r = try c.Query("SELECT name FROM players WHERE name = ?", db.Args().Text(evil.AsStr()))
+    print("found by the injection text:")
+    Show(ref r)
+
+    r = try c.Query("SELECT ?::float8 AS a, ?::float8 AS b, ?::float8 AS c, ?::bytea AS d, ? AS e", db.Args().Real(1.0 / 0.0).Real(-1.0 / 0.0).Real(0.1).Blob("").Text("plain"))
+    print("special doubles, an empty blob, an untyped text:")
+    Show(ref r)
+    r = try c.Query("SELECT 1::int2 AS a, 2::int4 AS b, 3::oid AS c, 1.5::float4 AS d, 'NaN'::numeric AS e, true AS f, NULL::int AS g, '{\"k\": 1}'::jsonb AS h")
+    print("types read from text:")
+    Show(ref r)
+
+    r = try c.Query("UPDATE players SET score = score + ? WHERE score IS NOT NULL", db.Args().Real(1.0))
+    print($"update: affected {r.affected}")
+    r = try c.Query("SELECT 1 AS one; SELECT 2 AS two, 'x' AS three")
+    print("two statements, the last one's result:")
+    Show(ref r)
+    r = try c.Query("")
+    print($"empty text: {r.columns.Length()} columns, {r.rows.Length()} rows")
+
+    // PostgreSQL's own $n marks are kept as written, so jsonb's ? operator can be used
+    print($"$n marks: {db.Show(try c.Scalar("SELECT $1::int + $2::int", db.Args().Int(40).Int(2)))}")
+    print($"jsonb ?: {db.Show(try c.Scalar("SELECT '{\"a\": 1}'::jsonb ? $1", db.Args().Text("a")))}")
+
+    // prepared statements
+    db.Statement s = try c.Prepare("SELECT name, score FROM players WHERE id = ?")
+    for (long id = 1; id <= 3; id++) {
+        db.Result one = try c.Run(s, db.Args().Int(id))
+        print($"run {id}: {Row(ref one, 0)}")
+    }
+    try c.Forget(s)
+    try {
+        try c.Run(s, db.Args().Int(1))
+    } catch (db.DbError e) {
+        print($"run after forget: {db.Describe(e)}")
+    }
+
+    // typed rows
+    List<Player> ps = try c.Rows<Player>("SELECT id, name, score FROM players WHERE id <= ? ORDER BY id", db.Args().Int(2))
+    foreach (p in ps) {
+        print($"player {p.id} {p.name} {p.score ?? -1.0}")
+    }
+
+    // transactions and savepoints
+    try c.Begin()
+    try c.Execute("INSERT INTO players (name) VALUES (?)", db.Args().Text("Eve"))
+    try c.Begin()
+    try c.Execute("INSERT INTO players (name) VALUES (?)", db.Args().Text("Fay"))
+    try c.Rollback()
+    try c.Commit()
+    print($"after a commit with an inner rollback: {db.Show(try c.Scalar("SELECT string_agg(name, ',' ORDER BY id) FROM players WHERE name IN ('Eve', 'Fay')"))}")
+    try c.Begin()
+    try c.Execute("DELETE FROM players")
+    try c.Rollback()
+    print($"rows after a rolled-back delete: {db.Show(try c.Scalar("SELECT count(*) FROM players"))}")
+
+    // errors, and the connection still works after each
+    try {
+        try c.Query("SELEC 1")
+    } catch (db.DbError e) {
+        print($"syntax: {db.Describe(e)}")
+    }
+    try {
+        try c.Query("INSERT INTO players (name) VALUES (?)", db.Args().Text("Ann"))
+    } catch (db.DbError e) {
+        print($"unique: {db.Describe(e)}")
+    }
+    try {
+        try c.Query("SELECT 1 / ?", db.Args().Int(0))
+    } catch (db.DbError e) {
+        print($"divide: {db.Describe(e)}")
+    }
+    try c.Begin()
+    try {
+        try c.Query("SELECT nope FROM players")
+    } catch (db.DbError e) {
+        print($"in a transaction: {db.Describe(e)}")
+    }
+    try {
+        try c.Query("SELECT 1")
+    } catch (db.DbError e) {
+        print($"after it: {db.Describe(e)}")
+    }
+    try c.Rollback()
+    print($"still usable: {db.Show(try c.Scalar("SELECT ? || ?", db.Args().Text("o").Text("k")))}")
+    try {
+        try c.Query("COPY players TO STDOUT")
+    } catch (db.DbError e) {
+        print($"copy: {db.Describe(e)}")
+    }
+    print($"usable after copy: {db.Show(try c.Scalar("SELECT 7"))}")
+
+    // users for the sign-in tests
+    try c.Script("DROP ROLE IF EXISTS okay_pw; DROP ROLE IF EXISTS okay_scram; CREATE ROLE okay_pw LOGIN PASSWORD 'pw secret'; CREATE ROLE okay_scram LOGIN PASSWORD 'pw'")
+    try c.Close()
+    try {
+        try c.Query("SELECT 1")
+    } catch (db.DbError e) {
+        print($"after close: {db.Describe(e)}")
+    }
+
+    var pw = db.Open(try pg.Connect(Options(port, "okay_pw", "pw secret")))
+    print($"clear-text password: {db.Show(try pw.Scalar("SELECT current_user"))}")
+    try pw.Close()
+    try {
+        var bad = db.Open(try pg.Connect(Options(port, "okay_pw", "wrong")))
+    } catch (db.DbError e) {
+        print($"wrong password: {db.Describe(e)}")
+    }
+    try {
+        var none = db.Open(try pg.Connect(Options(port, "okay_pw", "")))
+    } catch (db.DbError e) {
+        print($"no password: {db.Describe(e)}")
+    }
+    try {
+        var scram = db.Open(try pg.Connect(Options(port, "okay_scram", "pw")))
+    } catch (db.DbError e) {
+        print($"scram: {db.Describe(e)}")
+    }
+    var u = db.Open(try pg.ConnectUrl($"postgres://okay_pw:pw%20secret@127.0.0.1:{port}/postgres"))
+    print($"by address: {db.Show(try u.Scalar("SELECT current_database()"))}")
+    try u.Close()
+}
+
+function main() -> int {
+    List<string> args = os.Args()
+    long port = 0
+    if (args.Length() < 2 || !ParseI64(args[1].AsStr(), ref port)) {
+        print("usage: live_postgres <port>")
+        return 2
+    }
+    try {
+        try Main(port as unsigned short)
+    } catch (db.DbError e) {
+        print($"unexpected: {db.Describe(e)}")
+        return 1
+    }
+    return 0
+}

@@ -1,0 +1,579 @@
+module db_postgres_protocol
+import okay.db
+import okay.db.postgres as pg
+import okay.net
+
+// okay.db.postgres against a pretend server, in one thread so it runs the same on every target: the server's messages
+// (written here by hand from PostgreSQL's "Message Formats") are written into the socket before the client starts, so
+// the client finds each answer waiting, and what the client sent is read back at the end and printed message by
+// message. Checked: start-up with a clear-text password, the server's parameters and key, transaction status; the
+// simple query protocol with two statements and every type the driver reads; the extended protocol with values (Parse
+// with $n marks and bytea typed, Bind with text values and a binary blob, NULL, a value that looks like SQL); errors
+// (class 23 a constraint, others a query error) after which the connection is still in step; notices skipped;
+// prepared statements (Parse with a name, Bind, Close); transactions and savepoints through db.Connection; COPY
+// refused with CopyFail; MD5 and SCRAM refused until the crypto module; a fatal error at start-up; a message the
+// protocol does not have; the server closing the connection.
+
+// ---- the server's messages
+
+function Put16(ref string out, unsigned long v) {
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+function Put32(ref string out, unsigned long v) {
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+function PutZ(ref string out, string_view s) {
+    out.Append(s)
+    out.PushByte(0)
+}
+
+function Msg(ref string out, unsigned char kind, string_view body) {
+    out.PushByte(kind)
+    Put32(ref out, body.length + 4)
+    out.Append(body)
+}
+
+function Auth(ref string out, unsigned long code, string_view extra) {
+    string b = string("")
+    Put32(ref b, code)
+    b.Append(extra)
+    Msg(ref out, 'R', b.AsStr())
+}
+
+function Param(ref string out, string_view name, string_view value) {
+    string b = string("")
+    PutZ(ref b, name)
+    PutZ(ref b, value)
+    Msg(ref out, 'S', b.AsStr())
+}
+
+function Ready(ref string out, unsigned char status) {
+    string b = string("")
+    b.PushByte(status)
+    Msg(ref out, 'Z', b.AsStr())
+}
+
+function Done(ref string out, string_view tag) {
+    string b = string("")
+    PutZ(ref b, tag)
+    Msg(ref out, 'C', b.AsStr())
+}
+
+// A RowDescription: "name:oid" pairs.
+function Columns(ref string out, List<string> cols) {
+    string b = string("")
+    Put16(ref b, cols.Length())
+    foreach (c in cols) {
+        long colon = Find(c.AsStr(), ":")
+        PutZ(ref b, c.AsStr()[0..colon as unsigned long])
+        Put32(ref b, 0)  // table
+        Put16(ref b, 0)  // column number
+        long oid = 0
+        ParseI64(c.AsStr()[(colon as unsigned long) + 1..c.Length()], ref oid)
+        Put32(ref b, oid as unsigned long)
+        Put16(ref b, 65535)  // size -1
+        Put32(ref b, 4294967295)  // modifier -1
+        Put16(ref b, 0)  // text
+    }
+    Msg(ref out, 'T', b.AsStr())
+}
+
+// A DataRow; the value "<null>" is NULL.
+function Data(ref string out, List<string> values) {
+    string b = string("")
+    Put16(ref b, values.Length())
+    foreach (v in values) {
+        if (v.AsStr() == "<null>") {
+            Put32(ref b, 4294967295)
+        } else {
+            Put32(ref b, v.Length())
+            b.Append(v.AsStr())
+        }
+    }
+    Msg(ref out, 'D', b.AsStr())
+}
+
+function Error(ref string out, unsigned char kind, string_view severity, string_view code, string_view message, string_view detail) {
+    string b = string("")
+    b.PushByte('S')
+    PutZ(ref b, severity)
+    b.PushByte('C')
+    PutZ(ref b, code)
+    b.PushByte('M')
+    PutZ(ref b, message)
+    if (detail.length > 0) {
+        b.PushByte('D')
+        PutZ(ref b, detail)
+    }
+    b.PushByte(0)
+    Msg(ref out, kind, b.AsStr())
+}
+
+function Empty(ref string out, unsigned char kind) {
+    Msg(ref out, kind, "")
+}
+
+function L(string_view a) -> List<string> {
+    List<string> l = List<string>()
+    foreach (p in Split(a, ",")) {
+        l.Push(string(p))
+    }
+    return l
+}
+
+// ---- what the client sent, as lines
+
+function U16(string_view b, unsigned long at) -> unsigned long {
+    return ((b[at] as unsigned long) << 8) | (b[at + 1] as unsigned long)
+}
+
+function U32(string_view b, unsigned long at) -> unsigned long {
+    return ((b[at] as unsigned long) << 24) | ((b[at + 1] as unsigned long) << 16) | ((b[at + 2] as unsigned long) << 8) | (b[at + 3] as unsigned long)
+}
+
+// Text, with bytes that are not printable ASCII as \xHH.
+function Shown(ref string out, string_view s) {
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c >= 32 && c < 127) {
+            out.PushByte(c)
+        } else {
+            out.Append("\\x")
+            out.AppendHex(c as unsigned long, 2, false)
+        }
+    }
+}
+
+function Z(string_view b, ref unsigned long at, ref string out) {
+    unsigned long start = at
+    while (b[at] != 0) {
+        at++
+    }
+    out.Append("\"")
+    Shown(ref out, b.ByteRange(start, at))
+    out.Append("\"")
+    at++
+}
+
+function Decode(string_view all) {
+    unsigned long at = 0
+    // the startup message has no type byte
+    unsigned long length = U32(all, 0)
+    string line = $"  startup {U32(all, 4) >> 16}.{U32(all, 4) & 65535}"
+    unsigned long p = 8
+    while (all[p] != 0) {
+        line.Append(" ")
+        Z(all, ref p, ref line)
+    }
+    print(line)
+    at = length
+    while (at < all.length) {
+        unsigned char kind = all[at]
+        unsigned long size = U32(all, at + 1)
+        string_view b = all.ByteRange(at + 5, at + 1 + size)
+        at = at + 1 + size
+        string l = string("  ")
+        l.PushByte(kind)
+        unsigned long i = 0
+        if (kind == 'P') {
+            l.Append(" Parse ")
+            Z(b, ref i, ref l)
+            l.Append(" ")
+            Z(b, ref i, ref l)
+            unsigned long n = U16(b, i)
+            i = i + 2
+            l.Append(" types")
+            for (unsigned long k = 0; k < n; k++) {
+                l.Append($" {U32(b, i)}")
+                i = i + 4
+            }
+        } else if (kind == 'B') {
+            l.Append(" Bind ")
+            Z(b, ref i, ref l)
+            l.Append(" ")
+            Z(b, ref i, ref l)
+            unsigned long nf = U16(b, i)
+            i = i + 2
+            l.Append(" formats")
+            for (unsigned long k = 0; k < nf; k++) {
+                l.Append($" {U16(b, i)}")
+                i = i + 2
+            }
+            unsigned long nv = U16(b, i)
+            i = i + 2
+            l.Append(" values")
+            for (unsigned long k = 0; k < nv; k++) {
+                unsigned long vl = U32(b, i)
+                i = i + 4
+                if (vl == 4294967295) {
+                    l.Append(" NULL")
+                } else {
+                    l.Append(" [")
+                    Shown(ref l, b.ByteRange(i, i + vl))
+                    l.Append("]")
+                    i = i + vl
+                }
+            }
+            l.Append($" result formats {U16(b, i)}")
+        } else if (kind == 'D' || kind == 'C') {
+            l.Append(if (kind == 'D') " Describe " else " Close ")
+            l.PushByte(b[0])
+            l.Append(" ")
+            i = 1
+            Z(b, ref i, ref l)
+        } else if (kind == 'E') {
+            l.Append(" Execute ")
+            Z(b, ref i, ref l)
+            l.Append($" max {U32(b, i)}")
+        } else if (kind == 'S') {
+            l.Append(" Sync")
+        } else if (kind == 'X') {
+            l.Append(" Terminate")
+        } else if (kind == 'Q' || kind == 'p' || kind == 'f') {
+            l.Append(" ")
+            Z(b, ref i, ref l)
+        } else {
+            l.Append(" ?")
+        }
+        print(l)
+    }
+}
+
+// A client stream and the server's end of it, the server's messages already written.
+function Pair(ref net.TcpListener server, string_view answers, ref net.TcpStream client) -> net.TcpStream throws net.NetError {
+    client = try net.Connect(try server.LocalAddress())
+    net.TcpStream s = try server.Accept()
+    try s.Write(answers)
+    return s
+}
+
+// Everything the client sent, once it has closed its end.
+function Sent(ref net.TcpStream s) -> string throws net.NetError {
+    string all = string("")
+    while (try s.Read(ref all, 4096) > 0) {
+    }
+    return all
+}
+
+function ShowResult(ref db.Result r) {
+    string head = string("")
+    for (unsigned long c = 0; c < r.columns.Length(); c++) {
+        head.Append(" ")
+        head.Append(r.columns[c].AsStr())
+    }
+    print($"  columns:{head}; affected {r.affected}; lastId {r.lastId}")
+    for (unsigned long i = 0; i < r.rows.Length(); i++) {
+        string line = string("  row:")
+        for (unsigned long c = 0; c < r.rows[i].Length(); c++) {
+            line.Append(" ")
+            db.AppendShown(ref line, r.rows[i][c])
+        }
+        print(line)
+    }
+}
+
+function Opts(string_view password) -> pg.Options {
+    pg.Options o = pg.Options()
+    o.user = string("ann")
+    o.database = string("game")
+    o.password = string(password)
+    o.application = string("test")
+    return o
+}
+
+// ---- the sessions
+
+// The driver on its own: start-up, simple and extended queries, errors, status.
+function Driver(ref net.TcpListener server) throws net.NetError {
+    print("driver:")
+    string a = string("")
+    Auth(ref a, 3, "")  // AuthenticationCleartextPassword
+    Auth(ref a, 0, "")
+    Param(ref a, "server_version", "16.0")
+    Param(ref a, "client_encoding", "UTF8")
+    string key = string("")
+    Put32(ref key, 4242)
+    Put32(ref key, 2155971203)  // 0x80818283: bytes that are not UTF-8 (cut at any byte)
+    Msg(ref a, 'K', key.AsStr())
+    Error(ref a, 'N', "NOTICE", "00000", "hello", "")
+    Ready(ref a, 'I')
+    // two statements in one Query
+    Columns(ref a, L("a:23"))
+    Data(ref a, L("1"))
+    Done(ref a, "SELECT 1")
+    Columns(ref a, L("i:20,f:701,n:1700,b:16,y:17,t:25,s:21,o:26,r:700"))
+    Data(ref a, L("-5,2.5,12345678901234567890.5,t,\\x00ff41,<null>,7,4000000000,-Infinity"))
+    Data(ref a, L("9223372036854775807,NaN,NaN,f,\\x,h\u{E9},-32768,0,1e-3"))
+    Data(ref a, L("99999999999999999999,Infinity,not a number,t,raw,x,<null>,<null>,<null>"))
+    Done(ref a, "SELECT 3")
+    Ready(ref a, 'I')
+    // an INSERT with values and RETURNING
+    Empty(ref a, '1')
+    Empty(ref a, '2')
+    Columns(ref a, L("id:23"))
+    Data(ref a, L("41"))
+    Done(ref a, "INSERT 0 1")
+    Ready(ref a, 'I')
+    // a unique violation: the server skips to Sync
+    Empty(ref a, '1')
+    Empty(ref a, '2')
+    Error(ref a, 'E', "ERROR", "23505", "duplicate key value violates unique constraint \"t_pkey\"", "Key (id)=(1) already exists.")
+    Ready(ref a, 'I')
+    // an UPDATE with a notice in its answer
+    Empty(ref a, '1')
+    Empty(ref a, '2')
+    Empty(ref a, 'n')
+    Error(ref a, 'N', "WARNING", "01000", "careful", "")
+    Done(ref a, "UPDATE 3")
+    Ready(ref a, 'I')
+    // BEGIN; an error inside; the status says so
+    Done(ref a, "BEGIN")
+    Ready(ref a, 'T')
+    Error(ref a, 'E', "ERROR", "42P01", "relation \"nope\" does not exist", "")
+    Ready(ref a, 'E')
+    Done(ref a, "ROLLBACK")
+    Ready(ref a, 'I')
+    // an empty query
+    Empty(ref a, 'I')
+    Ready(ref a, 'I')
+    // COPY FROM STDIN: CopyInResponse (text, no columns); the client's CopyFail ends it with an error
+    string copy = string("")
+    copy.PushByte(0)
+    Put16(ref copy, 0)
+    Msg(ref a, 'G', copy.AsStr())
+    Error(ref a, 'E', "ERROR", "57014", "COPY from stdin failed", "")
+    Ready(ref a, 'I')
+
+    net.TcpStream client = net.TcpStream()
+    net.TcpStream s = try Pair(ref server, a.AsStr(), ref client)
+    try {
+        pg.Client c = try pg.Start(client, Opts("open sesame"))
+        print($"  started: pid {c.BackendPid()}, secret {c.BackendSecret().Length()} bytes, server_version {c.ServerParameter("server_version")}, status {c.TransactionStatus()}")
+        List<db.Value> none = List<db.Value>()
+        db.Result r = try c.Execute("SELECT 1 AS a; SELECT * FROM types", none)
+        ShowResult(ref r)
+        List<db.Value> vs = List<db.Value>()
+        vs.Push(db.Int(7))
+        vs.Push(db.Real(0.5))
+        vs.Push(db.Text("'; DROP TABLE t; --"))
+        vs.Push(db.Null())
+        vs.Push(db.Blob("\x00\x01'"))
+        vs.Push(db.Bool(true))
+        r = try c.Execute("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?) RETURNING id -- '?'", vs)
+        ShowResult(ref r)
+        List<db.Value> one = List<db.Value>()
+        one.Push(db.Int(1))
+        try {
+            r = try c.Execute("INSERT INTO t (id) VALUES ($1)", one)
+        } catch (db.DbError e) {
+            print($"  {db.Describe(e)}")
+        }
+        List<db.Value> two = List<db.Value>()
+        two.Push(db.Real(1.0 / 0.0))
+        two.Push(db.Real(0.0 / 0.0))
+        r = try c.Execute("UPDATE t SET x = ? WHERE y <> ?", two)
+        ShowResult(ref r)
+        r = try c.Execute("BEGIN", none)
+        print($"  after BEGIN: {c.TransactionStatus()}")
+        try {
+            r = try c.Execute("SELECT * FROM nope", none)
+        } catch (db.DbError e) {
+            print($"  {db.Describe(e)}; status {c.TransactionStatus()}")
+        }
+        r = try c.Execute("ROLLBACK", none)
+        print($"  after ROLLBACK: {c.TransactionStatus()}")
+        r = try c.Execute("", none)
+        print($"  empty: {r.columns.Length()} columns")
+        try {
+            r = try c.Execute("COPY t FROM STDIN", none)
+        } catch (db.DbError e) {
+            print($"  {db.Describe(e)}")
+        }
+        try c.Close()
+        try c.Close()
+    } catch (db.DbError e) {
+        print($"  unexpected: {db.Describe(e)}")
+    }
+    print("  sent:")
+    string sent = try Sent(ref s)
+    Decode(sent.AsStr())
+}
+
+// Through db.Connection: values from `?` marks, prepared statements, transactions with a savepoint, typed rows.
+struct Item : db.Row {
+    public long id
+    public string name
+    public double? price
+}
+
+function Connection(ref net.TcpListener server) throws net.NetError {
+    print("connection:")
+    string a = string("")
+    Auth(ref a, 0, "")  // trust
+    Ready(ref a, 'I')
+    // Prepare
+    Empty(ref a, '1')
+    Ready(ref a, 'I')
+    // two runs
+    for (long i = 0; i < 2; i++) {
+        Empty(ref a, '2')
+        Columns(ref a, L("id:23,name:1043,price:1700"))
+        Data(ref a, L(if (i == 0) "1,cup,2.50" else "2,mug,<null>"))
+        Done(ref a, "SELECT 1")
+        Ready(ref a, 'I')
+    }
+    // Forget
+    Empty(ref a, '3')
+    Ready(ref a, 'I')
+    // BEGIN, SAVEPOINT, an INSERT, ROLLBACK TO + RELEASE, COMMIT
+    Done(ref a, "BEGIN")
+    Ready(ref a, 'T')
+    Done(ref a, "SAVEPOINT")
+    Ready(ref a, 'T')
+    Empty(ref a, '1')
+    Empty(ref a, '2')
+    Empty(ref a, 'n')
+    Done(ref a, "INSERT 0 1")
+    Ready(ref a, 'T')
+    Done(ref a, "ROLLBACK")
+    Ready(ref a, 'T')
+    Done(ref a, "RELEASE")
+    Ready(ref a, 'T')
+    Done(ref a, "COMMIT")
+    Ready(ref a, 'I')
+    // typed rows
+    Empty(ref a, '1')
+    Empty(ref a, '2')
+    Columns(ref a, L("id:20,name:25,price:701"))
+    Data(ref a, L("1,cup,2.5"))
+    Data(ref a, L("2,mug,<null>"))
+    Done(ref a, "SELECT 2")
+    Ready(ref a, 'I')
+
+    net.TcpStream client = net.TcpStream()
+    net.TcpStream s = try Pair(ref server, a.AsStr(), ref client)
+    try {
+        var c = db.Open(try pg.Start(client, Opts("")))
+        db.Statement st = try c.Prepare("SELECT id, name, price FROM items WHERE id = ?")
+        for (long i = 1; i <= 2; i++) {
+            db.Result r = try c.Run(st, db.Args().Int(i))
+            ShowResult(ref r)
+        }
+        try c.Forget(st)
+        try c.Begin()
+        try c.Begin()
+        long n = try c.Execute("INSERT INTO items (name) VALUES (?)", db.Args().Text("bowl"))
+        print($"  inserted {n}, depth {c.Depth()}")
+        try c.Rollback()
+        try c.Commit()
+        List<Item> items = try c.Rows<Item>("SELECT id, name, price FROM items WHERE price IS NULL OR price < ?", db.Args().Real(3.0))
+        foreach (it in items) {
+            print($"  item {it.id} {it.name} {it.price ?? -1.0}")
+        }
+        try c.Close()
+        try {
+            try c.Query("SELECT 1")
+        } catch (db.DbError e) {
+            print($"  {db.Describe(e)}")
+        }
+    } catch (db.DbError e) {
+        print($"  unexpected: {db.Describe(e)}")
+    }
+    print("  sent:")
+    string sent = try Sent(ref s)
+    Decode(sent.AsStr())
+}
+
+// Start-ups that fail, and broken servers.
+function Failures(ref net.TcpListener server) throws net.NetError {
+    print("failures:")
+    List<string> answers = List<string>()
+    string md5 = string("")
+    Auth(ref md5, 5, "salt")
+    answers.Push(md5)
+    string sasl = string("")
+    Auth(ref sasl, 10, "SCRAM-SHA-256\x00\x00")
+    answers.Push(sasl)
+    string fatal = string("")
+    Error(ref fatal, 'E', "FATAL", "3D000", "database \"game\" does not exist", "")
+    answers.Push(fatal)
+    string nopw = string("")
+    Auth(ref nopw, 3, "")
+    answers.Push(nopw)
+    string gss = string("")
+    Auth(ref gss, 7, "")
+    answers.Push(gss)
+    foreach (ans in answers) {
+        net.TcpStream client = net.TcpStream()
+        net.TcpStream s = try Pair(ref server, ans.AsStr(), ref client)
+        try {
+            pg.Client c = try pg.Start(client, Opts(""))
+            print("  started?")
+        } catch (db.DbError e) {
+            print($"  {db.Describe(e)}")
+        }
+    }
+    // a message the protocol does not have, then nothing more is sent
+    string odd = string("")
+    Auth(ref odd, 0, "")
+    Ready(ref odd, 'I')
+    Empty(ref odd, '?')
+    net.TcpStream client = net.TcpStream()
+    net.TcpStream s = try Pair(ref server, odd.AsStr(), ref client)
+    try {
+        pg.Client c = try pg.Start(client, Opts(""))
+        List<db.Value> none = List<db.Value>()
+        try {
+            try c.Execute("SELECT 1", none)
+        } catch (db.DbError e) {
+            print($"  {db.Describe(e)}")
+        }
+        try {
+            try c.Execute("SELECT 1", none)
+        } catch (db.DbError e) {
+            print($"  {db.Describe(e)}")
+        }
+    } catch (db.DbError e) {
+        print($"  unexpected: {db.Describe(e)}")
+    }
+    // the server goes away in the middle of an answer
+    string cut = string("")
+    Auth(ref cut, 0, "")
+    Ready(ref cut, 'I')
+    Columns(ref cut, L("a:23"))
+    net.TcpStream client2 = net.TcpStream()
+    net.TcpStream s2 = try Pair(ref server, cut.AsStr(), ref client2)
+    try s2.ShutdownWrite()  // FIN after the messages: the client reads them, then the end
+    try {
+        pg.Client c = try pg.Start(client2, Opts(""))
+        List<db.Value> none = List<db.Value>()
+        try c.Execute("SELECT 1", none)
+    } catch (db.DbError e) {
+        print($"  {db.Describe(e)}")
+    }
+    try {
+        net.TcpStream client3 = net.TcpStream()
+        pg.Options o = Opts("")
+        o.user = string("")
+        pg.Client c = try pg.Start(client3, o)
+    } catch (db.DbError e) {
+        print($"  {db.Describe(e)}")
+    }
+}
+
+function main() {
+    try {
+        net.TcpListener server = try net.Listen(net.Loopback4(0))
+        try Driver(ref server)
+        try Connection(ref server)
+        try Failures(ref server)
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+}

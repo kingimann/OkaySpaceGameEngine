@@ -1,0 +1,30 @@
+// okay.time in a script as natively: Format, ParseIso, DateTime made by hand, Valid on bad dates, far years (L-11)
+import okay.time
+time.DateTime d = time.DateTime()
+d.year = 2024
+d.month = 2
+d.day = 29
+d.hour = 0
+d.minute = 5
+d.second = 9
+d.nanosecond = 7000000
+print(d.Format("%Y-%m-%d %H:%M:%S.%L %I %p %j %a %A %b %B %% %q end%"))
+print(d.Iso(), d.Valid(), d.Weekday(), d.DayOfYear())
+d.hour = 13
+print(d.Format("%I:%M %p"))
+d.day = 30
+print(d.Valid())
+d.year = -44
+d.day = 15
+d.month = 3
+print(d.Format("%Y/%m/%d"), d.Iso(), d.UnixSeconds())
+time.DateTime p = time.DateTime()
+foreach (t in ["2024-02-29T12:30:45Z", "2024-02-29T12:30:45.123456789Z", "2024-02-29T12:30:45+02:00", "2024-02-29", "2023-02-29T00:00:00Z", "nope", "2024-13-01T00:00:00Z", "1999-12-31T23:59:60Z", "2024-01-01T00:00:00.5-05:30"]) {
+    bool ok = time.ParseIso(t, ref p)
+    print($"{t}: {ok} {p.Iso()} {p.UnixSeconds()}")
+}
+var far = time.FromUnix(253402300799)
+print(far.Iso(), far.HttpDate())
+var neg = time.FromUnixNs(-1500000001)
+print(neg.Iso(), neg.nanosecond)
+print(time.DaysFromCivil(1, 1, 1), time.FromDays(-719162).Iso())

@@ -1,0 +1,142 @@
+module html_page
+import okay.html
+
+// okay.html: a page built as values and written out, with text from a user escaped and the unsafe things refused.
+// Expected output worked out by hand from the WHATWG HTML standard 13.3 (serialisation) and the WHATWG URL standard.
+
+function main() {
+    html.Page p = html.Page()
+    p.Set(p.Root(), "lang", "en")
+    long head = p.Add(p.Root(), "head")
+    long meta = p.Add(head, "meta")
+    p.Set(meta, "charset", "utf-8")
+    long title = p.Add(head, "title")
+    p.Text(title, "Notes & <more>")
+    long style = p.Add(head, "style")
+    p.Text(style, "p > b { color: red }")
+    long body = p.Add(p.Root(), "body")
+    long h = p.Add(body, "h1")
+    p.Text(h, "<script>alert(1)</script> \"quoted\" a\u{00A0}b")
+    long a = p.Add(body, "a")
+    p.Set(a, "href", "/notes?a=1&b=\"2\"")
+    p.Set(a, "title", "x' onmouseover='y")
+    p.Text(a, "open")
+    long img = p.Add(body, "img")
+    p.Set(img, "src", "data:image/png;base64,AAAA")
+    p.Set(img, "alt", "")
+    long input = p.Add(body, "input")
+    p.Flag(input, "disabled")
+    long custom = p.Add(body, "my-widget")
+    p.Set(custom, "data-id", "7")
+    print(p.Render())
+    print($"refused so far {p.refused}")
+
+    // refused: each changes nothing
+    print(p.Add(img, "span"))                                  // a child of a void element
+    print(p.Text(input, "x"))
+    print(p.Add(body, "a b"))                                  // a bad tag
+    print(p.Add(body, "1a"))
+    print(p.Set(a, "onclick", "steal()"))                     // an event handler
+    print(p.Set(a, "ONload", "x"))
+    print(p.Set(a, "x\"y", "1"))                              // a bad attribute name
+    print(p.Set(a, "href", "javascript:alert(1)"))            // a script URL
+    print(p.Set(a, "href", " JaVa\tScRiPt:alert(1)"))
+    print(p.Set(a, "href", "\u{0001}vbscript:x"))
+    print(p.Set(a, "href", "data:text/html,<b>"))            // data: only for media src
+    print(p.Text(style, "</STYLE><script>"))                  // raw text holding its end tag
+    print(p.Add(style, "b"))
+    print($"refused {p.refused}")
+
+    // allowed URLs
+    print(p.Set(a, "href", "https://example.com/a:b"))
+    print(p.Set(a, "href", "notes/1:2"))
+    print(p.Set(a, "href", "mailto:ada@example.com"))
+    print(p.RenderNode(a))
+    print(html.Escape("1 < 2 && 3 > 2").AsStr())
+
+    // templates and components (W4): a function adds its piece; a component built in a Page of its own is copied in
+    html.Page list = html.Page()
+    long ul = list.Add(list.Root(), "ul")
+    list.Set(ul, "class", "notes")
+    string_view[2] titles = ["first <note>", "second & last"]
+    foreach (t in titles) {
+        NoteItem(ref list, ul, t)
+    }
+    html.Page page = html.Page()
+    long main = page.Add(page.Root(), "body")
+    print(page.Insert(main, list, ul) > 0)
+    print(page.RenderNode(main))
+    long css = page.Add(page.Root(), "style")
+    print(page.Insert(css, list, ul))                           // an element under style: refused
+    long br = page.Add(main, "br")
+    print(page.Insert(br, list, ul))                            // under a void element: refused
+    print(page.Insert(main, list, 99))                          // no such node
+    print($"refused {page.refused}")
+
+    // CSS as values
+    html.Style sheet = html.Style()
+    long body2 = sheet.Rule("body > main, .note[data-done=\"yes\"]")
+    sheet.Set(body2, "color", "#223344")
+    sheet.Set(body2, "font-family", "\"Noto Sans\", sans-serif")
+    sheet.Set(body2, "--gap", "4px")
+    sheet.Set(body2, "background", "url(/img/paper.png) repeat")
+    sheet.Set(body2, "margin", "0 auto !important")
+    print(sheet.Render())
+    print(sheet.Rule("a{}b") < 0)                               // refused: braces
+    print(sheet.Rule("</style><script>") < 0)
+    print(sheet.Set(body2, "color", "red; background: blue"))   // a second declaration smuggled in
+    print(sheet.Set(body2, "width", "expression(alert(1))"))
+    print(sheet.Set(body2, "background", "url(javascript:alert(1))"))
+    print(sheet.Set(body2, "background", "url(\"data:image/svg+xml,<svg>\")"))
+    print(sheet.Set(body2, "behavior", "url(x.htc)"))
+    print(sheet.Set(body2, "content", "\"unclosed"))
+    print(sheet.Set(body2, "color", "red !important !important"))
+    print($"style refused {sheet.refused}")
+    html.Page styled = html.Page()
+    long head2 = styled.Add(styled.Root(), "head")
+    styled.AddStyle(head2, sheet)
+    long body3 = styled.Add(styled.Root(), "body")
+    long card = styled.Add(body3, "div")
+    styled.SetStyle(card, "padding", "2px")
+    styled.SetStyle(card, "border", "1px solid \"x\"")
+    print(styled.SetStyle(card, "color", "red;x:y"))
+    // the server's half of hydration: a component marked, its state as JSON that cannot end the script element
+    styled.Mark(card, "note-card", "7")
+    styled.State(body3, "okay-state", "{\"title\":\"</script><b>&\u{2028}\",\"n\":1}")
+    // reactive state: elements bound to fields of the state (the text, one attribute); bad names and event-handler or
+    // script-URL attributes refused (4 refusals)
+    long heading = styled.AddText(card, "h2", "t")
+    print(styled.Bind(heading, "title_2"))
+    long link = styled.Add(card, "a")
+    print(styled.BindAttribute(link, "href", "url"))
+    print(styled.Bind(heading, "2nd"))
+    print(styled.BindAttribute(link, "onclick", "url"))
+    print(styled.BindAttribute(link, "a:b", "url"))
+    print(styled.Bind(heading, "a b"))
+    print(html.AttrAllowed("a", "href", "javascript:alert(1)"))
+    print(html.AttrAllowed("a", "href", "/notes/7"))
+    print(styled.Render())
+    print($"page refused {styled.refused}")
+    // keyed lists (W12): a list's container marked (a bad name refused), and a page read back as hydrate.Build reads it
+    html.Page keyed = html.Page()
+    long kl = keyed.Add(keyed.Root(), "ul")
+    print(keyed.KeyedList(kl, "notes"))
+    print(keyed.KeyedList(kl, "no tes"))
+    long item = NoteItem(ref keyed, kl, "a&b")
+    keyed.Mark(item, "note", "3")
+    print(keyed.RenderNode(kl))
+    print($"refused {keyed.refused}, children of the list {keyed.Children(kl).Length()}, of a text node {keyed.Children(4).Length()}")
+    for (unsigned long i = 0; i < keyed.Attributes(item); i++) {
+        print($"{keyed.TagOf(item)} {keyed.AttributeName(item, i)}={keyed.AttributeValue(item, i)}")
+    }
+    long text = keyed.Children(keyed.Children(item)[0])[0]
+    print($"[{keyed.TagOf(text)}] [{keyed.TextOf(text)}] [{keyed.TextOf(item)}] [{keyed.AttributeName(item, 9)}] [{keyed.TagOf(99)}]")
+}
+
+// A template: one note as a list item with a link.
+function NoteItem(ref html.Page p, long list, string_view title) -> long {
+    long li = p.Add(list, "li")
+    long a = p.AddText(li, "a", title)
+    p.Set(a, "href", $"/notes/{title.length}".AsStr())
+    return li
+}

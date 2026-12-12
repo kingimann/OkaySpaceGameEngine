@@ -1,0 +1,131 @@
+module http_auth_session
+import okay.crypto
+import okay.http
+import okay.http.auth
+import okay.http.cookie
+import okay.http.router
+import okay.http.session
+import okay.text
+
+// okay.http.auth, okay.http.session and the router's Before and After steps, no network. Session ids and tokens come
+// from okay.crypto's secure random source, so only their shape is printed; passwords are Argon2id strings (libsodium).
+// Expected values worked out by hand (RFC 7617's example: "QWxhZGRpbjpvcGVuIHNlc2FtZQ==" is "Aladdin:open sesame").
+// Hosted on linux-x64 (okay.crypto loads libraries).
+
+struct Account : Copying {
+    public string name
+    public int level
+}
+
+function main() {
+    // credentials
+    http.Headers h = http.Headers()
+    h.Add("Authorization", "bearer   abc.DEF-123~_+/==")
+    print(auth.Bearer(h) ?? "none")
+    h.Set("Authorization", "Bearer a=b")
+    print(auth.Bearer(h) ?? "none")
+    h.Set("Authorization", "Bearer ")
+    print(auth.Bearer(h) ?? "none")
+    h.Set("Authorization", "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+    print(auth.Bearer(h) ?? "none")
+    string user = string("")
+    string pass = string("")
+    print($"{auth.Basic(h, ref user, ref pass)} {user.AsStr()} / {pass.AsStr()}")
+    h.Add("Authorization", "Bearer x")
+    print($"two fields: {auth.Basic(h, ref user, ref pass)}")
+    h.Set("Authorization", "Basic bm9jb2xvbg==")
+    print($"no colon: {auth.Basic(h, ref user, ref pass)}")
+    try {
+        http.Response c = try auth.Challenge("Bearer", "notes")
+        print($"{c.status} {c.headers.Get("WWW-Authenticate") ?? ""}")
+        http.Response bad = try auth.Challenge("Bearer", "a\"b")
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+
+    // secrets: tokens, constant-time comparison, passwords
+    try {
+        string t1 = try auth.NewToken()
+        string t2 = try auth.NewToken()
+        bool urlSafe = true
+        for (unsigned long k = 0; k < t1.Length(); k++) {
+            unsigned char b = t1.AsStr()[k]
+            if (!((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95)) {
+                urlSafe = false
+            }
+        }
+        print($"tokens: {t1.Length()} and {t2.Length()} characters, url-safe {urlSafe}, different {t1.AsStr() != t2.AsStr()}")
+        print($"16-byte token: {(try auth.NewToken(16)).Length()} characters")
+        string copy = string(t1.AsStr())
+        print($"same secret: {auth.SameSecret(copy.AsStr(), t1.AsStr())} {auth.SameSecret(t2.AsStr(), t1.AsStr())} {auth.SameSecret("", t1.AsStr())}")
+        string stored = try auth.HashPassword("correct horse battery staple")
+        print($"stored: starts {stored.AsStr()[0..10]} length over 90 {stored.Length() > 90}")
+        string again = try auth.HashPassword("correct horse battery staple")
+        print($"salted: the same password twice gives different strings: {stored.AsStr() != again.AsStr()}")
+        print($"right: {(try auth.CheckPassword(string(stored.AsStr()), "correct horse battery staple")) as int}")
+        print($"wrong: {(try auth.CheckPassword(string(stored.AsStr()), "correct horse battery stapler")) as int}")
+        print($"no account: {(try auth.CheckPassword(None, "anything")) as int}")
+        print($"empty: {(try auth.CheckPassword(string(stored.AsStr()), "")) as int}")
+        print($"damaged: {(try auth.CheckPassword(string("$argon2id$v=19$nonsense"), "x")) as int}")
+        try {
+            string none = try auth.HashPassword("")
+        } catch (crypto.CryptoError e) {
+            print($"empty password: {crypto.ErrorText(e)}")
+        }
+        try {
+            string none = try auth.HashPassword(text.Repeat("p", 4097).AsStr())
+        } catch (crypto.CryptoError e) {
+            print($"long password: {crypto.ErrorText(e)}")
+        }
+    } catch (crypto.CryptoError e) {
+        print($"crypto: {crypto.ErrorText(e)}")
+    }
+
+    // sessions: idle 1000 ms, at most 5000 ms in all, 2 at once
+    session.Store<Account> s = session.Store<Account>(1000, 5000, 2)
+    string ada = s.Create(Account { name = string("Ada"), level = 3 }, 0) ?? string("")
+    string bob = s.Create(Account { name = string("Bob"), level = 1 }, 0) ?? string("")
+    print($"ada: {ada.Length()} characters, bob: {bob.Length()}, different {ada.AsStr() != bob.AsStr()}")
+    print($"full: {s.Create(Account { name = string("Cy"), level = 1 }, 500) is None}")
+    print($"made-up id: {s.Get("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", 600) is None}")
+    Account a = s.Get(ada.AsStr(), 900) ?? Account { name = string("none"), level = 0 }
+    print($"ada at 900: {a.name.AsStr()} {a.level}")
+    print($"put: {s.Put(ada.AsStr(), Account { name = string("Ada"), level = 4 }, 1800)}")
+    print($"bob at 1800 (idle): {s.Get(bob.AsStr(), 1800) is None} count {s.Count()}")
+    string cy = s.Create(Account { name = string("Cy"), level = 1 }, 1800) ?? string("")
+    print($"cy now: {cy.Length() == session.kIdLength}")
+    for (long t = 2700; t <= 5400; t = t + 900) {
+        Account k = s.Get(ada.AsStr(), t) ?? Account { name = string("ended"), level = -1 }
+        print($"ada at {t}: {k.name.AsStr()} {k.level}")
+    }
+    string cy2 = s.Renew(cy.AsStr(), Account { name = string("Cy"), level = 2 }, 5500) ?? string("")
+    print($"renewed: old gone {s.Get(cy.AsStr(), 5500) is None}, new {(s.Get(cy2.AsStr(), 5500) ?? Account { name = string("none"), level = 0 }).level}")
+    print($"swept {s.Sweep(9000)} count {s.Count()} remove {s.Remove(cy2.AsStr())}")
+    try {
+        print((try cookieText("sid", "AAAAAAAAAAAAAAAAAAAAAAAA")).AsStr())
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+
+    // middleware: a Before step that wants a token, an After step that adds a header
+    router.Router r = router.Router()
+    r.Add("GET", "/me", (http.Request q, router.Params p) => http.NewResponse(200, "me"))
+    r.Before((http.Request q) => if (auth.Bearer(q.headers) is None) router.JsonError(401, "sign in first") else None)
+    r.After((http.Request q, http.Response given) => {
+        http.Headers more = http.Headers()
+        more.Add("X-Seen", $"{q.Path()} {given.status}".AsStr())
+        return more
+    })
+    http.Request q = http.NewRequest("GET", "/me")
+    http.Response no = r.Handle(q)
+    print($"{no.status} {no.body.AsStr()} {no.headers.Get("X-Seen") ?? ""}")
+    q.headers.Add("Authorization", "Bearer t0k3n")
+    http.Response yes = r.Handle(q)
+    print($"{yes.status} {yes.body.AsStr()} {yes.headers.Get("X-Seen") ?? ""}")
+}
+
+function cookieText(string_view name, string_view id) -> string throws http.HttpError {
+    http.Headers h = http.Headers()
+    try cookie.Add(ref h, session.Cookie(name, id, 1800000, true))
+    return string(h.Get("Set-Cookie") ?? "")
+}

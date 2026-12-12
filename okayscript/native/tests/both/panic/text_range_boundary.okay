@@ -1,0 +1,4 @@
+// A slice of text that ends inside a character stops, as natively (design note 223).
+string_view s = "h\u{e9}llo"
+print(s[0..1])
+print(s[0..2])

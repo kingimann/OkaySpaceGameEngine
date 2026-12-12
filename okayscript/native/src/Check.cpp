@@ -2813,7 +2813,9 @@ private:
                     Fail("OS2265", im.line, im.col,
                          "okay.web is the web page a program built with `--target wasm32` runs in; this build is for " +
                              std::string(TargetName(target)) + " (docs/design/okayscript_wasm.md)");
-        if (target == native::Target::WindowsX64 || P.objectMode || P.hosted) return;
+        // wasm32: okay.dylib's Open says there is nothing to load (okay/dylib.okay), so modules built on it (okay.crypto,
+        // okay.tls) can have wasm32 paths of their own
+        if (target == native::Target::WindowsX64 || target == native::Target::Wasm32 || P.objectMode || P.hosted) return;
         for (const ImportDecl& im : file.imports)
             if (im.path == "okay.dylib")
                 Fail("OS2040", im.line, im.col,
@@ -4718,11 +4720,19 @@ private:
         // wasm32: a string_view crosses to JavaScript as its address and length, which the loader turns into a
         // JavaScript string (and back)
         if (target == Target::Wasm32 && t->kind == Type::Kind::Str) return;
-        // wasm32: what crosses to JavaScript is one number each (the loader's wrapper gives it a JavaScript type)
-        if (target == Target::Wasm32 && (t->IsAggregate() || t->isClass))
+        // wasm32: a slice of numbers (`int[]`, `double[]`, `const unsigned char[]`...) crosses as its address and
+        // length too: the loader copies a JavaScript typed array (or array) into the program's heap for the call and the
+        // changed values back, and gives a JavaScript function a typed array
+        if (target == Target::Wasm32 && t->kind == Type::Kind::Slice && t->elem &&
+            (t->elem->kind == Type::Kind::Int || t->elem->kind == Type::Kind::Float || t->elem->kind == Type::Kind::Char))
+            return;
+        // wasm32: what crosses to JavaScript is one number each (the loader's wrapper gives it a JavaScript type), or a
+        // struct in C's layout (checked below), which travels by its address and is a JavaScript object to the page
+        if (target == Target::Wasm32 && ((t->IsAggregate() && t->kind != Type::Kind::Struct) || t->isClass))
             Fail("OS2264", line, col,
-                 "on wasm32 only numbers, bool, char, plain enums, pointers and string_view cross to JavaScript (" +
-                     t->name + " does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)");
+                 "on wasm32 only numbers, bool, char, plain enums, pointers, string_view, slices of numbers and structs of "
+                 "numbers cross to JavaScript (" + t->name + " does not); pass a ptr<T> and read the memory "
+                 "(docs/design/okayscript_wasm.md)");
         bool ok = CLayout(t, false);
         if (t->isClass)
             Fail("OS2041", line, col,
@@ -12961,19 +12971,12 @@ private:
     // between the steps and nothing is called through a function value, so a query costs what that loop costs; nothing
     // is allocated until a step that makes a List, a Map or a string (ToList, Sorted, Unique, Grouped, Joined). The
     // names are our own (owner default 4 of the expressiveness plan).
-    static bool QueryViewOp(const std::string& n) {
-        return n == "Keep" || n == "Convert" || n == "Indexed" || n == "First" || n == "After" || n == "Reversed" ||
-               n == "Paired";
-    }
+    static bool QueryViewOp(const std::string& n) { return okayscript::QueryViewStep(n); }  // one list with the VM
     // Design note 126: `Count` and `Find`, the names the script VM and the roadmap use, are CountOf and FindFirst.
     static std::string QueryOpName(const std::string& n) {
         return n == "Count" ? "CountOf" : n == "Find" ? "FindFirst" : n;
     }
-    static bool QueryResultOp(const std::string& n) {
-        return n == "Count" || n == "Find" || n == "Total" || n == "Combine" || n == "CountOf" || n == "Any" || n == "All" || n == "FindFirst" ||
-               n == "IndexOf" || n == "Smallest" || n == "Largest" || n == "SmallestBy" || n == "LargestBy" ||
-               n == "ToList" || n == "Sorted" || n == "SortedBy" || n == "Unique" || n == "Grouped" || n == "Joined";
-    }
+    static bool QueryResultOp(const std::string& n) { return okayscript::QueryResultStep(n); }
     struct QStep {
         std::string op;       // the step (QueryOpName: CountOf for `Count`)
         std::string written;  // the name as written

@@ -1,0 +1,25 @@
+115
+hi.txt size 5 packed 5 method 0 crc 3610a686 time 1980-01-01T00:00:00Z folder false utf8 false mode 0 [hello]
+damaged archive: CRC-32 mismatch
+damaged archive: a stored entry's two sizes differ
+not supported: an encrypted entry
+damaged archive: no end of central directory record
+damaged archive: the central directory is not where the end record says
+docs/ size 0 packed 0 method 0 crc 00000000 time 2023-11-14T22:13:20Z folder true utf8 false mode 16877 []
+docs/readme.txt size 400 packed smaller method 8 crc 98df5327 time 2023-11-14T22:13:20Z folder false utf8 false mode 33188 [400]
+docs/tiny.bin size 2 packed 2 method 0 crc 9e83486d time 1980-01-01T00:00:00Z folder false utf8 false mode 33188 [ab]
+café.txt size 10 packed 10 method 0 crc b0c44ecd time 2100-01-01T00:00:00Z folder false utf8 true mode 33188 [utf-8 name]
+true
+unsafe entry name "../out.txt"
+unsafe entry name "dir/"
+true
+larger than the limit of 65536 bytes
+504b0607
+504b050600000000ffffffff
+65535 f65534 40000
+1
+deep
+true
+larger than the limit of 3 bytes
+../a.t size 5 packed 5 method 0 crc 3610a686 time 1980-01-01T00:00:00Z folder false utf8 false mode 0 [hello]
+unsafe entry name "../a.t"

@@ -1795,7 +1795,8 @@ those statements are (`return` needs the function's result type, OS2002 or OS201
 
 ### Errors made from other errors: from cases
 
-Status: **Implemented** in the native compiler (all three targets), expressiveness round E1. Not in the script VM.
+Status: **Implemented** in the native compiler (all three targets), expressiveness round E1, and in `okayscript script`
+since 2026-12-12 (design note 234).
 
 A case of an error enum written `Case(from E e)` takes the error `E` of a `try` call: in a function (or a `try` block)
 whose error type is that enum, `try F()` where `F` throws `E` passes the error on as that case. A `from` case carries one

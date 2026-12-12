@@ -1,0 +1,10 @@
+module semaphore_copy_var
+import okay.sync
+
+// Design note 22.1: a Semaphore holds shared state other threads use, so `var b = a` moves it (a copy would be a
+// second semaphore with its own count); a is then moved.
+function main() {
+    sync.Semaphore a = sync.Semaphore(2)
+    var b = a
+    a.Acquire()
+}

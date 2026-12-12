@@ -5,6 +5,7 @@
 // nobody set reads as 0. A runtime error without a line gets the line of the statement running (Stamp).
 #include "okayscript/detail/Runtime.ipp"
 #include "okayscript/detail/Vm.ipp"
+#include "okayscript/detail/Query.ipp"
 #include "okayscript/Parser.hpp"
 #include "okayscript/BytecodeFile.hpp"
 #include <algorithm>
@@ -106,6 +107,9 @@ template <class V> V Arith(Tok op, const V& a, const V& b) {
             if (TypedBinary(op, a, b, out)) return out;
         }
     }
+    if constexpr (HasInt<V>::value) {   // a dynamic on either side: okay.dynamic's operators (design note 236)
+        if ((dyn::IsDynamic(a) || dyn::IsDynamic(b)) && TypedNumbersOn()) return dyn::Binary(op, a, b);
+    }
     if constexpr (HasInt<V>::value) {   // an Int on either side: whole-number maths when both sides are whole
         if ((IntOf(a) || IntOf(b)) && !a.IsVec3() && !b.IsVec3() && !a.IsString() && !b.IsString()) {
             std::int64_t x = 0, y = 0;
@@ -193,6 +197,9 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
         }
         return GetMember(a, index.AsString(), true);
     }
+    if constexpr (detail::HasInt<V>::value) {   // `d[i]`, `d["key"]` of a dynamic (design note 236)
+        if (dyn::IsDynamic(a) && detail::TypedNumbersOn()) return dyn::IndexRead(a, index);
+    }
     if (auto v = a.AsArray()) {
         if (detail::IsWordKey(index))
             throw RuntimeError("a list's places are numbered, so it has no key \"" + index.AsString() +
@@ -227,6 +234,9 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
 }
 template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, const V& index) {
     using detail::SafeInt;
+    if constexpr (detail::HasInt<V>::value) {   // design note 236
+        if (dyn::IsDynamic(a) && detail::TypedNumbersOn()) { dyn::IndexWrite(a, val, index); return; }
+    }
     if (detail::IsClassInstance(a)) {
         if (detail::TypedNumbersOn() && (FindMethod(ClassOf(a), "At") || FindMethod(ClassOf(a), "Get")))
             throw RuntimeError("`x[i] = v` on " + ClassOf(a)->name + " changes the place its method At gives (a `ref` "
@@ -252,7 +262,12 @@ template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, co
 template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals) {
     V out;
     if (name == "__with") return WithFields(v, vals);   // `v with { .. }` (design note 127)
+    if (QueryMethod(v, name, vals, out)) return out;   // a query step (design note 231)
+    if (EventMethod(v, name, vals, out)) return out;   // an event's Count, Subscribe .. (design note 232)
     if (detail::IsClassInstance(v)) return CallMethod(v, name, vals, true);
+    if constexpr (detail::HasInt<V>::value) {   // okay.dynamic's methods (design note 236)
+        if (dyn::IsDynamic(v) && detail::TypedNumbersOn()) return dyn::Method(v, name, vals);
+    }
     if (hooks && hooks->CallMember(*this, v, name, vals, out)) return out;
     if (GeneratorMethod(v, name, vals, out)) return out;
     if (TaskMethod(v, name, vals, out)) return out;
@@ -263,6 +278,7 @@ template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string
         if (it != m->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, vals);
     }
     detail::LambdaInvoker<V> inv = [this](const V& f, std::vector<V>& xs) { return CallLambda(f, xs); };
+    if (SortObjects(v, name, vals)) return V{};
     if (detail::CallValueMethod<V>(v, name, vals, out, &inv)) return out;
     if ((v.IsString() || v.IsArray()) && LibraryMethod(v, name, vals, out)) return out;   // the value's own first
     throw RuntimeError("no method '" + name + "' on this value", Ln(line));
@@ -392,6 +408,8 @@ template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V
     using detail::SafeInt;
     if constexpr (detail::HasInt<V>::value) {   // the typed number model: the native compiler's `as`
         if (detail::TypedNumbersOn()) {
+            if (v.IsMap() && dyn::IsDynamic(v)) return dyn::Cast(v, type);   // design note 236
+            if (type == "dynamic") return dyn::From(v);
             V out;
             if (detail::TypedCast(type, v, out)) return out;
         }
@@ -433,7 +451,7 @@ template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V
 // A lambda value: {"__lambda": id} ("__mod": the module that made it, when not the main program). Made in a body
 // with a box (it captures, or runs in a lambda that does), it keeps that box: its variables stay alive and shared
 // (closures by reference).
-template <class V> V BasicRuntime<V>::MakeLambda(const std::shared_ptr<const LambdaProto>& proto) {
+template <class V> V BasicRuntime<V>::MakeLambda(const std::shared_ptr<const LambdaProto>& proto, bool owning) {
     auto& slot = lambdas[proto->id];
     if (slot != proto) slot = proto;
     V v = V::MakeMap();
@@ -446,11 +464,20 @@ template <class V> V BasicRuntime<V>::MakeLambda(const std::shared_ptr<const Lam
             closureSweepAt = closures.size() * 2 > 64 ? closures.size() * 2 : 64;
         }
         auto m = v.AsMap();
-        closures[m.get()] = ClosureRef{std::weak_ptr<const void>(std::shared_ptr<const void>(m)), env};
+        closures[m.get()] = ClosureRef{std::weak_ptr<const void>(std::shared_ptr<const void>(m)), owning ? OwnedEnv(env) : env};
     }
     return v;
 }
 
+// `own (..) => ..` (design note 232): the boxes of the names it can see copied, each value copied as natively an
+// owning lambda keeps copies; a change after it was made is not seen, and its own changes stay in it.
+template <class V> V BasicRuntime<V>::OwnedEnv(const V& env) {
+    if (!env.IsMap()) return env;
+    V out = V::MakeMap();
+    for (auto& kv : *env.AsMap())
+        (*out.AsMap())[kv.first] = kv.first == "__up" ? OwnedEnv(kv.second) : CopyKept(kv.second);
+    return out;
+}
 // ---- Generators ----------------------------------------------------------------------------------------------------
 template <class V>
 V BasicRuntime<V>::MakeGenerator(ChunkPtr code, V* slots, unsigned char* state, std::size_t n, const V& env,
@@ -662,7 +689,10 @@ template <class V> bool BasicRuntime<V>::FireTimers(bool wait) {
     return true;
 }
 template <class V> void BasicRuntime<V>::RunTasksUntil(const V& task, int line) {
-    if (runningTask != 0)
+    // `okayscript script`: t.Wait() in a task runs the other tasks until t ends, as natively a worker sleeps while
+    // another runs them (design note 239); the running task is not in the ready queue, so it is never stepped inside
+    // itself, and a wait for a task that waits for this one ends as "can never end". The engine's rules refuse it.
+    if (runningTask != 0 && !detail::TypedNumbersOn())
         throw RuntimeError("a task cannot wait for another with wait(): write `await` in its async function", line);
     TaskEntry* t = TaskOf(task);
     while (t && !t->done) {
@@ -739,6 +769,11 @@ template <class V> void BasicRuntime<V>::EmitEvent(const V& ev, std::vector<V>& 
         return;
     }
     auto list = own->second.AsArray();
+    if (auto ar = m->find("__arity"); ar != m->end() && detail::TypedNumbersOn() && (std::size_t)detail::NumOf(ar->second) != args.size()) {
+        const std::size_t want = (std::size_t)detail::NumOf(ar->second);
+        throw RuntimeError("error OS2221: this event takes " + std::to_string(want) + (want == 1 ? " argument" : " arguments") +
+                           ", got " + std::to_string(args.size()), line);
+    }
     struct Depth {
         decltype(m) map;
         decltype(list) subs;
@@ -752,7 +787,12 @@ template <class V> void BasicRuntime<V>::EmitEvent(const V& ev, std::vector<V>& 
         ~Depth() {
             if (Bump(-1) > 0) return;
             map->erase("__emitting");
-            subs->erase(std::remove_if(subs->begin(), subs->end(), [](const V& f) { return !detail::IsCallableValue(f); }), subs->end());
+            auto ids = map->count("__ids") ? (*map)["__ids"].AsArray() : nullptr;   // the handlers removed meanwhile
+            for (std::size_t i = subs->size(); i-- > 0;)
+                if (!detail::IsCallableValue((*subs)[i])) {
+                    subs->erase(subs->begin() + (std::ptrdiff_t)i);
+                    if (ids && i < ids->size()) ids->erase(ids->begin() + (std::ptrdiff_t)i);
+                }
         }
     } depth(m, list);
     const std::size_t n = list->size();   // one added during this emit is not called by it
@@ -762,6 +802,65 @@ template <class V> void BasicRuntime<V>::EmitEvent(const V& ev, std::vector<V>& 
         std::vector<V> a = args;
         CallValue(fnv, a);
     }
+}
+
+// An event's own methods, as natively okay.core's Event (design note 232): Count(), Clear(), Subscribe(f) (its
+// number), Cancel(number) and Unsubscribe(f) (whether one was there). The typed number model only.
+template <class V> bool BasicRuntime<V>::EventMethod(const V& ev, const std::string& name, std::vector<V>& args, V& out) {
+  if constexpr (!detail::HasInt<V>::value) {
+    (void)ev; (void)name; (void)args; (void)out;
+    return false;
+  } else {
+    if (!detail::TypedNumbersOn() || !ev.IsMap()) return false;
+    auto m = ev.AsMap();
+    if (!m || !m->count("__event") || !m->count("__subs")) return false;
+    auto need = [&](std::size_t n) {
+        if (args.size() != n)
+            throw RuntimeError("error OS2005: `" + name + "` takes " + std::to_string(n) + (n == 1 ? " argument" : " arguments") +
+                               ", got " + std::to_string(args.size()), 0);
+    };
+    auto subs = (*m)["__subs"].AsArray();
+    if (name == "Count") {
+        need(0);
+        std::int64_t n = 0;
+        for (const V& f : *subs) if (detail::IsCallableValue(f)) ++n;
+        out = V::Int(n, IntKind::U64);
+        return true;
+    }
+    if (name == "Clear") {
+        need(0);
+        for (std::size_t i = subs->size(); i-- > 0;)
+            if (detail::IsCallableValue((*subs)[i])) detail::EventDrop(*m, i);
+        out = V{};
+        return true;
+    }
+    if (name == "Subscribe") {
+        need(1);
+        if (!detail::IsCallableValue(args[0])) throw RuntimeError("`Subscribe` takes a function", 0);
+        out = V::Int(detail::EventAdd(*m, args[0]), IntKind::U64);
+        return true;
+    }
+    if (name == "Unsubscribe") {
+        need(1);
+        out = V{detail::EventUnsubscribe(*m, args[0])};
+        return true;
+    }
+    if (name == "Cancel") {
+        need(1);
+        const std::int64_t id = (std::int64_t)detail::NumOf(args[0]);
+        bool found = false;
+        auto ids = m->count("__ids") ? (*m)["__ids"].AsArray() : nullptr;
+        for (std::size_t i = 0; id != 0 && ids && i < ids->size(); ++i)
+            if ((std::int64_t)detail::NumOf((*ids)[i]) == id && detail::IsCallableValue((*subs)[i])) {
+                detail::EventDrop(*m, i);
+                found = true;
+                break;
+            }
+        out = V{found};
+        return true;
+    }
+    return false;
+  }
 }
 
 // ---- Modules -------------------------------------------------------------------------------------------------------
@@ -836,6 +935,11 @@ template <class V> V BasicRuntime<V>::Import(const std::string& path, int line, 
     modules->byId.push_back(&r);
     mod->prog = std::make_unique<Program>();
     try {
+        struct ModuleParse {   // its top-level variables are its own functions' (design note 237)
+            bool saved = ParsingImportedModule();
+            ModuleParse() { ParsingImportedModule() = true; }
+            ~ModuleParse() { ParsingImportedModule() = saved; }
+        } moduleParse;
         LoadProgram(source, *mod->prog);   // a module may be source or a bytecode file
     } catch (const ScriptError& e) {
         modules->byId.back() = nullptr;
@@ -876,6 +980,9 @@ template <class V> V BasicRuntime<V>::Import(const std::string& path, int line, 
 template <class V>
 V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok op) {
     using detail::SafeInt;
+    if constexpr (detail::HasInt<V>::value) {   // design note 236
+        if (dyn::IsDynamic(a) && detail::TypedNumbersOn()) return dyn::IndexCompound(a, index, rhs, op);
+    }
     auto apply = [&](const V& cur) -> V {
         if (detail::IntOf(cur) || detail::IntOf(rhs) || detail::TypedNum(cur) || detail::TypedNum(rhs))
             return detail::Arith<V>(op, cur, rhs);   // whole numbers stay exact; the typed model's rules
@@ -925,6 +1032,10 @@ template <class V> V BasicRuntime<V>::Subscribe(const std::string& event, bool r
         } else if (!selfClass.empty() && detail::IsClassInstance(self) && SelfField(key)) {
             auto it = self.AsMap()->find(key);
             if (it != self.AsMap()->end()) { ev = it->second; ok = true; }
+        }
+        if (!ok && key.find('.') == std::string::npos && Has(key)) {   // a top-level event (design note 232)
+            ev = Get(key);
+            ok = true;
         }
         if (ok) if (auto m = ev.AsMap()) if (m->count("__subs") && m->count("__event")) {
             BinarySlow(remove ? Tok::Minus : Tok::Plus, ev, fn);

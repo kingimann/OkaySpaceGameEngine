@@ -1,0 +1,31 @@
+// Generated from OkayScript types by okay.json.typescript. Do not edit; change the OkayScript types.
+export type Role = "Player" | "Moderator" | "Admin";
+export interface Position {
+  x: number;
+  y: number;
+}
+export interface Member {
+  id: number;
+  display_name: string;
+  role: Role;
+  at: Position | null;
+}
+export type Channel = 0 | 1;
+export interface ChatMessage {
+  author: Member;
+  text: string;
+  channel: Channel;
+  mentions: string[];
+  reactions: Record<string, number>;
+  trail: (Position | null)[];
+  pinned: boolean;
+  mark: string;
+  extra: unknown;
+  "1st": number;
+}
+export interface Hello {
+  version: number;
+}
+
+6
+Role[][]

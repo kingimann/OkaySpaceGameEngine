@@ -1,0 +1,220 @@
+module okay.json.typescript
+import okay.json
+import okay.math
+import okay.meta
+
+// okay.json.typescript: TypeScript declarations of the JSON that okay.json writes for OkayScript types, so a browser
+// front end written in TypeScript uses the same message shapes as an OkayScript back end, defined once, in OkayScript
+// (docs/design/okayscript_web.md, "the shared contract"). A program that lists the message types writes the file:
+//
+//   typescript.Contract c = typescript.Contract()
+//   typescript.Declare<LoginRequest>(ref c)       LoginRequest and every struct and enum it uses
+//   typescript.Declare<ChatMessage>(ref c)
+//   print(c.Text().AsStr())                       `export interface LoginRequest { ... }` and the rest
+//
+// Each type is what okay.json writes (json.okay's top comment): bool `boolean`; whole numbers and float and double
+// `number` (a whole number over 2^53 loses digits in a JavaScript number: keep ids under it or send them as strings);
+// char and string `string`; List<T> `T[]`; Map<string, T> `Record<string, T>`; T? `T | null`; a plain enum the union of
+// its case numbers (`0 | 1 | 2`), or of its case names in quotes with `@json(names)`; a struct that lists json.Fields an
+// interface whose keys are its fields' (`@json("key")` renames, `@json(skip)` leaves out), in declaration order;
+// dynamic `unknown`. A struct or enum is declared once, under its OkayScript name, before the types that use it.
+// Anything else is refused while compiling, as okay.json refuses it (OS2140).
+//
+// What the declarations promise: the shape of what okay.json.Write sends. A message the browser sends may leave keys
+// out (json.Read keeps the field's starting value), except fields marked `@json(required)`; Partial<T> says that in
+// TypeScript where it matters.
+//
+// Our own code, written from okay.json's mapping (our own design, RFC 8259) and the TypeScript handbook's descriptions
+// of interfaces, union types, array types and the Record utility type. No other project's code was read or followed.
+
+// The declarations made so far.
+public struct Contract {
+    internal List<string> names    // the types declared (or being declared), so each is declared once
+    internal string text
+
+    public constructor() {
+        names = List<string>()
+        text = string("")
+    }
+    // The file: a header line, then each declaration.
+    public function Text(this) -> string {
+        string o = string("// Generated from OkayScript types by okay.json.typescript. Do not edit; change the OkayScript types.\n")
+        o.Append(text.AsStr())
+        return o
+    }
+    // How many types are declared.
+    public function Count(this) -> unsigned long {
+        return names.Length()
+    }
+    internal function Seen(this, string_view name) -> bool {
+        foreach (n in names) {
+            if (n.AsStr() == name) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// T (a struct that lists json.Fields, or a plain enum) declared in `c`, and every struct and enum it uses before it.
+public function Declare<T>(ref Contract c) {
+    string ignored = string("")
+    TypeOf<T>(ref ignored, ref c)
+}
+
+// The TypeScript type of T added to `out`; the structs and enums it names are declared in `c` on the way.
+public function TypeOf<T>(ref string out, ref Contract c) {
+    when T == bool {
+        out.Append("boolean")
+    } else when T : math.Integer {
+        out.Append("number")
+    } else when T == double {
+        out.Append("number")
+    } else when T == float {
+        out.Append("number")
+    } else when T == char {
+        out.Append("string")
+    } else when T == string {
+        out.Append("string")
+    } else when T == string_view {
+        out.Append("string")
+    } else when T == List {
+        T empty = T()
+        ListType(ref out, ref c, empty)
+    } else when T == Map {
+        T empty = T()
+        MapType(ref out, ref c, empty)
+    } else when T == Optional {
+        T none = None
+        OptionalType(ref out, ref c, none)
+    } else when T == enum {
+        DeclareEnum<T>(ref c)
+        out.Append(meta.TypeName<T>())
+    } else when T : json.Fields {
+        if (meta.TypeName<T>() == "dynamic") {
+            out.Append("unknown")
+        } else {
+            DeclareStruct<T>(ref c)
+            out.Append(meta.TypeName<T>())
+        }
+    } else {
+        meta.Refuse("JSON has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list json.Fields")
+    }
+}
+
+// The type of a value: as TypeOf, and T? as `T | null` (an optional's type is only known from a value of it, a field).
+function ValueType<T>(ref string out, ref Contract c, T v) {
+    when T == Optional {
+        OptionalType(ref out, ref c, v)
+    } else {
+        TypeOf<T>(ref out, ref c)
+    }
+}
+
+function OptionalType<E>(ref string out, ref Contract c, E? v) {
+    TypeOf<E>(ref out, ref c)
+    out.Append(" | null")
+}
+
+function ListType<E>(ref string out, ref Contract c, List<E> v) {
+    string inner = string("")
+    TypeOf<E>(ref inner, ref c)
+    // a union inside an array needs brackets: (A | B)[]
+    bool union = false
+    string_view s = inner.AsStr()
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == 124) {
+            union = true
+        }
+    }
+    if (union) {
+        out.Append("(")
+        out.Append(s)
+        out.Append(")[]")
+    } else {
+        out.Append(s)
+        out.Append("[]")
+    }
+}
+
+function MapType<K, V>(ref string out, ref Contract c, Map<K, V> v) {
+    when K != string {
+        meta.Refuse("a Map is a JSON object only with string keys (Map<string, T>)")
+    } else {
+        out.Append("Record<string, ")
+        TypeOf<V>(ref out, ref c)
+        out.Append(">")
+    }
+}
+
+function DeclareStruct<T>(ref Contract c) {
+    string_view name = meta.TypeName<T>()
+    if (c.Seen(name)) {
+        return
+    }
+    c.names.Push(string(name))
+    T sample = T()
+    string body = string("")
+    body.Append("export interface ")
+    body.Append(name)
+    body.Append(" {\n")
+    when foreach (f in meta.Fields<T>()) {
+        if (!f.Has(@json(skip))) {
+            body.Append("  ")
+            body.Append(Key(f.TextArgument(@json, f.name)).AsStr())
+            body.Append(": ")
+            ValueType(ref body, ref c, f.Get(sample))
+            body.Append(";\n")
+        }
+    }
+    body.Append("}\n")
+    c.text.Append(body.AsStr())
+}
+
+function DeclareEnum<T>(ref Contract c) {
+    string_view name = meta.TypeName<T>()
+    if (c.Seen(name)) {
+        return
+    }
+    c.names.Push(string(name))
+    string body = string("")
+    body.Append("export type ")
+    body.Append(name)
+    body.Append(" = ")
+    bool first = true
+    when foreach (k in meta.Cases<T>()) {
+        if (!first) {
+            body.Append(" | ")
+        }
+        first = false
+        if (meta.Has<T>(@json(names))) {
+            json.AppendQuoted(ref body, k.name)
+        } else {
+            body.AppendI64(k.value as long)
+        }
+    }
+    if (first) {
+        body.Append("never")
+    }
+    body.Append(";\n")
+    c.text.Append(body.AsStr())
+}
+
+// A key as a TypeScript property name: as it is when it is an identifier (ASCII letters, digits, '_' and '$', not
+// starting with a digit), in quotes otherwise.
+function Key(string_view k) -> string {
+    bool plain = k.length > 0 && !(k[0] >= 48 && k[0] <= 57)
+    for (unsigned long i = 0; i < k.length; i++) {
+        unsigned char b = k[i]
+        bool ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 36
+        if (!ok) {
+            plain = false
+        }
+    }
+    if (plain) {
+        return string(k)
+    }
+    string q = string("")
+    json.AppendQuoted(ref q, k)
+    return q
+}

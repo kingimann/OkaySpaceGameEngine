@@ -1,0 +1,41 @@
+// okay.text's parse functions, prefix readers, UTF-8 functions and character classes in a script, as natively
+// (L-39, L-40, L-29; design note 222)
+import okay.text
+double d = 0.0
+float f = 0.0 as float
+int st = 0
+long n = 0
+unsigned long u = 0
+foreach (t in ["1.5", "1e400", "x", "-0", "1e-400", "2.5e-3"]) {
+    int s64 = text.ParseF64Status(t, ref d)
+    int s32 = text.ParseF32Status(t, ref f)
+    print($"{t}: {s64} {d} {s32} {f} {text.ParseF32(t, ref f)}")
+}
+print(text.ParseF32Status("1e-40", ref f), f)
+print(text.ParseF32Status("3.5e38", ref f), f)
+foreach (t in ["  12.5abc", "-inf", "nan(x1)", "0x1.8p1", "0x", "1e", "abc", "1e999", "  .5"]) {
+    unsigned long used = text.ReadF64Prefix(t, ref d, ref st)
+    unsigned long used32 = text.ReadF32Prefix(t, ref f, ref st)
+    print($"[{t}] {used} {d} {used32} {f} {st}")
+}
+foreach (t in [" -42xyz", "0x1F", "0b101", "077", "99999999999999999999", "-9223372036854775808", "+", "z"]) {
+    unsigned long a = text.ReadI64Prefix(t, ref n, ref st)
+    print($"[{t}] i10 {a} {n} {st}")
+    unsigned long b = text.ReadI64Prefix(t, ref n, ref st, 0)
+    print($"[{t}] i0 {b} {n} {st}")
+    unsigned long c = text.ReadU64Prefix(t, ref u, ref st, 16)
+    print($"[{t}] u16 {c} {u} {st}")
+}
+unsigned long z = text.ReadI64Prefix("12", ref n, ref st, 1)
+print(z, n, st)
+print(text.ByteRange("hello", 1, 3), text.IsValidUtf8("héllo"), text.IsValidUtf8("a\xC3("))
+List<char> cs = text.Chars("aé😀\xF0\x9F\x98!")
+foreach (c in cs) { print(c as unsigned int) }
+string_view broken = "x\xE0\x80y\xED\xA0\x80z"
+foreach (c in broken) { print(c as unsigned int) }
+List<unsigned short> units = List<unsigned short>()
+print(text.AppendUtf16(ref units, "a😀"), units)
+print(text.AppendUtf16(ref units, "b\xFF"), units)
+foreach (c in "aZ5 \t!é\x7F") {
+    print($"{text.IsAscii(c)} {text.IsDigit(c)} {text.IsUpper(c)} {text.IsLower(c)} {text.IsLetter(c)} {text.IsLetterOrDigit(c)} {text.IsHexDigit(c)} {text.IsSpace(c)} {text.IsControl(c)} {text.IsPunctuation(c)} {text.UpperChar(c)} {text.LowerChar(c)} {text.DigitOf(c)} {text.HexDigitOf(c)}")
+}

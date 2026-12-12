@@ -1,0 +1,4 @@
+// A slice of text past its end stops, as natively (design note 223).
+string_view s = "hello"
+long to = 99
+print(s[3..to])

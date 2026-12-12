@@ -15,6 +15,26 @@
 #include <vector>
 
 namespace okayscript {
+
+// okay.math's transcendental functions as okay.math's own compiled code (L-46, design note 235): src/MathKernels.okay
+// exports them (okay_vm_math_<Name>_d and _f), and src/MathKernels.cpp gives their addresses. The order here is the
+// table's; the second name is the C library's function, used by builds that cannot make the object (MathKernels.cpp).
+// A build of okayscript made before that object exists (the bootstrap compiler that writes it) has no table.
+#define OKAYSCRIPT_MATH_KERNELS_1(X) X(Exp, exp) X(Exp2, exp2) X(Log, log) X(Log2, log2) X(Log10, log10) X(Sin, sin) \
+    X(Cos, cos) X(Tan, tan) X(Asin, asin) X(Acos, acos) X(Atan, atan) X(Sinh, sinh) X(Cosh, cosh) X(Tanh, tanh) \
+    X(Asinh, asinh) X(Acosh, acosh) X(Atanh, atanh) X(Cbrt, cbrt) X(Expm1, expm1) X(Log1p, log1p) X(Erf, erf) \
+    X(Erfc, erfc) X(Gamma, tgamma) X(LogGamma, lgamma)
+#define OKAYSCRIPT_MATH_KERNELS_2(X) X(Pow, pow) X(Atan2, atan2) X(Hypot, hypot)
+#define OKAYSCRIPT_MATH_COUNT(N, C) +1
+struct MathKernelTable {
+    double (*d1[0 OKAYSCRIPT_MATH_KERNELS_1(OKAYSCRIPT_MATH_COUNT)])(double);
+    float (*f1[0 OKAYSCRIPT_MATH_KERNELS_1(OKAYSCRIPT_MATH_COUNT)])(float);
+    double (*d2[0 OKAYSCRIPT_MATH_KERNELS_2(OKAYSCRIPT_MATH_COUNT)])(double, double);
+    float (*f2[0 OKAYSCRIPT_MATH_KERNELS_2(OKAYSCRIPT_MATH_COUNT)])(float, float);
+};
+/// The table, or nullptr in a build without the compiled okay.math (src/MathKernels.cpp, OKAYSCRIPT_NO_MATH_KERNELS).
+const MathKernelTable* LinkedMathKernels();
+
 namespace libmod {
 
 using V = Value;

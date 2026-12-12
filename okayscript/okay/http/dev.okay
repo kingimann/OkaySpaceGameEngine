@@ -1,0 +1,301 @@
+module okay.http.dev
+import okay.fs
+import okay.http
+import okay.http.files
+import okay.http.router
+import okay.http.sse
+import okay.os
+import okay.process
+import okay.text
+
+// okay.http.dev: a development server for a web front end: a folder's files served (okay.http.files), and the page
+// reloaded in the browser whenever a file in the folder changes (hot reload), with no step by hand. For a program:
+//
+//   dev.Server site = dev.Server("site", 300)              the folder, and how often (ms) to look for changes
+//   try router.ServeThreads(listener, site, 8, 0)          8 workers: each open page holds one for its reload stream
+//
+// How it works: every HTML file it serves gets a small script before "</body>" (or at the end) that opens an
+// EventSource on /__reload; that request is answered with Server-Sent Events (okay.http.sse) and the stream sends the
+// event "reload" as soon as a file under the folder was added, removed or changed (its size or change time differs from
+// when the stream began), then ends; the script reloads the page. A comment line every 15 seconds keeps an idle stream
+// open and finds a page that was closed. The script is ours and is only added by this server (never in a build).
+//
+// The back end (stage W6 of docs/design/okayscript_web.md): a Backend builds an OkayScript server program with the
+// compiler, starts it, and, each time Check sees that a file under the program's folder changed, stops it, builds it
+// again and starts the new one; a build that fails keeps the old program running and its errors in `lastError`:
+//
+//   dev.Backend api = dev.Backend("okayscript", "api/server.okay", "/tmp/api-server", List<string>())
+//   api.Start()
+//   while (true) { os.SleepMs(300); api.Check() }
+//
+// `okayscript serve <folder> --api <server.okay>` puts both together (Server with an api port: /api forwarded to the
+// back end, Forward). Not here yet: hot reload of WebAssembly front ends (W13).
+//
+// Our own code, written from the WHATWG HTML standard (9.2, Server-sent events and EventSource; 13.3 for where the
+// script goes) and our okay.http modules. No other project's code was read or followed.
+
+public const string_view kReloadPath = "/__reload"
+
+// The script added to served pages.
+public const string_view kReloadScript = "<script>new EventSource(\"/__reload\").addEventListener(\"reload\", () => location.reload());</script>"
+
+// `page` with the reload script before its last "</body>" (any case), or at its end when it has none.
+public function WithReload(string_view page) -> string {
+    string low = text.ToLower(page)
+    long at = low.AsStr().FindLast("</body>")
+    string out = string("")
+    if (at < 0) {
+        out.Append(page)
+        out.Append(kReloadScript)
+        return out
+    }
+    unsigned long cut = at as unsigned long
+    out.Append(page.ByteRange(0, cut))
+    out.Append(kReloadScript)
+    out.Append(page.ByteRange(cut, page.length))
+    return out
+}
+
+// What a folder holds, to compare: every file's path, size and change time, in Walk's order.
+public function Snapshot(string_view folder) -> string {
+    string out = string("")
+    List<fs.WalkEntry> all = fs.Walk(folder) catch List<fs.WalkEntry>()
+    foreach (e in all) {
+        out.Append(e.path.AsStr())
+        if (!e.isDir) {
+            fs.Info i = fs.Stat(e.path.AsStr()) catch fs.Info { size = -1, isDir = false, modifiedNs = 0 }
+            out.Append($" {i.size} {i.modifiedNs}".AsStr())
+        }
+        out.Append("\n")
+    }
+    return out
+}
+
+// The development server: a router.Site for router.ServeThreads.
+public shareable class Server : router.Site {
+    internal string root
+    internal long everyMs
+    internal unsigned short apiPort
+
+    // Serve `folder`, looking for changes every `pollMs` milliseconds (at least 50). With `api` (a port above 0), every
+    // request whose path starts with /api/ (or is /api) goes to the back end on 127.0.0.1:`api` (Forward), so the page
+    // and its back end share one origin, as they will in production behind one server.
+    public constructor(string_view folder, long pollMs, unsigned short api = 0) {
+        root = string(folder)
+        everyMs = if (pollMs < 50) 50 else pollMs
+        apiPort = api
+    }
+
+    public function Routes(this, ref router.Router out) {
+        out = MakeRoutes(string(root.AsStr()), apiPort)
+    }
+
+    // /__reload: an event stream that sends "reload" once the folder changed.
+    public function Direct(this, http.Request q, ref http.Connection c) -> bool {
+        if (q.Path() != kReloadPath) {
+            return false
+        }
+        string before = Snapshot(root.AsStr())
+        try {
+            http.Stream s = try sse.Start(ref c, q)
+            try sse.Send(ref c, ref s, sse.Event { name = string("ready"), data = string("watching"), id = string(""), retryMs = 1000 })
+            long waited = 0
+            while (true) {
+                os.SleepMs(everyMs)
+                waited = waited + everyMs
+                if (Snapshot(root.AsStr()) != before.AsStr()) {
+                    try sse.Send(ref c, ref s, sse.Event { name = string("reload"), data = string("changed"), id = string(""), retryMs = -1 })
+                    break
+                }
+                if (waited >= 15000) {
+                    try sse.KeepAlive(ref c, ref s)
+                    waited = 0
+                }
+            }
+            bool _kept = try c.EndStream(ref s)
+        } catch (http.HttpError e) {
+            c.Close()   // the page was closed (the write failed)
+        }
+        return true
+    }
+}
+
+function MakeRoutes(own string root, unsigned short api) -> router.Router {
+    router.Router r = router.Router()
+    if (api > 0) {
+        r.Before(own (http.Request q) => if (IsApi(q.Path())) Forward(q, api, 30000) else None)
+    }
+    r.Add("GET", "/*rest", own (http.Request q, router.Params p) => Serve(root.AsStr(), q, p))
+    return r
+}
+
+// Whether `path` is the back end's: /api or under /api/.
+public function IsApi(string_view path) -> bool {
+    return path == "/api" || path.StartsWith("/api/")
+}
+
+// `q` sent to the back end on 127.0.0.1:`port` as it came (method, target, fields, body; Host set to the back end, and
+// the fields that belong to one connection only taken out: RFC 9110 7.6.1), and its answer given back the same way.
+// A back end that cannot be reached (starting, or its last change did not build) is 502 with the reason.
+public function Forward(http.Request q, unsigned short port, long ms) -> http.Response {
+    http.Request out = http.NewRequest(q.method.AsStr(), q.target.AsStr())
+    for (unsigned long i = 0; i < q.headers.Count(); i++) {
+        string_view name = q.headers.Name(i)
+        if (http.SameNoCase(name, "Host") || http.SameNoCase(name, "Connection") || http.SameNoCase(name, "Keep-Alive") ||
+            http.SameNoCase(name, "Transfer-Encoding") || http.SameNoCase(name, "Content-Length") ||
+            http.SameNoCase(name, "Upgrade") || http.SameNoCase(name, "TE") || http.SameNoCase(name, "Trailer") ||
+            http.SameNoCase(name, "Proxy-Connection")) {
+            continue
+        }
+        out.headers.Add(name, q.headers.Value(i))
+    }
+    out.body = string(q.body.AsStr())
+    string url = $"http://127.0.0.1:{port}"
+    url.Append(q.target.AsStr())
+    try {
+        http.Response r = try http.Send(url.AsStr(), out, ms)
+        r.headers.Remove("Connection")
+        r.headers.Remove("Transfer-Encoding")
+        r.headers.Remove("Keep-Alive")
+        return r
+    } catch (http.HttpError e) {
+        string why = string("the back end did not answer: ")
+        why.Append(http.ErrorText(e).AsStr())
+        return http.NewResponse(502, why.AsStr())
+    }
+    return http.NewResponse(502, "the back end did not answer")
+}
+
+// A file of the folder; an HTML page with the reload script added, and no caching (a reload must see the new file).
+function Serve(string_view root, http.Request q, router.Params p) -> http.Response {
+    string path = string("/")
+    path.Append(p.Get("rest") ?? "")
+    http.Request plain = http.NewRequest(q.method.AsStr(), q.target.AsStr())   // no If-None-Match: never a 304 here
+    http.Response r = files.Serve(root, path.AsStr(), plain)
+    r.headers.Set("Cache-Control", "no-store")
+    r.headers.Remove("ETag")
+    if (r.status == 200 && (r.headers.Get("Content-Type") ?? "").StartsWith("text/html")) {
+        string with = WithReload(r.body.AsStr())
+        r.body = with
+    }
+    return r
+}
+
+// ---- the back end, rebuilt and restarted when its files change (W6, 2026-12-12)
+
+// An OkayScript program run as a development back end: built with `compiler` ("okayscript", or its path) from `source`
+// into `exe` (keep it outside the source's folder, or each build would look like a change), started with `args`, and
+// rebuilt and restarted by Check when a file under the source's folder changed (Snapshot).
+public struct Backend {
+    internal string compiler
+    internal string source
+    internal string folder
+    internal string exe
+    internal List<string> args
+    internal process.Process running
+    internal string seen          // the folder's Snapshot when the running program was built
+    public string lastError       // the compiler's message when the last build failed, else ""
+    public unsigned long builds   // builds that worked (the first included)
+
+    public constructor(string_view compiler0, string_view source0, string_view exe0, own List<string> args0) {
+        compiler = string(compiler0)
+        source = string(source0)
+        folder = string(fs.Parent(source0))
+        if (folder.Length() == 0) {
+            folder = string(".")
+        }
+        exe = string(exe0)
+        args = args0
+        running = process.Process()
+        seen = string("")
+        lastError = string("")
+        builds = 0
+    }
+
+    // Build and start it: true when it runs (else lastError says why).
+    public function Start(ref this) -> bool {
+        seen = Snapshot(folder.AsStr())
+        if (!Build()) {
+            return false
+        }
+        return Launch()
+    }
+
+    // When a file under the source's folder changed since the last build: build again and, when that worked, stop the
+    // running program and start the new one. True when it restarted.
+    public function Check(ref this) -> bool {
+        string now = Snapshot(folder.AsStr())
+        if (now.AsStr() == seen.AsStr()) {
+            return false
+        }
+        seen = now
+        if (!Build()) {
+            return false
+        }
+        Stop()
+        return Launch()
+    }
+
+    // Whether the program is running.
+    public function IsRunning(this) -> bool {
+        if (!running.IsStarted()) {
+            return false
+        }
+        bool done = running.Done() catch true
+        return !done
+    }
+
+    // The program stopped (killed, then waited for).
+    public function Stop(ref this) {
+        if (!running.IsStarted()) {
+            return
+        }
+        try {
+            if (!(try running.Done())) {
+                try running.Kill()
+            }
+            long _code = try running.Wait()
+        } catch (os.IoError e) {
+        }
+        running = process.Process()
+    }
+
+    internal function Build(ref this) -> bool {
+        List<string> a = List<string>()
+        a.Push(string("build"))
+        a.Push(string(source.AsStr()))
+        a.Push(string("-o"))
+        a.Push(string(exe.AsStr()))
+        a.Push(string("--no-warnings"))
+        string out = string("")
+        long code = -1
+        try {
+            code = try os.RunCapture(compiler.AsStr(), a, ref out)
+        } catch (os.IoError e) {
+            lastError = string("the compiler could not be started: ")
+            lastError.Append(os.ErrorText(e))
+            return false
+        }
+        if (code != 0) {
+            lastError = out
+            if (lastError.Length() == 0) {
+                lastError = string("the build failed")
+            }
+            return false
+        }
+        lastError = string("")
+        builds++
+        return true
+    }
+
+    internal function Launch(ref this) -> bool {
+        try {
+            running = try process.Start(exe.AsStr(), args, 0)
+        } catch (os.IoError e) {
+            lastError = string("the program could not be started: ")
+            lastError.Append(os.ErrorText(e))
+            return false
+        }
+        return true
+    }
+}

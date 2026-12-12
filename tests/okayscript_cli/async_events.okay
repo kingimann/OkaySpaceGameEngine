@@ -1,4 +1,6 @@
-// async/await on the script's own scheduler, and events with emit (design note 73).
+// async/await on the script's own scheduler, and events with emit (design note 73). The top level waits for a task with
+// t.Wait() (`await` is for async functions, as natively; design note 238), and the handlers that change `log` are
+// lambdas of the top level: a function cannot use a top-level variable (OS2112, design note 237).
 async function Square(n) {
     return n * n
 }
@@ -27,23 +29,23 @@ async function Catches() {
     }
     return 1
 }
-print(await SumSquares(4))
+print(SumSquares(4).Wait())
 var a = Slow("a", 30)
 var b = Slow("b", 10)
-print(await a + await b)
+print(a.Wait() + b.Wait())
 print(a is task, a.done())
-await Catches()
+Catches().Wait()
 var t = Square(9)
 print(t.done())
-print(t.wait(), t.done())
+print(t.Wait(), t.done())
 event Tick
 var log = ""
-function First(n) { log += "first" + n + " " }
-function Second(n) { log += "second" + n + " " }
-Tick += First
-var remover = n => { log += "remover "; Tick -= Second; Tick += First }
+var first = n => { log += "first" + n + " " }
+var second = n => { log += "second" + n + " " }
+Tick += first
+var remover = n => { log += "remover "; Tick -= second; Tick += first }
 Tick += remover
-Tick += Second
+Tick += second
 emit Tick(1)
 print(log)
 log = ""

@@ -1,0 +1,24 @@
+[name=Ada Lovelace][lang=en][tag=a][tag=b c][empty=][flag=][pct=100%][odd=%zz%4]
+Ada Lovelace
+none
+tags 2 b c
+has flag true n 7
+n 42 m -1
+a+b=1%2B2%3D3&x=%C3%A9*%7E
+[a b=1+2=3][x=é*~]
+0
+true 3 ada l x+y!
+dots false pct false nul false slash false 0
+cookie sid=abc123
+cookie theme=dark
+cookie last=z
+cookie second=2
+dark
+false
+sid=abc123; Max-Age=3600; Path=/; Secure; HttpOnly; SameSite=Lax
+old=1; Expires=Sun, 06 Nov 1994 08:49:37 GMT
+sid=; Max-Age=0; Path=/
+set-cookie lines 2
+bad message: a cookie value with a character a cookie may not hold
+bad message: a cookie name that is not a token
+bad message: SameSite=None needs Secure

@@ -1,0 +1,16 @@
+200 [text/html; charset=utf-8] cache no-store
+<html><body><p>one</p><script>new EventSource("/__reload").addEventListener("reload", () => location.reload());</script></BODY></html>
+200 [text/javascript; charset=utf-8] cache no-store
+let x = 1
+200 [text/event-stream; charset=utf-8] cache no-store
+event: ready
+retry: 1000
+data: watching
+
+event: reload
+data: changed
+
+
+0
+served 3
+<p>no body tag</p><script>new EventSource("/__reload").addEventListener("reload", () => location.reload());</script>

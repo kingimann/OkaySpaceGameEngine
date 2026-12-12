@@ -1,0 +1,4 @@
+function Show(int v) {
+    print(v)
+}
+emit Show(3)

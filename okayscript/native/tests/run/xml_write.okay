@@ -1,0 +1,58 @@
+module xml_write
+import okay.xml
+
+// okay.xml's writer (docs/design/okayscript_stdlib.md): a document built with AddElement, AddText and SetAttribute,
+// written with and without indenting, read back (the same names, attributes and text), escapes (XML 1.0 section 2.4:
+// `&` and `<` always, `>` so `]]>` cannot appear, `"` in a double-quoted value; CR, and tab and LF in attribute
+// values, as character references so section 2.11's line-end handling and 3.3.3's normalization give them back), and
+// what is refused: names that are not XML Names, characters XML does not allow, a second root, text at a text node.
+
+function main() {
+    var doc = xml.Document()
+    print(doc.Write())
+    long root = doc.AddElement(-1, "library")
+    print(doc.AddElement(-1, "second"))
+    long book = doc.AddElement(root, "book")
+    print(doc.SetAttribute(book, "id", "b1"))
+    print(doc.SetAttribute(book, "title", "Tom & Jerry \"<3\""))
+    long t = doc.AddElement(book, "note")
+    print(doc.AddText(t, "a < b > c ]]> d"))
+    print(doc.AddText(t, "\r\n more"))
+    // an attribute added after other elements: the element's attributes move to the end and stay together
+    print(doc.SetAttribute(book, "lines", "one\ttwo\nthree"))
+    print(doc.SetAttribute(book, "id", "b2"))
+    long empty = doc.AddElement(root, "shelf")
+    long mixed = doc.AddElement(root, "p")
+    doc.AddText(mixed, "Hello ")
+    long em = doc.AddElement(mixed, "em")
+    doc.AddText(em, "you")
+    doc.AddText(mixed, "!")
+    // refused
+    print($"{doc.AddElement(root, "1abc")} {doc.AddElement(root, "a b")} {doc.AddElement(root, "")}")
+    print($"{doc.SetAttribute(book, "x y", "v")} {doc.SetAttribute(book, "ok", "bell \u{7}")}")
+    print($"{doc.AddText(t, "\u{1}")} {doc.First(t, "nothing")}")
+    long textNode = doc.Children(t).Get(0)
+    print($"{doc.AddElement(textNode, "x")} {doc.AddText(textNode, "x")}")
+    print($"{xml.IsValidName("ns:a-b.c_1")} {xml.IsValidName("-a")} {xml.IsValidName("élan")}")
+    string flat = doc.Write()
+    print(flat)
+    string pretty = doc.Write("  ")
+    print(pretty)
+    print(xml.Escape("<a href=\"x\">&</a>"))
+    print(xml.EscapeAttribute("say \"hi\"\n"))
+    // read back: the same tree
+    try {
+        var back = try xml.Read(pretty.AsStr())
+        long b = back.First(back.Root(), "book")
+        print($"{back.Name(back.Root())} {back.Attribute(b, "id")} {back.Attribute(b, "title")}")
+        print(back.Attribute(b, "lines") == "one\ttwo\nthree")
+        print(back.Text(back.First(b, "note")) == "a < b > c ]]> d\r\n more")
+        print(back.Text(back.First(back.Root(), "p")))
+        print(back.AttributeNames(b).Length())
+        string again = back.Write("  ")
+        print(again == pretty)
+    } catch (xml.ReadError e) {
+        print(xml.Describe(e))
+    }
+    print(empty > 0)
+}

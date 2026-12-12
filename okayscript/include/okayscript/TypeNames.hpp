@@ -2,6 +2,7 @@
 // The type names OkayScript had before 2026-12-04 and what to write instead (owner: the C++-style names). One table for
 // the script VM (okayscript/src/Parser.cpp, BytecodeFile.cpp) and the native compiler (okayscript/native/src/Check.cpp),
 // defined in okayscript/src/Instantiate.cpp. scripts/okayscript_migrate_types.py rewrites source files the same way.
+// Also the other names both sides read the same: the query steps (design note 231).
 #include <string>
 
 namespace okayscript {
@@ -34,6 +35,18 @@ inline std::string OldConstructorMessage(const std::string& oldName, bool destru
                "`) is not a constructor any more";
     return "a constructor is written `constructor(parameters) { ... }` (no `function`, no `this`); `" + oldName +
            "` is not a method name any more";
+}
+
+/// The query steps (round E6; design note 231 for the script VM): a step that gives a view, and one that gives a value
+/// (Count and Find are CountOf and FindFirst, the names the script VM had first). One list for the native compiler
+/// (native/src/Check.cpp) and the script VM (detail/Query.ipp, the reader's OS2165 check).
+inline bool QueryViewStep(const std::string& n) {
+    return n == "Keep" || n == "Convert" || n == "Indexed" || n == "First" || n == "After" || n == "Reversed" || n == "Paired";
+}
+inline bool QueryResultStep(const std::string& n) {
+    return n == "Count" || n == "Find" || n == "Total" || n == "Combine" || n == "CountOf" || n == "Any" || n == "All" ||
+           n == "FindFirst" || n == "IndexOf" || n == "Smallest" || n == "Largest" || n == "SmallestBy" || n == "LargestBy" ||
+           n == "ToList" || n == "Sorted" || n == "SortedBy" || n == "Unique" || n == "Grouped" || n == "Joined";
 }
 
 } // namespace okayscript

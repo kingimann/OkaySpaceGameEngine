@@ -339,6 +339,10 @@ struct TernaryExpr : ExprOf<ExprKind::Ternary> {
 /// `F(x) catch v` (as natively): the call's value, or v when it throws (design note 182)
 struct CatchExpr : ExprOf<ExprKind::Catch> {
     ExprPtr e, orElse;
+    /// `try F(x)` whose error E becomes the case `Case(from E e)` of the enum the code throws (design note 234): orElse
+    /// is not used; the error E is thrown again as fromEnum.fromCase(e), any other error goes on.
+    std::string fromErr, fromEnum, fromCase;
+    double fromValue = 0;   ///< the case's number
     CatchExpr(ExprPtr x, ExprPtr y) : e(std::move(x)), orElse(std::move(y)) {}
     std::string Dump() const override;
 };
@@ -378,6 +382,7 @@ struct LambdaExpr : ExprOf<ExprKind::Lambda> {
     std::vector<unsigned char> paramKinds, paramItems;
     std::vector<ExprPtr> defaults;
     StmtList body;   ///< compiled with the code that makes the lambda (LambdaProto in Bytecode.hpp)
+    bool owning = false;   ///< `own (x) => ..`: it keeps copies of the values it uses (design note 232)
     std::string Dump() const override;
 };
 

@@ -80,6 +80,11 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         out = V{v.AsString()}; return true;
     }
     if (m == "Equals")    { out = V{ValuesEqual(v, arg(0))}; return true; }
+    if constexpr (HasInt<V>::value)   // a number's, bool's or char's Hash(), as natively (design note 224)
+        if (m == "Hash" && a.empty() && TypedNumbersOn() && (v.IsNumber() || v.IsBool())) {
+            std::uint64_t h = 0;
+            if (NumberOrTextHash(v, h)) { out = V::Int((std::int64_t)h, IntKind::U64); return true; }
+        }
     if (m == "CompareTo") { float x = v.AsFloat(), y = arg(0).AsFloat(); out = V{x < y ? -1.0f : (x > y ? 1.0f : 0.0f)}; return true; }
     if (v.IsString()) {
         const std::string str = v.AsString();
@@ -90,11 +95,13 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         if (m == "Contains")   { out = V{str.find(arg(0).AsString()) != std::string::npos}; return true; }
         // okay.text's ByteRange, Compare and IsValidUtf8 as text methods, as natively (design note 215)
         if (m == "ByteRange" && a.size() == 2) {
-            const long long from = (long long)NumOf(arg(0)), to = (long long)NumOf(arg(1));
-            if (from < 0 || to < from || to > (long long)str.size())
-                throw PanicError("slice range out of bounds (range " + std::to_string(from) + ".." + std::to_string(to) +
-                                 ", length " + std::to_string(str.size()) + ")", 0);
-            out = V{str.substr((std::size_t)from, (std::size_t)(to - from))};
+            out = V{TextSlice(str, (long long)NumOf(arg(0)), (long long)NumOf(arg(1)), false)};
+            return true;
+        }
+        // okay.text's string: Length() in bytes and Slice(from, to), which stops off a character's start (design note 221)
+        if (m == "Length" && a.empty() && TypedNumbersOn()) { out = CountValue<V>(str.size()); return true; }
+        if (m == "Slice" && a.size() == 2 && TypedNumbersOn()) {
+            out = V{TextSlice(str, (long long)NumOf(arg(0)), (long long)NumOf(arg(1)), true)};
             return true;
         }
         if (m == "Compare" && a.size() == 1 && arg(0).IsString()) {
@@ -104,42 +111,12 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             return true;
         }
         if (m == "Hash" && a.empty()) {   // okay.hash's HashStr, the same number as natively (design note 216)
-            const std::uint64_t spread = 0x9E3779B97F4A7C15ull;
-            std::uint64_t h = (std::uint64_t)str.size() * spread;
-            for (unsigned char c : str) {
-                h = (h ^ (std::uint64_t)c) * spread;
-                h = h ^ (h >> 27);
-            }
-            std::uint64_t x = h ^ (h >> 31);
-            x *= spread;
-            x = x ^ (x >> 29);
-            x *= spread;
-            x = x ^ (x >> 32);
+            const std::uint64_t x = MixedTextHash(str);
             out = MakeInt<V>((std::int64_t)x);
             if constexpr (HasInt<V>::value) out = V::Int((std::int64_t)x, IntKind::U64);
             return true;
         }
-        if (m == "IsValidUtf8" && a.empty()) {   // RFC 3629: no overlong forms, no surrogates, nothing past U+10FFFF
-            bool ok = true;
-            for (std::size_t i = 0; i < str.size() && ok;) {
-                const unsigned char c = (unsigned char)str[i];
-                std::size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-                if (n == 0 || i + n > str.size()) { ok = false; break; }
-                unsigned long cp = n == 1 ? c : n == 2 ? (c & 0x1Fu) : n == 3 ? (c & 0x0Fu) : (c & 0x07u);
-                for (std::size_t k = 1; k < n; ++k) {
-                    const unsigned char d = (unsigned char)str[i + k];
-                    if ((d & 0xC0) != 0x80) { ok = false; break; }
-                    cp = (cp << 6) | (d & 0x3Fu);
-                }
-                if (!ok) break;
-                if ((n == 2 && cp < 0x80) || (n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10FFFF ||
-                    (cp >= 0xD800 && cp <= 0xDFFF))
-                    ok = false;
-                i += n;
-            }
-            out = V{ok};
-            return true;
-        }
+        if (m == "IsValidUtf8" && a.empty()) { out = V{ValidUtf8Text(str)}; return true; }   // as natively (design note 222)
         if (m == "StartsWith") { out = V{str.rfind(arg(0).AsString(), 0) == 0}; return true; }
         if (m == "EndsWith")   { std::string e = arg(0).AsString(); out = V{str.size() >= e.size() && str.compare(str.size() - e.size(), e.size(), e) == 0}; return true; }
         if (m == "IndexOf")    { auto p = str.find(arg(0).AsString()); out = V{p == std::string::npos ? -1.0f : (float)p}; return true; }
@@ -372,8 +349,22 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
                 return true;
             }
             bool nums = true; for (auto& x : *arr) nums = nums && !x.IsString();
-            std::stable_sort(arr->begin(), arr->end(), [&](const V& x, const V& y) {
-                return nums ? x.AsFloat() < y.AsFloat() : x.AsString() < y.AsString(); });
+            // whole numbers exactly (a long past 2^24 is not a float; an unsigned long by its own order), others as
+            // numbers (design note 224)
+            auto less = [&](const V& x, const V& y) {
+                if (!nums) return x.AsString() < y.AsString();
+                if constexpr (HasInt<V>::value) {
+                    const auto* p = x.IntValuePtr();
+                    const auto* q = y.IntValuePtr();
+                    if (p && q) {
+                        if (p->kind == IntKind::U64 || q->kind == IntKind::U64) return (std::uint64_t)p->v < (std::uint64_t)q->v;
+                        return p->v < q->v;
+                    }
+                    return NumOf(x) < NumOf(y);
+                }
+                return x.AsFloat() < y.AsFloat();
+            };
+            std::stable_sort(arr->begin(), arr->end(), less);
             return true;
         }
         if (m == "ToArray" || m == "ToList" || m == "copy") { out = V::MakeArray(); *out.AsArray() = *arr; return true; }

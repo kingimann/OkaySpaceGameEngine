@@ -1,0 +1,4 @@
+// AppendI64 takes a long, not a double (OS2002, design note 221).
+string s = string("")
+long v = 3
+s.AppendI64(2.5)

@@ -1,0 +1,6 @@
+List<long> xs = List<long>()
+xs.Push(1)
+xs.Push(2)
+Map<string_view, int> m = Map<string_view, int>()
+m.Set("a", 1)
+print(Iterate(1 as long, (x) => x * 2).Total())

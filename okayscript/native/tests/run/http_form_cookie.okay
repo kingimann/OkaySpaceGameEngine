@@ -1,0 +1,88 @@
+module http_form_cookie
+import okay.http
+import okay.http.form
+import okay.http.cookie
+
+// okay.http.form and okay.http.cookie, no network. Expected values worked out by hand from the WHATWG URL standard
+// (section 5.1: split on '&', first '=', '+' is a space, a bad '%' kept) and RFC 6265 (4.1 Set-Cookie, 4.2 Cookie).
+
+function Show(form.Values v) {
+    string line = string("")
+    for (unsigned long i = 0; i < v.Count(); i++) {
+        line.Append($"[{v.Name(i)}={v.Value(i)}]".AsStr())
+    }
+    print(line.AsStr())
+}
+
+function main() {
+    // forms and queries
+    form.Values q = form.Parse("name=Ada+Lovelace&lang=en&&tag=a&tag=b%20c&empty=&flag&pct=100%&odd=%zz%4")
+    Show(q)
+    print(q.Get("name") ?? "none")
+    print(q.Get("missing") ?? "none")
+    print($"tags {q.GetAll("tag").Length()} {q.GetAll("tag")[1].AsStr()}")
+    print($"has flag {q.Has("flag")} n {q.GetLong("n", 7)}")
+    form.Values n = form.Parse("n=42&m=x")
+    print($"n {n.GetLong("n", 0)} m {n.GetLong("m", -1)}")
+    form.Values w = form.Values()
+    w.Add("a b", "1+2=3")
+    w.Add("x", "é*~")
+    print(form.Encode(w).AsStr())
+    Show(form.Parse(form.Encode(w).AsStr()))
+    print(form.Encode(form.Parse("")).Length())
+
+    // path segments
+    List<string> segs = List<string>()
+    print($"{form.Segments("/users//ada%20l/x+y%21/", ref segs)} {segs.Length()} {segs[1].AsStr()} {segs[2].AsStr()}")
+    List<string> bad = List<string>()
+    print($"dots {form.Segments("/a/%2e%2E/b", ref bad)} pct {form.Segments("/a%4", ref bad)} nul {form.Segments("/a%00", ref bad)} slash {form.Segments("/a%2Fb", ref bad)} {bad.Length()}")
+
+    // cookies read
+    http.Headers h = http.Headers()
+    h.Add("Cookie", "sid=abc123; theme=\"dark\"; bad name=1; broken=a,b;  last = z ")
+    h.Add("cookie", "second=2")
+    cookie.Jar j = cookie.Read(h)
+    for (unsigned long i = 0; i < j.Count(); i++) {
+        print($"cookie {j.Name(i)}={j.Value(i)}")
+    }
+    print(j.Get("theme") ?? "none")
+    print(j.Has("broken"))
+
+    // cookies written
+    try {
+        cookie.SetCookie c = cookie.New("sid", "abc123")
+        c.path = string("/")
+        c.maxAge = 3600
+        c.httpOnly = true
+        c.secure = true
+        c.sameSite = cookie.SameSite.Lax
+        print((try cookie.Text(c)).AsStr())
+        cookie.SetCookie e = cookie.New("old", "1")
+        e.expiresUnix = 784111777
+        print((try cookie.Text(e)).AsStr())
+        print((try cookie.Text(cookie.Remove("sid"))).AsStr())
+        http.Response r = http.NewResponse(200, "ok")
+        try cookie.Add(ref r.headers, c)
+        try cookie.Add(ref r.headers, cookie.New("b", "2"))
+        print($"set-cookie lines {r.headers.CountOf("Set-Cookie")}")
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+    try {
+        print((try cookie.Text(cookie.New("x", "a;b\r\nSet-Cookie: evil=1"))).AsStr())
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+    try {
+        print((try cookie.Text(cookie.New("x y", "1"))).AsStr())
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+    try {
+        cookie.SetCookie s = cookie.New("x", "1")
+        s.sameSite = cookie.SameSite.None
+        print((try cookie.Text(s)).AsStr())
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+}

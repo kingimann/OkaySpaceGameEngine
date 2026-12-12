@@ -144,6 +144,15 @@ private:
         end.d = lineNow;
         if (!method.empty()) end.c = Str(method);
     }
+    // `d["a"]["b"] = v`: the `[ ]` reads on the way to the place are the places' own (a dynamic adds a missing key as
+    // null there and makes a null a map, as natively AtKey does; design note 236). Index op a = 1 marks them.
+    std::unordered_set<const Expr*> placeIndexes;
+    void PlaceIndexes(const Expr* e) {
+        while (e && e->kind == ExprKind::Index) {
+            placeIndexes.insert(e);
+            e = static_cast<const IndexExpr*>(e)->arr.get();
+        }
+    }
     void GuardStep(const Expr& ex) {
         if (guardSteps.empty() || !guardSteps.count(&ex)) return;
         c.code[Emit(Op::PlaceGuard, 2)].d = lineNow;
@@ -471,7 +480,7 @@ private:
                 const bool simple = SimpleIndex(*e.index);
                 if (!simple) { skip = Emit(Op::SkipUnlessIndexable); c.code[skip].b = 1; c.code[skip].c = 0; }
                 Expression(*e.index);
-                Emit(Op::Index);
+                Emit(Op::Index, placeIndexes.count(&ex) ? 1 : 0);   // 1: the object of an assignment (design note 236)
                 Drop();
                 const int end = Here();
                 if (!simple) PatchTo(skip, end);
@@ -481,6 +490,7 @@ private:
             }
             case ExprKind::IndexAssign: {
                 auto& e = static_cast<const IndexAssignExpr&>(ex);
+                PlaceIndexes(e.arr.get());
                 GuardedObject(*e.arr);
                 Kept(*e.value);
                 const bool simple = SimpleIndex(*e.index);
@@ -494,6 +504,7 @@ private:
             }
             case ExprKind::IndexCompoundAssign: {
                 auto& e = static_cast<const IndexCompoundAssignExpr&>(ex);
+                PlaceIndexes(e.arr.get());
                 GuardedObject(*e.arr);
                 Expression(*e.value);
                 const std::size_t skip = Emit(Op::SkipUnlessIndexable);
@@ -621,6 +632,27 @@ private:
                 // `F(x) catch v` (design note 182): an error the call throws is dropped and v is the value instead;
                 // a panic is never caught (the machine's handlers pass it on)
                 auto& e = static_cast<const CatchExpr&>(ex);
+                if (!e.fromEnum.empty()) {   // `try F(x)` passing E on as `Case(from E e)` (design note 234)
+                    const std::size_t begin = Emit(Op::TryBegin);
+                    c.code[begin].b = 2;   // the error: an enum case, or the VM's {message, line, value}
+                    ++tryDepth;
+                    Expression(*e.e);
+                    --tryDepth;
+                    Emit(Op::TryEnd);
+                    const std::size_t je = Emit(Op::Jump);
+                    PatchTo(begin, Here());   // the error is on the stack where the value would be
+                    for (const std::string* t : {&e.fromErr, &e.fromEnum, &e.fromCase}) { Emit(Op::PushStr, 0, Str(*t)); Push(); }
+                    c.code[Emit(Op::PushNum)].f = (float)e.fromValue;
+                    Push();
+                    const std::size_t at = Emit(Op::Call, 5, Str("__error_from"));
+                    c.code[at].d = e.line;
+                    c.code[at].b = NewCall();
+                    Drop(5);
+                    Push();
+                    c.code[Emit(Op::Throw, e.line)].b = 1;   // the case (or the other error) thrown on
+                    PatchTo(je, Here());
+                    return;
+                }
                 const std::size_t begin = Emit(Op::TryBegin);
                 c.code[begin].b = 0;
                 ++tryDepth;
@@ -642,7 +674,12 @@ private:
                 Push();
                 return;
             }
-            case ExprKind::Lambda: Emit(Op::MakeLambda, 0, Lambda(static_cast<const LambdaExpr&>(ex))); Push(); return;
+            case ExprKind::Lambda: {   // a: 1 for `own (..) => ..` (design note 232)
+                const auto& l = static_cast<const LambdaExpr&>(ex);
+                Emit(Op::MakeLambda, l.owning ? 1 : 0, Lambda(l));
+                Push();
+                return;
+            }
             case ExprKind::New: {
                 auto& e = static_cast<const NewExpr&>(ex);
                 for (auto& a : e.args) Kept(*a);

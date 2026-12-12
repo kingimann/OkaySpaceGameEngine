@@ -1,0 +1,11 @@
+// A tuple type converts its items (design note 218): `(long, double) p = (1, 2)` holds 1 and 2.0, on both sides, and so
+// does a function's `-> (long, double)` result.
+function Pair(long a) -> (long, double) {
+    return (a, 2)
+}
+
+(long, double) p = (1, 2)
+print(p)
+print(Pair(3))
+var (_, y) = Pair(4)
+print(y)

@@ -1,0 +1,195 @@
+module http_websocket
+import okay.net
+import okay.http
+import okay.http.websocket as ws
+import okay.text
+
+// okay.http.websocket: frames written and read by hand (RFC 6455 5.2, 5.3, 5.4, 5.5, 5.7's examples), the handshake
+// checked, and a socket over loopback in one thread (the system keeps what one end writes, so one thread can be both
+// ends). The accept value needs SHA-1, which waits on the cryptography module: RFC 6455 1.3's example digest of
+// "dGhlIHNhbXBsZSBub25jZQ==" + GUID is written here as its 20 bytes, so AcceptValue's base64 is checked against the
+// RFC's "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".
+
+function Hex(string_view s) -> string {
+    return text.HexEncode(s)
+}
+
+// A client frame: masked with 0x37fa213d (RFC 6455 5.7's key).
+function ClientFrame(unsigned char op, string_view payload, bool fin) -> string {
+    string f = string("")
+    ws.EncodeFrame(ref f, op, payload, fin, true, 0x37fa213d)
+    return f
+}
+
+function Drain(ref ws.Assembler a) {
+    ws.Message m = ws.Message()
+    try {
+        while (try a.Next(ref m)) {
+            print($"  message {m.kind as int} [{m.data.AsStr()}] code {m.code}")
+        }
+        print($"  (needs more) pending {Hex(a.TakePending().AsStr()).AsStr()}")
+    } catch (ws.WsError e) {
+        print($"  error: {ws.ErrorText(e).AsStr()}; pending {Hex(a.TakePending().AsStr()).AsStr()}")
+    }
+}
+
+function main() {
+    // RFC 6455 5.7: "Hello" unmasked, masked, and a 256-byte and 65536-byte length.
+    string f = string("")
+    ws.EncodeFrame(ref f, ws.kText, "Hello")
+    print(Hex(f.AsStr()).AsStr())
+    print(Hex(ClientFrame(ws.kText, "Hello", true).AsStr()).AsStr())
+    string big = text.Repeat("x", 256)
+    string g = string("")
+    ws.EncodeFrame(ref g, ws.kBinary, big.AsStr())
+    print(Hex(g.AsStr().ByteRange(0, 4)).AsStr())
+    string huge = text.Repeat("y", 65536)
+    string h = string("")
+    ws.EncodeFrame(ref h, ws.kBinary, huge.AsStr())
+    print(Hex(h.AsStr().ByteRange(0, 10)).AsStr())
+
+    // a server reading: a fragmented text message with a ping between its fragments, then a close
+    print("fragments:")
+    ws.Assembler a = ws.Assembler()
+    a.Feed(ClientFrame(ws.kText, "Hel", false).AsStr())
+    a.Feed(ClientFrame(ws.kPing, "p", true).AsStr())
+    string tail = ClientFrame(ws.kContinuation, "lo", true)
+    a.Feed(tail.AsStr().ByteRange(0, 3))
+    Drain(ref a)
+    a.Feed(tail.AsStr().ByteRange(3, tail.Length()))
+    string close = string("")
+    close.PushByte(3)
+    close.PushByte(232)
+    close.Append("bye")
+    a.Feed(ClientFrame(ws.kClose, close.AsStr(), true).AsStr())
+    Drain(ref a)
+
+    // rules broken by the peer
+    string_view[8] names = ["unmasked", "reserved bit", "bad opcode", "long ping", "bad utf-8", "lone continuation",
+                       "bad close code", "too big"]
+    for (unsigned long i = 0; i < 8; i++) {
+        print($"{names[i]}:")
+        ws.Assembler b = ws.Assembler()
+        b.maxMessage = 10
+        string bytes = string("")
+        if (i == 0) {
+            ws.EncodeFrame(ref bytes, ws.kText, "hi")
+        } else if (i == 1) {
+            bytes = ClientFrame(ws.kText, "hi", true)
+            bytes.AsStr()   // the first byte with RSV1 set
+            string withRsv = string("")
+            withRsv.PushByte(0xC1)
+            withRsv.Append(bytes.AsStr().ByteRange(1, bytes.Length()))
+            bytes = withRsv
+        } else if (i == 2) {
+            bytes = ClientFrame(3, "hi", true)
+        } else if (i == 3) {
+            bytes = ClientFrame(ws.kPing, text.Repeat("z", 126).AsStr(), true)
+        } else if (i == 4) {
+            string bad = string("")
+            bad.PushByte(0xC3)
+            bad.PushByte(0x28)
+            bytes = ClientFrame(ws.kText, bad.AsStr(), true)
+        } else if (i == 5) {
+            bytes = ClientFrame(ws.kContinuation, "x", true)
+        } else if (i == 6) {
+            string c = string("")
+            c.PushByte(3)
+            c.PushByte(237)   // 1005: never sent
+            bytes = ClientFrame(ws.kClose, c.AsStr(), true)
+        } else {
+            bytes = ClientFrame(ws.kBinary, "0123456789A", true)
+        }
+        b.Feed(bytes.AsStr())
+        Drain(ref b)
+    }
+
+    // the handshake
+    http.Request q = http.NewRequest("GET", "/chat")
+    q.headers.Add("Host", "server.example.com")
+    q.headers.Add("Upgrade", "websocket")
+    q.headers.Add("Connection", "keep-alive, Upgrade")
+    q.headers.Add("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    q.headers.Add("Sec-WebSocket-Version", "13")
+    try {
+        string key = try ws.CheckUpgrade(q)
+        print($"key {key.AsStr()} input {ws.AcceptInput(key.AsStr()).AsStr()}")
+        string digest = string("")
+        text.HexDecode("b37a4f2cc0624f1690f64606cf385945b2bec4ea", ref digest)
+        http.Response r = ws.UpgradeResponse(ws.AcceptValue(digest.AsStr()).AsStr(), "")
+        print($"{r.status} accept {r.headers.Get("Sec-WebSocket-Accept") ?? ""}")
+    } catch (ws.WsError e) {
+        print(ws.ErrorText(e).AsStr())
+    }
+    q.headers.Set("Sec-WebSocket-Version", "8")
+    try {
+        string key = try ws.CheckUpgrade(q)
+    } catch (ws.WsError e) {
+        http.Response no = ws.Refusal(e)
+        print($"{no.status} {no.headers.Get("Sec-WebSocket-Version") ?? ""}")
+    }
+    q.headers.Set("Sec-WebSocket-Version", "13")
+    q.headers.Set("Sec-WebSocket-Key", "c2hvcnQ=")
+    try {
+        string key = try ws.CheckUpgrade(q)
+    } catch (ws.WsError e) {
+        print($"{ws.Refusal(e).status} {ws.ErrorText(e).AsStr()}")
+    }
+
+    // a socket over loopback: the client's frames written by hand, the server's read back by hand
+    try {
+        net.TcpListener server = try net.Listen(net.Loopback4(0))
+        net.TcpStream client = try net.Connect(try server.LocalAddress())
+        client.SetTimeout(5000)
+        http.Connection side = http.Over(try server.Accept())
+        side.SetTimeout(5000)
+        string first = string("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        first.Append(ClientFrame(ws.kText, "hi there", true).AsStr())   // a frame right behind the request
+        try client.Write(first.AsStr())
+        http.Request got = http.Request()
+        try {
+            got = try side.ReadRequest() ?? http.Request()
+        } catch (http.HttpError e) {
+            print(http.ErrorText(e).AsStr())
+        }
+        print($"request {got.target.AsStr()}")
+        try {
+            try Talk(ref client, ws.Over(side))
+        } catch (ws.WsError e) {
+            print(ws.ErrorText(e).AsStr())
+        }
+        string back = string("")
+        while (true) {
+            unsigned long n = try client.Read(ref back, 4096)
+            if (n == 0) {
+                break
+            }
+        }
+        print($"client got {Hex(back.AsStr()).AsStr()}")
+    } catch (net.NetError e) {
+        print(net.ErrorText(e))
+    }
+}
+
+function Send(ref net.TcpStream client, string_view bytes) throws ws.WsError {
+    try {
+        try client.Write(bytes)
+    } catch (net.NetError e) {
+        throw ws.WsError.Net(e)
+    }
+}
+
+function Talk(ref net.TcpStream client, own ws.Socket s) throws ws.WsError {
+    ws.Message m = try s.Read()
+    print($"server read [{m.data.AsStr()}]")
+    try s.SendText("hello")
+    try Send(ref client, ClientFrame(ws.kPing, "beat", true).AsStr())
+    string two = string("")
+    two.PushByte(1)
+    two.PushByte(2)
+    try Send(ref client, ClientFrame(ws.kBinary, two.AsStr(), true).AsStr())
+    ws.Message b = try s.Read()
+    print($"server read binary {Hex(b.data.AsStr()).AsStr()}")
+    try s.Close(1001, "going away")
+    print($"open after close {s.IsOpen()}")
+}

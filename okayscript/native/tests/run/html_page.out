@@ -1,0 +1,58 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Notes &amp; &lt;more&gt;</title><style>p > b { color: red }</style></head><body><h1>&lt;script&gt;alert(1)&lt;/script&gt; "quoted" a&nbsp;b</h1><a href="/notes?a=1&amp;b=&quot;2&quot;" title="x' onmouseover='y">open</a><img src="data:image/png;base64,AAAA" alt=""><input disabled=""><my-widget data-id="7"></my-widget></body></html>
+refused so far 0
+-1
+false
+-1
+-1
+false
+false
+false
+false
+false
+false
+false
+false
+-1
+refused 13
+true
+true
+true
+<a href="mailto:ada@example.com" title="x' onmouseover='y">open</a>
+1 &lt; 2 &amp;&amp; 3 &gt; 2
+true
+<body><ul class="notes"><li><a href="/notes/12">first &lt;note&gt;</a></li><li><a href="/notes/13">second &amp; last</a></li></ul></body>
+-1
+-1
+-1
+refused 3
+body > main, .note[data-done="yes"]{color:#223344;font-family:"Noto Sans", sans-serif;--gap:4px;background:url(/img/paper.png) repeat;margin:0 auto !important;}
+
+true
+true
+false
+false
+false
+false
+false
+false
+false
+style refused 9
+false
+true
+true
+false
+false
+false
+false
+false
+true
+<!DOCTYPE html><html><head><style>body > main, .note[data-done="yes"]{color:#223344;font-family:"Noto Sans", sans-serif;--gap:4px;background:url(/img/paper.png) repeat;margin:0 auto !important;}
+</style></head><body><div style="padding: 2px; border: 1px solid &quot;x&quot;; " data-okay-component="note-card" data-okay-key="7"><h2 data-okay-field="title_2">t</h2><a data-okay-attr="href:url"></a></div><script type="application/json" id="okay-state">{"title":"\u003c/script\u003e\u003cb\u003e\u0026\u2028","n":1}</script></body></html>
+page refused 5
+true
+false
+<ul data-okay-list="notes"><li data-okay-component="note" data-okay-key="3"><a href="/notes/3">a&amp;b</a></li></ul>
+refused 1, children of the list 1, of a text node 0
+li data-okay-component=note
+li data-okay-key=3
+[] [a&b] [] [] []

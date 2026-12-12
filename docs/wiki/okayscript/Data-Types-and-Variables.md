@@ -159,8 +159,11 @@ print(h *% 3)
 
 ### Checked and saturating arithmetic
 
-Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); the script VM does
-not have it.
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); in `okayscript script`
+too, with the same answers: the Checked and Saturating functions since design note 230, the Overflows tests,
+`MinValue<T>()`, `MaxValue<T>()` and `Narrow<To>(x)` since design note 240 (2026-12-12). A script does not read a type
+argument of two words (`MaxValue<unsigned char>()`), and works out T from the arguments only (natively a literal also
+takes the type the result goes to).
 
 When a result that does not fit is something the program must handle, not a bug to stop on, okay.math has functions
 that neither panic nor wrap, in any build, for every integer type:
@@ -796,8 +799,12 @@ café
 line 2, column 18: expected a value (an object, an array, a string, a number, true, false or null)
 ```
 
-Not done yet: passing a `dynamic` to the script VM and back; `d.name` for `d["name"]`; `foreach` giving a map's keys
-directly; pretty-printed JSON (design note 62.3).
+**In scripts:** `okayscript script` has `dynamic` too since 2026-12-12 (design note 236): the same kinds, `as`, `[ ]`,
+operators, `foreach`, methods, `print` and `ParseJson` with the same lines, columns and messages, and a map keeps the
+order its keys were added in. A script does not check a dynamic's ownership (changing or moving one inside its own
+`foreach`, moving an item out); natively those are refused (OS2006, OS2057, OS2058).
+
+Not done yet: `d.name` for `d["name"]`; `foreach` giving a map's keys directly; pretty-printed JSON (design note 62.3).
 
 ## Vectors (SIMD)
 

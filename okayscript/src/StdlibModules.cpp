@@ -5,17 +5,16 @@
 // maps each name to it (BasicRuntime::library). A library object (a Rng, a DateTime, a Logger, a Set) is a map with
 // "__lib": its type's native name, and its methods are the natives "<type>.<Method>" (BasicRuntime::LibraryMethod).
 //
-// The maths are the C++ standard library's <cmath> (the VM's C++ helpers), not a second copy of okay.math: the exact
-// functions (Sqrt, Floor, Fma, Ldexp, ...) give the same bits as okay.math; the others are worked out in long double
-// (64 bits of significand on x86, 113 on ARM64) and rounded once to double, which is the correctly rounded answer
-// except next to a halfway point, as okay.math's are (within 0.54 ulp): the two agree on nearly every input, and are
-// never more than 1 ulp apart. The generator is PCG32 with the native library's seeding, streams and ranges (okayscript/okay/random.okay, from
+// The maths: the exact functions (Sqrt, Floor, Fma, Ldexp, ...) are the C++ standard library's <cmath>, which gives the
+// same bits as okay.math (IEEE 754 rounds them correctly); the others are okay.math's own compiled code (design note
+// 235: src/MathKernels.okay), so a script gives the bits a program gives. The generator is PCG32 with the native library's seeding, streams and ranges (okayscript/okay/random.okay, from
 // O'Neill's PCG paper), so a seed gives the same numbers on both sides; the calendar is okay.time's (days from the
 // civil date by the 400-year cycle). Written for this project from the native library's documented rules; no code of
 // another project.
 #include "StdlibShared.hpp"
 #include "okayscript/Stdlib.hpp"
 #include "okayscript/CoreBuiltins.hpp"
+#include "okayscript/Dynamic.hpp"
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/detail/Text.hpp"
 #include <cerrno>
@@ -90,35 +89,51 @@ void InstallMath(Interpreter& in) {
     m.Const("E", V::MakeReal(2.718281828459045, RealKind::F64));
     m.Const("INF", V::MakeReal(HUGE_VAL, RealKind::F64));
     m.Const("NAN", V::MakeReal(std::nan(""), RealKind::F64));
-    // One-argument functions of a float or double: a float is worked out in double and rounded once.
+    // The exact ones (IEEE 754 rounds them correctly, so the C library and okay.math give the same bits): <cmath>.
     struct Unary { const char* name; double (*f)(double); };
     static const Unary unary[] = {
         {"Sqrt", [](double x) { return std::sqrt(x); }},   {"Floor", [](double x) { return std::floor(x); }},
         {"Ceil", [](double x) { return std::ceil(x); }},   {"Trunc", [](double x) { return std::trunc(x); }},
         {"Round", [](double x) { return std::round(x); }}, {"RoundEven", [](double x) { return std::nearbyint(x); }},
-        {"Exp", [](double x) { return (double)std::exp((long double)x); }},     {"Exp2", [](double x) { return (double)std::exp2((long double)x); }},
-        {"Log", [](double x) { return (double)std::log((long double)x); }},     {"Log2", [](double x) { return (double)std::log2((long double)x); }},
-        {"Log10", [](double x) { return (double)std::log10((long double)x); }}, {"Sin", [](double x) { return (double)std::sin((long double)x); }},
-        {"Cos", [](double x) { return (double)std::cos((long double)x); }},     {"Tan", [](double x) { return (double)std::tan((long double)x); }},
-        {"Asin", [](double x) { return (double)std::asin((long double)x); }},   {"Acos", [](double x) { return (double)std::acos((long double)x); }},
-        {"Atan", [](double x) { return (double)std::atan((long double)x); }},   {"Sinh", [](double x) { return (double)std::sinh((long double)x); }},
-        {"Cosh", [](double x) { return (double)std::cosh((long double)x); }},   {"Tanh", [](double x) { return (double)std::tanh((long double)x); }},
-        {"Asinh", [](double x) { return (double)std::asinh((long double)x); }}, {"Acosh", [](double x) { return (double)std::acosh((long double)x); }},
-        {"Atanh", [](double x) { return (double)std::atanh((long double)x); }}, {"Cbrt", [](double x) { return (double)std::cbrt((long double)x); }},
-        {"Expm1", [](double x) { return (double)std::expm1((long double)x); }}, {"Log1p", [](double x) { return (double)std::log1p((long double)x); }},
-        {"Erf", [](double x) { return (double)std::erf((long double)x); }},     {"Erfc", [](double x) { return (double)std::erfc((long double)x); }},
-        {"Gamma", [](double x) { return (double)std::tgamma((long double)x); }}, {"LogGamma", [](double x) { return (double)std::lgamma((long double)x); }},
     };
     for (const Unary& u : unary) {
         double (*f)(double) = u.f;
         m.Fn(u.name, [f](Args& a) { bool f32 = false; const double x = FloatArg(a, 0, f32); return Real(f(x), f32); },
              Arity::Exactly(1));
     }
+    // The others: okay.math's own compiled code (design note 235), so a script gives a program's bits (a float in
+    // okay.math's float algorithm, not the double one rounded); a build without it stops with a message.
+    static const char* const unaryNames[] = {
+#define OKAYSCRIPT_NAME(N, C) #N,
+        OKAYSCRIPT_MATH_KERNELS_1(OKAYSCRIPT_NAME)
+    };
+    static const char* const binaryNames[] = {OKAYSCRIPT_MATH_KERNELS_2(OKAYSCRIPT_NAME)};
+#undef OKAYSCRIPT_NAME
+    auto kernels = [](Args& a) -> const MathKernelTable& {
+        const MathKernelTable* t = LinkedMathKernels();
+        if (!t)
+            a.Fail("okay.math's compiled code is not linked into this okayscript (a bootstrap build, made to compile it): "
+                   "build okayscript with okayscript/native/build.sh or CMake");
+        return *t;
+    };
+    for (std::size_t i = 0; i < sizeof unaryNames / sizeof unaryNames[0]; ++i) {
+        m.Fn(unaryNames[i], [i, kernels](Args& a) {
+            bool f32 = false;
+            const double x = FloatArg(a, 0, f32);
+            const MathKernelTable& t = kernels(a);
+            return f32 ? Real((double)t.f1[i]((float)x), true) : Real(t.d1[i](x), false);
+        }, Arity::Exactly(1));
+    }
+    for (std::size_t i = 0; i < sizeof binaryNames / sizeof binaryNames[0]; ++i) {
+        m.Fn(binaryNames[i], [i, kernels](Args& a) {
+            bool f1 = false, f2 = false;
+            const double x = FloatArg(a, 0, f1), y = FloatArg(a, 1, f2);
+            const MathKernelTable& t = kernels(a);
+            return f1 && f2 ? Real((double)t.f2[i]((float)x, (float)y), true) : Real(t.d2[i](x, y), false);
+        }, Arity::Exactly(2));
+    }
     struct Binary { const char* name; double (*f)(double, double); };
     static const Binary binary[] = {
-        {"Pow", [](double x, double y) { return (double)std::pow((long double)x, (long double)y); }},
-        {"Atan2", [](double y, double x) { return (double)std::atan2((long double)y, (long double)x); }},
-        {"Hypot", [](double x, double y) { return (double)std::hypot((long double)x, (long double)y); }},
         {"Fmod", [](double x, double y) { return std::fmod(x, y); }},
         {"CopySign", [](double x, double y) { return std::copysign(x, y); }},
     };
@@ -173,6 +188,134 @@ void InstallMath(Interpreter& in) {
     m.Fn("Min", [](Args& a) { return Order(a, 0); }, Arity::Exactly(2));
     m.Fn("Max", [](Args& a) { return Order(a, 1); }, Arity::Exactly(2));
     m.Fn("Clamp", [](Args& a) { return Order(a, 2); }, Arity::Exactly(3));
+    // MinOrFirst / MaxOrFirst: the first argument unless the second is strictly before (after) it, so a NaN first stays
+    // (design note 230)
+    for (const bool max : {false, true}) {
+        m.Fn(max ? "MaxOrFirst" : "MinOrFirst", [max](Args& a) {
+            std::vector<V> two{max ? a[0] : a[1], max ? a[1] : a[0]};   // `x < y`: y replaces the first
+            V lt = V{false};
+            if (a[0].IsString() && a[1].IsString()) lt = V{two[0].AsString() < two[1].AsString()};
+            else if (a[0].RealPtr() || a[1].RealPtr() || a[0].NumberPtr() || a[1].NumberPtr()) lt = V{two[0].AsNumber() < two[1].AsNumber()};
+            else {
+                const IntKind k = KindOf(a[0].IntValuePtr() && a[0].IntValuePtr()->kind != IntKind::Lit ? a[0] : a[1]);
+                const std::int64_t x = IntArg(a, max ? 0 : 1), y = IntArg(a, max ? 1 : 0);
+                lt = V{IsUnsigned(k) ? (U64)x < (U64)y : x < y};
+            }
+            return lt.AsBool() ? a[1] : a[0];
+        }, Arity::Exactly(2));
+    }
+    // The checked and saturating whole-number operations (CheckedAdd .. CheckedDiv give a `T?`, None when the result
+    // does not fit T or the divisor is 0; SaturatingAdd .. SaturatingMul the nearest end instead), with T the type of
+    // the arguments; our own overflow tests (design note 230)
+    enum Op { kAdd, kSub, kMul, kDiv };
+    auto exact = [](Args& a, Op op, IntKind& k, std::int64_t& r) -> bool {   // false when it does not fit
+        k = KindOf(a[0].IntValuePtr() && a[0].IntValuePtr()->kind != IntKind::Lit ? a[0] : a[1]);
+        const detail::IntInfo info = detail::InfoOf(k);
+        const std::int64_t x = IntArg(a, 0), y = IntArg(a, 1);
+        if (!info.isSigned && info.bits == 64) {
+            const U64 ux = (U64)x, uy = (U64)y;
+            switch (op) {
+                case kAdd: r = (std::int64_t)(ux + uy); return ux + uy >= ux;
+                case kSub: r = (std::int64_t)(ux - uy); return ux >= uy;
+                case kMul: r = (std::int64_t)(ux * uy); return ux == 0 || (ux * uy) / ux == uy;
+                case kDiv: if (uy == 0) return false; r = (std::int64_t)(ux / uy); return true;
+            }
+        }
+        if (info.bits == 64) {
+            const std::int64_t lo = INT64_MIN, hi = INT64_MAX;
+            switch (op) {
+                case kAdd: if ((y > 0 && x > hi - y) || (y < 0 && x < lo - y)) return false; r = x + y; return true;
+                case kSub: if ((y < 0 && x > hi + y) || (y > 0 && x < lo + y)) return false; r = x - y; return true;
+                case kMul:
+                    if (x != 0 && y != 0) {
+                        if (x == -1) { if (y == lo) return false; r = -y; return true; }
+                        if (y == -1) { if (x == lo) return false; r = -x; return true; }
+                        const std::int64_t p = (std::int64_t)((U64)x * (U64)y);
+                        if (p / y != x) return false;
+                        r = p;
+                        return true;
+                    }
+                    r = 0;
+                    return true;
+                case kDiv: if (y == 0 || (x == lo && y == -1)) return false; r = x / y; return true;
+            }
+        }
+        // 32 bits or fewer: exact in 64 bits, then the type's range
+        std::int64_t v = 0;
+        switch (op) {
+            case kAdd: v = x + y; break;
+            case kSub: v = x - y; break;
+            case kMul: v = x * y; break;
+            case kDiv: if (y == 0) return false; v = x / y; break;
+        }
+        const std::int64_t lo = info.isSigned ? -(std::int64_t(1) << (info.bits - 1)) : 0;
+        const std::int64_t hi = info.isSigned ? (std::int64_t(1) << (info.bits - 1)) - 1 : (std::int64_t(1) << info.bits) - 1;
+        r = v;
+        return v >= lo && v <= hi;
+    };
+    // MinValue<T>(), MaxValue<T>() and Narrow<To>(x) (design note 240): the type written comes as the first argument
+    auto wholeType = [](Args& a, const std::string& fn, const char* param, std::size_t values) -> IntKind {
+        if (a.Size() != values + 1 || !a[0].IsString())
+            throw RuntimeError("error OS2053: cannot tell what `" + std::string(param) + "` is for `" + fn + "`: write " + fn +
+                               "<" + param + ">(" + (values ? ".." : "") + ")", 0);
+        switch (TypeKind(a[0].AsString()) & 0x0F) {
+            case KI8: return IntKind::I8; case KI16: return IntKind::I16; case KI32: return IntKind::I32;
+            case KI64: return IntKind::I64; case KU8: return IntKind::U8; case KU16: return IntKind::U16;
+            case KU32: return IntKind::U32; case KU64: return IntKind::U64;
+            default: throw RuntimeError("error OS2062: " + a[0].AsString() + " does not implement math.Integer, which " + fn +
+                                        " needs of `" + param + "`", 0);
+        }
+    };
+    for (const bool max : {false, true})
+        m.Fn(max ? "MaxValue" : "MinValue", [max, wholeType](Args& a) {
+            const IntKind k = wholeType(a, max ? "MaxValue" : "MinValue", "T", 0);
+            return detail::MakeTypedInt(max ? detail::MaxOf(k) : detail::MinOf(k), k);
+        }, Arity::Between(0, 1));
+    // Narrow<To>(x): x as To when To has that value, else None (never the low bits)
+    m.Fn("Narrow", [wholeType](Args& a) {
+        const IntKind k = wholeType(a, "Narrow", "To", 1);
+        const Int64* x = a[1].IntValuePtr();
+        if (!x) a.Fail("argument 1 must be a whole number, got " + std::string(detail::ValueKindName(a[1])));
+        const detail::Wide w = x->kind == IntKind::U64 ? (detail::Wide)(U64)x->v : (detail::Wide)x->v;
+        if (!detail::Fits(w, k)) return MakeOptional<V>(nullptr);
+        const V v = detail::MakeTypedInt(w, k);
+        return MakeOptional<V>(&v);
+    }, Arity::Between(1, 2));
+    const std::pair<const char*, Op> kOps[] = {{"Add", kAdd}, {"Sub", kSub}, {"Mul", kMul}, {"Div", kDiv}};
+    for (const auto& o : kOps) {
+        const Op op = o.second;
+        m.Fn(std::string("Checked") + o.first, [exact, op](Args& a) {
+            IntKind k;
+            std::int64_t r = 0;
+            if (!exact(a, op, k, r)) return MakeOptional<V>(nullptr);
+            const V v = Typed(r, k);
+            return MakeOptional<V>(&v);
+        }, Arity::Exactly(2));
+        // AddOverflows .. DivOverflows: whether the exact result is no value of T (a divisor of 0 too), as the
+        // compiler's own tests (design note 240)
+        m.Fn(std::string(o.first) + "Overflows", [exact, op](Args& a) {
+            IntKind k;
+            std::int64_t r = 0;
+            return V{!exact(a, op, k, r)};
+        }, Arity::Exactly(2));
+        if (op == kDiv) continue;
+        m.Fn(std::string("Saturating") + o.first, [exact, op](Args& a) {
+            IntKind k;
+            std::int64_t r = 0;
+            if (exact(a, op, k, r)) return Typed(r, k);
+            const detail::IntInfo info = detail::InfoOf(k);
+            const std::int64_t x = IntArg(a, 0), y = IntArg(a, 1);
+            const std::int64_t lo = !info.isSigned ? 0 : info.bits == 64 ? INT64_MIN : -(std::int64_t(1) << (info.bits - 1));
+            const std::int64_t hi = !info.isSigned ? (info.bits == 64 ? -1 : (std::int64_t(1) << info.bits) - 1)
+                                                   : info.bits == 64 ? INT64_MAX : (std::int64_t(1) << (info.bits - 1)) - 1;
+            const bool yNeg = info.isSigned && y < 0, xNeg = info.isSigned && x < 0;
+            bool toMin = false;
+            if (op == kAdd) toMin = yNeg;
+            else if (op == kSub) toMin = !yNeg;
+            else toMin = xNeg != yNeg;
+            return Typed(toMin ? lo : hi, k);
+        }, Arity::Exactly(2));
+    }
 }
 
 // ---- okay.text (the prelude's text tools; also methods of text: s.CountOf(t)) ------------------------------------
@@ -225,7 +368,7 @@ bool ParseWhole(const std::string& s, std::int64_t& out) {
 // okay.text's ParseF64Status: 0 a number, 1 not a number (the form okay.text reads: an optional sign, digits with an
 // optional point, an optional exponent; at least one digit), 2 out of range (strtod's ERANGE, which is what the
 // native rule was written to match). The C library's strtod rounds correctly, as okay.text does.
-int ParseDecimal(const std::string& s, double& out) {
+int ReadDecimalText(const std::string& s, double& out, bool single = false) {
     std::size_t i = 0, digits = 0;
     if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
     while (i < s.size() && s[i] >= '0' && s[i] <= '9') { ++i; ++digits; }
@@ -239,7 +382,7 @@ int ParseDecimal(const std::string& s, double& out) {
     }
     if (i != s.size()) return 1;
     errno = 0;
-    out = std::strtod(s.c_str(), nullptr);
+    out = single ? (double)std::strtof(s.c_str(), nullptr) : std::strtod(s.c_str(), nullptr);
     return errno == ERANGE ? 2 : 0;
 }
 const std::vector<std::string> kParseError = {"NotANumber", "OutOfRange"};
@@ -248,6 +391,45 @@ std::string FillChar(Args& a, std::size_t i) {
     if (a[i].IsString()) return a.String(i);
     return detail::Utf8Encode((std::uint32_t)IntArg(a, i));
 }
+
+// C's strtol on the start of s (okay.text's ReadWholePrefix): white space, a sign, `0x`/`0b` where the base allows it
+// (base 0 picks it from the text), the longest run of digits; the bytes used (0 when there is no digit); `over` when
+// the digits do not fit 64 bits; status 1 for a base outside 0 and 2..36.
+U64 ReadWholePrefix(const std::string& s, U64 base, bool& negative, U64& v, bool& over, int& status) {
+    negative = over = false;
+    v = 0;
+    status = 0;
+    if (base == 1 || base > 36) { status = 1; return 0; }
+    auto digit = [](unsigned char c) -> U64 {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : 99;
+    };
+    std::size_t i = 0;
+    while (i < s.size() && SpaceByte((unsigned char)s[i])) ++i;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) { negative = s[i] == '-'; ++i; }
+    if (i + 2 < s.size() && s[i] == '0') {
+        const char mark = s[i + 1];
+        if ((mark == 'x' || mark == 'X') && (base == 0 || base == 16) && digit((unsigned char)s[i + 2]) < 16) { base = 16; i += 2; }
+        else if ((mark == 'b' || mark == 'B') && (base == 0 || base == 2) && digit((unsigned char)s[i + 2]) < 2) { base = 2; i += 2; }
+    }
+    if (base == 0) base = i < s.size() && s[i] == '0' ? 8 : 10;
+    const std::size_t start = i;
+    const U64 most = ~(U64)0 / base;
+    for (; i < s.size(); ++i) {
+        const U64 d = digit((unsigned char)s[i]);
+        if (d >= base) break;
+        if (over) continue;
+        if (v > most || (v == most && d > ~(U64)0 - most * base)) over = true;
+        else v = v * base + d;
+    }
+    if (i == start) { negative = false; return 0; }
+    return i;
+}
+// A `char` argument as its code point (one character of text too); a `char` result.
+std::uint32_t CharArg(Args& a, std::size_t i) {
+    if (i < a.Size() && a[i].IsString()) { std::uint32_t cp = 0; detail::ReadUtf8Char(a.String(i), 0, cp); return cp; }
+    return (std::uint32_t)IntArg(a, i);
+}
+V CharValue(std::uint32_t cp) { return Typed((std::int64_t)cp, IntKind::Char); }
 
 void InstallText(Interpreter& in) {
     ModuleBuilder m{in, "text"};
@@ -263,7 +445,7 @@ void InstallText(Interpreter& in) {
     }, Arity::Exactly(1));
     m.Fn("ParseDouble", [](Args& a) {
         double v = 0;
-        const int status = ParseDecimal(a.String(0), v);
+        const int status = ReadDecimalText(a.String(0), v);
         if (status != 0) ThrowCase("ParseError", kParseError, (std::size_t)status - 1);
         return Real(v, false);
     }, Arity::Exactly(1));
@@ -288,11 +470,105 @@ void InstallText(Interpreter& in) {
     m.Fn("ParseF64", [](Args& a) {
         V out = RefIn(a, 1);
         double v = 0;
-        const int status = ParseDecimal(a.String(0), v);
+        const int status = ReadDecimalText(a.String(0), v);
         return RefReturn(a, V{status != 1}, {{1, status != 1 ? Real(v, false) : out}});
     }, Arity::Exactly(2));
-    // HexDecode(text, ref out) and PercentDecode(text, ref out, plusIsSpace = false): the bytes added to out; false,
-    // and out as it was, for broken text (okay.text's strict rules, not the lenient hex_decode and url_decode)
+    // ParseF64Status, ParseF32Status and ParseF32 (0 a number, 1 not a number: out unchanged, 2 out of range), and the
+    // prefix readers ReadF64Prefix, ReadF32Prefix (C's strtod and strtof: the C library rounds correctly, as okay.text
+    // does; checked against it by interop/strtod_prefix), ReadI64Prefix and ReadU64Prefix (design note 222)
+    m.Fn("ParseF64Status", [](Args& a) {
+        V out = RefIn(a, 1);
+        double v = 0;
+        const int status = ReadDecimalText(a.String(0), v);
+        return RefReturn(a, Int(status), {{1, status != 1 ? Real(v, false) : out}});
+    }, Arity::Exactly(2));
+    for (const bool flag : {false, true}) {
+        m.Fn(flag ? "ParseF32" : "ParseF32Status", [flag](Args& a) {
+            V out = RefIn(a, 1);
+            double v = 0;
+            const int status = ReadDecimalText(a.String(0), v, true);
+            return RefReturn(a, flag ? V{status != 1} : Int(status), {{1, status != 1 ? Real(v, true) : out}});
+        }, Arity::Exactly(2));
+    }
+    for (const bool single : {false, true}) {
+        m.Fn(single ? "ReadF32Prefix" : "ReadF64Prefix", [single](Args& a) {
+            RefIn(a, 1);
+            RefIn(a, 2);
+            const std::string s = a.String(0);
+            char* end = nullptr;
+            errno = 0;
+            const double v = single ? (double)std::strtof(s.c_str(), &end) : std::strtod(s.c_str(), &end);
+            const int status = errno == ERANGE ? 2 : 0;
+            return RefReturn(a, ULong((U64)(end - s.c_str())), {{1, Real(v, single)}, {2, Int(status)}});
+        }, Arity::Exactly(3));
+    }
+    for (const bool isUnsigned : {false, true}) {
+        m.Fn(isUnsigned ? "ReadU64Prefix" : "ReadI64Prefix", [isUnsigned](Args& a) {
+            RefIn(a, 1);
+            RefIn(a, 2);
+            bool negative = false, over = false;
+            int status = 0;
+            U64 v = 0;
+            const U64 used = ReadWholePrefix(a.String(0), (U64)IntOr(a, 3, 10), negative, v, over, status);
+            if (isUnsigned) {
+                if (over) { v = ~(U64)0; status = 2; }
+                else if (negative) v = 0 - v;
+                return RefReturn(a, ULong(used), {{1, ULong(v)}, {2, Int(status)}});
+            }
+            const U64 limit = negative ? 9223372036854775808ull : 9223372036854775807ull;
+            if (over || v > limit) { v = limit; status = 2; }
+            return RefReturn(a, ULong(used), {{1, Long(negative ? (std::int64_t)(0 - v) : (std::int64_t)v)}, {2, Int(status)}});
+        }, Arity::Between(3, 4));
+    }
+    // The UTF-8 functions (as the text methods; design note 222): ByteRange, IsValidUtf8, Chars, AppendUtf16
+    m.Fn("ByteRange", [](Args& a) {
+        return V{detail::TextSlice(a.String(0), (long long)IntArg(a, 1), (long long)IntArg(a, 2), false)};
+    }, Arity::Exactly(3));
+    m.Fn("IsValidUtf8", [](Args& a) { return V{detail::ValidUtf8Text(a.String(0))}; }, Arity::Exactly(1));
+    m.Fn("Chars", [](Args& a) {
+        V out = detail::Utf8Chars<V>(a.String(0));
+        out.AsArray()->itemKind = KChar;
+        return out;
+    }, Arity::Exactly(1));
+    m.Fn("AppendUtf16", [](Args& a) {
+        V out = RefIn(a, 0);
+        auto units = out.AsArray();
+        if (!units) a.Fail("argument 1 must be a List<unsigned short>");
+        const std::string s = a.String(1);
+        std::uint32_t cp = 0;
+        for (std::size_t i = 0, n = 0; (n = detail::ReadUtf8Char(s, i, cp)) != 0; i += n) {
+            if (cp == 0xFFFD && !(n == 3 && (unsigned char)s[i] == 0xEF)) return RefReturn(a, V{false}, {{0, out}});
+            auto unit = [](std::uint32_t u) { return Typed((std::int64_t)u, IntKind::U16); };
+            if (cp < 0x10000) units->push_back(unit(cp));
+            else { units->push_back(unit(0xD800 + ((cp - 0x10000) >> 10))); units->push_back(unit(0xDC00 + ((cp - 0x10000) & 1023))); }
+        }
+        return RefReturn(a, V{true}, {{0, out}});
+    }, Arity::Exactly(2));
+    // The ASCII character classes and conversions (code points 0..127; every other character is in none of them)
+    const std::vector<std::pair<const char*, bool (*)(std::uint32_t)>> kClasses = {
+        {"IsAscii", [](std::uint32_t c) { return c < 128; }},
+        {"IsDigit", [](std::uint32_t c) { return c >= '0' && c <= '9'; }},
+        {"IsUpper", [](std::uint32_t c) { return c >= 'A' && c <= 'Z'; }},
+        {"IsLower", [](std::uint32_t c) { return c >= 'a' && c <= 'z'; }},
+        {"IsLetter", [](std::uint32_t c) { return (c | 32) >= 'a' && (c | 32) <= 'z'; }},
+        {"IsLetterOrDigit", [](std::uint32_t c) { return ((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= '0' && c <= '9'); }},
+        {"IsHexDigit", [](std::uint32_t c) { return c < 128 && detail::HexDigit((char)c) >= 0; }},
+        {"IsSpace", [](std::uint32_t c) { return c == 32 || (c >= 9 && c <= 13); }},
+        {"IsControl", [](std::uint32_t c) { return c < 32 || c == 127; }},
+        {"IsPunctuation", [](std::uint32_t c) {
+            return c > 32 && c < 127 && !(((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= '0' && c <= '9'));
+        }}};
+    for (const auto& k : kClasses) {
+        bool (*test)(std::uint32_t) = k.second;
+        m.Fn(k.first, [test](Args& a) { return V{test(CharArg(a, 0))}; }, Arity::Exactly(1));
+    }
+    m.Fn("UpperChar", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return CharValue(c >= 'a' && c <= 'z' ? c - 32 : c); }, Arity::Exactly(1));
+    m.Fn("LowerChar", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return CharValue(c >= 'A' && c <= 'Z' ? c + 32 : c); }, Arity::Exactly(1));
+    m.Fn("DigitOf", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return Int(c >= '0' && c <= '9' ? (std::int64_t)(c - '0') : -1); }, Arity::Exactly(1));
+    m.Fn("HexDigitOf", [](Args& a) { const std::uint32_t c = CharArg(a, 0); return Int(c < 128 ? detail::HexDigit((char)c) : -1); }, Arity::Exactly(1));
+    // HexDecode(text, ref out) and PercentDecode(text, ref out, plusIsSpace = false, keepBad = false): the bytes added to
+    // out; false, and out as it was, for broken text (okay.text's strict rules, not the lenient hex_decode and
+    // url_decode); with keepBad a '%' without two hex digits is kept as it is (WHATWG URL's percent-decode), as natively
     m.Fn("HexDecode", [](Args& a) {
         V out = RefIn(a, 1);
         const std::string t = a.String(0);
@@ -304,13 +580,19 @@ void InstallText(Interpreter& in) {
         V out = RefIn(a, 1);
         const std::string t = a.String(0);
         const bool plus = a.Size() > 2 && a.Bool(2);
+        const bool keepBad = a.Size() > 3 && a.Bool(3);
         std::string got;
         bool ok = true;
         for (std::size_t i = 0; ok && i < t.size();) {
             const char c = t[i];
             if (c == '%') {
                 const int hi = i + 2 < t.size() ? detail::HexDigit(t[i + 1]) : -1, lo = i + 2 < t.size() ? detail::HexDigit(t[i + 2]) : -1;
-                if (hi < 0 || lo < 0) { ok = false; break; }
+                if (hi < 0 || lo < 0) {
+                    if (!keepBad) { ok = false; break; }
+                    got += c;
+                    ++i;
+                    continue;
+                }
                 got += (char)(hi * 16 + lo);
                 i += 3;
                 continue;
@@ -319,7 +601,7 @@ void InstallText(Interpreter& in) {
             ++i;
         }
         return RefReturn(a, V{ok}, {{1, ok ? V{out.AsString() + got} : out}});
-    }, Arity::Between(2, 3));
+    }, Arity::Between(2, 4));
     auto S = [](Args& a, std::size_t i) { return a.String(i); };
     m.Fn("Find", [S](Args& a) { const std::size_t at = S(a, 0).find(S(a, 1)); return Long(at == std::string::npos ? -1 : (std::int64_t)at); }, Arity::Exactly(2));
     m.Fn("FindLast", [S](Args& a) { return Long(FindLast(S(a, 0), S(a, 1))); }, Arity::Exactly(2));
@@ -539,16 +821,21 @@ void InstallRandom(Interpreter& in) {
         return (*xs)[(std::size_t)p.Below64(xs->size())];
     }, Arity::Exactly(2));
     auto shuffle = [](Pcg& p, Args& a) {
-        auto xs = a.List(1);
+        // `ShuffleList(ref xs)`: the List inside the `ref` mark (design notes 139, 229); a List is shared, so its items
+        // change in place
+        auto refList = detail::IsRefMark(a[1]) ? a[1].AsMap()->at("__ref").AsArray() : nullptr;
+        auto xs = refList ? refList : a.List(1);
         const U64 n = xs->size();
         for (U64 i = n < 2 ? 0 : n - 1; i > 0; --i) {
             const U64 j = i < 4294967295ull ? p.Below((std::uint32_t)(i + 1)) : p.Below64(i + 1);
             std::swap((*xs)[(std::size_t)i], (*xs)[(std::size_t)j]);
         }
+        if (refList) return RefReturn(a, V{}, {{0, a[1].AsMap()->at("__ref")}});   // the call's first argument (self is not one)
         return V{};
     };
     draw("Shuffle", shuffle, Arity::Exactly(2));
     draw("ShuffleList", shuffle, Arity::Exactly(2));
+    draw("ShuffleI32", shuffle, Arity::Exactly(2));   // the C interface's int shuffle (design note 229)
     draw("WeightedIndex", [](Pcg& p, Args& a) {
         auto ws = a.List(1);
         double total = 0;
@@ -607,10 +894,19 @@ void InstallRandom(Interpreter& in) {
         return V{true};
     }, Arity::Exactly(2));
     m.Method(T, "Fork", [](Args& a) { return Fork(Load(Self(a, kRng)), (U64)IntArg(a, 1)); }, Arity::Exactly(2));
-    m.Method(T, "ForkNamed", [](Args& a) {
+    // ForkNamed(text) and ForkNamedBytes(bytes): Fork of the name's FNV-1a (design note 229)
+    auto fnv = [](const std::string& name) {
         U64 h = 14695981039346656037ull;   // dup-allow: okay.hash's FNV-1a, which ForkNamed hashes with (okayscript_lang may not use the engine's StringId)
-        for (unsigned char c : a.String(1)) h = (h ^ c) * 1099511628211ull;   // dup-allow: the same FNV-1a step
-        return Fork(Load(Self(a, kRng)), h);
+        for (unsigned char c : name) h = (h ^ c) * 1099511628211ull;   // dup-allow: the same FNV-1a step
+        return h;
+    };
+    m.Method(T, "ForkNamed", [fnv](Args& a) { return Fork(Load(Self(a, kRng)), fnv(a.String(1))); }, Arity::Exactly(2));
+    m.Method(T, "ForkNamedBytes", [fnv](Args& a) {
+        auto bytes = a[1].AsArray();
+        if (!bytes) a.Fail("argument 1 must be an array of unsigned char");
+        std::string name;
+        for (const V& b : *bytes) name += (char)(unsigned char)(detail::IntOf(b) ? *detail::IntOf(b) : 0);
+        return Fork(Load(Self(a, kRng)), fnv(name));
     }, Arity::Exactly(2));
     m.Method(T, "Equals", [](Args& a) {
         const Pcg p = Load(Self(a, kRng));
@@ -1016,7 +1312,7 @@ void SiftDown(ValueList& xs, std::size_t at, std::size_t n, const Before& before
 }
 void PartialSort(ValueList& xs, std::size_t k, const Before& before) {
     const std::size_t n = xs.size();
-    if (k >= n) { std::sort(xs.begin(), xs.end(), [&](const V& x, const V& y) { return before(x, y); }); return; }
+    if (k >= n) { detail::IntroSort(xs, before); return; }   // as natively: SortItems (design note 226)
     if (k == 0) return;
     for (std::size_t start = k / 2; start > 0;) SiftDown(xs, --start, k, before);
     for (std::size_t i = k; i < n; ++i)
@@ -1056,6 +1352,26 @@ void InstallMoreCollections(Interpreter& in) {
     auto def = [&in](const std::string& name, NativeFn fn, Arity arity) { in.Define(name, std::move(fn), arity); };
     def("okay.collections.List.PartialSort", [](Args& a) {
         PartialSort(*a.List(0), (std::size_t)IntArg(a, 1), Before{a, nullptr});
+        return V{};
+    }, Arity::Exactly(2));
+    // SortBy (introsort, as natively), StableSort and StableSortBy (equal items keep their order, so any stable sort
+    // gives the native merge sort's result; design note 226)
+    def("okay.collections.List.SortBy", [](Args& a) {
+        const V fn = a[1];
+        detail::IntroSort(*a.List(0), Before{a, &fn});
+        return V{};
+    }, Arity::Exactly(2));
+    def("okay.collections.List.StableSort", [](Args& a) {
+        auto& xs = *a.List(0);
+        const Before before{a, nullptr};
+        std::stable_sort(xs.begin(), xs.end(), [&](const V& x, const V& y) { return before(x, y); });
+        return V{};
+    }, Arity::Exactly(1));
+    def("okay.collections.List.StableSortBy", [](Args& a) {
+        const V fn = a[1];
+        auto& xs = *a.List(0);
+        const Before before{a, &fn};
+        std::stable_sort(xs.begin(), xs.end(), [&](const V& x, const V& y) { return before(x, y); });
         return V{};
     }, Arity::Exactly(2));
     def("okay.collections.List.PartialSortBy", [](Args& a) {
@@ -1239,12 +1555,155 @@ void InstallSet(Interpreter& in) {
 }
 
 } // namespace
+// ---- okay.base64 (design note 228): the whole-text functions and the alphabet; the slice functions (Encode,
+// DecodeLenient, DecodePadded, DecodeUnpadded into a caller's byte array) are programs only.
+void InstallBase64(Interpreter& in) {
+    ModuleBuilder m{in, "base64"};
+    m.Const("STANDARD", Int(0));
+    m.Const("URL", Int(1));
+    m.Fn("Value", [](Args& a) { return Int(detail::Base64Value((unsigned char)IntArg(a, 0), IntArg(a, 1) == 1)); }, Arity::Exactly(2));
+    m.Fn("Chars", [](Args& a) { return V{std::string(detail::Base64Chars(IntArg(a, 0) == 1))}; }, Arity::Exactly(1));
+    m.Fn("EncodedLength", [](Args& a) {
+        const U64 n = (U64)IntArg(a, 0);
+        return ULong(a.Bool(1) ? (n + 2) / 3 * 4 : n / 3 * 4 + (n % 3 * 4 + 2) / 3);
+    }, Arity::Exactly(2));
+    m.Fn("DecodedLimit", [](Args& a) { return ULong((U64)IntArg(a, 0) / 4 * 3 + 3); }, Arity::Exactly(1));
+    m.Fn("EncodeText", [](Args& a) {
+        return V{detail::Base64Encode(a.String(0), IntOr(a, 1, 0) == 1, a.Size() > 2 ? a.Bool(2) : true)};
+    }, Arity::Between(1, 3));
+    m.Fn("DecodeText", [](Args& a) {
+        V out = RefIn(a, 1);
+        std::string got;
+        const bool ok = detail::Base64DecodeStrict(a.String(0), got, IntOr(a, 2, 0) == 1, a.Size() > 3 ? a.Bool(3) : true);
+        return RefReturn(a, V{ok}, {{1, ok ? V{got} : out}});
+    }, Arity::Between(2, 4));
+}
+
+// okay.async's tasks in scripts (design note 233): Delay(ms), a task that ends that many milliseconds from now, and
+// Offload(), one that ends at once (the script VM has one thread: there is no blocking pool to move to). `await`,
+// Wait() and Done() are the VM's own (design note 73).
+void InstallAsync(Interpreter& in) {
+    ModuleBuilder m{in, "async"};
+    m.Fn("Delay", [](Args& a) {
+        std::vector<V> ms{a[0]};
+        return a.Rt().Delay(ms, a.Line());
+    }, Arity::Exactly(1));
+    m.Fn("Offload", [](Args& a) {
+        std::vector<V> ms{Int(0)};
+        return a.Rt().Delay(ms, a.Line());
+    }, Arity::Exactly(0));
+}
+
+// okay.sync in scripts (design note 239): Order, Fence and Atomic<T> with okay.sync's answers. A script has one thread,
+// so an Atomic is a plain value read and changed in place; the orders are checked as natively (a load cannot release,
+// a store cannot acquire) and otherwise change nothing. Add and Sub wrap in T's width, as the hardware's add does;
+// And, Or and Xor act on the bits; each gives the value from before. Mutex, Channel and the waiting kinds need threads,
+// which scripts do not have.
+constexpr const char* kAtomic = "okay.sync.Atomic";
+const std::vector<std::string> kOrders = {"Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"};
+std::string OrderName(Args& a, std::size_t i) {   // a case of Order (its number, when it was made with the model off)
+    auto m = i < a.Size() ? a[i].AsMap() : nullptr;
+    if (m && m->count("__enum") && (*m)["__enum"].AsString() == "Order") return (*m)["name"].AsString();
+    if (!m && i < a.Size() && a[i].IsNumber()) {
+        const double n = a[i].AsNumber();
+        if (n >= 0 && n < (double)kOrders.size() && n == std::floor(n)) return kOrders[(std::size_t)n];
+    }
+    a.Fail("argument " + std::to_string(i + 1) + " must be a sync.Order");
+}
+unsigned char KindOfInt(IntKind k) {   // the declaration kind of a whole-number type
+    switch (k) {
+        case IntKind::I8: return KI8; case IntKind::I16: return KI16; case IntKind::I64: return KI64;
+        case IntKind::U8: return KU8; case IntKind::U16: return KU16; case IntKind::U32: return KU32;
+        case IntKind::U64: return KU64; case IntKind::Char: return KChar; default: return KI32;
+    }
+}
+// v as the Atomic's type: a whole number converted to it (as natively a literal takes T), anything else as it is.
+V AtomicValue(Args& a, const Value::MapRef& self, std::size_t i) {
+    const V& held = (*self)["value"];
+    const Int64* h = held.IntValuePtr();
+    if (!h) return a[i];
+    if (!detail::IntOf(a[i])) a.Fail("argument " + std::to_string(i + 1) + " must be a whole number, as the Atomic holds");
+    V out;
+    if (!detail::TypedCoerce(KindOfInt(h->kind), a[i], out)) a.Fail("the value does not fit the Atomic's type");
+    return out;
+}
+V AtomicBits(Args& a, char op) {
+    auto self = Self(a, kAtomic);
+    OrderName(a, 2);
+    V& held = (*self)["value"];
+    const Int64* h = held.IntValuePtr();
+    if (!h) a.Fail("this operation needs an Atomic of a whole number");
+    const V old = held;
+    const V v = AtomicValue(a, self, 1);
+    const std::int64_t x = h->v, y = *detail::IntOf(v);
+    std::int64_t r = 0;
+    if (op == '+') r = (std::int64_t)((U64)x + (U64)y);
+    else if (op == '-') r = (std::int64_t)((U64)x - (U64)y);
+    else if (op == '&') r = x & y;
+    else if (op == '|') r = x | y;
+    else r = x ^ y;
+    held = detail::MakeTypedInt(detail::WrapTo(h->kind == IntKind::U64 ? (detail::Wide)(U64)r : (detail::Wide)r, h->kind), h->kind);
+    return old;
+}
+void InstallSync(Interpreter& in) {
+    ModuleBuilder m{in, "sync"};
+    m.Const("Order", EnumConst("Order", kOrders));
+    m.Fn("Fence", [](Args& a) { OrderName(a, 0); return V{}; }, Arity::Exactly(1));
+    m.Fn("Atomic", [](Args& a) {   // `sync.Atomic<long>(0)`: the type written comes first
+        V o = Object(kAtomic);
+        const bool typed2 = a.Size() > 1 && a[0].IsString();
+        V start = typed2 ? a[1] : a[0];
+        const unsigned char k = typed2 ? (unsigned char)(TypeKind(a[0].AsString()) & 0x0F) : (unsigned char)0;
+        V typed;
+        if (k && IsExactNumberKind(k) && detail::TypedCoerce(k, start, typed)) start = typed;
+        else if (const Int64* p = start.IntValuePtr(); p && p->kind == IntKind::Lit) start = V::Int(p->v, IntKind::I32);
+        (*o.AsMap())["value"] = start;
+        return o;
+    }, Arity::Between(1, 2));
+    const std::string T = kAtomic;
+    m.Method(T, "Load", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        const std::string o = OrderName(a, 1);
+        if (o == "Release" || o == "AcqRel") throw PanicError("an Atomic load cannot take Order.Release or Order.AcqRel", 0);
+        return (*self)["value"];
+    }, Arity::Exactly(2));
+    m.Method(T, "Store", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        const std::string o = OrderName(a, 2);
+        if (o == "Acquire" || o == "AcqRel") throw PanicError("an Atomic store cannot take Order.Acquire or Order.AcqRel", 0);
+        (*self)["value"] = AtomicValue(a, self, 1);
+        return V{};
+    }, Arity::Exactly(3));
+    m.Method(T, "Exchange", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        OrderName(a, 2);
+        V old = (*self)["value"];
+        (*self)["value"] = AtomicValue(a, self, 1);
+        return old;
+    }, Arity::Exactly(3));
+    m.Method(T, "CompareExchange", [](Args& a) {   // the value seen; desired stored when it was the one expected
+        auto self = Self(a, kAtomic);
+        OrderName(a, 3);
+        V old = (*self)["value"];
+        if (ValuesEqual(old, AtomicValue(a, self, 1))) (*self)["value"] = AtomicValue(a, self, 2);
+        return old;
+    }, Arity::Exactly(4));
+    m.Method(T, "Add", [](Args& a) { return AtomicBits(a, '+'); }, Arity::Exactly(3));
+    m.Method(T, "Sub", [](Args& a) { return AtomicBits(a, '-'); }, Arity::Exactly(3));
+    m.Method(T, "And", [](Args& a) { return AtomicBits(a, '&'); }, Arity::Exactly(3));
+    m.Method(T, "Or", [](Args& a) { return AtomicBits(a, '|'); }, Arity::Exactly(3));
+    m.Method(T, "Xor", [](Args& a) { return AtomicBits(a, '^'); }, Arity::Exactly(3));
+}
+
 } // namespace libmod
 
 void InstallLibraryModules(Interpreter& in) {
     using namespace libmod;
     InstallMath(in);
     InstallText(in);
+    InstallBase64(in);
+    InstallAsync(in);
+    InstallSync(in);
     InstallRandom(in);
     InstallTime(in);
     InstallJson(in);
@@ -1254,6 +1713,7 @@ void InstallLibraryModules(Interpreter& in) {
     InstallStringConstructor(in);
     InstallMoreCollections(in);
     InstallDataModules(in);
+    InstallDynamic(in);
 }
 
 } // namespace okayscript

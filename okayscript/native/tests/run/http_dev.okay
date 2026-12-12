@@ -1,0 +1,69 @@
+module http_dev
+import okay.fs
+import okay.net
+import okay.os
+import okay.http
+import okay.http.dev
+import okay.http.router
+import okay.thread
+
+// okay.http.dev over loopback: a page served with the reload script added, and its reload stream ending with
+// "reload" once a file of the folder changed (written by another thread half a second after the stream began).
+
+function Fetch(unsigned short port, string_view path) -> string {
+    http.Response r = http.Get($"http://127.0.0.1:{port}{path}".AsStr(), 10000) catch http.Response()
+    return string($"{r.status} [{r.headers.Get("Content-Type") ?? ""}] cache {r.headers.Get("Cache-Control") ?? ""}\n{r.body.AsStr()}".AsStr())
+}
+
+function fs_MakeDirs(string_view p) -> bool {
+    try {
+        try fs.MakeDirs(p)
+    } catch (os.IoError e) {
+        return false
+    }
+    return true
+}
+
+function fs_WriteAll(string_view p, string_view data) -> bool {
+    try {
+        try fs.WriteAll(p, data)
+    } catch (os.IoError e) {
+        return false
+    }
+    return true
+}
+
+function Quiet(bool _ok) {
+}
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base = fs.TempDir()
+    }
+    string root = fs.Join(base.AsStr(), "devsite")
+    Quiet(fs_MakeDirs(root.AsStr()))
+    string index = fs.Join(root.AsStr(), "index.html")
+    Quiet(fs_WriteAll(index.AsStr(), "<html><body><p>one</p></BODY></html>"))
+    Quiet(fs_WriteAll(fs.Join(root.AsStr(), "app.js").AsStr(), "let x = 1"))
+
+    dev.Server site = dev.Server(root.AsStr(), 50)
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short port = (l.LocalAddress() catch net.Any4(0)).port
+    var page = spawn () => Fetch(port, "/")
+    var script = spawn () => Fetch(port, "/app.js")
+    var reload = spawn () => Fetch(port, dev.kReloadPath)
+    string changed = string(index.AsStr())
+    var writer = spawn () => {
+        os.SleepMs(500)
+        Quiet(fs_WriteAll(changed.AsStr(), "<html><body><p>two</p></body></html>"))
+        return 0
+    }
+    unsigned long served = router.ServeThreads(l, site, 4, 3, 10000) catch 0
+    print(page.Join().AsStr())
+    print(script.Join().AsStr())
+    print(reload.Join().AsStr())
+    print(writer.Join())
+    print($"served {served}")
+    print(dev.WithReload("<p>no body tag</p>").AsStr())
+}

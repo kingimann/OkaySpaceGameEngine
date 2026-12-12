@@ -23,6 +23,9 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.cache](#okaycache)
 - [okay.text (prelude)](#okaytext-prelude)
+- [okay.unicode](#okayunicode)
+- [okay.unicode.chars](#okayunicodechars)
+- [okay.unicode.normal](#okayunicodenormal)
 - [okay.hash](#okayhash)
 - [okay.checksum](#okaychecksum)
 - [okay.base64](#okaybase64)
@@ -60,17 +63,40 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.metrics](#okaymetrics)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
+- [okay.http's web modules](#okayhttps-web-modules)
+- [okay.html](#okayhtml)
 - [okay.tls](#okaytls)
 - [okay.https](#okayhttps)
 - [okay.supabase](#okaysupabase)
 - [okay.net.dns](#okaynetdns)
+- [okay.pdf](#okaypdf)
+- [okay.mime](#okaymime)
+- [okay.smtp](#okaysmtp)
+- [okay.sasl](#okaysasl)
+- [okay.pop3](#okaypop3)
+- [okay.imap](#okayimap)
 - [okay.web](#okayweb)
+  - [okay.web.hydrate](#okaywebhydrate)
+  - [okay.web.route](#okaywebroute)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.window](#okaywindow)
 - [okay.window.controls](#okaywindowcontrols)
 - [okay.os.layer (internal)](#okayoslayer-internal)
 - [okay.net.layer (internal)](#okaynetlayer-internal)
 - [okay.arch.linux_x64 (low level)](#okayarchlinux_x64-low-level)
+- [okay.zone](#okayzone)
+- [okay.geo](#okaygeo)
+- [okay.locale](#okaylocale)
+- [okay.config](#okayconfig)
+- [okay.compress](#okaycompress)
+- [okay.archive](#okayarchive)
+- [okay.zip](#okayzip)
+- [okay.tar](#okaytar)
+- [okay.image](#okayimage)
+- [okay.audio](#okayaudio)
+- [okay.audio.flac](#okayaudioflac)
+- [okay.cbor](#okaycbor)
+- [okay.msgpack](#okaymsgpack)
 - [okay.db and its drivers (databases)](#okaydb-and-its-drivers-databases)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
@@ -255,7 +281,9 @@ on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetP
 programs (**Tested and functional** since 2026-12-12: a program that imports okay.dylib is *hosted*, dynamically linked
 to the C library, which starts it, so dlopen, dlsym and dlclose work; its threads are started by the C library too);
 Linux x64 and ARM64 objects (`--emit obj`, through the C or C++ program's dlopen). A linux-arm64 program has no C
-library yet, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are partly done: the
+library yet, so `import okay.dylib` there is refused (OS2040). wasm32 (Experimental): the import is allowed (so
+okay.crypto and okay.tls can have wasm32 paths) and `Open` fails with `Failed` (a WebAssembly program has no shared
+libraries). Real Windows and ARM64 runs are partly done: the
 `plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the simulator only.
 Details: [Native Library
 Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
@@ -274,6 +302,13 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 File: `okayscript/okay/crypto.okay` (design note 198). **Status: Tested and functional** on linux-x64 (published test
 vectors, `tests/run/crypto_vectors.okay`); **Implemented but untested** on windows-x64 (libsodium.dll and the system's
 bcrypt.dll; nothing was run on Windows); refused in linux-arm64 programs (it loads libraries: OS2040, see okay.dylib).
+**wasm32: Experimental** (tested in headless Chromium, not yet on Deno): `Sha1`, `Sha256`, `Sha512`, `HmacSha256`,
+`HmacSha512` and `Pbkdf2Sha256` go to the host's Web Crypto (`crypto.subtle`, the browser's or Deno's) while the program
+waits (JSPI), `RandomBytes` and `RandomBelow` to `crypto.getRandomValues`, and `Equal` compares HMACs of both inputs
+under a fresh random key (Web Crypto has no constant-time compare); the same bytes as libsodium and OpenSSL on
+linux-x64 (`okayscript/native/tests/wasm/crypto/`). Called from main or a `waiting` export only: elsewhere they throw
+`Unavailable`. **Not implemented** on wasm32: `Blake2b`, `PasswordHash`, `PasswordVerify`, `PasswordNeedsRehash`,
+`DeriveKey` (Argon2id), signatures, key exchange and encryption: they need libsodium and throw `Unavailable`.
 OkayScript never implements a cryptographic algorithm itself: everything here is a call into a vetted library loaded
 while the program runs (the owner allowed third-party code for cryptography only, 2026-12-12):
 
@@ -362,6 +397,7 @@ Collections](Arrays-and-Collections).
 | `RemoveAt` | `function RemoveAt(ref this, unsigned long i) -> T` | takes item i out | `index out of bounds` |
 | `Clear` | `function Clear(ref this)` | cleans up every item; keeps the room | |
 | `Join` | `function Join(this, string_view sep) -> string` | round E5: the items' text (their AppendText) with `sep` between them, the reverse of okay.text's `Split` | |
+| `JoinInside` | `function JoinInside(string_view folder, string_view name, ref string out) -> bool` | `name` (a relative path from outside, such as an archive entry) joined to `folder`; false when it could reach outside it or means something else somewhere: empty, a leading `/`, any `\`, `:` or 0 byte, or a `..` name (`.` and empty names are dropped) | |
 | `Swap` | `function Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | `index out of bounds` |
 | `Sort` | `function Sort(ref this)` | ascending by `<` (introsort, not stable) | |
 | `SortBy` | `function SortBy<F: (T, T) => bool>(ref this, F before)` | in the order `before` gives (not stable); round E6: F is the lambda's own type, so the sort calls it directly | |
@@ -544,6 +580,12 @@ A `string` owns UTF-8 bytes on the heap and grows by doubling (at least 16 bytes
 the `string` exists and is not changed. **The compiler checks that** (round E5, the view rule, OS2155 to OS2158:
 [Memory Management](Memory-Management#views-of-strings)).
 
+In `okayscript script` (since 2026-12-12, design note 221) `Length`, `Slice` (with the same two panics), `Reserve`,
+`Append`, `Push`, `PushByte`, `AppendI64`, `AppendU64`, `AppendF64`, `AppendF32`, `AppendHex`, `AppendFixed` and `Clear`
+work on a `string` variable, field, `ref` parameter or List item and give the same text; the marked appends,
+`PadStart`, `AppendGeneral`, `AppendBytes` and `AppendUtf16` are programs only. A script's appends copy the text, so
+they are slower than natively.
+
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
 | `string(s)` | `constructor(string_view s = "")` | a `string` holding a copy of `s`; `string()` is the empty text. The struct is `@zeroable` (round E4): its zero bytes are the empty text, so a struct with `string` fields can start as zeros (`T()`) | `out of memory` |
@@ -563,7 +605,7 @@ the `string` exists and is not changed. **The compiler checks that** (round E5, 
 | `AppendBytes` | `unsafe function AppendBytes(ref this, ptr<unsigned char> p, unsigned long n)` | adds `n` bytes from `p` | |
 | `AppendUtf16` (method) | `unsafe function AppendUtf16(ref this, ptr<unsigned short> p, unsigned long n)` | adds `n` UTF-16 code units as UTF-8; a lone surrogate becomes U+FFFD | |
 | `AsStr` | `function AsStr(this) -> string_view` | the text as a `string_view` (points into the `string`) | |
-| `Slice` | `function Slice(this, unsigned long from, unsigned long to) -> string_view` | bytes `from..to` as a `string_view` | panic if outside the text |
+| `Slice` | `function Slice(this, unsigned long from, unsigned long to) -> string_view` | bytes `from..to` as a `string_view` | panic if outside the text, or if `from` or `to` is inside a character |
 | `Clear` | `function Clear(ref this)` | empties it; keeps the room | |
 | `Equals` | `function Equals(this, string other) -> bool` | same bytes | |
 | `Compare` | `function Compare(this, string other) -> int` | order by bytes (`StrCompare`); `string` is core.Ordered, so `<` `<=` `>` `>=` work on it and `List<string>.Sort()` sorts it (round E2) | |
@@ -630,6 +672,7 @@ cuts at any byte (design note 101). In `okayscript script` `s.ByteRange(a, b)`, 
 | `ParseLong` | `function ParseLong(string_view s) -> long throws ParseError` | `ParseI64`'s form; `NotANumber` or `OutOfRange` |
 | `ParseDouble` | `function ParseDouble(string_view s) -> double throws ParseError` | `ParseF64`'s form, correctly rounded; `OutOfRange` when it overflows or is tiny and not exact |
 | `ParseHex` | `function ParseHex(string_view s) -> unsigned long throws ParseError` | hex digits `0-9 a-f A-F` (no `0x`); `OutOfRange` past 64 bits |
+| `ParseDigits` | `function ParseDigits(string_view s) -> unsigned long throws ParseError` | only the digits `0-9` (at least one; no sign, space or point): the numbers of network protocols (2026-12-12); `OutOfRange` past 64 bits |
 | `ParseError` | `public enum ParseError { NotANumber, OutOfRange }` | why a Parse function failed |
 | `List<T>.Join` | in [okay.collections](#okaycollections-prelude) | the items with a separator between them |
 | `CharCount` | `function CharCount(string_view s) -> unsigned long` | design note 118, **Implemented**: how many characters (what `foreach (c in s)` visits), not bytes; a broken UTF-8 piece counts as one U+FFFD |
@@ -639,7 +682,7 @@ cuts at any byte (design note 101). In `okayscript script` `s.ByteRange(a, b)`, 
 | `UpperChar`, `LowerChar` | `function UpperChar(char c) -> char` | design note 118, **Implemented**: an ASCII letter in the other case; any other character as it is |
 | `DigitOf`, `HexDigitOf` | `function DigitOf(char c) -> int` | design note 118, **Implemented**: the value of a decimal (hex: `0-9 a-f A-F`) digit, or -1 |
 | `HexEncode`, `HexDecode` | `function HexEncode(string_view bytes, bool upper = false) -> string`, `function HexDecode(string_view text, ref string out) -> bool` | design note 176, **Implemented**: each byte as two hex digits (RFC 4648 section 8); back from either case, false (and `out` unchanged) for an odd length or a non-digit |
-| `PercentEncode`, `PercentDecode` | `function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> string`, `function PercentDecode(string_view text, ref string out, bool plusIsSpace = false) -> bool` | design note 176, **Implemented**: RFC 3986 percent-encoding, every byte but `A-Z a-z 0-9 - . _ ~` as `%XX` (upper-case digits); decoding is strict (a `%` without two hex digits gives false and leaves `out` unchanged); `+` for a space only when asked (HTML forms) |
+| `PercentEncode`, `PercentDecode` | `function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> string`, `function PercentDecode(string_view text, ref string out, bool plusIsSpace = false, bool keepBad = false) -> bool` | design note 176, **Implemented**: RFC 3986 percent-encoding, every byte but `A-Z a-z 0-9 - . _ ~` as `%XX` (upper-case digits); decoding is strict (a `%` without two hex digits gives false and leaves `out` unchanged), or with `keepBad = true` (fourth parameter, 2026-12-12, native and VM) such a `%` is kept as it is (WHATWG URL's percent-decode); `+` for a space only when asked (HTML forms) |
 
 ```okayscript run
 import okay.collections
@@ -769,7 +812,8 @@ cbf29ce484222325 e220a8397b1dcdaf
 
 File: `okayscript/okay/checksum.okay`; `import okay.checksum`. **Implemented** (design note 120) on all three targets.
 CRC-32 and Adler-32, moved here from `engine.core.checksum` (the port of the engine's C++ ones; that module keeps
-only its C interface and the FLAC CRCs on top of this one, and `checksum_compare` still checks both against the C++).
+only its C interface on top of this one, and `checksum_compare` still checks both against the C++; FLAC's CRC-8 and
+CRC-16 are in [okay.audio.flac](#okayaudioflac)).
 A module of its own rather than okay.hash, which is in every program: the CRC table would add 1 KB to each. **Not for
 secrets**: anyone can make two inputs with the same checksum.
 
@@ -799,7 +843,8 @@ File: `okayscript/okay/base64.okay`; `import okay.base64`. **Implemented** (desi
 Base64 of RFC 4648: the standard alphabet with `=` padding (section 4), the URL and file name alphabet (`-` and `_`,
 section 5) and text without padding (section 3.2). Moved here from `engine.core.base64` (the port of the engine's
 `okay::base64`; that module keeps only its C interface, and `base64_compare` still checks every function against the
-C++). `EncodeText` and `DecodeText` work on whole texts; the slice functions write into a buffer the caller gives.
+C++). `EncodeText` and `DecodeText` work on whole texts; the slice functions write into a buffer the caller gives. In `okayscript script` (since 2026-12-12, design note 228) `STANDARD`, `URL`, `Value`, `Chars`, `EncodedLength`,
+`DecodedLimit`, `EncodeText` and `DecodeText` give the same answers; the slice functions are programs only.
 
 | Name | Signature | What it does | Panics |
 |---|---|---|---|
@@ -1087,6 +1132,11 @@ given twice or without quotes, `<` in an attribute value, an undeclared entity, 
 not allow, `]]>` in text, `--` in a comment, a second root, text after the root, a character no XML text or name may
 have. Names are compared exactly (no namespace processing: `r:x` is a name). Nesting is at most 512 deep.
 
+**Writing** (2026-12-12, **Implemented**, three targets, `run/xml_write`): a `Document()` built with `AddElement`,
+`AddText` and `SetAttribute` (or one `Read` gave) is written back by `Write`, escaped so that `Read` gives the same names,
+attributes and text back; what XML cannot hold (a name that is not an XML Name, a character XML does not allow, a second
+root) is refused instead of written. Not here: a DTD, other encodings than UTF-8, namespaces.
+
 The document is a tree of numbered nodes (`long`), elements and text; a number the document does not have is a panic.
 
 | Name | Signature | What it does | Fails |
@@ -1099,6 +1149,13 @@ The document is a tree of numbered nodes (`long`), elements and text; a number t
 | `Text` | `function Text(this, long node) -> string` | a text node's text, or all the text inside an element, in order | as above |
 | `HasAttribute`, `Attribute`, `AttributeNames` | `function Attribute(this, long node, string_view name, string_view def = "") -> string` | an element's attribute (or `def`), whether it has one, their names in order | as above |
 | `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason), Unreadable(os.IoError error) }` | "line L, column C: reason"; "the input could not be read: E" (a Pull's Source failed) | |
+| `Document` | `public constructor()` | an empty document (no root) to build | |
+| `AddElement` | `function AddElement(ref this, long parent, string_view name) -> long` | a new element as the last child of `parent`, or the root when `parent` is -1; its number | -1 (nothing added): not an XML Name, `parent` is text, a second root |
+| `AddText` | `function AddText(ref this, long parent, string_view text) -> bool` | text as the last child of an element (joined to text already last there) | `false`: `parent` is text; not UTF-8, or a character XML does not allow |
+| `SetAttribute` | `function SetAttribute(ref this, long node, string_view name, string_view value) -> bool` | sets an attribute (a new one goes after the others) | `false`: not an element, not an XML Name, a character XML does not allow |
+| `Write` | `function Write(this, string_view indent = "") -> string` | the document as XML text with the declaration `<?xml version="1.0" encoding="UTF-8"?>`; with `indent`, an element that holds only elements puts each on its own indented line (text is never changed); `<name/>` for an empty element; `&amp;` `&lt;` `&gt;` in text, also `&quot;` `&#9;` `&#10;` in attribute values, and `&#13;` for CR, so `Read` gives them back exactly | |
+| `IsValidName` | `function IsValidName(string_view name) -> bool` | whether a text is an XML Name (productions [4], [5]) | |
+| `Escape`, `EscapeAttribute` | `function Escape(string_view s) -> string` | text escaped as character data, or for a double-quoted attribute value | |
 
 **The pull reader** (2026-12-12, **Implemented**, tests `run/xml_pull_*`): `Pull` reads a document one event at a time
 instead of as a tree, so a file of many gigabytes (an OpenStreetMap `.osm` file) is read element by element in bounded
@@ -1130,6 +1187,30 @@ is valid until the next `Next` (the compiler refuses a view read after it; copy 
 | `Depth`, `Line`, `Column` | `function Depth(this) -> long` | the elements open around the event (an element's start and end count it: the root is 1); the place of its first byte (from 1, columns in bytes) | |
 | `SkipSpaceText`, `SkipComments`, `SkipInstructions` | `function SkipSpaceText(ref this, bool on)` | leave out Text of only spaces and line ends, comments, processing instructions (still checked) | |
 | `BufferPeak` | `function BufferPeak(this) -> unsigned long` | the most bytes the buffer has held (0 for a text given whole) | |
+
+```okayscript run
+import okay.xml
+
+var page = xml.Document()
+long html = page.AddElement(-1, "ul")
+foreach (name in ["fish & chips", "<tea>"]) {
+    long item = page.AddElement(html, "li")
+    page.SetAttribute(item, "class", "menu")
+    page.AddText(item, name)
+}
+print(page.Write("  "))
+print(page.AddElement(html, "not a name"))
+```
+
+```output
+<?xml version="1.0" encoding="UTF-8"?>
+<ul>
+  <li class="menu">fish &amp; chips</li>
+  <li class="menu">&lt;tea&gt;</li>
+</ul>
+
+-1
+```
 
 ```okayscript run
 import okay.xml
@@ -1261,7 +1342,8 @@ File: `okayscript/okay/dynamic.okay`. Since 2026-12-04 (design note section 62).
 the prelude of every program that writes the word `dynamic` anywhere (no `import` needed); other programs never read it.
 How the language uses the type (literals, `as`, `d[i]`, `d["key"]`, operators, `foreach`, `print`) is on
 [Data Types and Variables](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running); this table lists
-the names.
+the names. `okayscript script` has every name here too, with the same answers and panics (since 2026-12-12, design
+note 236).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -1490,7 +1572,12 @@ byte 12: a length or count larger than the bytes left
 
 File: `okayscript/okay/math.okay`; `import okay.math`. Floating-point functions written in OkayScript from IEEE 754-2019
 and ISO C Annex F (special values: NaN in gives NaN out, signed zeros kept, the special cases of `Pow` and `Atan2` as
-C defines them). All three targets.
+C defines them). All three targets. In `okayscript script` every function but `Narrow` gives the same answers (design
+notes 178 and 230; `MinOrFirst`, `MaxOrFirst` and the checked and saturating operations since 2026-12-12). Since
+2026-12-12 (design note 235) the transcendental functions (`Sin`, `Exp`, `Pow` and the rest) in `okayscript script` run
+okay.math's own compiled code, so a script gives a program's bits (before, the C library's could be 1 ulp apart:
+`Sin(2.5)`); `Sqrt`, `Floor` and the other exact ones were always the same. A build of okayscript or the engine for a
+platform OkayScript does not compile for yet (MSVC, macOS, the web) still uses the C library there.
 
 **Names** (round E2, 2026-12-05). Each function has one name for every type it means something for: it is a generic
 function ([Language Reference: constraints](Language-Reference#built-in-constraints)), made for the type of its
@@ -1712,7 +1799,9 @@ id
 
 ## okay.random
 
-File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 118) on all three targets.
+File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 118) on all three targets. In
+`okayscript script` every function gives the same numbers for a seed (design notes 178 and 229; `ForkNamedBytes`
+and `ShuffleI32` since 2026-12-12, and `Shuffle` of a fixed array changes that array, as in programs).
 `random.Rng` is the engine's deterministic generator (`okay::Rng` in `engine/include/okay/Core/Rng.hpp`), moved here
 from `engine.core.rng` so there is one copy (the engine module keeps only its C interface on top of it). PCG32 (M. E.
 O'Neill, 2014): the same sequence on every platform for the same seed and stream; `Rng(42, 54)` gives O'Neill's published
@@ -1770,16 +1859,22 @@ true
 ## okay.time
 
 File: `okayscript/okay/time.okay`; `import okay.time`. **Implemented** (design note 120) on all three targets. Calendar
-dates and times in **UTC only**: a Unix time to a date and back, the weekday, the day of the year, and ISO 8601 text
-both ways. There are no time zones (the project adds no time-zone database, CLAUDE.md rule 19a): a parsed offset such
-as `+01:00` is turned into UTC, and a time with neither `Z` nor an offset is refused. The calendar is the Gregorian
-one carried back before 1582 (proleptic); years are numbered as ISO 8601 does (year 0 is 1 BC, `-0001` is 2 BC). Unix
-time has no leap seconds, so a second of 60 is refused. For the time now: `time.FromUnixNs(os.UnixTimeNs())` (okay.time
-does not import okay.os). The calendar part is the one engine.okayguard.backend uses (moved here; one copy).
+dates and times in **UTC**: a Unix time to a date and back, the weekday, the day of the year, ISO 8601 / RFC 3339 text
+both ways (also with an offset such as `+02:00`), lengths of time (`Duration`), adding them and months and years to a
+time, ISO 8601 week dates, and reading text by a `Format` pattern. Time zones and local time are
+[okay.zone](#okayzone), a module of its own so that a program that only needs UTC carries no file reading (okay.time
+imports nothing). The calendar is the Gregorian one carried back before 1582 (proleptic); years are numbered as ISO 8601
+does (year 0 is 1 BC, `-0001` is 2 BC). Unix time has no leap seconds, so a second of 60 is refused, and a day is
+always 86400 seconds here. For the time now: `time.FromUnixNs(os.UnixTimeNs())` (okay.time does not import okay.os).
+The calendar part is the one engine.okayguard.backend uses (moved here; one copy).
+
+**Months and years** (`AddMonths`, `AddYears`): the day of the month stays, and when the new month is shorter it is cut
+to that month's last day: 2024-01-31 plus 1 month is 2024-02-29, plus 13 months 2025-02-28; 2024-02-29 plus 1 year is
+2025-02-28. So adding a month and taking it away again can end on an earlier day.
 
 | Name | Signature | What it does |
 |---|---|---|
-| `DateTime` | `public struct DateTime : Equality, Copying` | `year` (long), `month` 1 to 12, `day`, `hour`, `minute`, `second`, `nanosecond` (int); the default is 1970-01-01T00:00:00Z; fields may be set directly (`time.DateTime { year = 2024, month = 2, day = 29 }`) |
+| `DateTime` | `public struct DateTime : Equality, Ordered, Copying` | `year` (long), `month` 1 to 12, `day`, `hour`, `minute`, `second`, `nanosecond` (int); the default is 1970-01-01T00:00:00Z; fields may be set directly (`time.DateTime { year = 2024, month = 2, day = 29 }`); `a < b` and `Compare` put valid times in time order |
 | `UnixSeconds` | `function UnixSeconds(this) -> long` | seconds since 1970-01-01T00:00:00Z (negative before), without the nanoseconds |
 | `UnixNs` | `function UnixNs(this) -> long` | nanoseconds since then; a `long` holds the years 1678 to 2262 |
 | `Weekday` | `function Weekday(this) -> int` | ISO 8601's: 1 Monday to 7 Sunday |
@@ -1788,6 +1883,18 @@ does not import okay.os). The calendar part is the one engine.okayguard.backend 
 | `Format` | `function Format(this, string_view pattern) -> string` | design note 184, **Implemented**: the time by a pattern: `%Y` year, `%m` month, `%d` day, `%H` hour (00-23), `%I` hour (01-12), `%p` AM/PM, `%M` minute, `%S` second, `%L` milliseconds, `%j` day of the year, `%a`/`%A` weekday (`Tue`/`Tuesday`), `%b`/`%B` month (`Nov`/`November`), `%%` a `%`; anything else as written; English names, UTC: `t.Format("%a %d %b %Y %H:%M")` is `Tue 14 Nov 2023 22:13`. Also in `okayscript script` |
 | `HttpDate` | `function HttpDate(this) -> string` | HTTP's date text (RFC 9110 5.6.7, IMF-fixdate): `Sun, 06 Nov 1994 08:49:37 GMT`, the nanoseconds left out (since 2026-12-10, design note 124) |
 | `Iso` | `function Iso(this) -> string` | `2023-11-14T22:13:20Z`; with nanoseconds a fraction of 3, 6 or 9 digits; a year outside 0000 to 9999 with a sign (`+10000`, `-0001`) |
+| `IsoOffset` | `function IsoOffset(this, int offsetSeconds) -> string` | RFC 3339 text of the moment as seen `offsetSeconds` east of UTC: 12:00 UTC with 7200 is `2024-07-01T14:00:00+02:00`; 0 is `+00:00`; an offset with seconds gets them after another colon (`+00:53:28`, ISO 8601 but not RFC 3339) |
+| `Add`, `Subtract` | `function Add(this, Duration d) -> DateTime` | the moment moved by a `Duration` (back for `Subtract`, or a negative one) |
+| `AddSeconds`, `AddDays` | `function AddDays(this, long n) -> DateTime` | `n` seconds or `n` days of 86400 seconds later (earlier when negative) |
+| `AddMonths`, `AddYears` | `function AddMonths(this, long n) -> DateTime` | the same day and time of day `n` months (years) later or earlier, the day cut to the month's last day (above) |
+| `Since` | `function Since(this, DateTime earlier) -> Duration` | how long after `earlier` this is (negative when before): `b.Since(a)` is b - a |
+| `IsoWeek` | `function IsoWeek(this) -> WeekDate` | the ISO 8601 week date: weeks start on Monday, week 1 has the year's first Thursday; 2021-01-03 is 2020-W53-7, 2024-12-30 is 2025-W01-1 |
+| `Duration` | `public struct Duration : Equality, Ordered, Copying` | a length of time: `seconds` (long) plus `nanosecond` 0 to 999999999 (half a second back is -1 and 500000000); `Plus`, `Minus`, `Negated`, `IsNegative`, `TotalNanoseconds` (a long holds about 292 years), `Iso` (`PT26H3M4.500S`, `PT0S`, `-PT0.500S`; hours, minutes and seconds only, so a day is `PT24H`) |
+| `Nanoseconds`, `Milliseconds`, `Seconds`, `Minutes`, `Hours`, `Days` | `function Hours(long n) -> Duration` | a `Duration` from a whole number (a day is 86400 seconds) |
+| `WeekDate` | `public struct WeekDate : Equality, Ordered, Copying` | `year` (the week-numbering year), `week` 1 to 53, `weekday` 1 Monday to 7 Sunday; `Iso()` is `2020-W53-4` |
+| `WeeksInYear` | `function WeeksInYear(long year) -> int` | 52 or 53: the week of 28 December |
+| `FromWeekDate` | `function FromWeekDate(long year, int week, int weekday, ref DateTime out) -> bool` | the date of a week date, at midnight; `false` (and `out` unchanged) for a week outside 1 to `WeeksInYear(year)` or a weekday outside 1 to 7 |
+| `AppendOffset` | `function AppendOffset(ref string o, long offsetSeconds, bool colon)` | an offset as `+02:00` / `-05:30` (`colon`) or `+0200` / `-0530`, seconds added when there are any |
 | `FromUnix` | `function FromUnix(long seconds, long nanosecond = 0) -> DateTime` | the date and time `seconds` after 1970-01-01T00:00:00Z |
 | `FromUnixNs` | `function FromUnixNs(long ns) -> DateTime` | the same from nanoseconds |
 | `FromDays` | `function FromDays(long days) -> DateTime` | the date `days` days after 1970-01-01, at midnight |
@@ -1795,6 +1902,8 @@ does not import okay.os). The calendar part is the one engine.okayguard.backend 
 | `IsLeapYear` | `function IsLeapYear(long year) -> bool` | every 4th year, not every 100th, but every 400th |
 | `DaysInMonth` | `function DaysInMonth(long year, int month) -> int` | 28 to 31; 0 for a month outside 1 to 12 |
 | `ParseIso` | `function ParseIso(string_view s, ref DateTime out) -> bool` | reads `2023-11-14` (midnight) or `2023-11-14T22:13:20Z` with an optional fraction (up to 9 digits kept), `t` or a space for `T`, `z`, or an offset `+HH:MM` / `-HH:MM`; `false` (and `out` unchanged) for anything else |
+| `ParseIsoOffset` | `function ParseIsoOffset(string_view s, ref DateTime out, ref int offsetSeconds) -> bool` | `ParseIso` that also gives the text's offset east of UTC (0 for `Z` and a date alone); `out.IsoOffset(offsetSeconds)` writes it back |
+| `ParseFormat` | `function ParseFormat(string_view s, string_view pattern, ref DateTime out) -> bool` | the counterpart of `Format` for `%Y %m %d %H %I %p %M %S %L %j %a %A %b %B %%`; other pattern characters must be in the text as they are; `%m %d %H %I %M %S` take 2 digits, `%L` and `%j` 3, `%Y` 4 after an optional `-`, or 4 to 12 when no digit mark follows straight away (`%Y%m%d` reads `20240229`); English names, case counts; a field the pattern lacks keeps 1970-01-01 00:00:00. `false` (and `out` unchanged) for text that does not fit, a field out of range, `%I` without `%p`, `%p` not agreeing with `%H`, `%j` or a weekday not agreeing with the date, or text left over |
 | `NS_PER_SECOND`, `SECONDS_PER_DAY` | `public const long` | 1000000000 and 86400 |
 
 ```okayscript run
@@ -1808,6 +1917,13 @@ if (time.ParseIso("2024-02-29T08:30:00.25+02:00", ref p)) {
 }
 print(time.ParseIso("2023-02-29", ref p))
 print(time.FromUnixNs(-1).Iso())
+time.DateTime jan31 = time.DateTime { year = 2024, month = 1, day = 31, hour = 9 }
+print($"{jan31.AddMonths(1).Iso()} {jan31.AddDays(1).Add(time.Minutes(90)).Iso()}")
+print($"{time.DateTime { year = 2024, month = 3, day = 1 }.Since(jan31).Iso()} {jan31.IsoWeek().Iso()}")
+print(time.FromUnix(1719835200).IsoOffset(7200))
+if (time.ParseFormat("Tue 14 Nov 2023 22:13", "%a %d %b %Y %H:%M", ref p)) {
+    print(p.Iso())
+}
 ```
 
 ```output
@@ -1815,6 +1931,10 @@ print(time.FromUnixNs(-1).Iso())
 2024-02-29T06:30:00.250Z = 1709188200 s, 250000000 ns
 false
 1969-12-31T23:59:59.999999999Z
+2024-02-29T09:00:00Z 2024-02-01T10:30:00Z
+PT711H 2024-W05-3
+2024-07-01T14:00:00+02:00
+2023-11-14T22:13:00Z
 ```
 
 ## okay.test
@@ -1860,6 +1980,9 @@ checked
 File: `okayscript/okay/os.okay`; `import okay.os`. The process: arguments, environment, clocks, sleeping, exiting,
 running other programs, the current folder, the CPU count, and the error type `IoError` that `okay.os` and `okay.fs`
 use. All three targets; the work is done by `okay.os.layer` (one file per system).
+In `okayscript script` (the command line's script VM) `Args`, `Env`, `SetEnv`, `UnsetEnv`, `EnvList`, `MonotonicNs`,
+`UnixTimeNs`, `SleepMs` and `Exit` give the same answers (since 2026-12-12, design note 219; the Windows parts not
+run here).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -2359,6 +2482,17 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Add`, `Done` | `function Add(this, unsigned int n)` | `n` more pieces; `Done()`: one piece ended | `Done` more often than `Add` |
 | `WaitGroup.Wait`, `WaitFor` | `function WaitFor(this, long ms) -> bool` | until the count is 0 (`WaitFor`: at most `ms` milliseconds; `false` when the time ran out) | |
 | `Count` | `function Count(this) -> unsigned int` | the pieces not done yet | |
+| `Semaphore` | `public struct Semaphore` | **Implemented** (2026-12-12): a count of free places; at most that many threads hold one at a time. A taker sleeps on the count (futex; Windows: the OS layer's wait), a giver wakes as many as it gives | |
+| `Semaphore(places)` | `constructor(unsigned int places)` | starts with `places` free places (0: every `Acquire` waits for a `Release`) | |
+| `Acquire` | `function Acquire(this)` | takes a place, waiting as long as it takes | |
+| `TryAcquire` | `function TryAcquire(this) -> bool` | takes a place only if one is free now | |
+| `AcquireFor` | `function AcquireFor(this, long ms) -> bool` | waits at most `ms` milliseconds for a place: `false` when the time ran out (nothing taken) | |
+| `Release` | `function Release(this, unsigned int n)` | gives back `n` places and wakes up to `n` waiters | more than 4294967295 free places |
+| `Available` | `function Available(this) -> unsigned int` | the free places now (for reports: other threads change it at once) | |
+| `Barrier` | `public struct Barrier` | **Implemented** (2026-12-12): a meeting point for a fixed number of threads, used again round after round | |
+| `Barrier(threads)` | `constructor(unsigned int threads)` | waits for `threads` threads each round | `threads` is 0 |
+| `Barrier.Wait` | `function Wait(this) -> bool` | waits until all the threads of this round have arrived; `true` for exactly one of them, the last to arrive (to do the work between rounds alone) | |
+| `Size`, `Rounds` | `function Rounds(this) -> unsigned int` | the threads each round waits for; how many rounds have ended | |
 | `RwLock<T>` | `public struct RwLock<T>` | many readers at once or one writer, with the data inside (T Transferable and Shareable: OS2082, OS2083). A waiting writer keeps new readers out. | |
 | `RwLock<T>(value)` | `constructor(own T value)` | | |
 | `Read`, `ReadFor` | `function Read(this) -> ReadGuard<T>` | read access until the ReadGuard ends; `ReadFor(ms)` waits at most `ms` milliseconds (check `Held()`) | |
@@ -2483,6 +2617,63 @@ once
 true
 6
 false
+```
+
+A Semaphore lets at most two of five threads in at once; a Barrier makes three threads finish each round together
+(copying either one is refused, as for a Mutex: OS2058, OS2059):
+
+```okayscript run
+module semaphore_example
+import okay.thread
+import okay.sync
+
+function main() {
+    sync.Semaphore two = sync.Semaphore(2)
+    sync.Atomic<long> inside = sync.Atomic<long>(0)
+    sync.Atomic<long> most = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        for i in 0..5 {
+            s.Start(() => {
+                two.Acquire()
+                long now = inside.Add(1, sync.Order.SeqCst) + 1
+                if (now > most.Load(sync.Order.SeqCst)) {
+                    most.Store(now, sync.Order.SeqCst)
+                }
+                inside.Sub(1, sync.Order.SeqCst)
+                two.Release(1)
+            })
+        }
+    })
+    print(most.Load(sync.Order.SeqCst) <= 2)
+    print(two.TryAcquire())
+    print(two.AcquireFor(1))
+    print(two.AcquireFor(1))
+
+    sync.Barrier meet = sync.Barrier(3)
+    sync.Atomic<long> lasts = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        for i in 0..3 {
+            s.Start(() => {
+                for round in 0..4 {
+                    if (meet.Wait()) {
+                        lasts.Add(1, sync.Order.SeqCst)
+                    }
+                }
+            })
+        }
+    })
+    print(lasts.Load(sync.Order.SeqCst))
+    print(meet.Rounds())
+}
+```
+
+```output
+true
+true
+true
+false
+4
+4
 ```
 
 ## okay.thread
@@ -2610,16 +2801,25 @@ false
 ## okay.process
 
 File: `okayscript/okay/process.okay`; `import okay.process`. Programs that run beside this one (design note 73.7): start
-one without waiting, talk to it through pipes, wait for it (with a time limit, or from async code), or end it. All
-three targets; the work is done by `okay.os.layer` (Linux: clone, execve, pipes, a pidfd on Linux 5.3 and later;
-Windows: CreatePipe, CreateProcessW, WaitForSingleObject, TerminateProcess). `os.Run` and `os.RunCapture` stay the
-simple "run and wait" forms.
+one without waiting (in a folder of its own and with a changed environment: `StartWith`), talk to it through pipes,
+wait for it (with a time limit, or from async code), ask it to stop, or end it. All three targets; the work is done by
+`okay.os.layer` (Linux: clone, chdir, execve with its own envp, pipes, a pidfd on Linux 5.3 and later; Windows:
+CreatePipe, CreateProcessW with lpCurrentDirectory and a sorted UTF-16 environment block, WaitForSingleObject,
+TerminateProcess). The Windows parts are checked only through the `--windows-stand-ins` build (Linux stand-ins of
+kernel32), not on Windows itself. `os.Run` and `os.RunCapture` (and `RunIn`, `RunCaptureIn`) stay the simple "run and
+wait" forms.
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
 | `kInput`, `kOutput`, `kError` | `const long` (1, 2, 4) | which of the program's standard handles come through pipes (join with `|`; 0: it shares this program's) | |
-| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait; it gets the current environment, `os.SetEnv` and `os.UnsetEnv` changes included (on Linux since 2026-12-12; before, the start environment) | `NotFound`, ... |
-| `Process` | `.Write(string_view)`, `.CloseInput()`, `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadError(...)`, `.Wait() -> long`, `.WaitTimeout(long ms, ref long code) -> bool`, `.Done() -> bool`, `.Kill()`, `.Id()`, `.IsStarted()` | `Read` gives 0 when the program closed its output. `Wait` gives the exit code (Linux: 128 + the signal when one ended it). `WaitTimeout` is false when it still runs after `ms`. `Kill` ends it (exit code 137 on every system); a program that has ended is not an error. When the Process ends the pipes close; the program is not stopped | `NotOpen` (not piped), `PipeClosed` |
+| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait; it gets this program's folder and environment (with the changes `os.SetEnv` and `os.UnsetEnv` made) | `NotFound`, ... |
+| `StartSettings` | `public struct StartSettings` (`StartSettings()`) | **Implemented** (2026-12-12): how `StartWith` starts a program; made empty (this program's folder and environment) | |
+| `.InFolder` | `function InFolder(ref this, string_view path)` | the program's current folder | |
+| `.SetVar`, `.RemoveVar` | `function SetVar(ref this, string_view name, string_view value)` | a variable set (made when missing) or removed for the program; the changes apply in the order they were made | |
+| `.EmptyEnvironment` | `function EmptyEnvironment(ref this)` | the program starts from no variables at all (then the `SetVar` ones); a program may need some to run (Windows programs often need `SystemRoot`) | |
+| `.Environment` | `function Environment(this) -> List<string> throws os.IoError` | the "NAME=value" texts the program would get. Names compare as the system does: Linux exactly, Windows without the case of ASCII letters (other letters exactly: Windows folds those too) | `InvalidArgument` (an empty name, '=' or a 0 byte in it) |
+| `StartWith` | `function StartWith(string_view program, List<string> args, long pipes, StartSettings settings) -> Process throws os.IoError` | **Implemented** (2026-12-12): `Start` in the settings' folder with their environment (Windows: the block sorted by name, as CreateProcessW requires) | `NotFound` (folder or program), `NotAFolder`, `InvalidArgument` |
+| `Process` | `.Write(string_view)`, `.CloseInput()`, `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadError(...)`, `.Wait() -> long`, `.WaitTimeout(long ms, ref long code) -> bool`, `.Done() -> bool`, `.Stop()`, `.Kill()`, `.Id()`, `.IsStarted()` | `Read` gives 0 when the program closed its output. `Wait` gives the exit code (Linux: 128 + the signal when one ended it). `WaitTimeout` is false when it still runs after `ms`. `Stop` (2026-12-12) asks it to stop: Linux sends SIGTERM, which the program may catch to clean up (one that does not ends with 143); Windows has no such request for a console program, so it is ended at once with exit code 143 (it cannot clean up). `Kill` ends it at once (exit code 137 on every system). A program that has ended is not an error for either. When the Process ends the pipes close; the program is not stopped | `NotOpen` (not piped, or never started), `PipeClosed` |
 | `.WaitAsync()`, `.ReadAsync(max)`, `.ReadErrorAsync(max)`, `.WriteAsync(data)` | `-> async.TaskThrows<long / string / Nothing, os.IoError>` | the same as tasks, run on okay.async's blocking pool | as above |
 
 ```okayscript run
@@ -2646,6 +2846,45 @@ try {
 ```output
 piped through cat
 4
+```
+
+A program in another folder with one variable set and one removed, then one asked to stop:
+
+```okayscript run
+import okay.os
+import okay.process
+
+try {
+    try os.SetEnv("GREETING", "hello")
+    process.StartSettings settings = process.StartSettings()
+    settings.InFolder("/")
+    settings.SetVar("NAME", "child")
+    settings.RemoveVar("GREETING")
+    List<string> args = List<string>()
+    args.Push(string("-c"))
+    args.Push(string("pwd; echo \"$NAME [$GREETING]\""))
+    process.Process p = try process.StartWith("sh", args, process.kOutput, settings)
+    string out = string("")
+    while (try p.Read(ref out, 100) > 0) {
+    }
+    os.Write(1, out.AsStr())
+    print(try p.Wait())
+    List<string> wait = List<string>()
+    wait.Push(string("-c"))
+    wait.Push(string("sleep 30"))
+    process.Process sleeper = try process.Start("sh", wait, 0)
+    try sleeper.Stop()
+    print(try sleeper.Wait())
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+/
+child []
+0
+143
 ```
 
 ## okay.net
@@ -2678,10 +2917,12 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 | `ParseAddress` | `function ParseAddress(string_view text) -> Address throws NetError` | with a port: `"10.0.0.1:80"`, `"[::1]:80"` | `BadAddress` |
 | `.HostText()`, `.Text()` | `-> string` | without the port (RFC 5952: `2001:db8::1`, `::ffff:1.2.3.4`), and with it | |
 | `.WithPort(p)`, `.IsV4()`, `.IsV6()`, `.IsLoopback()` | | | |
+| `ParsePrefix`, `.Within(network, bits)` | `function ParsePrefix(string_view text, ref Address network, ref int bits) -> bool`, `Address.Within(Address network, int bits) -> bool` | an address block in CIDR form (`"10.0.0.0/8"`, `"fd00::/8"`; RFC 4632, RFC 4291 2.3), and whether an address is in one (same family, same first `bits` bits; port and zone not compared) | false for text that is not a block |
 | `Connect` | `function Connect(Address to) -> TcpStream throws NetError` | a TCP connection | `Refused`, `TimedOut`, `NetworkUnreachable`, ... |
 | `ConnectTimeout` | `function ConnectTimeout(Address to, long ms) -> TcpStream throws NetError` | the same, giving up after `ms` | `TimedOut`, ... |
 | `ConnectHost` | `function ConnectHost(string_view host, unsigned short port, long ms) -> TcpStream throws NetError` | `Lookup(host)`, then each address in turn (`ms` each; less than 0: no limit) | the last error |
 | `TcpStream` | `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadExact(ref string out, unsigned long n)`, `.Write(string_view)`, `.SetTimeout(ms)`, `.SetNoDelay(bool)`, `.SetNonBlocking(bool)`, `.ShutdownWrite()`, `.LocalAddress()`, `.PeerAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | `Read` appends up to `max` bytes and gives how many: **0 means the other end closed**. `ReadExact` reads exactly `n` (`Reset` if the stream ends first). `Write` writes all. `SetNoDelay(true)`: small writes go out at once | `Reset`, `BrokenPipe`, `TimedOut`, `WouldBlock`, `Closed` |
+| `LineBuffer` | `.ReadLine(TcpStream s, unsigned long max, ref string line) -> bool`, `.ReadBytes(TcpStream s, unsigned long n, ref string out)`, `.Buffered()`, `.Clear()` | **Implemented** (2026-12-12): the bytes read from a stream and not used yet, taken as lines (without the LF and a CR before it; `false` when no LF came within `max` bytes) and as counted runs; the reading half of okay.smtp, okay.pop3 and okay.imap. `Buffered` says whether the other end sent bytes ahead (checked before a STARTTLS handshake) | `Reset` when the stream ends first |
 | `Listen` | `function Listen(Address at) -> TcpListener throws NetError` | listens (backlog 128). Port 0: the system picks one (`LocalAddress` says which). An IPv6 address takes IPv6 only | `AddressInUse`, ... |
 | `TcpListener` | `.Accept() -> TcpStream`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | the next connection (a blocking stream even when the listener is non-blocking) | `TimedOut`, `WouldBlock` |
 | `ConnectUnix` | `function ConnectUnix(string_view name, long ms = -1) -> TcpStream throws NetError` | **Tested and functional** on linux-x64 (2026-12-12; Windows 10+ AF_UNIX written, not run; the ARM64 simulator not run): a stream to the Unix domain socket `name`, a path, or `@` and an abstract name (Linux only, no file); `ms` becomes the stream's timeout | `NotFound` (no such path), `Refused` (a socket with no listener, or a file that is no socket), `InvalidArgument` (empty, a 0 byte, longer than `kUnixPathMax` = 107 bytes), `NotSupported` (an abstract name on Windows) |
@@ -2691,7 +2932,7 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 | `BindUdp` | `function BindUdp(Address at) -> UdpSocket throws NetError` | a UDP socket on `at` (port 0: picked) | `AddressInUse`, ... |
 | `OpenUdp` | `function OpenUdp(bool v6) -> UdpSocket throws NetError` | a UDP socket not bound yet (IPv4, or IPv6 only): `.Bind(at)` binds it, else its first `SendTo` binds a port the system picks | `NotSupported`, ... |
 | `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.Bind(Address at)`, `.WaitReadable(long ms) -> bool`, `.SetBroadcast(bool)`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost). `WaitReadable`: true when a datagram waits within `ms` (less than 0: no limit), false when the time ran out. `SetBroadcast(true)`: sends to 255.255.255.255 are allowed (LAN discovery). On Windows a UDP socket does not report an earlier datagram's "port unreachable" on a later receive (`SIO_UDP_CONNRESET` off), as on Linux | `MessageTooLong`, `TimedOut`, `InvalidArgument` (a second `Bind`) |
-| `Lookup` | `function Lookup(string_view name) -> List<Address> throws NetError` | the addresses of a name (port 0), IPv4 first; an address written as text is itself. Linux: `/etc/hosts`, then `localhost` is loopback (RFC 6761), then DNS queries (UDP, TCP when cut short) to the servers in `/etc/resolv.conf`, our own code (RFC 1035, `okay.net.dns`), no C library. Windows: `GetAddrInfoW` | `NotFound`, `BadAddress`, `TimedOut` |
+| `Lookup` | `function Lookup(string_view name) -> List<Address> throws NetError` | the addresses of a name (port 0), IPv4 first; an address written as text is itself. Linux: `/etc/hosts`, then `localhost` is loopback (RFC 6761), then DNS queries (UDP, TCP when cut short) to the servers in `/etc/resolv.conf`, our own code (RFC 1035, `okay.net.dns`), no C library. Windows: `GetAddrInfoW`. wasm32 (Experimental): the host's lookup (`Deno.resolveDns`, A then AAAA records) while the module waits; a browser has none (`NotFound`) | `NotFound`, `BadAddress`, `TimedOut` |
 | `QueryDns` | `function QueryDns(string_view name, Address server, long ms) -> List<Address> throws NetError` | asks one DNS server for A and AAAA records (follows CNAMEs; replies with the wrong id, question or sender are ignored) | `NotFound` (no such name), `BadReply`, `TimedOut` |
 | `NewPoller` | `function NewPoller() -> Poller throws NetError` | a readiness poller: epoll on Linux, `WSAPoll` on Windows | |
 | `Poller` | `.Add(long handle, unsigned long token, int interest)`, `.Change(...)`, `.Remove(long handle)`, `.Wait(ref List<Event> out, long ms) -> unsigned long`, `.Wake()`, `.MakeWaker() -> Waker`, `.Close()` | watch sockets (`kReadable`, `kWritable`, or both with `|`); `Wait` fills `out` with what is ready (at most 96; `ms` less than 0: no limit; 0 events: the time ran out or a wake came). **Level-triggered**: a socket is reported again until it is read or written until `WouldBlock`. Add, Change and Remove belong to the waiting thread | `InvalidArgument` (not watched, watched twice, the all-ones token), `Closed` |
@@ -2795,13 +3036,14 @@ report a failed connection. A completion-port backend, and letting `async` code 
 ## okay.http
 
 File: `okayscript/okay/http.okay`; `import okay.http`. **Implemented** (design note 124) on linux-x64, linux-arm64 and
-windows-x64 (Windows checked through the stand-ins, not yet on a real Windows PC). On branch
-`claude/okayscript-http`, **not merged yet**. HTTP/1.1 (RFC 9112 and RFC 9110) over `okay.net`'s TCP: a client
+windows-x64 (Windows checked through the stand-ins, not yet on a real Windows PC); merged. HTTP/1.1 (RFC 9112 and RFC 9110) over `okay.net`'s TCP: a client
 (`Get`, `Post`, `Send`), a server (`Serve`, `ServeConnection`), and `Connection` for both sides by hand. Not in the
 script VM. **https** is [okay.https](#okayhttps) (the same messages over [okay.tls](#okaytls), 2026-12-12); here an
 `https://` URL is refused with `Unsupported`, which says so. **Streamed bodies** (2026-12-12, **Tested and functional**
-on linux-x64; Windows through the stand-ins): `Open`/`OpenGet`/`Stream` give a `BodyReader` that hands out a response's
+on linux-x64; Windows through the stand-ins): `Open`/`OpenGet`/`StreamBody` give a `BodyReader` that hands out a response's
 body a part at a time, and `WriteRequestHead`/`WriteRequestChunk`/`EndChunks` send a request body in chunks.
+**In a browser** (wasm32, 2026-12-12, **Experimental**): `Send`, `Get` and `Post` (and okay.https's) go through the
+page's `fetch` (`SendByHost`); what that changes is on [Compiler Commands and Options](Compiler-Commands-and-Options).
 
 Network bytes need not be UTF-8: every cut of a read buffer, a line or a field is a byte range (`ByteRange`), so a read
 that ends inside a character, or a field value with stray bytes, does not panic (since 2026-12-12, design note 211;
@@ -2836,9 +3078,12 @@ once, accept on your own and give each connection to `ServeConnection` on a thre
 | `ParseUrl` | `function ParseUrl(string_view text) -> Url throws HttpError` | `http://host[:port][/path][?query][#fragment]`; host a name, IPv4 or `[IPv6]`. Refused: another scheme, no host, `user@`, a port over 65535, a space, control character or byte over 127 |
 | `Url` | `struct Url { host; port; authority; target }` | `host` without brackets, `port` (80 when none), `authority` as written (the `Host` value), `target` the path and query (`/` when empty; no fragment) |
 | `Serve` | `function Serve<F: (Request) => Response>(net.TcpListener listener, F handler, unsigned long connections, long ms = 10000) -> unsigned long throws HttpError` | accepts `connections` connections (0: for ever) and serves each in turn; how many requests were answered. Throws only when `Accept` fails |
+| `NextRequest`, `Answer` | `function NextRequest(ref Connection c) -> Request?`, `function Answer(ref Connection c, Request q, own Response r) -> bool` | a server's two steps per request (2026-12-12; `ServeConnection` and `router.ServeThreads` are made of them): the next request, or None when the connection is to end (an unreadable request is answered with `StatusFor`'s status first); the answer sent with the Connection field both sides ask for, and whether the connection stays open |
 | `ServeConnection` | `function ServeConnection<F: (Request) => Response>(ref Connection c, F handler) -> unsigned long` | answers requests on `c` until it ends; a request it cannot read gets `StatusFor`'s status and the connection is closed |
 | `Over` | `function Over(own net.TcpStream stream) -> Connection` | a `Connection` on a TCP stream made by hand |
-| `Connection` | `.ReadRequest() -> Request?`, `.WriteResponse(ref Response r, string_view method)`, `.WriteRequest(ref Request r)`, `.ReadResponse(string_view method) -> Response`, `.SetTimeout(ms)`, `.Close()`, `.IsOpen()`, `maxBody` | one TCP connection's messages, with bytes read ahead kept for the next message. `ReadRequest` gives None when the client closed before a request; `method` says whether the answer has a body (`HEAD`) |
+| `Connection` | `.ReadRequest() -> Request?`, `.WriteResponse(ref Response r, string_view method)`, `.WriteRequest(ref Request r)`, `.ReadResponse(string_view method) -> Response`, `.SetTimeout(ms)`, `.Close()`, `.IsOpen()`, `maxBody`, `.ReadBytes(ref string out) -> bool`, `.WriteBytes(string_view data)` (raw bytes after a 101 answer; 2026-12-12) | one TCP connection's messages, with bytes read ahead kept for the next message. `ReadRequest` gives None when the client closed before a request; `method` says whether the answer has a body (`HEAD`) |
+| `StartStream`, `WriteChunk`, `EndStream` | `.StartStream(ref Response r, Request q) -> Stream`, `.WriteChunk(ref Stream s, string_view data)`, `.EndStream(ref Stream s) -> bool` (methods of `Connection`; 2026-12-12) | a response sent in pieces as they are made (server push, long downloads): the head first, then each piece at once; HTTP/1.1 uses the chunked coding (RFC 9112 7.1) and keeps the connection (EndStream gives true unless either side said `Connection: close`), HTTP/1.0 runs the body to the end of the connection, which EndStream closes; HEAD sends the head only; 1xx, 204 and 304 are refused; an empty piece sends nothing; a piece after EndStream is BadMessage |
+| `Stream` | `struct Stream`, `.Sent()`, `.Ended()` | a streamed response's state: body bytes sent, whether it ended |
 | `Request` | `struct Request { method; target; version; headers; body }`, `.Path()`, `.Query()`, `.KeepAlive()` | `version` 10 or 11; `Path` is the target up to `?`, `Query` after it |
 | `NewRequest` | `function NewRequest(string_view method, string_view target) -> Request` | HTTP/1.1, no fields, no body |
 | `Response` | `struct Response { status; reason; version; headers; body }` | `reason` `""` is written as `ReasonFor(status)` |
@@ -2945,8 +3190,26 @@ File: `okayscript/okay/tls.okay` (design note 198); `import okay.tls`. TLS 1.2 a
 OkayScript never implements TLS or a cipher itself (the owner allowed third-party code for cryptography only,
 2026-12-12). **Status:** **Tested and functional** on linux-x64 (`okayscript/native/tests/tls/run_tls.sh`: OkayScript
 servers and clients, and `openssl s_server` as an independent server, with a test CA made for the run); linux-arm64:
-programs refused (it loads a library, OS2040); **Not implemented** on Windows (SChannel): every function throws
-`NotSupported` there.
+programs refused (it loads a library, OS2040). **Windows: Implemented but untested** (2026-12-12, branches `local/okayscript-web-3` and `-web-4`): SChannel, the
+system's own TLS (secur32.dll, loaded on first use), for clients and servers. `Connect` and `StartClient` run
+InitializeSecurityContextW's handshake on the socket, `NewServer`/`StartServer`/`Accept` AcceptSecurityContext's; then
+okay.net's SChannel record layer (EncryptMessage, DecryptMessage, TLS 1.3's post-handshake messages taken through the
+handshake step) carries the bytes, so https, wss and every protocol on okay.net work the same. TLS 1.3 or 1.2 through
+SCH_CREDENTIALS (SSL 2 and 3, TLS 1.0 and 1.1 turned off), or TLS 1.2 through SCHANNEL_CRED on a Windows older than
+10 1809. A client always has the server checked by SChannel (SCH_CRED_AUTO_CRED_VALIDATION: the system's store and the
+host name, which also goes in SNI); `ClientConfig`'s CA file and folder are refused on Windows (never a silent fall back
+to the system store); a refusal names SChannel's code (`SEC_E_UNTRUSTED_ROOT`, `SEC_E_WRONG_PRINCIPAL`...) in
+`LastError()`. **On Windows `NewServer(certFile, keyFile)` takes a PFX (PKCS #12) file and its password** (SChannel
+takes a certificate with its key from the system, not PEM files; the key goes into the user's key store as
+PFXImportCertStore does). Built for windows-x64 and checked as PE files (`run/tls_builds`); `run/tls_windows` (a server
+and a client on one machine: a page, 200,000 bytes, a refused host name) runs on a real Windows runner in
+`.github/workflows/okaycodegen-run.yml` with a test certificate that job makes, but has **not run yet**; the Windows
+stand-ins load no libraries, so they only show the refusal.
+**wasm32: Experimental** (tested in headless Chromium with the test's own TLS host, not yet on
+Deno): `Connect` and `StartClient` hand the handshake to the host (`Deno.startTls` on the loader's socket, with the
+host's trusted authorities; a `ClientConfig` CA file or folder is refused, a page cannot read files), and Read and Write
+then go through it (`okayscript/native/tests/wasm/tls/`: a verified connection, STARTTLS after a plain-text step, a
+wrong name refused); the server side (`NewServer`, `StartServer`, `Accept`) throws `Tls`.
 
 The client follows the engine's client (TLS 1.2 or newer; SNI; the chain verified against the system's CA store, or
 `ClientConfig`'s CA file and folder, or `SSL_CERT_FILE`/`SSL_CERT_DIR`, a file that cannot be loaded being an error,
@@ -2979,6 +3242,17 @@ same rules, limits and streamed bodies, with `https://` URLs (port 443 when none
 | `Open`, `OpenGet` | `function OpenGet(string_view url, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.BodyReader throws http.HttpError` | the body read a part at a time |
 | `Serve` | `function Serve<F: (http.Request) => http.Response>(net.TcpListener listener, tls.Server server, F handler, unsigned long connections, long ms = 10000) -> unsigned long throws http.HttpError` | an HTTPS server: each connection's handshake, then `http.ServeConnection`; a client whose handshake fails is passed over |
 | `ParseUrl` | `function ParseUrl(string_view text) -> http.Url throws http.HttpError` | an `https://` URL's parts |
+| `Secure` | `function Secure(ref net.TcpStream s, tls.Server srv) -> bool` | an accepted connection made TLS (the server's side); false when the handshake failed. For `router.Site.Prepare`, so `router.ServeThreads` serves HTTPS on its worker threads (and a WebSocket upgrade there is `wss://`): `function Prepare(this, ref net.TcpStream s) -> bool { return https.Secure(ref s, srv) }` with `srv` a field of the site. Tested by `tests/tls/wss_threads` (3 workers: a page over https, 4 `wss://` clients through `okay.http.websocket.client`, a client that trusts another CA refused) |
+| `ConnectTls` | `function ConnectTls(string_view host, unsigned short port, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> net.TcpStream throws http.HttpError` | a verified TLS connection to `host`, through the proxy `ProxyFor` gives when there is one, else straight; what every client call here and `wss://` use |
+| `ProxyFor`, `Bypassed` | `function ProxyFor(string_view host) -> string`, `function Bypassed(string_view host, string_view list) -> bool` | the proxy for `host`: `https_proxy` or `HTTPS_PROXY` (the lower-case name wins when both are set), unless `no_proxy`/`NO_PROXY` names the host: `*`, a name (that host and every name under it; a leading `.` and a `:port` are ignored), an address (exactly), or an address block such as `10.0.0.0/8` or `fd00::/8` (CIDR: a host given as an address inside it; `net.ParsePrefix` and `net.Address.Within`) |
+| `Tunnel` | `function Tunnel(string_view proxyUrl, string_view host, unsigned short port, long ms) -> net.TcpStream throws http.HttpError` | RFC 9110 9.3.6: a TCP connection to the proxy (`http://[user:password@]host[:port]` or `host:port`; port 80 when none), `CONNECT host:port`, a 2xx answer, then the connection carries the bytes to `host`. `Proxy-Authorization: Basic` only when the URL has user information (percent-decoded); the credentials are wiped from memory after sending and never put in an error. A refusal is `http.HttpError.ProxyRefused(status)` (407: credentials needed). Tested by `tests/tls/https_proxy` against a CONNECT proxy written in OkayScript (credentials, 407, `NO_PROXY`, a bad proxy URL) |
+
+Network bytes are cut by byte ranges (`ByteRange`), never `s[a..b]` (which checks character boundaries), in okay.https,
+okay.http's web modules and the WebSocket client, as in okay.http itself: a read that ends inside a UTF-8 character or a
+field with a stray byte does not panic (`tests/tls/https_split_utf8`: a character split between two TLS records).
+
+okay.tls ignores SIGPIPE once its library is loaded (OpenSSL writes with write(2); a peer that closed would otherwise end
+the program), so a failed write is an error of that connection.
 
 ```okayscript check
 module secure
@@ -2992,6 +3266,188 @@ function main() throws net.NetError {
     net.TcpListener l = try net.Listen(net.Any4(8443))
     https.Serve(l, srv, (http.Request q) => http.NewResponse(200, "hello over TLS"), 0, 10000) catch 0
 }
+```
+
+## okay.http's web modules
+
+Files: `okayscript/okay/http/*.okay`; `import okay.http.router` and the rest. **Implemented** (2026-12-12, branch
+`local/okayscript-web`, not merged yet; design record `docs/design/okayscript_web.md`): what a web back end needs on top of
+`okay.http`, each our own code written from the standard named. Tested on linux-x64 (`tests/run/http_*.okay`), and by the
+test run on the linux-arm64 simulator and the windows-x64 stand-ins; not on a real Windows PC. Not in the script VM.
+Cryptography comes from `okay.crypto` (rule 18: libsodium and the system's libcrypto, never our own): the WebSocket
+accept value's SHA-1 and a client's masking keys, session ids and tokens from the secure random source, Argon2id
+password storage, constant-time comparison. `okay.http.auth`, `okay.http.session` and `okay.http.websocket.client`
+import it, so a linux-x64 program using them is hosted (it loads libraries) and they are tested on linux-x64 only (the
+Windows stand-ins load no libraries; not run on a real Windows PC); `okay.http.websocket` itself does not, so a server
+that frames messages stays a static program.
+
+| Module | Names | What it does |
+|---|---|---|
+| `okay.http.form` | `Parse(input) -> Values`, `Encode(Values) -> string`, `Values` (`.Get(name) -> string_view?`, `.GetAll`, `.Has`, `.GetLong(name, fallback)`, `.Add`, `.Count`, `.Name(i)`, `.Value(i)`, `cut`), `Segments(path, ref List<string>) -> bool`, `kMaxPairs` | query strings and form bodies, WHATWG URL 5.1 and 5.2 (`+` a space, a bad `%` kept); at most 1,000 pairs (`cut` says more were dropped); `Segments` decodes a path and refuses `.`, `..`, `%2F` and `%00` in a segment |
+| `okay.http.pattern` | `Parse(pattern, ref List<string> parts) -> bool`, `Matches(parts, segments, ref Params p) -> bool`, `Params` (`.Get(name) -> string_view?`, `.Count()`) | the path patterns `okay.http.router` (on the server) and `okay.web.route` (in the browser) share: words matched exactly, `:name` for one segment, a last `*name` for the rest joined with `/`; `Parse` refuses a pattern that is not a path, an empty name or a `*name` before the end. `router.Params` is a type alias of `pattern.Params` |
+| `okay.http.cookie` | `Read(headers) -> Jar` (`.Get`, `.Has`, `.Count`), `ReadLine(ref Jar, line)`, `SetCookie` (`name`, `value`, `path`, `domain`, `maxAge`, `expiresUnix`, `secure`, `httpOnly`, `sameSite`), `New(name, value)`, `Remove(name, path = "/")`, `Text(SetCookie) -> string throws HttpError`, `Add(ref Headers, SetCookie) throws HttpError`, `SameSite { Unset, Strict, Lax, None }`, `IsCookieOctet`, `IsCookieValue` | RFC 6265: reading is lenient (a bad pair is skipped), writing strict (a name that is not a token, a value with `;`, CR or LF, or SameSite=None without Secure is refused) |
+| `okay.http.router` | `interface Site` also has `Prepare(this, ref net.TcpStream) -> bool` (default true: each accepted connection before it is read; `https.Secure` makes it TLS); `Router` (`.Add(method, pattern, own handler) -> bool`, `.Handle(request) -> Response`, `.Before(own step)`, `.After(own step)`, `.NotFound(own handler)`), `Params` (`.Get(name)`), `Json<T>(status, value)`, `ReadJson<T>(request) -> T throws json.ReadError`, `JsonError(status, message)` | patterns with `:name` and a last `*rest`; first match wins; 405 with `Allow` when only other methods match; HEAD served by a GET route; a bad path 400; `Before` steps (`(Request) => Response?`) may answer early, `After` steps (`(Request, Response) => Headers`) add fields to every answer; **`ServeThreads(listener, Site site, workers, connections, ms = 10000, maxBody = kDefaultMaxBody) -> unsigned long throws HttpError`** serves with `workers` threads, each with its own Router from `site.Routes(ref out)`; `interface Site { Routes(this, ref Router out); Direct(this, Request, ref Connection) -> bool }` is a `shareable class` (its state behind `sync` types), and `Direct` may answer a request on the connection itself (Server-Sent Events, a WebSocket upgrade); `StreamTopic(this, Request) -> string?` and `Adopt(this, Request, own Connection, own Stream, topic)` hand an event stream to the site (an `sse.Hub`) after its head is sent, so the worker is free again |
+| `okay.http.limit` | `Limiter(perSecond, burst, maxKeys)` (`.Allow(key, nowMs) -> bool`, `.RetryAfterMs(key, nowMs)`, `.DropFull(nowMs)`, `.Keys()`, `refusedFull`) | token buckets per key; the clock is passed in; a full table drops buckets that are full again and otherwise refuses new keys |
+| `okay.http.files` | `Serve(root, urlPath, request) -> Response`, `SafePath(root, urlPath, ref string) -> bool`, `TypeFor(name)`, `ETagFor(size, modifiedNs)`, `NoneMatchHas(list, etag)`, `kMaxFile` | static files under `root` only (hidden files, `..`, `\` and `:` refused), a folder's index.html, Content-Type, weak ETag, Last-Modified, 304, 405 for other methods, 413 over 64 MiB |
+| `okay.http.auth` | `Credentials(headers, scheme) -> string_view?`, `Bearer(headers) -> string_view?`, `Basic(headers, ref user, ref password) -> bool`, `Challenge(scheme, realm) -> Response throws HttpError`; `HashPassword(password) -> string throws crypto.CryptoError`, `CheckPassword(string? stored, password) -> PasswordCheck throws crypto.CryptoError` (`PasswordCheck { Wrong, Right, RightRehash }`), `NewToken(bytes = 32) -> string throws crypto.CryptoError`, `SameSecret(given, want) -> bool`, `kMaxPassword` | RFC 9110 11, RFC 6750 2.1, RFC 7617. Passwords as Argon2id strings with their own salt (`crypto.PasswordHash`); `CheckPassword(None, ..)` (no such account) takes as long as a real check, so the timing does not tell which accounts exist; `RightRehash` says to store a new hash; `NewToken` is base64url of secure random bytes (43 characters for 32 bytes); `SameSecret` compares in constant time (`crypto.Equal`) and is false when it cannot compare. **Implemented**, tested on linux-x64 |
+| `okay.http.session` | `Store<T: Copying>(idleMs, maxAgeMs, maxSessions)` (`.Create(own data, nowMs) -> string?`, `.Renew(oldId, own data, nowMs) -> string?`, `.Get(id, nowMs) -> T?`, `.Put`, `.Remove`, `.Sweep`, `.Count`), `Cookie(name, id, maxAgeMs, secure) -> cookie.SetCookie`, `kIdLength` | sessions in memory with idle and absolute timeouts and a bounded table; the store makes each id (`auth.NewToken`: 256 secure random bits, 43 characters), the program cannot choose it; `Renew` gives a new id on sign-in (against session fixation); `Create` is None when the store is full or the random source failed. **Implemented**, tested on linux-x64 |
+| `okay.http.sse` | `Start(ref Connection, Request) -> http.Stream`, `Send(ref Connection, ref http.Stream, Event)`, `KeepAlive(ref Connection, ref http.Stream)`, `Event { name; data; id; retryMs }`, `Message(data) -> Event`, `Text(Event) -> string throws HttpError`, `LastEventId(Request)`, `Wants(Request)` | Server-Sent Events (WHATWG HTML 9.2): a 200 `text/event-stream` answer kept open, each event sent at once as `id:`, `event:`, `retry:` and one `data:` line per line of the data; a comment line keeps an idle stream open; a reconnecting browser's `Last-Event-ID`; an event name or id with a line break is refused; **`Hub(writeTimeoutMs)`** (a `shareable class`: `.Add(own Connection, own Stream, topic)`, `.Publish(topic, Event) -> unsigned long`, `.KeepAlive()`, `.Count()`, `.CloseAll()`) keeps streams open with no thread waiting on them: a worker hands the connection over and serves other requests, any thread publishes to a topic ("" for all), a write that fails or times out drops that stream |
+| `okay.http.dev` | `Server(folder, pollMs, api = 0)` (a `shareable class`, a `router.Site` for `router.ServeThreads`), `WithReload(page) -> string`, `Snapshot(folder) -> string`, `kReloadPath`, `kReloadScript` | a development server: the folder's files with no caching, HTML pages given a small script that opens an EventSource on `/__reload`, whose Server-Sent Events stream sends `reload` once a file under the folder was added, removed or changed; the page then reloads itself. `okayscript serve` runs it ([Compiler Commands](Compiler-Commands-and-Options#okayscript-serve)). With `api` (a port), requests to `/api` and `/api/...` are forwarded to the back end on 127.0.0.1 at that port (`Forward(request, port, ms) -> Response`: hop-by-hop fields taken out, RFC 9110 7.6.1; 502 when it cannot be reached; `IsApi(path)`). **`Backend(compiler, source, exe, own args)`** (`.Start() -> bool`, `.Check() -> bool`, `.IsRunning()`, `.Stop()`, `lastError`, `builds`): an OkayScript back end built with the compiler and started; `Check` (call it every few hundred ms) rebuilds and restarts it when a file under its folder changed, and a change that does not build keeps the old one running with the compiler's message in `lastError` (test `tests/web_dev/run_dev.sh`, linux-x64). |
+| `okay.http.multipart` | `Read(request) -> Form throws HttpError`, `Parse(body, boundary) -> Form throws HttpError`, `Form` (`.Get(name) -> Part?`, `.Value(name, fallback) -> string`, `.Count()`, `parts`), `Part { name; filename; isFile; contentType; body }`, `Parameter(value, name) -> string?`, `BaseName(name)`, `Attachment(filename) -> string`, `kMaxParts`, `kMaxPartHead` | file uploads (RFC 7578 on RFC 2046's multipart syntax): parts with their field name, file name (any folder part taken off), type and bytes; at most 100 parts and 8 KiB of fields a part; a broken body is BadMessage. `Attachment` writes a download's Content-Disposition (RFC 6266; a non-ASCII name also as `filename*=UTF-8''...`, RFC 8187) |
+| `okay.http.websocket` | `CheckUpgrade(request) -> string throws WsError`, `Refusal(WsError) -> Response`, `AcceptInput(key)`, `AcceptValue(sha1Digest)`, `UpgradeResponse(accept, protocol)`, `EncodeFrame(ref out, opcode, payload, fin, masked, maskKey)`, `ClosePayload(code, reason)`, `Decoder` (`.Feed`, `.Next(ref Frame) -> bool`), `Assembler` (`.Feed`, `.Next(ref Message) -> bool`, `.TakePending()`, `masking`, `.AddMaskKeys`, `.MaskKeysLeft`), `Socket` (`.Read() -> Message`, `.ReadSome(ref Message) -> bool`, `.SendText`, `.SendBinary`, `.Ping`, `.Close(code, reason)`, `.AddMaskKeys`), `Over(own http.Connection) -> Socket`, `OverClient(own http.Connection) -> Socket`, `Socket.ReadReady(readOnce, ref List<Message>) -> bool`, `Socket.Handle()`, **`Hub(writeTimeoutMs)`** (a `shareable class`: `.Add(own Socket, topic) -> id`, `.Wait(ref List<Incoming>, ms) -> bool`, `.Send(id, text) -> bool`, `.Publish(topic, text) -> unsigned long`, `.Close(id, code, reason)`, `.Count()`, `.Stop()`, `.IsOpen()`), `Incoming { id; message }`, `IsSendableCloseCode`, `WsError` (with `Unavailable(why)`), `ErrorText`, `kText` and the other opcodes | RFC 6455: the handshake checked; frames with masking, shortest lengths, no reserved bits; fragments joined with control frames between; pings answered; close codes checked and echoed; Text checked as UTF-8; protocol errors close with 1002, 1007 or 1009. A server makes the accept value with `websocket.AcceptValue(try crypto.Sha1(websocket.AcceptInput(key).AsStr()))`; inside `router.Site.Direct`, `websocket.Over(c.Release())` keeps the worker's connection (`http.Connection.Release` moves it out). **Implemented**: tested end to end with a real handshake (`http_websocket_e2e`: RFC 6455's example key, a client written by hand and 6 clients through `Dial` on 3 server threads). **`Hub`** keeps idle sockets with no thread each: a worker answers the upgrade and hands the socket over (`hub.Add(websocket.Over(c.Release()), topic)`); ONE thread loops on `hub.Wait`, which waits on `net.Poller` (epoll on Linux, WSAPoll on Windows) for every socket at once and gives the messages that came (pings answered inside; a socket that ended gives a Close message, code 1006 when it ended without a Close frame); any thread sends to one socket or publishes to a topic; a write that fails or times out drops the socket. Tested with 300 clients on 2 workers and 1 hub thread (`http_ws_hub`, linux-x64; 50 runs, no failure) |
+| `okay.http.websocket.client` | `Dial(url, protocol = "", ms = 10000, tls.ClientConfig cfg) -> Client throws websocket.WsError`, `Client` (`.Read() -> websocket.Message`, `.SendText`, `.SendBinary`, `.Ping`, `.Close(code, reason)`, `.IsOpen()`, `.SetTimeout(ms)`, `socket`), `ExpectedAccept(key)`, `NewKey()`, `CheckAnswer(response, key, protocol) -> int`, `Problem(int)` | a WebSocket client (RFC 6455 4.1): `ws://` and `wss://` (over `okay.tls`, the server's certificate verified) URLs, a fresh 16-byte key, the answer checked (101, Upgrade, Connection, the accept value, no extension, the subprotocol asked for), every frame masked with keys from `crypto.RandomBytes`. **Implemented**, tested on linux-x64 (`ws://`), and `wss://` against a `router.ServeThreads` HTTPS server (`tests/tls/wss_threads`); `wss://` goes through `HTTPS_PROXY` as okay.https does |
+| `okay.validate` (`okayscript/okay/validate.okay`) | `Check<T>(value) -> List<Problem>`, `Valid<T>(value) -> bool`, `Describe(problems) -> string`, `Problem { field; rule; message }`, attributes `@range(lo, hi)`, `@length(lo, hi)`, `@nonblank`, `@oneof("a,b")`, `@pattern("regex")`, `@nested`; `interface Rules { CheckAll(this, ref List<Problem> out) }`, `Add(ref out, field, rule, message)`; `router.Invalid(problems) -> Response` | rules declared on a message's fields (W5), read while compiling with okay.meta: a number from lo to hi, a string's characters (not bytes) or a List's items from lo to hi, a string with more than spaces, one of the listed words, a string the whole of which a regular expression matches (okay.regex; a pattern that does not compile is a problem of its own); a rule on a field of a type it does not fit is a compile error at that field; a problem names the field by its JSON key; `router.Invalid` answers 422 with `{"error", "problems": [...]}`. Tested on all three targets (`tests/run/validate_rules`). Rules across fields are code: a type that lists `validate.Rules` writes `CheckAll`, which `Check` calls after the field rules (a password and its repeat, a start before an end). A field marked `@nested` (a struct, or a List of structs) is checked inside; its problems are named `parent.child` and `parent[2].child`, those of its `CheckAll` too |
+| `okay.json.typescript` | `Contract` (`.Text()`, `.Count()`), `Declare<T>(ref Contract)`, `TypeOf<T>(ref string, ref Contract)` | TypeScript declarations of the JSON `okay.json` writes: `boolean`, `number`, `string`, `T[]`, `Record<string, T>`, `T \| null`, enum unions (numbers, or names with `@json(names)`), interfaces keyed as `@json` says; so a TypeScript front end uses the back end's message types |
+
+`http.Connection` also has `ReadBytes(ref out) -> bool` and `WriteBytes(data)` (the bytes after a `101 Switching
+Protocols`, which `websocket.Over` uses), `Release() -> Connection` (the connection moved out, this one left closed: a
+`router.Site.Direct` handler keeps the connection it was lent), and `text.PercentDecode` takes `keepBad` (WHATWG's lenient decoding, natively and
+in the script VM).
+
+A small REST API, answered without a network (`Router.Handle` is what `http.Serve` calls for each request):
+
+```okayscript run
+import okay.http
+import okay.http.form
+import okay.http.router
+import okay.json
+
+struct Score : json.Fields {
+    public string player
+    public long points
+}
+
+router.Router r = router.Router()
+r.Add("GET", "/scores/:player", own (http.Request q, router.Params p) => {
+    form.Values query = form.Parse(q.Query())
+    return router.Json(200, Score { player = string(p.Get("player") ?? ""), points = query.GetLong("bonus", 0) + 10 })
+})
+r.Before(own (http.Request q) => if (q.headers.Has("X-Blocked")) router.JsonError(403, "blocked") else None)
+print(r.Handle(http.NewRequest("GET", "/scores/ada?bonus=5")).body)
+print(r.Handle(http.NewRequest("DELETE", "/scores/ada")).status)
+http.Request blocked = http.NewRequest("GET", "/scores/ada")
+blocked.headers.Add("X-Blocked", "1")
+print(r.Handle(blocked).body)
+```
+
+```output
+{"player":"ada","points":15}
+405
+{"error":"blocked"}
+```
+
+Cookies, a rate limit and the TypeScript form of a message:
+
+```okayscript run
+import okay.http
+import okay.http.cookie
+import okay.http.limit
+import okay.json
+import okay.json.typescript as ts
+
+struct Score : json.Fields {
+    public string player
+    public List<long> rounds
+    public bool? won
+}
+
+http.Headers h = http.Headers()
+h.Add("Cookie", "theme=dark; sid=abc")
+print(cookie.Read(h).Get("sid") ?? "none")
+cookie.SetCookie c = cookie.New("sid", "abc")
+c.httpOnly = true
+c.path = string("/")
+print(cookie.Text(c) catch string("refused"))
+
+limit.Limiter l = limit.Limiter(1.0, 2.0, 100)
+print($"{l.Allow("ada", 0)} {l.Allow("ada", 0)} {l.Allow("ada", 0)} {l.Allow("ada", 1000)}")
+
+ts.Contract contract = ts.Contract()
+ts.Declare<Score>(ref contract)
+print(contract.Text())
+```
+
+```output
+abc
+sid=abc; Path=/; HttpOnly
+true true false true
+// Generated from OkayScript types by okay.json.typescript. Do not edit; change the OkayScript types.
+export interface Score {
+  player: string;
+  rounds: number[];
+  won: boolean | null;
+}
+
+```
+
+An event as Server-Sent Events writes it (what `sse.Send` puts in one chunk of the stream that `sse.Start` began):
+
+```okayscript run
+import okay.http.sse
+
+sse.Event e = sse.Event { name = string("income"), data = string("gold 5\nwood 2"), id = string("41"), retryMs = -1 }
+print(sse.Text(e) catch string("refused"))
+print(sse.Text(sse.Event { name = string("a\nb"), data = string(""), id = string(""), retryMs = -1 }) catch string("refused"))
+```
+
+```output
+id: 41
+event: income
+data: gold 5
+data: wood 2
+
+
+refused
+```
+
+The reference application that uses them all is `examples/okayscript_web/notes/` (an OkayScript REST server and static
+page, with a front end in HTML, CSS and type-checked JavaScript using the generated declarations).
+
+## okay.html
+
+File: `okayscript/okay/html.okay`; `import okay.html`. **Implemented** (2026-12-12, branch `local/okayscript-web`, not
+merged yet; stage W4 of `docs/design/okayscript_web.md`): HTML pages built as values and written out safely, for pages
+made on the server. Text and attribute values are escaped as the WHATWG HTML standard's serialisation (13.3) does;
+element and attribute names are checked; event-handler attributes (`on...`), `javascript:` and `vbscript:` URLs (as a
+browser reads them: spaces, tabs, newlines and case do not hide them) and `data:` URLs other than a picture's, sound's or
+video's `src` are refused; void elements take no children; `script` and `style` hold raw text, refused when it holds
+their own end tag. A refused call changes nothing and adds 1 to `refused`. Tested on linux-x64, the linux-arm64
+simulator and the windows-x64 stand-ins (`tests/run/html_page`). Not in the script VM.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Page` | `struct Page`, `.Root() -> long`, `.Add(parent, tag) -> long`, `.Text(element, s) -> bool`, `.Set(element, name, value) -> bool`, `.Flag(element, name) -> bool`, `.Render() -> string`, `.RenderNode(n) -> string`, `.Count()`, `refused` | a tree whose root is `<html>` (node 0); `Add` gives the new element's number (-1 refused); `Render` writes `<!DOCTYPE html>` and the tree, `RenderNode` one element and what is under it |
+| `AddText`, `Insert` | `.AddText(parent, tag, s) -> long`, `.Insert(parent, Page part, long node) -> long` | templates and components (W4): a template is a function that adds its piece to a page (`AddText` makes an element with escaped text in one call); a component builds its piece in a `Page` of its own and any page copies it in with `Insert` (refused where `Add` or `Text` would refuse it) |
+| `Style` | `struct Style`, `.Rule(selector) -> long`, `.Set(rule, property, value) -> bool`, `.Render() -> string`, `refused`; `Page.AddStyle(parent, Style) -> long`, `Page.SetStyle(element, property, value) -> bool`; `GoodSelector`, `GoodProperty`, `GoodCssValue` | CSS built as values: a selector may not hold `{`, `}`, `;`, `@`, `<` or `</` and keeps its quotes, brackets and parentheses balanced; a property is letters, digits and `-` (custom `--name` too; `behavior` and `-moz-binding` refused); a value may not hold `;`, braces, `<`, `>`, `\`, `!` but a final `!important`, `expression(`, `javascript:` or `vbscript:`, and each `url(...)` must be a URL an image may load (no `data:`). Refused calls change nothing and count in `refused`. `AddStyle` writes the sheet into a `<style>` element, `SetStyle` one declaration into an element's `style` attribute |
+| `Mark`, `State`, `ScriptSafeJson` | `Page.Mark(element, component, key) -> bool`, `Page.State(parent, id, json) -> long`, `function ScriptSafeJson(string_view json) -> string` | the server's half of hydration (W12): a component's root marked (`data-okay-component`, `data-okay-key`) and the state a front end starts from as `<script type="application/json" id="...">`, with `<`, `>`, `&`, U+2028 and U+2029 written as JSON escapes so the text can never end the element. The browser's half is `okay.web.hydrate` (wasm32) |
+| `AppendText`, `AppendAttr`, `Escape` | `function AppendText(ref string out, string_view s)`, `function AppendAttr(ref string out, string_view s)`, `function Escape(string_view s) -> string` | text escaped for between tags (`& < >` and U+00A0) or for a double-quoted attribute value (`& "` and U+00A0) |
+| `Bind`, `BindAttribute` | `Page.Bind(element, field) -> bool`, `Page.BindAttribute(element, attribute, field) -> bool` | reactive state (W12): the element shows the field `field` of its component's state as its text (`data-okay-field`) or in one attribute (`data-okay-attr="attribute:field"`), so `okay.web.hydrate`'s `Patch` sets it when the field changes in the browser. The component still writes the text or attribute itself. A field name is an ASCII letter or `_` then letters, digits and `_` (`GoodField`); an `on...` attribute is refused |
+| `KeyedList` | `Page.KeyedList(element, name) -> bool` | keyed lists (W12; **Experimental**, branch `claude/okayscript-web-8`, in review): the element marked as the container of the list `name` (`data-okay-list`); its children are the items, each a component root marked with `Mark` (the key tells one item from another). The browser's half is `okay.web.hydrate`'s `Keyed`. `name` is checked as an element name is |
+| `Children`, `TagOf`, `TextOf`, `Attributes`, `AttributeName`, `AttributeValue` | `.Children(n) -> List<long>`, `.TagOf(n) -> string_view`, `.TextOf(n) -> string_view`, `.Attributes(n) -> unsigned long`, `.AttributeName(n, i)`, `.AttributeValue(n, i)` | a page read back (branch `claude/okayscript-web-8`): a node's children in order, an element's tag (`""` for text), a text node's text (`""` for an element), and an element's attributes in the order they were set; what `hydrate.Build` uses to make the same elements in the browser |
+| `GoodTag`, `GoodAttrName`, `GoodField`, `IsVoid`, `IsRawText`, `SafeUrl`, `AttrAllowed` | | the checks `Page` makes, for code that writes HTML itself; `AttrAllowed(tag, name, value)` is `Set`'s whole attribute rule (a good name, not `on...`, a safe URL), which `Patch` also keeps to in the browser |
+
+```okayscript run
+import okay.html
+
+html.Page p = html.Page()
+long body = p.Add(p.Root(), "body")
+long h = p.Add(body, "h1")
+p.Text(h, "Tom & <Jerry>")
+long a = p.Add(body, "a")
+print(p.Set(a, "href", "/notes?id=1&sort=new"))
+print(p.Set(a, "href", " JavaScript:alert(1)"))
+print(p.Set(a, "onclick", "steal()"))
+p.Text(a, "open")
+print(p.Render())
+print(p.refused)
+```
+
+```output
+true
+false
+false
+<!DOCTYPE html><html><body><h1>Tom &amp; &lt;Jerry&gt;</h1><a href="/notes?id=1&amp;sort=new">open</a></body></html>
+2
 ```
 
 ## okay.net.dns
@@ -3042,9 +3498,11 @@ web.Run()
 
 | Name | Signature | What it does |
 |---|---|---|
-| `Element` | `struct Element` with `.Exists()`, `.SetText(text)`, `.Text() -> string`, `.SetAttribute(name, value)`, `.Attribute(name, ref string out) -> bool`, `.RemoveAttribute(name)`, `.SetStyle(property, value)`, `.AddClass(name)`, `.RemoveClass(name)`, `.HasClass(name) -> bool`, `.Value() -> string`, `.SetValue(text)`, `.Append(child)`, `.Remove()`, `.Focus()`, `.On(event, own () => void handler)`, `.Release()` | an element of the page; copies are the same element. `Text` is DOM `textContent`; `Value` a form field's value; `SetStyle` with an empty value removes the property; `Release` lets the loader forget it |
+| `Element` | `struct Element` with `.Exists()`, `.SetText(text)`, `.Text() -> string`, `.SetAttribute(name, value)`, `.Attribute(name, ref string out) -> bool`, `.RemoveAttribute(name)`, `.SetStyle(property, value)`, `.AddClass(name)`, `.RemoveClass(name)`, `.HasClass(name) -> bool`, `.Value() -> string`, `.SetValue(text)`, `.Append(child)`, `.InsertBefore(child, before)`, `.AppendText(text)`, `.Remove()`, `.Focus()`, `.On(event, own () => void handler)`, `.Release()` | an element of the page; copies are the same element. `Text` is DOM `textContent`; `Value` a form field's value; `SetStyle` with an empty value removes the property; `InsertBefore` puts `child` just before its child `before` (moved, not copied; at the end when `before` does not exist or is not a child) and `AppendText` adds a text node (both branch `claude/okayscript-web-8`); `Release` lets the loader forget it |
+| `NoElement` | `function NoElement() -> Element` | no element (`Exists()` is false): a starting value, and "none" for `InsertBefore` (branch `claude/okayscript-web-8`) |
 | `Body` | `function Body() -> Element` | `document.body` |
 | `Find` | `function Find(string_view selector) -> Element` | the first element a CSS selector matches; one that does not exist when none does |
+| `FindAll` | `function FindAll(string_view selector) -> List<Element>` | every element a CSS selector matches, in page order (`querySelectorAll`); empty when none does |
 | `ById` | `function ById(string_view id) -> Element` | the element with this id, or one that does not exist |
 | `Make` | `function Make(string_view tag) -> Element` | a new element, off the page until appended |
 | `Title`, `SetTitle` | `function Title() -> string`, `function SetTitle(string_view text)` | the page's title |
@@ -3054,7 +3512,169 @@ web.Run()
 | `EachFrame` | `function EachFrame(own () => void handler)` | the handler before every frame the browser draws |
 | `EventTarget`, `EventKey`, `PreventDefault` | `function EventTarget() -> Element`, `function EventKey() -> string`, `function PreventDefault()` | inside a handler of `On`: the element the event happened on (one handler on a list hears clicks on its items), a keyboard event's key (`"Enter"`; `""` otherwise), and stopping the browser's own action; outside a handler: no element, `""`, nothing |
 | `Log` | `function Log(string_view text)` | a line on the browser's console |
+| `Path` | `function Path() -> string` | the page's path (`location.pathname`, percent-encoded as the address bar has it) |
+| `Go` | `function Go(string_view path)` | a move inside the page: a new session-history entry with that address (`history.pushState`; no page load, Back comes back), then the `OnNavigate` handlers. An address of another origin is not pushed |
+| `OnNavigate` | `function OnNavigate(own () => void handler)` | the handler runs each time the address changes without a page load: `Go`, Back and Forward (`popstate`), and a click on a link marked `data-okay-link` to the same origin, which is pushed instead of loaded (a click with Ctrl, Shift, Alt or Meta, another mouse button, a `target` other than `_self` or a `download` link is left to the browser). Used by `okay.web.route` |
 | `Run` | `function Run()` | ends main here and leaves the program running for its handlers |
+
+### okay.web.hydrate
+
+File: `okayscript/okay/web/hydrate.okay`; `import okay.web.hydrate as hydrate`. **Experimental** (2026-12-12, branch
+`local/okayscript-web-6`): the browser's half of hydration (stage W12 of `docs/design/okayscript_web.md`), for
+`--target wasm32` only. A page made on the server with `okay.html` marks each component's root (`Page.Mark`) and puts
+its state in a JSON block (`Page.State`); the program reads the state, finds each root and attaches its handlers to the
+elements already there, so nothing is drawn again. Tested in headless Chromium (`okayscript/native/tests/wasm/hydrate/`:
+the page made by a native OkayScript program, hydrated by the same component module built for wasm32; the test checks
+that no element was added, removed or replaced and that clicks count on from the server's numbers).
+
+Reactive state (2026-12-12, merged, #1782): the server marks the elements that
+show a field of a component's state (`Page.Bind` for the text, `Page.BindAttribute` for one attribute); in the browser
+`Patch` compares the old and new state field by field (okay.meta) and sets only the elements bound to fields that
+changed, and `Live<T>` keeps a component's state and patches on every `Set`. Nothing is drawn again: the hydration test
+records every change to the page with a MutationObserver while buttons are clicked, and only the bound button text and
+its bound attribute change; every other node stays the same object.
+
+```okayscript check target=wasm32
+import okay.json
+import okay.web as web
+import okay.web.hydrate as hydrate
+
+struct Counter : json.Fields, Copying {
+    public string key
+    public long count
+}
+
+Counter start = hydrate.State<Counter>("okay-state") catch Counter { key = string("a"), count = 0 }
+hydrate.Live<Counter> live = hydrate.Live<Counter>("counter", start.key.AsStr(), start.Copy())
+web.Element button = web.Find(hydrate.Inside("counter", start.key.AsStr(), "button").AsStr())
+button.On("click", own () => {
+    Counter next = live.Now()
+    next.count = next.count + 1
+    live.Set(next)
+})
+web.Run()
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `State` | `function State<T>(string_view id) -> T throws json.ReadError` | the state block `id` read into a `T` (okay.json); a missing block is a ReadError |
+| `Root` | `function Root(string_view component, string_view key) -> web.Element` | the root marked `data-okay-component`/`data-okay-key` (`Exists()` is false when there is none) |
+| `Selector`, `Inside` | `function Selector(component, key) -> string`, `function Inside(component, key, inner) -> string` | the root's attribute selector (`"` and `\` escaped as CSS strings need), and a descendant selector inside it, for `web.Find` |
+| `Done` | `function Done(web.Element root)` | the root marked `data-okay-hydrated="yes"` |
+| `Patch` | `function Patch<T>(string_view component, string_view key, T old, T now) -> unsigned long` | for each field of `T` whose value differs, the elements bound to it set (inside that component's root, and since branch `claude/okayscript-web-8` the root itself): a `Page.Bind` element's text, a `Page.BindAttribute` element's attribute (by `html.AttrAllowed`: no `on...` attribute, no `javascript:` URL). Fields of type `string`, `bool` and numbers are compared and shown as `$"{value}"` shows them (`true`/`false`); others (lists, structs, enums) are passed over. Gives how many elements were set |
+| `Live` | `class Live<T>`, `Live<T>(component, key, own T start)`, `.Now() -> T`, `.Set(own T now) -> unsigned long` | a component's state kept in the browser: `Now` a copy (T must have `Copy`, as a struct listing `Copying` has), `Set` patches the page and keeps the new state. A class, so every handler that captures it shares one state |
+| `Build` | `function Build(html.Page page, long node) -> web.Element` | the elements of `node` of `page` and everything under it made in the browser (off the page until appended): the same tags, attributes in the same order and text as the server writes for that node, so one `okay.html` render function draws a piece on both sides. Text becomes text nodes, never markup |
+| `Keyed` | `class Keyed<T>`, `Keyed<T>(listName, componentName, own (T) => string key, own (T) => html.Page render, List<T> start)`, `.Set(List<T> now) -> ListChanges`, `.Now() -> List<T>`, `.Length()`, `.Exists()` | a keyed list (see above): the constructor takes over the items the server drew for `start` (one not drawn is made, a marked child not in `start` is taken out); `Set` brings the page to `now`. `render` gives a page whose root's first child is the item's root. A key that comes twice is kept the first time. T must have `Copy` |
+| `ListChanges` | `struct ListChanges { added, removed, moved, set }` | what one `Set` changed: items made, taken out, moved, and bound elements patched |
+
+Keyed lists (2026-12-12, branch `claude/okayscript-web-8`, **Experimental**, in review): the server marks a list's
+container with `Page.KeyedList` and each item's root with `Page.Mark` (the item's key); in the browser `Keyed<T>` takes
+the drawn items over and `Set(now)` brings the page to a new list with the fewest changes. Items whose keys are gone are
+taken out, new ones are made with the component's own `okay.html` render function (`Build`), and of the items that stay
+only those out of order are moved (all but one longest run of items already in order, found by patience sorting), so
+every other item stays the same element with its focus, form values and handlers. Items that stay get `Patch` for the
+fields that changed. `Patch` now also sets the bindings on a component's root itself. Tested in headless Chromium
+(`okayscript/native/tests/wasm/keyed/`: a MutationObserver sees only the items whose keys came, went or moved; moves,
+additions, removals, a reversal, a repeated key, an emptied list) and by the Notes front end
+(`okayscript/native/tests/wasm/notes/`).
+
+```okayscript check target=wasm32
+import okay.html
+import okay.json
+import okay.web as web
+import okay.web.hydrate as hydrate
+
+struct Item : json.Fields, Copying {
+    public string key
+    public string label
+}
+
+function Draw(Item it) -> html.Page {
+    html.Page p = html.Page()
+    long li = p.AddText(p.Root(), "li", it.label.AsStr())
+    p.Mark(li, "item", it.key.AsStr())
+    return p
+}
+
+List<Item> start = List<Item>()
+start.Push(Item { key = string("a"), label = string("Apples") })
+hydrate.Keyed<Item> list = hydrate.Keyed<Item>("shelf", "item", own (Item it) => string(it.key.AsStr()),
+                                               own (Item it) => Draw(it), start)
+web.ById("add").On("click", own () => {
+    List<Item> next = list.Now()
+    next.Push(Item { key = $"{next.Length()}", label = string("More") })
+    hydrate.ListChanges c = list.Set(next)
+    web.Log($"added {c.added}")
+})
+web.Run()
+```
+
+### okay.web.fetch
+
+File: `okayscript/okay/web/fetch.okay`; `import okay.web.fetch as fetch`. **Experimental** (2026-12-12, branch
+`claude/okayscript-web-8`, in review; stage W10's fetch): okay.http's client in the browser, for `--target wasm32`
+only. `Send` sends an `http.Request` with the browser's `fetch()` and gives the answer as an `http.Response`, the same
+types a server and `http.Send` use. The page cannot wait, so the answer comes to a handler. `q.target` is the address: a
+path of the page's site, anything relative to the page, or a whole URL (another site answers only when its CORS rules
+allow). The browser adds Host, Content-Length and cookies itself and leaves out the header fields the Fetch standard
+forbids. Status 0 means no answer came (a network failure, a bad address, a refusal); `reason` is then the browser's
+message. A redirect is followed. Tested through the Notes front end in headless Chromium (`tests/wasm/notes`: GET, POST,
+PUT and DELETE with JSON bodies and a Bearer header, answers 200, 201, 204, 401 and 422); response header fields and
+status 0 are not checked by a test yet.
+
+```okayscript check target=wasm32
+import okay.http
+import okay.web as web
+import okay.web.fetch as fetch
+
+http.Request q = http.NewRequest("POST", "/api/notes")
+q.headers.Add("Content-Type", "application/json")
+q.body = string("{\"title\":\"milk\"}")
+fetch.Send(q, own (http.Response r) => {
+    web.Log($"{r.status} {r.body.AsStr()}")
+})
+web.Run()
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Send` | `function Send(http.Request q, own (http.Response) => void done)` | `q` sent with `fetch()` (its method, header fields and body; `target` as the address); `done` runs with the answer: status, reason, header fields and body (status 0: no answer) |
+
+### okay.web.route
+
+File: `okayscript/okay/web/route.okay`; `import okay.web.route as route`. **Experimental** (2026-12-12, branch
+merged #1782): client-side routing (stage W12), for `--target wasm32` only. The page's
+path chooses the view, and moving between views changes the address without loading a page, so Back, Forward,
+bookmarks and shared links keep working. Patterns follow `okay.http.router`'s rules exactly (both use
+`okay.http.pattern`): words matched as written, `:name` for one segment, a last `*name` for the rest; the path is cut
+into percent-decoded segments by `form.Segments`, and a path it refuses goes to `NotFound`. A link written
+`<a href="/notes/7" data-okay-link>` moves the same way when clicked (`web.OnNavigate`). The server should answer every
+path the routes take with the same page, so a reload opens the right view. Tested in headless Chromium
+(`okayscript/native/tests/wasm/route/`: links, `Go`, Back and Forward, a percent-encoded path, a path no route takes;
+a marker on `window` must survive every move); not yet in Firefox, Safari or on a phone.
+
+```okayscript check target=wasm32
+import okay.web as web
+import okay.web.route as route
+
+route.Routes r = route.Routes()
+r.Add("/", own (route.Params p) => { web.ById("view").SetText("home") })
+r.Add("/notes/:id", own (route.Params p) => {
+    string_view id = p.Get("id") ?? ""
+    web.ById("view").SetText(id)
+})
+r.NotFound(own () => { web.ById("view").SetText("not found") })
+route.Start(r)
+web.ById("next").On("click", own () => { route.Go("/notes/8") })
+web.Run()
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Routes` | `struct Routes`, `Routes()`, `.Add(path, own (Params) => void show) -> bool`, `.NotFound(own () => void show)`, `.Show(path) -> bool` | the routes: `Add` is false for a pattern `okay.http.pattern` refuses; `Show` runs the first matching route for a path (as `location.pathname` has it), or `NotFound`'s handler, and is true when a route matched |
+| `Params` | `type Params = pattern.Params` (`.Get(name) -> string_view?`, `.Count()`) | the named parts of the path; the same type as `router.Params` |
+| `Start` | `function Start(own Routes routes)` | the routes become the page's: the view for the page's path now, and again on every move (`Go`, Back and Forward, a `data-okay-link` click). A second `Start` replaces the routes |
+| `Go` | `function Go(string_view path)` | a new history entry with that address, then its view (`web.Go`) |
 
 ## okay.os.cmdline
 
@@ -3430,7 +4050,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `Stat(path, ref size, ref isDir, ref modifiedNs)` | `statx` | `GetFileAttributesExW` |
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
 | `Run(program, args, folder, capture, ref output)` | `pipe2`, `clone`, `dup3`, `chdir`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
-| `Spawn(program, args, pipes, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildKill`, `ChildRelease` (okay.process) | `pipe2`, `clone`, `dup3`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |
+| `Spawn(program, args, pipes, folder, ownEnv, env, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildStop`, `ChildKill`, `ChildRelease`, `FindVar` (okay.process) | `pipe2`, `clone`, `dup3`, `chdir`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` (SIGTERM, SIGKILL) | `CreatePipe`, `CreateProcessW` (lpEnvironment with CREATE_UNICODE_ENVIRONMENT, lpCurrentDirectory), `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` (143 or 137) |
 | `SignalWatchOpen(set)`, `SignalWatchWait(handle, ms)`, `SignalWatchClose(handle)`, `SendSignal(pid, number)` (okay.os signals) | `rt_sigprocmask` (SIG_BLOCK; the started copy of `Run` and `Spawn` unblocks them), `signalfd4`, `read`, `ppoll`, `close`, `kill` | not supported: -95 |
 
 ## okay.net.layer (internal)
@@ -3652,7 +4272,7 @@ function main() {
 https needs TLS, which okay.http does not have yet (only http:// URLs work for now)
 ```
 
-## okay.bigint
+## okay.bigint Products of two numbers of 48 limbs (32-bit digits) or more use Karatsuba's split (2026-12-12; `run/bigint_extras`), smaller ones the schoolbook method.
 
 File: `okayscript/okay/bigint.okay`; `import okay.bigint`. **Implemented** on all three targets (linux-x64 run here;
 windows-x64 run with the kernel32 stand-ins; linux-arm64 compiled, its run is unverified). Whole numbers of any size:
@@ -3682,6 +4302,10 @@ its limbs, so assigning one moves it), `print(x)` and `$"{x}"` (decimal) all wor
 | `And`, `Or`, `Xor`, `Not`, `Bit` | `function And(this, BigInt other) -> BigInt` | on the two's complement form, where a negative number has endless 1 bits on the left (as `&`, `\|`, `^`, `~` on `long`: -12 & 10 is 0, `Not` is -x - 1); `Bit(k)` is bit k of that form | |
 | `ToLong`, `ToULong` | `function ToLong(this) -> long?` | the value, or `None` when it does not fit (also for a negative value in `ToULong`) | |
 | `ToText`, `ToHex`, `AppendText` | `function ToHex(this) -> string` | decimal digits; lower-case hex digits of the magnitude with `-` before a negative value and no `0x` | |
+| `PowMod` | `function PowMod(this, BigInt exponent, BigInt modulus) -> BigInt` | this^exponent modulo a positive modulus, from 0 to modulus - 1 (2026-12-12; not constant time: not for secrets) | panic: modulus not positive, exponent negative |
+| `Sqrt` | `function Sqrt(this) -> BigInt` | the largest whole number whose square is at most the value (Newton's iteration; 2026-12-12) | panic: a negative value |
+| `ToDouble` | `function ToDouble(this) -> double` | the value as a double (rounded toward zero beyond 53 bits; infinity past the largest double; 2026-12-12) | |
+| `ToTextInBase`, `ParseInBase` | `function ToTextInBase(this, int base) -> string`; `function ParseInBase(string_view text, int base) -> BigInt throws ParseError` | digits in base 2 to 36 (letters a-z above 9, either case when read), `-` for a negative value (2026-12-12) | panic (`ToTextInBase`) or `ParseError` for another base; `ParseError` for a character that is not a digit of the base |
 
 ```okayscript run
 import okay.bigint
@@ -4390,23 +5014,1343 @@ transactions and savepoints, rows into structs, a query builder, migrations, a p
 file format and SQL engine), PostgreSQL (protocol 3.0) and Redis (RESP2/RESP3). Every name, example and limit is on
 [Databases](Databases).
 
+## okay.unicode
+
+File: `okayscript/okay/unicode.okay`; `import okay.unicode`. **Implemented** (2026-12-12) on all three targets
+(linux-x64; ARM64 simulator; Windows stand-ins). Unicode encodings: UTF-16 and UTF-32 as bytes in either byte order,
+byte-order marks, Latin-1 (ISO 8859-1), repairing broken UTF-8, and the slice helpers (walking code points forwards and
+backwards, cutting on a boundary, a character's width on a grid of cells). The slice helpers moved here from the engine
+port `engine.core.utf8` (that module keeps only its C interface on top of this one, and `utf8_compare` still checks every
+function against the engine's C++). Decoding never fails: a broken piece becomes U+FFFD, as `foreach` over a
+`string_view` reads it; `IsValid` (or okay.text's `IsValidUtf8`) tells beforehand. Encoded bytes are held in a `string`
+(it holds any bytes). Character categories and case are in [okay.unicode.chars](#okayunicodechars), normalization in
+[okay.unicode.normal](#okayunicodenormal): they carry the Unicode data tables, so a program that only needs the encodings
+imports this module and stays small. The script VM does not have this module.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `EncodeUtf16` | `function EncodeUtf16(string_view s, bool bigEndian = false, bool mark = false) -> string` | the UTF-16 bytes of the text (RFC 2781), little-endian unless `bigEndian`, the byte-order mark first when `mark` |
+| `DecodeUtf16` | `function DecodeUtf16(string_view bytes, bool bigEndian = false) -> string` | UTF-16 bytes back to UTF-8 text; a surrogate without its partner and an odd last byte are U+FFFD each |
+| `EncodeUtf32`, `DecodeUtf32` | the same shapes | UTF-32 (one 4-byte unit a code point); a unit that is not a Unicode scalar, and 1 to 3 bytes left over, are U+FFFD |
+| `Encoding` | `public enum Encoding { Utf8, Utf16Little, Utf16Big, Utf32Little, Utf32Big }` | what a byte-order mark names |
+| `DetectMark` | `function DetectMark(string_view bytes, ref unsigned long markLength) -> Encoding` | the encoding the byte-order mark at the start names and the mark's length (0 and `Utf8` when there is none) |
+| `DecodeText` | `function DecodeText(string_view bytes) -> string` | bytes from a file or the network as UTF-8 text: the mark picks the encoding and is removed; without one, UTF-8 (repaired) |
+| `Repair` | `function Repair(string_view s) -> string` | the text with each broken UTF-8 piece replaced by one U+FFFD |
+| `FromLatin1` | `function FromLatin1(string_view bytes) -> string` | ISO 8859-1 bytes as UTF-8 (byte b is U+0000 + b) |
+| `ToLatin1` | `function ToLatin1(string_view s, ref string out) -> bool` | the Latin-1 bytes of the text; `false` (and `out` unchanged) for a character above U+00FF or broken UTF-8 |
+| `Next`, `Prev` | `function Next(unsigned char[] p, ref unsigned long i) -> unsigned int` | the code point at byte `i` (or before it) and `i` moved past it; broken bytes are U+FFFD and move at least one byte |
+| `NextChecked` | `function NextChecked(unsigned char[] p, ref unsigned long i, ref bool valid) -> unsigned int` | `Next`, and whether the bytes were well formed |
+| `Length`, `Offset` | `function Length(unsigned char[] p) -> unsigned long`; `Offset(p, k)` | how many code points; the byte where code point `k` starts |
+| `IsValid`, `IsAscii` | `function IsValid(unsigned char[] p) -> bool` | whole UTF-8; only bytes below 128 |
+| `Sanitize` | `function Sanitize(unsigned char[] p, unsigned char[] out) -> unsigned long` | `Repair` into a buffer (room for 3 bytes a byte) |
+| `Substr`, `Truncate`, `TruncateBytes` | `function TruncateBytes(unsigned char[] p, unsigned long maxBytes) -> unsigned long` | cutting by code points, or to at most `maxBytes` without cutting a character in half |
+| `CellWidth` | `function CellWidth(unsigned int cp) -> int` | 0 for combining marks and invisible format characters, 2 for wide East Asian characters and emoji, 1 otherwise (the engine's ranges from UAX #11) |
+| `ToUtf16`, `FromUtf16`, `ToUtf32`, `FromUtf32` | `function ToUtf16(unsigned char[] p, unsigned short[] out) -> unsigned long` | the same conversions as code units in buffers the caller gives |
+| `REPLACEMENT` | `public const unsigned int` | 65533 (U+FFFD) |
+
+```okayscript run
+import okay.unicode
+
+string bytes = unicode.EncodeUtf16("Aé€", true, true)
+print(HexEncode(bytes.AsStr()))
+print(unicode.DecodeText(bytes.AsStr()))
+string latin = string()
+print($"{unicode.ToLatin1("café", ref latin)} {HexEncode(latin.AsStr())}")
+print(unicode.FromLatin1(latin.AsStr()))
+```
+
+```output
+feff004100e920ac
+Aé€
+true 636166e9
+café
+```
+
+## okay.unicode.chars
+
+File: `okayscript/okay/unicode/chars.okay`; `import okay.unicode.chars`. **Implemented** (2026-12-12) on all three
+targets (linux-x64; ARM64 simulator; Windows stand-ins). Unicode characters: the general category of every code point
+(UAX #44) and plain questions built on it, and case (the Unicode Standard 3.13): upper, lower and title case of whole
+texts with the full mappings (ß to SS, ŉ to ʼN, ligatures such as ﬁ to FI, Greek with iota subscript), the final-sigma
+rule (Σ at the end of a word becomes ς), the Turkish and Azeri rules (i and İ, ı and I) and the Lithuanian ones (the dot
+over i and j) when the language is given, one-character mappings, and full case folding for comparing texts without
+regard to case. The data are the Unicode Character Database 18.0.0 (`UNICODE_VERSION`), made into compact tables in
+`okayscript/okay/unicode/chartables.okay` by `scripts/gen_unicode_tables.py` (Unicode License v3,
+`okayscript/okay/unicode/LICENSE-Unicode.txt`: a program that imports this module carries the tables, so ship that
+notice with it). okay.text's `IsLetter`, `IsDigit`, `ToUpper` and the like stay ASCII only (fast, always loaded); these
+are the Unicode ones. Text is UTF-8; a broken piece reads as U+FFFD and is written as it. A program that imports this
+module grows by about 115 KB (`--release`, linux-x64; about 40 KB of it the tables). The script VM does not have this
+module.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Category` | `public enum Category { UppercaseLetter, LowercaseLetter, ..., Unassigned }` | the 30 general categories in UAX #44's order (Lu, Ll, Lt, Lm, Lo, Mn, Mc, Me, Nd, Nl, No, Pc, Pd, Ps, Pe, Pi, Pf, Po, Sm, Sc, Sk, So, Zs, Zl, Zp, Cc, Cf, Cs, Co, Cn) |
+| `CategoryOf` | `function CategoryOf(char c) -> Category` | the general category of a character |
+| `CategoryOfCode` | `function CategoryOfCode(unsigned int cp) -> Category` | the same for a number (a surrogate is `Surrogate`; above U+10FFFF `Unassigned`) |
+| `CategoryCode` | `function CategoryCode(Category c) -> string_view` | the two-letter short name ("Lu", "Nd") |
+| `IsLetter`, `IsDigit`, `IsNumber`, `IsLetterOrNumber` | `function IsLetter(char c) -> bool` | L*; Nd (a decimal digit of any script); Nd, Nl or No; letter or number |
+| `IsUpperCase`, `IsLowerCase`, `IsTitleCase`, `IsCased` | `function IsUpperCase(char c) -> bool` | the Uppercase and Lowercase properties (so Ⓐ is upper case and ª lower case); Lt; the Cased property |
+| `IsMark`, `IsPunctuation`, `IsSymbol`, `IsSeparator`, `IsControl` | `function IsMark(char c) -> bool` | M*; P*; S*; Z*; Cc |
+| `IsWhitespace` | `function IsWhitespace(char c) -> bool` | the White_Space property (tab, line feed, space, U+00A0, U+3000, U+2028...; not U+200B) |
+| `IsAssigned` | `function IsAssigned(char c) -> bool` | any category but Cn (noncharacters such as U+FFFF are not) |
+| `CombiningClass` | `function CombiningClass(char c) -> int` | the canonical combining class, 0 to 254 (230 above, 220 below) |
+| `UpperOf`, `LowerOf`, `TitleOf`, `FoldOf` | `function UpperOf(char c) -> char` | the simple one-character mappings and simple folding ('ß' stays 'ß'; 'ǆ' title is 'ǅ'; 'ς' folds to 'σ') |
+| `ToUpper`, `ToLower` | `function ToUpper(string_view s, string_view language = "") -> string` | the text with the full mappings; `language` "tr", "az" or "lt" (also "tr-TR", "lt_LT") adds that language's rules |
+| `ToTitle` | `function ToTitle(string_view s, string_view language = "") -> string` | each word's first cased character in title case, the rest in lower case; a word is a run of letters, marks, numbers, connector punctuation and case-ignorable characters (so "don't" is one word): a simple rule, not UAX #29's word boundaries |
+| `FoldCase` | `function FoldCase(string_view s, string_view language = "") -> string` | full case folding (CaseFolding.txt C and F; with "tr" or "az" also T): for comparing and searching, not for showing |
+| `EqualsIgnoringCase` | `function EqualsIgnoringCase(string_view a, string_view b, string_view language = "") -> bool` | equal full foldings (the standard's default caseless match, D144): "Fuß" equals "FUSS" |
+| `UNICODE_VERSION` | `public const string_view` | "18.0.0" |
+
+```okayscript run
+import okay.unicode.chars
+
+print(chars.ToUpper("Straße"))
+print(chars.ToLower("ΌΣΟΣ"))
+print(chars.ToTitle("hello wORLD"))
+print(chars.ToUpper("istanbul", "tr"))
+print(chars.EqualsIgnoringCase("Fuß", "FUSS"))
+print(chars.CategoryCode(chars.CategoryOf('€')))
+print(chars.IsLetter('ж') && chars.IsDigit('٣') && chars.IsWhitespace('\u{3000}'))
+print(chars.CombiningClass('\u{301}'))
+```
+
+```output
+STRASSE
+όσος
+Hello World
+İSTANBUL
+true
+Sc
+true
+230
+```
+
+Tests: `okayscript/native/tests/run/unicode_case.okay` (one character of each of the 30 categories, the predicates, the
+simple and full mappings, final sigma, the Turkish and Lithuanian rules, folding and comparing, broken UTF-8, all worked
+out by hand from the UCD files; then, for every code point, that folding is stable and that folding removes every
+difference the upper, lower and title case mappings make: true for all but U+0131, ı, whose upper case I folds to i
+unless the Turkic folding is used).
+
+## okay.unicode.normal
+
+File: `okayscript/okay/unicode/normal.okay`; `import okay.unicode.normal`. **Implemented** (2026-12-12) on all three
+targets (linux-x64; ARM64 simulator; Windows stand-ins). Unicode normalization (UAX #15): the four forms NFD, NFC, NFKD
+and NFKC (full decomposition, canonical ordering by combining class, canonical composition with the composition
+exclusions, Hangul syllables by the arithmetic of the standard's section 3.12), a check whether a text is already in a
+form, and comparing texts by canonical equivalence. The decomposition and composition tables are in
+`okayscript/okay/unicode/normaltables.okay` (UCD 18.0.0, made by `scripts/gen_unicode_tables.py`, Unicode License v3). A
+program that imports this module grows by about 190 KB (`--release`, linux-x64: it imports okay.unicode.chars too;
+the normalization tables are about 83 KB). Text that is already in the form (ASCII, and most text with no combining
+marks) is found so in one pass and copied. Broken UTF-8 reads as U+FFFD, so such a text is never "normalized". The
+script VM does not have this module.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Form` | `public enum Form { Nfd, Nfc, Nfkd, Nfkc }` | a normalization form |
+| `Normalize` | `function Normalize(string_view s, Form form) -> string` | the text in that form |
+| `Nfc`, `Nfd`, `Nfkc`, `Nfkd` | `function Nfc(string_view s) -> string` | the same, one function a form |
+| `IsNormalized` | `function IsNormalized(string_view s, Form form) -> bool` | whether the text is already in the form |
+| `EqualsCanonical` | `function EqualsCanonical(string_view a, string_view b) -> bool` | canonically equivalent (equal NFD): "é" as one character equals "e" + U+0301; "ﬁ" does not equal "fi" (compare their NFKC for that) |
+| `EqualsIgnoringCaseCanonical` | `function EqualsIgnoringCaseCanonical(string_view a, string_view b) -> bool` | the standard's canonical caseless match (D145): case and composition both ignored |
+
+```okayscript run
+import okay.unicode.normal
+
+string composed = normal.Nfc("e\u{301}")
+print(composed == "\u{E9}")
+print(normal.Nfd("\u{E9}").Length())
+print(normal.Nfkc("ﬁ ①"))
+print(normal.EqualsCanonical("\u{E9}", "e\u{301}"))
+print(normal.IsNormalized("e\u{301}", normal.Form.Nfc))
+print(normal.EqualsIgnoringCaseCanonical("\u{C9}COLE", "e\u{301}cole"))
+```
+
+```output
+true
+3
+fi 1
+true
+false
+true
+```
+
+Tests: `okayscript/native/tests/run/unicode_normalization/` against the official NormalizationTest.txt of UCD 18.0.0:
+every line of its parts 0, 3, 4 and 5, every 8th line of part 2 and every 16th of part 1 (2,337 lines, chosen by a fixed
+rule in the generator, which writes them to `normdata.okay`; the whole file is 2.9 MB), each with all of the file's
+invariants (c2 == NFC(c1) == NFC(c2) == NFC(c3) and the others) and `IsNormalized`; and every code point that is not in
+part 1 must be the same in all four forms, checked for all 1,094,910 of them (on the ARM64 simulator every 64th block,
+for its step limit).
+
+## okay.pdf
+
+File: `okayscript/okay/pdf.okay`; `import okay.pdf`. **Implemented** (design note 120's section 10) on all three
+targets: a PDF writer. A `Document` is built in memory, page by page, and `Bytes()` gives the whole file: the
+`%PDF-1.7` header, the objects, a cross-reference table with the exact byte offset of every object, and the trailer
+(ISO 32000-1:2008 section 7.5). Coordinates are points (1/72 inch) from the page's bottom-left corner, y going up.
+Text uses the 14 standard Type 1 fonts every PDF reader has (no font is embedded) with WinAnsiEncoding: Latin-1
+characters (U+0020 to U+007E, U+00A0 to U+00FF) are written, any other becomes `?` and is counted. Streams are written
+uncompressed, or compressed (`/Filter /FlateDecode`, zlib from okay.compress) when the field `compress` is `true`
+(2026-12-12, `run/pdf_flate`). Drawing before the first `AddPage` is a mistake in the program (a
+panic), and so is a page outside 3 to 14400 points.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Document` | `struct`; fields `title`, `author`, `subject`, `keywords`, `creator`, `producer` (`string`) | a document being made; the fields go into the document information dictionary (ASCII as is, other text in UTF-16BE) |
+| `compress` | `public bool compress = false` (a field of `Document`) | `true`: every content and image stream is written with FlateDecode (ISO 32000-1 7.4.4) |
+| `SetCreated` | `function SetCreated(ref this, time.DateTime t)` | the creation date (`D:20231114221320Z`) |
+| `AddPage`, `PageCount` | `function AddPage(ref this, double width = A4_WIDTH, double height = A4_HEIGHT)` | a page; the drawing calls after it draw on it |
+| `SetFont` | `function SetFont(ref this, Font f, double size)` | the font and size of the text after it (Helvetica 12 to start) |
+| `Text` | `function Text(ref this, double x, double y, string_view s) -> unsigned long` | text at (x, y), its baseline's start, in the fill colour; how many characters the font's encoding has not |
+| `TextLines` | `function TextLines(ref this, double x, double y, List<string> lines, double leading, ref unsigned long missing) -> double` | lines `leading` points apart, down from y; the y below the last |
+| `SetFillColor`, `SetStrokeColor` | `function SetFillColor(ref this, double r, double g, double b)` | RGB, each 0 to 1 (clamped) |
+| `SetLineWidth` | `function SetLineWidth(ref this, double w)` | the width of stroked lines |
+| `Line`, `Rect` | `function Rect(ref this, double x, double y, double w, double h, bool fill = false, bool stroke = true)` | a stroked line; a rectangle filled, stroked or both |
+| `MoveTo`, `LineTo`, `CurveTo`, `ClosePath` | `function CurveTo(ref this, double x1, double y1, double x2, double y2, double x3, double y3)` | a path (CurveTo: a cubic Bezier curve) |
+| `Stroke`, `Fill`, `FillStroke` | `function Fill(ref this)` | paint the path and end it (fill: the nonzero winding rule) |
+| `AddImage` | `function AddImage(ref this, long width, long height, string_view samples, bool rgb = true) -> long` | an image of 8-bit samples, rows from the top (3 bytes a pixel, or 1 for gray); its number, or -1 when the size or the sample count is wrong |
+| `DrawImage` | `function DrawImage(ref this, long id, double x, double y, double w, double h) -> bool` | draw it into a rectangle; `false` for no such image |
+| `Bytes` | `function Bytes(this) -> string` | the whole PDF file |
+| `Font` | `enum`: `Helvetica`, `HelveticaBold`, `HelveticaOblique`, `HelveticaBoldOblique`, `TimesRoman`, `TimesBold`, `TimesItalic`, `TimesBoldItalic`, `Courier`, `CourierBold`, `CourierOblique`, `CourierBoldOblique`, `Symbol`, `ZapfDingbats` | the 14 standard fonts; Symbol and ZapfDingbats keep their own encodings (codes 32 to 255 pass through) |
+| `FontName`, `IsCourier` | `function FontName(Font f) -> string_view` | the PostScript name (`Times-Bold`); is it a Courier font |
+| `Wrap` | `function Wrap(string_view text, double width, double size, double charWidth) -> List<string>` | lines no wider than `width` points, every character `charWidth` thousandths of the size wide: exact for Courier (`COURIER_WIDTH`, 600), an average the caller chooses for the other fonts; breaks at spaces and line breaks, inside a word only when it alone is too wide |
+| `TextWidth` | `function TextWidth(string_view text, double size, double charWidth) -> double` | the width by the same measure |
+| `CharWidth` | `function CharWidth(Font f, char c) -> double` | a character's advance width in thousandths of the size, from Adobe's Core14 metrics, as `Text` writes it (a character the font's encoding lacks: the width of the `?` written instead) |
+| `MeasureText` | `function MeasureText(Font f, double size, string_view text) -> double` | the width in points of `text` in `f` at `size` (no kerning: `Text` writes none) |
+| `WrapText` | `function WrapText(string_view text, double width, Font f, double size) -> List<string>` | `Wrap` with each character's real width in `f` |
+| `A4_WIDTH`, `A4_HEIGHT`, `LETTER_WIDTH`, `LETTER_HEIGHT`, `COURIER_WIDTH` | `public const double` | 595.276 x 841.89 and 612 x 792 points; 600 |
+| `AppendNumber`, `AppendLiteral`, `WinAnsi`, `DateText` | `function AppendLiteral(ref string o, string_view bytes)` | the pieces: a real number without exponent (up to 4 decimals), a literal string's escapes (`\(`, `\)`, `\\`, other bytes as `\ddd`), text as WinAnsi bytes, a PDF date |
+
+Text widths (2026-12-12, **Implemented**, three targets, `run/pdf_widths`): `CharWidth`, `MeasureText` and
+`WrapText` use the real widths of the 14 standard fonts, from Adobe's Core14 AFM files (third-party data the owner
+allowed on 2026-12-12; kept unchanged with Adobe's licence in `third_party/adobe-core14-afm/`, turned into
+`okay.pdf.widths` by `scripts/gen_pdf_font_widths.py`).
+
+```okayscript run
+import okay.pdf
+
+print(pdf.MeasureText(pdf.Font.Helvetica, 10.0, "Hello"))
+print(pdf.MeasureText(pdf.Font.TimesRoman, 10.0, "Hello"))
+print(pdf.WrapText("Hello Hello Hello", 50.0, pdf.Font.Helvetica, 10.0).Join("|"))
+```
+
+```output
+22.78
+22.22
+Hello Hello|Hello
+```
+
+```okayscript run
+import okay.pdf
+pdf.Document d = pdf.Document()
+d.title = string("Hello")
+d.AddPage(pdf.LETTER_WIDTH, pdf.LETTER_HEIGHT)
+d.SetFont(pdf.Font.TimesBold, 14)
+print(d.Text(72, 720, "Café (1)"))
+d.SetLineWidth(0.5)
+d.Line(72, 710, 300, 710)
+foreach (line in pdf.Wrap("one two three four five six", 60, 10, pdf.COURIER_WIDTH)) {
+    print(line.AsStr())
+}
+string file = d.Bytes()
+print(file.AsStr().StartsWith("%PDF-1.7"))
+print(file.AsStr().Find("(Caf\\351 \\(1\\)) Tj") > 0)
+print(file.AsStr().EndsWith("%%EOF\n"))
+```
+
+```output
+0
+one two
+three four
+five six
+true
+true
+true
+```
+
+## okay.mime
+
+File: `okayscript/okay/mime.okay`; `import okay.mime`. **Implemented** (design note 120's section 10) on all three
+targets: e-mail messages made and read. Making (RFC 5322, RFC 2045, 2046, 2047, 2183, 2231): Date (RFC 5322 3.3 in
+UTC), From, To, Cc, Subject, Message-ID (made when none is given), MIME-Version and extra fields, folded to 78
+characters where white space allows; CR and LF inside a value become spaces, so a value cannot add a field; a Subject
+or extra field outside ASCII as encoded words; the body as text, HTML, or both as multipart/alternative, inside
+multipart/mixed with attachments; text in 7bit when it is ASCII with short lines, else quoted-printable; attachments in
+base64 (okay.base64), 76 characters a line; Bcc is not written. Reading: fields unfolded, multipart bodies of any kind
+split at their boundaries (nested up to 16 deep), every leaf part's type, charset, file name and disposition, and its
+body decoded from quoted-printable or base64. Field values are kept in okay.http's `Headers` (names compared without
+case).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Message` | `struct`; fields `from` (`string`), `to`, `cc`, `bcc` (`List<string>`), `subject`, `text`, `html`, `messageId` (`string`), `extra` (`http.Headers`) | a message to make; mailboxes as `Mailbox` writes them |
+| `SetDate` | `function SetDate(ref this, time.DateTime t)` | the Date field (the time now when not set) |
+| `Attach` | `function Attach(ref this, string_view name, string_view contentType, string_view data)` | a file (an empty type is application/octet-stream) |
+| `Recipients` | `function Recipients(this) -> List<string>` | the bare addresses of To, Cc and Bcc, for SMTP |
+| `Build` | `function Build(this) -> string` | the message, every line ending in CRLF |
+| `Parse` | `function Parse(string_view text) -> ParsedMessage throws MimeError` | read a message (CRLF or LF line ends) |
+| `ParsedMessage` | `struct`; `headers` (`http.Headers`), `parts` (`List<Part>`); `FieldText(name)`, `Text()`, `Html()` | a field with encoded words decoded; the first plain or HTML part that is not an attachment |
+| `Part` | `struct`; `headers`, `type` (small letters, text/plain when none), `charset`, `fileName`, `attachment`, `body` (decoded) | one leaf part; an unknown transfer encoding leaves the body as it came and the type application/octet-stream (RFC 2049) |
+| `MimeError`, `ErrorText` | `enum MimeError { Bad(string_view why) }` | a field line without a colon or with a bad name, a folded line first, a multipart without a boundary or a delimiter, parts too deep |
+| `Mailbox` | `function Mailbox(string_view name, string_view address) -> string` | `Ann Lee <ann@x.org>`, a quoted name when it has special characters, encoded words outside ASCII |
+| `AddressOf`, `SplitAddresses` | `function SplitAddresses(string_view list) -> List<string>` | the address between `<` `>`; a list split at commas outside quotes and brackets |
+| `QpEncode`, `QpDecode` | `function QpEncode(string_view s) -> string` | quoted-printable (RFC 2045 6.7): lines of at most 76 characters with soft breaks, CRLF line ends |
+| `EncodeWords`, `DecodeWords` | `function EncodeWords(string_view s, unsigned long first = 0) -> string` | RFC 2047 `=?UTF-8?B?...?=` words of at most 75 characters; decoding knows UTF-8, US-ASCII and ISO-8859-1 |
+| `DateField`, `MakeMessageId`, `Latin1ToUtf8` | `function DateField(time.DateTime t) -> string` | `Tue, 14 Nov 2023 22:13:20 +0000`; `<...@domain>`; ISO-8859-1 bytes as UTF-8 |
+
+Not there: dates read back from text, RFC 2231 parameter continuations (`name*0=`), message/rfc822 parts read as
+messages, S/MIME and PGP, charsets other than UTF-8, US-ASCII and ISO-8859-1.
+
+```okayscript run
+import okay.mime
+import okay.time
+mime.Message m = mime.Message()
+m.from = mime.Mailbox("Ann Lee", "ann@example.com")
+m.to.Push(mime.Mailbox("Zoë", "zoe@example.org"))
+m.subject = string("Café")
+m.SetDate(time.FromUnix(1700000000))
+m.messageId = string("1@example.com")
+m.text = string("Hi Zoë\n")
+string wire = m.Build()
+print(wire.AsStr().Replace("\r\n", "\n").AsStr())
+mime.ParsedMessage p = mime.Parse(wire.AsStr()) catch mime.ParsedMessage()
+print(p.FieldText("Subject").AsStr())
+print(p.Text().AsStr().Replace("\r\n", "").AsStr())
+print(mime.QpDecode("a=3Db =\r\nc").AsStr())
+```
+
+```output
+Date: Tue, 14 Nov 2023 22:13:20 +0000
+From: Ann Lee <ann@example.com>
+To: =?UTF-8?B?Wm/Dqw==?= <zoe@example.org>
+Subject: =?UTF-8?B?Q2Fmw6k=?=
+Message-ID: <1@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Hi Zo=C3=AB
+
+Café
+Hi Zoë
+a=b c
+```
+
+## okay.smtp
+
+File: `okayscript/okay/smtp.okay`; `import okay.smtp`. **Experimental** (design note 120's section 10): an SMTP
+client (RFC 5321) on okay.net's TCP, tested on linux-x64 and the Windows stand-ins against a scripted server on
+127.0.0.1, not yet against a real mail server or on Windows itself. The greeting, EHLO (HELO when EHLO is refused) and
+the extensions; MAIL FROM, RCPT TO (the transaction goes on when one recipient is accepted; refused ones are in
+`refused`; when all are refused it sends RSET and throws), DATA with CRLF line ends and dot-stuffing (RFC 5321 4.5.2),
+QUIT; replies of one or many lines with their code checked; a timeout on every read and write; BODY=8BITMIME for 8-bit
+bodies when offered. AUTH (RFC 4954) with PLAIN (RFC 4616) or LOGIN. **Encryption** (2026-12-12, **Implemented** on
+Linux, `tests/tls/smtp_starttls` against real TLS; on Windows it goes through okay.tls's SChannel and compiles, but has
+not been run there yet) is in its own module, `okay.smtps` (`import okay.smtps`), as
+okay.https is, so a program that sends mail without TLS does not load the TLS library: `smtps.StartTls` upgrades the connection with STARTTLS (RFC 3207: then
+EHLO again, the earlier extensions forgotten; bytes the server sends between its 220 and the handshake are refused),
+`smtps.OpenTls` uses TLS from the first byte (port 465, RFC 8314), both through [okay.tls](#okaytls) with the server's
+certificate always verified. `Login` refuses to send a password over a connection that is not encrypted
+(`NeedsEncryption`) unless the program sets `allowPlainAuth` (for a server on the same machine or a test).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Client` | `struct`; `lastCode`, `lastText`, `extensions`, `refused`, `allowPlainAuth` | one connection; the last reply's code and text |
+| `Open` | `function Open(ref this, string_view host, unsigned short port, string_view helloName, long ms) throws SmtpError` | connect, read the greeting, EHLO (or HELO); `ms` the timeout of each step |
+| `Start` | `function Start(ref this, own net.TcpStream s, string_view helloName, long ms) throws SmtpError` | the same on a connection made by the caller |
+| `HasExtension`, `OffersAuth`, `OffersStartTls` | `function OffersAuth(this, string_view mechanism) -> bool` | what the EHLO reply listed (without case) |
+| `smtps.StartTls` | `function StartTls(ref smtp.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws SmtpError` | STARTTLS, the handshake (certificate verified for `host` against `cfg`'s CAs, the system's by default), EHLO again; `NoStartTls` when not offered or already encrypted; a refused certificate is `Net(Tls)` (`tls.LastError()` says why) |
+| `smtps.OpenTls` | `function OpenTls(ref smtp.Client c, string_view host, unsigned short port, string_view helloName, long ms, tls.ClientConfig cfg = tls.ClientConfig()) throws SmtpError` | `Open` with TLS from the first byte (465) |
+| `IsEncrypted` | `function IsEncrypted(this) -> bool` | after `smtps.StartTls` or `smtps.OpenTls` |
+| `Login` | `function Login(ref this, string_view user, string_view password) throws SmtpError` | AUTH PLAIN, else AUTH LOGIN; `NeedsEncryption` on a connection that is not encrypted unless `allowPlainAuth` |
+| `Send` | `function Send(ref this, string_view from, List<string> to, string_view data) -> unsigned long throws SmtpError` | one message to bare addresses; how many recipients were accepted |
+| `SendMessage` | `function SendMessage(ref this, mime.Message m) -> unsigned long throws SmtpError` | an okay.mime Message to its Recipients(), from its From |
+| `Reset`, `Quit`, `Close` | `function Quit(ref this) throws SmtpError` | RSET; QUIT and close; close without QUIT |
+| `Command`, `ReadReply` | `function Command(ref this, string_view line) throws SmtpError` | one command and its reply, for extensions this client lacks |
+| `Stuffed` | `function Stuffed(string_view data) -> string` | the DATA bytes: CRLF line ends, a `.` before each line starting with `.`, then `.` CRLF |
+| `SmtpError`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `Rejected(int code)`, `NeedsEncryption`, `NoMechanism`, `BadAddress`, `NotOpen`, `NoStartTls` | what went wrong; an address with CR, LF, `<` or `>` is refused before anything is sent |
+
+Not there: pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING. Reading mail: [okay.pop3](#okaypop3) and
+[okay.imap](#okayimap).
+
+```okayscript run
+import okay.smtp
+print(smtp.Stuffed(".hidden\nline\n").AsStr().Replace("\r\n", "|").AsStr())
+smtp.Client c = smtp.Client()
+try {
+    try c.Login("ann", "secret")
+} catch (smtp.SmtpError e) {
+    print(smtp.ErrorText(e).AsStr())
+}
+```
+
+```output
+..hidden|line|.|
+not connected
+```
+
+## okay.sasl
+
+File: `okayscript/okay/sasl.okay`; `import okay.sasl`. **Implemented** (2026-12-12): the parts of SASL (RFC 4422) the
+mail clients share, so [okay.smtp](#okaysmtp), [okay.pop3](#okaypop3) and [okay.imap](#okayimap) have one copy. PLAIN
+(RFC 4616 section 2): NUL, the user, NUL, the password, as Base64 (no authorization identity).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `PlainResponse` | `function PlainResponse(string_view user, string_view password) -> string` | the Base64 text of PLAIN's message |
+| `PlainAllowed` | `function PlainAllowed(string_view user, string_view password) -> bool` | false when either has a NUL (RFC 4616 forbids it), CR or LF |
+
+```okayscript run
+import okay.sasl
+print(sasl.PlainResponse("ann", "secret"))
+print(sasl.PlainAllowed("ann", "a\0b"))
+```
+
+```output
+AGFubgBzZWNyZXQ=
+false
+```
+
+## okay.pop3
+
+File: `okayscript/okay/pop3.okay`; `import okay.pop3`. **Experimental** (2026-12-12, branch `claude/okayscript-stdlib`): reading
+mail with POP3 (RFC 1939), a client on okay.net's TCP, tested on linux-x64 and the Windows stand-ins against a scripted
+server on 127.0.0.1 (`tests/run/pop3_client`) and on Linux over real TLS (`tests/tls/pop3_tls`), not yet against a real
+mail server or on Windows itself. The greeting; replies `+OK` and `-ERR` with their text (`lastOk`, `lastText`);
+multi-line replies ended by a line of one `.`, with the dot-stuffing taken off; CAPA (RFC 2449, asked for in `Open`; a
+server without it leaves `capabilities` empty); STAT, LIST, UIDL (a unique-id is 1 to 70 characters 0x21 to 0x7E),
+RETR, TOP, DELE, RSET, NOOP, QUIT (the messages marked deleted go only at QUIT). `Login` uses AUTH PLAIN with its
+initial response (RFC 5034, through [okay.sasl](#okaysasl)) when CAPA lists `SASL PLAIN`, else USER and PASS. A
+fetched message goes to [okay.mime](#okaymime) with `RetrieveMessage`. **Limits**: a status line (and a CAPA, LIST or
+UIDL line) is at most 4096 bytes; a whole multi-line reply at most `maxResponse` bytes (64 MiB at the start; past it
+`TooLarge`, and the connection is closed). A reply that is not POP3 is `BadReply` (and closes the connection when
+what follows cannot be trusted to be in step); nothing a server sends makes the program panic. **Encryption** is in
+its own module, `okay.pop3s` (`import okay.pop3s`), as okay.smtps is, so a program that reads mail without TLS does
+not load the TLS library: `pop3s.Stls` upgrades the connection with STLS (RFC 2595 section 4: then CAPA again; bytes
+the server sends between its `+OK` and the handshake are refused), `pop3s.OpenTls` uses TLS from the first byte (port
+995, RFC 8314), both through [okay.tls](#okaytls) with the server's certificate always verified. `Login` refuses to
+send a password over a connection that is not encrypted (`NeedsEncryption`) unless the program sets `allowPlainAuth`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Client` | `struct`; `lastOk`, `lastText`, `capabilities`, `allowPlainAuth`, `maxResponse` | one connection; the last reply |
+| `Open` | `function Open(ref this, string_view host, unsigned short port, long ms) throws Pop3Error` | connect (110), read the greeting, CAPA; `ms` the timeout of each step |
+| `Start` | `function Start(ref this, own net.TcpStream s, long ms) throws Pop3Error` | the same on a connection made by the caller |
+| `Capabilities` | `function Capabilities(ref this) -> bool throws Pop3Error` | CAPA again; false when the server does not know it |
+| `HasCapability`, `OffersSasl`, `OffersStls` | `function OffersSasl(this, string_view mechanism) -> bool` | what CAPA listed (without case) |
+| `pop3s.Stls` | `function Stls(ref pop3.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws Pop3Error` | STLS, the handshake (certificate verified for `host`), CAPA again; `NoStls` when not offered or already encrypted |
+| `pop3s.OpenTls` | `function OpenTls(ref pop3.Client c, string_view host, unsigned short port, long ms, tls.ClientConfig cfg = tls.ClientConfig()) throws Pop3Error` | `Open` with TLS from the first byte (995) |
+| `IsEncrypted`, `IsOpen` | `function IsEncrypted(this) -> bool` | |
+| `Login` | `function Login(ref this, string_view user, string_view password) throws Pop3Error` | AUTH PLAIN, else USER and PASS; `NeedsEncryption` unencrypted unless `allowPlainAuth` |
+| `Stat` | `function Stat(ref this) -> (unsigned long, unsigned long) throws Pop3Error` | how many messages and their bytes |
+| `ListMessages` | `function ListMessages(ref this) -> List<Listing> throws Pop3Error` | LIST: each message's `number` and `size` |
+| `Uidl` | `function Uidl(ref this) -> List<UidListing> throws Pop3Error` | each message's `number` and `uid` |
+| `Retrieve` | `function Retrieve(ref this, unsigned long n) -> string throws Pop3Error` | RETR: the message, CRLF line ends, dot-stuffing taken off |
+| `RetrieveMessage` | `function RetrieveMessage(ref this, unsigned long n) -> mime.ParsedMessage throws Pop3Error` | RETR read by `mime.Parse`; `BadMessage` when it cannot |
+| `Top` | `function Top(ref this, unsigned long n, unsigned long bodyLines) -> string throws Pop3Error` | the header and the first lines of the body |
+| `Delete`, `Reset`, `Noop`, `Quit`, `Close` | `function Quit(ref this) throws Pop3Error` | DELE, RSET, NOOP; QUIT and close (closed even on `-ERR`); close without QUIT |
+| `Command`, `ReadData` | `function Command(ref this, string_view line) throws Pop3Error` | one command and its status line; a multi-line reply's lines, for commands this client lacks |
+| `Pop3Error`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `Rejected`, `TooLarge`, `NeedsEncryption`, `BadArgument`, `BadMessage`, `NotOpen`, `NoStls` | what went wrong; a command with CR, LF or NUL, or message number 0, is refused before anything is sent |
+
+Not there: APOP (it needs MD5, and cryptography is never our own code), SASL mechanisms other than PLAIN, pipelining
+(RFC 2449's PIPELINING), RESP-CODES read as codes (they stay in `lastText`).
+
+```okayscript run
+import okay.pop3
+pop3.Client c = pop3.Client()
+try {
+    try c.Login("ann", "secret")
+} catch (pop3.Pop3Error e) {
+    print(pop3.ErrorText(e))
+}
+```
+
+```output
+not connected
+```
+
+## okay.imap
+
+File: `okayscript/okay/imap.okay`; `import okay.imap`. **Experimental** (2026-12-12, branch `claude/okayscript-stdlib`): reading
+mail with IMAP, a client on okay.net's TCP for IMAP4rev2 (RFC 9051) and IMAP4rev1 (RFC 3501) servers, tested on
+linux-x64 and the Windows stand-ins against a scripted server on 127.0.0.1 (`tests/run/imap_client`) and on Linux over
+real TLS (`tests/tls/imap_tls`), not yet against a real mail server or on Windows itself. Tagged commands (`A1`,
+`A2`, ...) and the server's tagged, untagged and continuation responses; literals `{n}` in both directions (the client
+waits for the server's `+` before each literal it sends, unless the server offers LITERAL+, RFC 7888: then `{n+}`);
+responses read by a small tokenizer (atoms, quoted strings, literals, parenthesised lists, NIL), never by searching the
+text. CAPABILITY (from the greeting, or asked), LOGIN, AUTHENTICATE PLAIN (with SASL-IR's initial response when
+offered, RFC 4959), ENABLE UTF8=ACCEPT (RFC 6855), SELECT and EXAMINE, LIST, SEARCH and UID SEARCH (answered with SEARCH
+or ESEARCH's ALL, RFC 4731), FETCH and UID FETCH of FLAGS, RFC822.SIZE, BODY.PEEK[] and BODY.PEEK[HEADER], STORE
+(.SILENT), COPY, EXPUNGE, CLOSE, NOOP, LOGOUT. Mailbox names are sent and read in modified UTF-7 (RFC 3501 5.1.3,
+`EncodeMailboxName`, `DecodeMailboxName`) unless UTF8=ACCEPT or IMAP4rev2 is enabled, when they are UTF-8. A string
+goes as an atom, a quoted string or a literal, whichever can hold it. **Limits**: one response line is at most 65536
+bytes; everything one command gets back (lines and literals) at most `maxResponse` bytes (64 MiB at the start); a
+literal that would pass it is `TooLarge` before any of it is read, and the connection is closed; a search result has
+at most 1000000 numbers. A response that is not IMAP is `BadReply` (and closes the connection when what follows
+cannot be trusted to be in step); nothing a server sends makes the program panic. **Encryption** is in its own module,
+`okay.imaps` (`import okay.imaps`): `imaps.StartTls` (RFC 9051 6.2.1: then CAPABILITY again; bytes the server sends
+between its OK and the handshake are refused) and `imaps.OpenTls` (port 993, RFC 8314), through [okay.tls](#okaytls)
+with the server's certificate always verified. `Login` refuses to send a password over a connection that is not
+encrypted (`NeedsEncryption`) unless the program sets `allowPlainAuth`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Client` | `struct`; `lastStatus`, `lastText`, `lastCode`, `responses`, `capabilities`, `allowPlainAuth`, `preauth`, `utf8`, `exists`, `maxResponse` | one connection; the last tagged response and the untagged ones that came with it |
+| `Open` | `function Open(ref this, string_view host, unsigned short port, long ms) throws ImapError` | connect (143), read the greeting (OK or PREAUTH; BYE is `Bye`), learn the capabilities |
+| `Start` | `function Start(ref this, own net.TcpStream s, long ms) throws ImapError` | the same on a connection made by the caller |
+| `imaps.StartTls` | `function StartTls(ref imap.Client c, string_view host, tls.ClientConfig cfg = tls.ClientConfig()) throws ImapError` | STARTTLS, the handshake, CAPABILITY again; `NoStartTls` when not offered or already encrypted |
+| `imaps.OpenTls` | `function OpenTls(ref imap.Client c, string_view host, unsigned short port, long ms, tls.ClientConfig cfg = tls.ClientConfig()) throws ImapError` | `Open` with TLS from the first byte (993) |
+| `HasCapability`, `Capability`, `EnableUtf8` | `function EnableUtf8(ref this) -> bool throws ImapError` | what the server offers; CAPABILITY anew; ENABLE UTF8=ACCEPT when offered (whether it is on) |
+| `Login` | `function Login(ref this, string_view user, string_view password) throws ImapError` | AUTHENTICATE PLAIN when AUTH=PLAIN is offered, else LOGIN (`NoMechanism` with LOGINDISABLED); `NeedsEncryption` unencrypted unless `allowPlainAuth`; the capabilities learnt anew |
+| `Select`, `Examine` | `function Select(ref this, string_view mailbox) -> MailboxInfo throws ImapError` | `exists`, `recent`, `uidValidity`, `uidNext`, `flags`, `permanentFlags`, `readOnly` |
+| `ListMailboxes` | `function ListMailboxes(ref this, string_view reference, string_view pattern) -> List<MailboxEntry> throws ImapError` | LIST: each mailbox's `name` (UTF-8), `delimiter` (`""` for NIL), `attributes` |
+| `Criteria` | `struct`: `.All()`, `.Unseen()`, `.From(text)`, `.Subject(text)`, `.Since(year, month, day)` | a search; every key must match |
+| `Search` | `function Search(ref this, Criteria q, bool uid = false) -> List<unsigned long> throws ImapError` | SEARCH (UID SEARCH): the numbers (UIDs); `CHARSET UTF-8` for text outside ASCII |
+| `Fetch` | `function Fetch(ref this, string_view set, int items, bool uid = false) -> List<FetchResult> throws ImapError` | FETCH (UID FETCH) of `imap.FLAGS`, `SIZE`, `BODY`, `HEADER` (or-ed) and the UID: `number`, `uid`, `flags`, `size`, `body`, `header` (with `hasFlags`, `hasBody`, `hasHeader`); items it does not ask for are skipped |
+| `FetchMessage` | `function FetchMessage(ref this, unsigned long uid) -> mime.ParsedMessage throws ImapError` | a whole message by UID, read by `mime.Parse` |
+| `Store` | `function Store(ref this, string_view set, int how, List<string> flags, bool uid = false) throws ImapError` | `imap.ADD`, `REMOVE` or `REPLACE` the flags (.SILENT) |
+| `Copy`, `Expunge`, `CloseMailbox`, `Noop`, `Logout`, `Close` | `function Expunge(ref this) -> List<unsigned long> throws ImapError` | COPY; EXPUNGE (the numbers removed); CLOSE; NOOP (`exists` kept up to date); LOGOUT and close; close without LOGOUT |
+| `EncodeMailboxName`, `DecodeMailboxName` | `function DecodeMailboxName(string_view encoded, ref string out) -> bool` | modified UTF-7 both ways; false for text that is not (a byte outside 0x20-0x7E, broken base64, a lone surrogate, a superfluous shift) |
+| `Command`, `CommandLine`, `ReadResponse`, `Response`, `Token` | `function Command(ref this, CommandLine a) throws ImapError` | one command (`CommandLine("X").Raw(words)`, `.Text(string)`) and its responses as tokens, for commands this client lacks; NO and BAD are not thrown |
+| `ImapError`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `No`, `Bad`, `Bye`, `TooLarge`, `NeedsEncryption`, `NoMechanism`, `BadArgument`, `BadMessage`, `NotOpen`, `NoStartTls` | what went wrong; a bad sequence set, flag or date is refused before anything is sent |
+
+Not there: IDLE, APPEND, MOVE, NAMESPACE, STATUS, BODYSTRUCTURE and ENVELOPE (skipped when a server sends them),
+partial fetches, CONDSTORE, COMPRESS, SASL mechanisms other than PLAIN.
+
+```okayscript run
+import okay.imap
+string e = imap.EncodeMailboxName("Entwürfe & co")
+print(e)
+string back = string("")
+print(imap.DecodeMailboxName(e.AsStr(), ref back))
+print(back)
+print(imap.DecodeMailboxName("&Jjo!", ref back))
+```
+
+```output
+Entw&APw-rfe &- co
+true
+Entwürfe & co
+false
+```
+
+## okay.zone
+
+File: `okayscript/okay/zone.okay`; `import okay.zone`. **Implemented** (design note 120) on linux-x64 and linux-arm64;
+on Windows only POSIX rules work (below). Time zones and local time, read from **the operating system's own zone
+files** at run time: TZif files (RFC 8536, versions 1, 2 and 3) and POSIX TZ rules (POSIX XBD 8.3). Nothing of a
+time-zone database is bundled with OkayScript (CLAUDE.md rule 19a): the answers are those of the files the machine
+has, and they change when the machine's files are updated. A module of its own so that programs which only need UTC
+([okay.time](#okaytime)) carry no file reading.
+
+- **Where zones come from.** `Load(name)` reads `<folder>/<name>`, the folder named by the `TZDIR` environment variable or
+  `/usr/share/zoneinfo`. `Local()` follows the `TZ` variable: empty is UTC; `:name` is `Load(name)`, or the file itself
+  when the name starts with `/`; any other text is read as a POSIX rule (`EST5EDT,M3.2.0,M11.1.0`) and, when it is not
+  one, loaded as a zone name. With no `TZ`, the file `/etc/localtime` (UTC when it is missing, as POSIX systems do).
+- **Files.** Version 1 files are read from their 32-bit data, later ones from their 64-bit data and their footer, the
+  POSIX rule for every time after the last transition (an empty footer keeps the last transition's type). Before the
+  first transition the file's first type holds (RFC 8536 3.2). Every rule RFC 8536 gives for the layout is checked
+  (counts, lengths, increasing times, type indexes, abbreviations ending in a 0 byte, the footer between two newlines
+  with nothing after it); a file that breaks one is `Damaged`. Not checked: that the footer agrees with the last
+  transition. Files with leap seconds (the `right/` zones) are `NotSupported`: their times count leap seconds, which
+  Unix time does not.
+- **Rules.** `std offset [dst [offset] [,start[/time],end[/time]]]` as POSIX describes it: names of 3 or more letters or
+  `<...>` (letters, digits, `+`, `-`); offsets count hours **west** (`EST5` is UTC-5), the daylight offset one hour
+  ahead of standard time when not given; days `Jn` (29 February never counted), `n` (counted) or `Mm.w.d` (weekday d,
+  0 Sunday, of week w, 5 the last, of month m); times of day default 02:00 and may be -167 to 167 hours (RFC 8536 3.3.1).
+  A daylight name without its start and end days is refused (POSIX leaves those days to each system). A start and an
+  end at the same moment means daylight time all year (`EST5EDT,0/0,J365/25`).
+- **Local to UTC.** A clock time can be skipped (clocks jump forward) or shown twice (clocks go back). `ToUtc` uses the
+  offset in force **just before the change** in both cases: a repeated time is the first of the two moments, a skipped
+  time lands as far after the jump as it was into the gap (02:30 on New York's spring morning is 03:30 daylight time).
+  `Resolve` gives both answers and how many there are.
+- **Windows** keeps its zones in the registry and has no TZif files: `Load`, `TZ=:name` and `Local()` with no `TZ` throw
+  `NotSupported` there; a `TZ` holding a POSIX rule works. Windows zone support is listed under
+  [Not in the library](#not-in-the-library).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Load` | `function Load(string_view name) -> Zone throws ZoneError` | the zone `Europe/Berlin`, `America/New_York`, `UTC` from the system's file; `NotFound`, `BadName` (empty, absolute, `.` or `..` parts, other characters than letters, digits, `_ - + .` and `/`), `Damaged`, `NotSupported` (Windows) |
+| `Local` | `function Local() -> Zone throws ZoneError` | the local zone (above) |
+| `FromRule` | `function FromRule(string_view rule) -> Zone throws ZoneError` | the zone of a POSIX TZ rule; `BadRule` with what is wrong |
+| `FromBytes` | `function FromBytes(string_view name, string_view bytes) -> Zone throws ZoneError` | a TZif file already in memory |
+| `Utc` | `function Utc() -> Zone` | UTC: offset 0, `UTC` |
+| `Zone` | `public struct Zone` | a zone's transitions, types and rule |
+| `Name` | `function Name(this) -> string` | the name it was loaded by (the rule text for `FromRule`) |
+| `OffsetAt` | `function OffsetAt(this, long unixSeconds) -> Offset` | the offset in force at a moment |
+| `ToLocal` | `function ToLocal(this, time.DateTime utc) -> LocalTime` | a UTC moment as the zone's clock shows it |
+| `ToUtc` | `function ToUtc(this, time.DateTime local) -> time.DateTime` | the UTC moment of a wall-clock time (the choice above) |
+| `Resolve` | `function Resolve(this, time.DateTime local, ref time.DateTime earlier, ref time.DateTime later) -> int` | 1 (both the one moment), 2 or more (shown twice: the first and the last), 0 (skipped: `earlier` read with the offset after the jump, `later` with the one before) |
+| `NextChange` | `function NextChange(this, long after, ref long at) -> bool` | the next moment after `after` at which the offset, abbreviation or daylight flag changes; `false` when there is none |
+| `Offset` | `public struct Offset : Equality, Copying` | `seconds` east of UTC, `daylight` (bool), `abbreviation` (`CEST`, `EST`, `+03`) |
+| `LocalTime` | `public struct LocalTime : Equality, Copying` | `clock` (the wall-clock fields, a `time.DateTime`) and `offset`; `Iso()` is `2024-07-01T14:00:00+02:00`, `Utc()` the moment in UTC, `Format(pattern)` is `time.DateTime.Format` with `%z` (`+0200`) and `%Z` (`CEST`) |
+| `ZoneError` | `public enum ZoneError` | `NotFound`, `BadName`, `Damaged(reason)`, `BadRule(reason)`, `NotSupported(reason)`, `Unreadable(os.IoError)`; `Describe(e)` says it in words |
+
+```okayscript run
+import okay.time
+import okay.zone
+
+try {
+    zone.Zone ny = try zone.FromRule("EST5EDT,M3.2.0,M11.1.0")
+    zone.LocalTime l = ny.ToLocal(time.FromUnix(1720108800))
+    print($"{l.Iso()} {l.offset.abbreviation} {l.offset.daylight}")
+    print(l.Format("%a %d %b %Y %H:%M %Z (%z)"))
+    time.DateTime a = time.DateTime()
+    time.DateTime b = time.DateTime()
+    int n = ny.Resolve(time.DateTime { year = 2024, month = 11, day = 3, hour = 1, minute = 30 }, ref a, ref b)
+    print($"{n}: {a.Iso()} or {b.Iso()}")
+    print(ny.ToUtc(time.DateTime { year = 2024, month = 3, day = 10, hour = 2, minute = 30 }).Iso())
+    long at = 0
+    if (ny.NextChange(time.FromUnix(1720108800).UnixSeconds(), ref at)) {
+        print(time.FromUnix(at).Iso())
+    }
+    zone.Zone bad = try zone.FromRule("EST5EDT")
+} catch (zone.ZoneError e) {
+    print(zone.Describe(e))
+}
+```
+
+```output
+2024-07-04T12:00:00-04:00 EDT true
+Thu 04 Jul 2024 12:00 EDT (-0400)
+2: 2024-11-03T05:30:00Z or 2024-11-03T06:30:00Z
+2024-03-10T07:30:00Z
+2024-11-03T06:00:00Z
+bad TZ rule: daylight saving time without the days it starts and ends
+```
+
+## okay.geo
+
+File: `okayscript/okay/geo.okay`; `import okay.geo`. **Implemented** on all three targets. Positions on the Earth:
+latitude and longitude in degrees (north and east positive), distances in metres, bearings in degrees clockwise from
+north (0 up to 360). On a sphere: the haversine distance, bearings, the point reached and the midpoint (the radius is
+the caller's; `EARTH_RADIUS` is the mean radius, 6371008.8 m). On an ellipsoid (WGS 84 when none is given: a = 6378137
+m, f = 1/298.257223563, the standard's two defining constants): T. Vincenty's inverse and direct formulae (Survey
+Review, 1975), checked against the test lines of his paper to 1 mm and 0.00001″; for nearly antipodal points the
+inverse does not settle and returns false. Also degrees-minutes-seconds text, a box around a point, a PLANAR
+point-in-polygon test, geohash text and Web Mercator (EPSG:3857). UTM is not here.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `LatLon` | `struct LatLon { double lat; double lon }` | a position | |
+| `EARTH_RADIUS`, `WGS84_A`, `WGS84_F`, `VINCENTY_ROUNDS` | constants | 6371008.8 m; 6378137 m; 1/298.257223563; 200 rounds | |
+| `Radians`, `Degrees` | `function Radians(double degrees) -> double` | angle units | |
+| `NormalizeLongitude`, `NormalizeBearing` | `function NormalizeLongitude(double lon) -> double` | into -180 (in) to 180 (out); into 0 (in) to 360 (out) | |
+| `Distance` | `function Distance(LatLon a, LatLon b, double radius = EARTH_RADIUS) -> double` | great-circle distance (haversine) | |
+| `InitialBearing`, `FinalBearing` | `function InitialBearing(LatLon a, LatLon b) -> double` | the bearing to set off on; the bearing on arrival | |
+| `Destination` | `function Destination(LatLon start, double bearing, double distance, double radius = EARTH_RADIUS) -> LatLon` | the point reached along a great circle | |
+| `Midpoint` | `function Midpoint(LatLon a, LatLon b) -> LatLon` | halfway along the great circle | |
+| `Geodesic` | `struct Geodesic { double distance; double initialBearing; double finalBearing }` | what VincentyInverse finds | |
+| `VincentyInverse` | `function VincentyInverse(LatLon a, LatLon b, ref Geodesic out, double major = WGS84_A, double flattening = WGS84_F) -> bool` | distance and bearings on the ellipsoid | false: nearly antipodal (no convergence) |
+| `VincentyDirect` | `function VincentyDirect(LatLon start, double bearing, double distance, ref LatLon reached, ref double finalBearing, double major = WGS84_A, double flattening = WGS84_F) -> bool` | the point reached on the ellipsoid | false: no convergence |
+| `FormatDms` | `function FormatDms(double degrees, bool latitude, unsigned long decimals = 0) -> string` | `51°28′40″N` (seconds with `decimals` digits) | |
+| `ParseDms` | `function ParseDms(string_view s, ref double degrees) -> bool` | `51°28′40″N`, `51°28'40"N`, `51 28 40 N`, `N 51 28 40`, `-33.5`, `33°30.5′ S`; south and west negative | false: minutes or seconds of 60 or more, a fraction before the last number, a sign and a letter, a latitude over 90, anything else over 180, other text |
+| `Box` | `struct Box { double south; double west; double north; double east }`, `Contains(p) -> bool`, `Center() -> LatLon` | a latitude/longitude box; `west > east` when it crosses the 180th meridian | |
+| `BoxAround` | `function BoxAround(LatLon center, double distance, double radius = EARTH_RADIUS) -> Box` | the box around a circle (bounding coordinates); every longitude when it reaches a pole | |
+| `InPolygon` | `function InPolygon(LatLon p, List<LatLon> corners) -> bool` | even-odd test with latitude and longitude as flat y and x: for small areas, not across the 180th meridian or a pole | false for fewer than 3 corners |
+| `GeohashAlphabet`, `GeohashEncode`, `GeohashDecode` | `function GeohashEncode(LatLon p, unsigned long length) -> string`, `function GeohashDecode(string_view hash, ref Box cell) -> bool` | geohash text (1 to 22 characters) and the cell it stands for | false: empty, too long, a character not in `0123456789bcdefghjkmnpqrstuvwxyz` |
+| `ToMercator`, `FromMercator`, `MERCATOR_MAX_LAT` | `function ToMercator(LatLon p, ref double x, ref double y)`, `function FromMercator(double x, double y) -> LatLon` | Web Mercator metres; latitudes held inside ±85.0511287798 | |
+
+```okayscript run
+import okay.geo
+
+function main() {
+    var paris = geo.LatLon { lat = 48.8566, lon = 2.3522 }
+    var london = geo.LatLon { lat = 51.5074, lon = -0.1278 }
+    string d = string()
+    d.AppendFixed(geo.Distance(paris, london) / 1000.0, 1)
+    print($"{d.AsStr()} km")
+    geo.Geodesic g = geo.Geodesic()
+    if (geo.VincentyInverse(geo.LatLon(), geo.LatLon { lat = 0.0, lon = 1.0 }, ref g)) {
+        string e = string()
+        e.AppendFixed(g.distance, 3)
+        print($"one degree of the equator: {e.AsStr()} m")
+    }
+    print(geo.FormatDms(51.477777777777778, true))
+    double lat = 0.0
+    print($"{geo.ParseDms("33°30′S", ref lat)} {lat} {geo.ParseDms("33°75′S", ref lat)}")
+    print(geo.GeohashEncode(geo.LatLon { lat = 42.6, lon = -5.6 }, 5))
+}
+```
+
+```output
+343.6 km
+one degree of the equator: 111319.491 m
+51°28′40″N
+true -33.5 false
+ezs42
+```
+
+## okay.locale
+
+File: `okayscript/okay/locale.okay`; `import okay.locale`. **Implemented** on all three targets. Two parts.
+
+**Translations.** Catalogs are GNU gettext **PO** files (the gettext manual's format): chosen because the file carries
+its own plural rule, `Plural-Forms: nplurals=2; plural=(n != 1);`, a small C expression of `n` that this module
+evaluates. Read: `#` comments
+(`#, fuzzy` marks a message as not to be used), `msgctxt`, `msgid`, `msgid_plural`, `msgstr`, `msgstr[N]`, joined
+string lines, C escapes; the header's `Language:` (`de_AT` read as the tag `de-AT`) and `Plural-Forms:` (gettext's
+default `nplurals=2; plural=(n != 1);` without it); a charset other than UTF-8 is refused. Empty and fuzzy translations
+count as missing. Language tags follow BCP 47 (RFC 5646's syntax, written in its recommended case), and the fallback
+chain is RFC 4647's lookup: `de-AT`, `de`, then the last language, then the program's own text.
+
+**Locale data from CLDR 49** (the Unicode Common Locale Data Repository, the latest released version; data under the
+Unicode License v3, `okayscript/okay/locale/LICENSE-Unicode.txt`), in the generated module `okay.locale.data`
+(`scripts/gen_cldr_tables.py`; rerun it for a newer CLDR). Plural rules for **every language CLDR has** (cardinal and
+ordinal, UTS #35 part 3), read and evaluated by our own code: the operands n, i, v, w, f, t, c/e, `and`, `or`, `=`,
+`!=`, `%` (and the older `is`, `in`, `within`, `mod`), values and ranges; every `@integer`/`@decimal` sample CLDR gives
+in its rules (15,421 numbers) gives its rule's category in the tests. For the **523 locales at CLDR's "modern" coverage**
+(the 100 languages that `common/properties/coverageLevels.txt` lists as modern and their regional locales, `en-IN`,
+`de-CH`, `pt-PT`, ...; 290 rows kept, the rest equal what their truncated tag finds): the decimal and group marks, the
+minus and percent signs and the grouping of the latn numbering system's standard decimal and percent patterns
+(minimumGroupingDigits too: `pl` writes 1234 but 12 345; `hi` and `en-IN` group 12,34,567), the month and weekday names
+(wide and abbreviated, format context, gregorian calendar), the abbreviated eras and the medium date pattern. A tag is
+looked up along `FallbackChain` (de-AT, de, then CLDR's root, which has month names M01 to M12 and the pattern
+`y MMM d`); CLDR's own inheritance (parentLocales, root's aliases) was applied by the generator. Not there: likely
+subtags (`zh-TW` is looked up as `zh`, write `zh-Hant-TW`), stand-alone month names (L uses the format names), local
+digits (always 0-9), and the rest listed under [Not in the library](#not-in-the-library). The functions that read
+CLDR's tables are in **`okay.locale.formats`** (`okayscript/okay/locale/formats.okay`; `import okay.locale.formats`, then
+`formats.PluralCategory(...)`): only a program that imports it carries the tables (about 72 KB); okay.locale alone
+(catalogs, tags, `Fill`, `FormatNumber`, `FormatWithSymbols`, the plural-rule reader) does not.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ReadPo` | `function ReadPo(string_view source) -> Catalog throws ReadError` | a PO catalog | `ReadError` |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, string reason) }` | "line L: reason" | |
+| `Catalog` | `struct Catalog`: `Language() -> string_view`, `Count() -> unsigned long`, `Text(id, ref string out, context = "") -> bool`, `PluralText(id, unsigned long n, ref string out, context = "") -> bool`, `PluralForm(n) -> long`, `PluralCount() -> long` | one language's messages | false: no usable translation |
+| `PluralRule`, `ParsePluralForms`, `DefaultPluralRule` | `function ParsePluralForms(string_view s) -> PluralRule throws PluralError`; `Count() -> long`, `Select(unsigned long n) -> long` | `nplurals=N; plural=EXPR;` (N 1 to 100; `n`, numbers, `( ) ! * / % + - < > <= >= == != && || ?:`); Select is -1 for a division by zero or a form not below N | `PluralError` (column and reason) |
+| `PluralError`, `DescribePluralError` | `enum PluralError { Invalid(long column, string_view reason) }` | "column C: reason" | |
+| `Translations` | `Translations(string_view lastLanguage = "en")`; `Add(own Catalog c, string_view tag = "") -> bool`, `Languages() -> List<string>`, `Text(tag, id, context = "") -> string`, `TextFrom(tag, id, ref string language, context = "") -> string`, `Plural(tag, id, idPlural, unsigned long n, context = "") -> string` | catalogs by tag, looked up along the fallback chain; with no translation the text itself (`id`, or `idPlural` when n is not 1) | Add: false without a valid tag |
+| `Tag`, `ParseTag` | `struct Tag { string language; List<string> extlangs; string script; string region; List<string> variants; List<string> extensions; string privateUse }`, `Text() -> string`; `function ParseTag(string_view s, ref Tag out) -> bool` | a BCP 47 tag in its parts, in the recommended case (`zh-hant-tw` is `zh-Hant-TW`) | false: bad syntax, `_`, a repeated variant or extension, grandfathered tags |
+| `FallbackChain` | `function FallbackChain(string_view tag, string_view last = "") -> List<string>` | `de-AT`, `de`, then `last`'s chain | empty for a bad tag |
+| `Fill` | `function Fill(string_view pattern, Map<string, string> values, ref string out) -> bool` | `{name}` replaced at run time, `{{` and `}}` are braces | false: unknown or empty name, unclosed `{`, lone `}` |
+| `FormatNumber` | `function FormatNumber(double v, unsigned long decimals, char decimalMark = '.', char groupMark = ',') -> string` | `1.234.567,89` with the caller's marks, groups of three | |
+| `formats.PluralCategory` | `function PluralCategory(string_view tag, string_view number, bool ordinal = false) -> string_view` | CLDR's category of the number written as `number` (`[-]digits[.digits][c\|e digits]`; "1" and "1.0" can differ): `"zero"`, `"one"`, `"two"`, `"few"`, `"many"` or `"other"`; cardinal ("3 files") or ordinal ("3rd") | `""` for text that is not such a number |
+| `PluralRules`, `formats.PluralRulesFor`, `ParsePluralRules` | `function PluralRulesFor(string_view tag, bool ordinal = false) -> PluralRules`; `function ParsePluralRules(string_view s) -> PluralRules throws PluralError`; `Category(string_view number) -> string_view`, `Categories() -> List<string>` | a language's rules (the first tag of the chain CLDR has rules for, else root: only `other`), or rules written `one: i = 1 and v = 0; few: ...; other:` in CLDR's syntax (samples after `@` are skipped) | `PluralError`: unknown category, a category twice, `other` with a condition or not last, a bad operand, `% 0`, a range whose end is below its start |
+| `NumberSymbols`, `formats.NumberSymbolsFor`, `FormatWithSymbols` | `struct NumberSymbols { string decimal; string group; string minus; string percent; long minimumGrouping; long primaryGroup; long secondaryGroup; string percentBefore; string percentAfter; long percentPrimary; long percentSecondary }`; `function NumberSymbolsFor(string_view tag) -> NumberSymbols` | the locale's marks (strings: `fr`'s group is U+202F, `ar`'s minus has a U+200E mark) | root's for an unknown or bad tag |
+| `formats.FormatNumberFor`, `formats.FormatPercentFor` | `function FormatNumberFor(double v, unsigned long decimals, string_view tag) -> string`; `function FormatPercentFor(double v, unsigned long decimals, string_view tag) -> string` | `1.234.567,89` (de), `12,34,567.89` (hi); `25 %` (de, v = 0.25), `%25` (tr); a negative number with the locale's minus sign before it | |
+| `formats.MonthName`, `formats.DayName` | `function MonthName(string_view tag, int month, bool abbreviated = false) -> string`; `function DayName(string_view tag, int weekday, bool abbreviated = false) -> string` | `février`; `Di.`: month 1 to 12, weekday 1 Monday to 7 Sunday (okay.time's `Weekday()`) | `""` outside those |
+| `formats.DatePattern`, `formats.FormatDate`, `formats.FormatDatePattern` | `function DatePattern(string_view tag) -> string`; `function FormatDate(time.DateTime t, string_view tag) -> string`; `function FormatDatePattern(time.DateTime t, string_view pattern, string_view tag) -> string` | the medium date (`Nov 14, 2023`, `14.11.2023`); a CLDR pattern: `G` era, `y` `yy` `yyyy` year of the era, `M`/`L` 1-2 number, 3 abbreviated, 4 wide name, `d` `dd`, `E`-`EEE` / `EEEE` weekday, `H` `m` `s`, `'text'` and `''` (other letters are copied) | |
+| `formats.CldrVersion` | `function CldrVersion() -> string_view` | `"49"` | |
+
+```okayscript run
+import okay.locale
+import okay.locale.formats
+import okay.time
+
+function main() {
+    try {
+        var de = try locale.ReadPo("msgid \"\"\nmsgstr \"Language: de\\nPlural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"Hello\"\nmsgstr \"Hallo\"\n\nmsgid \"{count} file\"\nmsgid_plural \"{count} files\"\nmsgstr[0] \"{count} Datei\"\nmsgstr[1] \"{count} Dateien\"\n")
+        var tr = locale.Translations("en")
+        tr.Add(de)
+        print(tr.Text("de-AT", "Hello"))
+        print(tr.Text("fr", "Hello"))
+        Map<string, string> values = Map<string, string>()
+        values.Set(string("count"), string("3"))
+        string shown = string()
+        locale.Fill(tr.Plural("de-AT", "{count} file", "{count} files", 3).AsStr(), values, ref shown)
+        print(shown)
+        print(locale.FallbackChain("zh-hant-tw", "en").Join(" "))
+        print(locale.FormatNumber(1234567.891, 2, ',', '.'))
+        print(formats.FormatNumberFor(1234567.891, 2, "hi"))
+        print(formats.PluralCategory("ru", "22"))
+        print(formats.PluralCategory("en", "23", true))
+        print(formats.FormatDate(time.DateTime { year = 2023, month = 11, day = 14 }, "de"))
+        print(formats.FormatDatePattern(time.DateTime { year = 2023, month = 11, day = 14 }, "EEEE d MMMM y", "fr"))
+    } catch (locale.ReadError e) {
+        print(locale.Describe(e))
+    }
+    try {
+        var bad = try locale.ParsePluralForms("nplurals=2; plural=(n != 1;")
+        print(bad.Count())
+    } catch (locale.PluralError e) {
+        print(locale.DescribePluralError(e))
+    }
+}
+```
+
+```output
+Hallo
+Hello
+3 Dateien
+zh-Hant-TW zh-Hant zh en
+1.234.567,89
+12,34,567.89
+few
+few
+14.11.2023
+mardi 14 novembre 2023
+column 27: a '(' without its ')'
+```
+
+## okay.config
+
+File: `okayscript/okay/config.okay`; `import okay.config`. **Implemented** on all three targets. A program's settings
+from layers, each later one overriding the earlier: defaults, files (TOML, INI or JSON, read by
+[okay.toml](#okaytoml), [okay.ini](#okayini) and [okay.dynamic](#okaydynamic)'s ParseJson: no parser of its own),
+environment variables with a prefix, the command line. Keys are dotted paths: TOML's `[server]` `port = 8080`, INI's
+section `server` key `port` and JSON's `{"server": {"port": 8080}}` are all `server.port`. `APP_SERVER_PORT` with the
+prefix `APP_` is `server.port` (lower case, `_` a dot, `__` a `_`); the command line's `--server.port=8080` too (other
+arguments are given back; okay.os.cmdline wants its options declared first, which a free set of keys is not). The
+`Get...` getters give their default for a missing key or a value of another kind; the `Require...` getters throw a
+`ConfigError` that names the key and every place it was looked for, or the layer a wrong value came from.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Config` | `Config()` | no layers yet | |
+| `Set`, `SetDefault` | `function Set(ref this, string_view key, own dynamic value, string_view layer = "set")`, `SetDefault(key, value)` (layer "defaults") | one key | |
+| `AddTree` | `function AddTree(ref this, dynamic tree, string_view layer)` | a map of maps, flattened into dotted keys | |
+| `AddToml`, `AddIni`, `AddJson` | `function AddToml(ref this, string_view source, string_view layer) throws ConfigError` | a text in that format as a layer | `ReadFailed` (the reader's error, or JSON that is not an object) |
+| `AddFile` | `function AddFile(ref this, string_view path, bool optional = false) throws ConfigError` | by extension: `.toml`, `.ini`/`.cfg`, `.json`; a missing optional file is skipped | `ReadFailed` |
+| `AddEnvironment` | `function AddEnvironment(ref this, string_view prefix)` | each variable starting with `prefix` (case counts) | |
+| `AddArguments` | `function AddArguments(ref this, List<string> args) -> List<string>` | each `--key=value`; the rest given back (all after `--`) | |
+| `Has`, `Source`, `Keys` | `Has(key) -> bool`, `Source(key) -> string_view`, `Keys() -> List<string>` | is it set; the layer it came from ("defaults", a path, "environment variable APP_X", "command line --x"); every key | |
+| `Get`, `GetLong`, `GetDouble`, `GetBool`, `GetList` | `function GetLong(this, string_view key, long def = 0) -> long` ... | text; a whole number (also from text "8080"); a double; a bool (true/false, yes/no, on/off, 1/0); a list of texts (a list, or text split at commas) | the default |
+| `Require`, `RequireLong`, `RequireDouble`, `RequireBool`, `RequireList` | `function RequireLong(this, string_view key) -> long throws ConfigError` ... | the same without a default | `Missing`, `WrongKind` |
+| `ConfigError`, `Describe` | `enum ConfigError { Missing(string key, string lookedIn), WrongKind(string key, string layer, string_view wanted), ReadFailed(string source, string reason) }` | the error in words | |
+
+```okayscript run
+import okay.config
+import okay.os
+
+function main() {
+    var c = config.Config()
+    c.SetDefault("server.port", FromLong(80))
+    c.SetDefault("server.host", FromText("localhost"))
+    try {
+        try c.AddToml("[server]\nport = 8080\n", "app.toml")
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        try os.SetEnv("DEMO_SERVER_HOST", "example.org")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+    c.AddEnvironment("DEMO_")
+    List<string> args = List<string>()
+    args.Push(string("--server.port=9000"))
+    args.Push(string("--verbose"))
+    List<string> rest = c.AddArguments(args)
+    print($"{c.Get("server.host").AsStr()} from {c.Source("server.host")}")
+    print($"{c.GetLong("server.port")} from {c.Source("server.port")}; left: {rest.Join(" ")}")
+    try {
+        print(try c.RequireLong("server.timeout"))
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+}
+```
+
+```output
+example.org from environment variable DEMO_SERVER_HOST
+9000 from command line --server.port; left: --verbose
+server.timeout is not set (looked in: defaults, app.toml, environment variable DEMO_SERVER_TIMEOUT, command line --server.timeout=...)
+```
+
+## okay.compress
+
+File: `okayscript/okay/compress.okay`; `import okay.compress`. **Implemented** on all three targets. DEFLATE (RFC 1951)
+and its two wrappers, zlib (RFC 1950) and gzip (RFC 1952), both ways. This is the engine's one decoder and one
+encoder: `engine.core.inflate` and `engine.core.deflate` keep only their C interfaces on top of it, and the interop
+tests still compare it with the engine's C++ (same bytes, results and error messages). Bytes go in as a `string_view`
+and come out as a `string`. Every decompression takes a limit on the output size: a few bytes of DEFLATE can stand for
+up to 1032 times as many (a "decompression bomb"), and a stream that would decode to more is refused before the extra
+bytes are made. The encoder has one setting besides storing (no levels): LZ77 with hash chains (32 KiB window, chains
+of 48), then a dynamic-Huffman block, or stored blocks where those are smaller.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `STORED`, `NORMAL` | `const int` | how to compress: stored blocks only (5 bytes more per 65,535), or look for repeats and Huffman-code them | |
+| `CompressRaw` | `function CompressRaw(string_view data, int how = NORMAL) -> string` | raw DEFLATE: no header, no checksum (what ZIP stores) | |
+| `CompressZlib` | `function CompressZlib(string_view data, int how = NORMAL) -> string` | header `78 9C` (`78 01` for `STORED`), the DEFLATE data, Adler-32 most significant byte first | |
+| `CompressGzip` | `function CompressGzip(string_view data, int how = NORMAL, GzipHeader header = GzipHeader()) -> string` | one gzip member: the header (name, comment, time, OS byte, text flag from `header`), the DEFLATE data, CRC-32 and size | |
+| `DecompressRaw` | `function DecompressRaw(string_view data, unsigned long limit) -> string throws DecompressError` | the bytes of a raw DEFLATE stream that fills `data` exactly | `Damaged` (including bytes after the stream), `OverLimit` |
+| `DecompressZlib` | `function DecompressZlib(string_view data, unsigned long limit) -> string throws DecompressError` | header, data and Adler-32 checked; nothing may follow | `Damaged`, `OverLimit` |
+| `DecompressGzip` | `function DecompressGzip(string_view data, unsigned long limit, bool oneMember = false) -> string throws DecompressError` | every member one after another (a gzip file is a series of members), each CRC-32 and size checked; `oneMember`: exactly one, nothing after it; `limit` counts all members | `Damaged`, `OverLimit` |
+| `ReadGzipHeader` | `function ReadGzipHeader(string_view data) -> GzipHeader throws DecompressError` | the first member's header fields, without decoding the data | `Damaged` |
+| `GzipHeader` | `struct GzipHeader { string name, string comment, long modified = 0, int os = 255, bool text = false }` | FNAME, FCOMMENT, MTIME (Unix seconds, 0: not given), OS, FTEXT | |
+| `DecompressError`, `Describe` | `enum DecompressError { Damaged(string_view reason), OverLimit(unsigned long limit) }` | the reason in words ("invalid deflate code", "gzip checksum mismatch", ...), or "decoded data larger than the limit of N bytes" | |
+| `InflateInto`, `DeflateInto`, `DeflateScratchSize`, `Message` | pointers and a `grow` callback | for C interfaces only (the engine's `okay_inflate` and `okay_deflate`): the caller's buffer and scratch memory, not OkayScript's heap | |
+
+Not done: the gzip header's own CRC-16 (FHCRC) is skipped, not checked; a preset dictionary in zlib (FDICT) is refused;
+there is no streaming (piece by piece) interface: the whole input and output are in memory.
+
+```okayscript run
+import okay.compress
+import okay.text
+
+var z = compress.CompressZlib("hello hello hello hello hello")
+try {
+    string back = try compress.DecompressZlib(z, 1000)
+    print($"{back.Length()} bytes back: {back}")
+    string tooMuch = try compress.DecompressZlib(z, 10)
+    print(tooMuch)
+} catch (compress.DecompressError e) {
+    print(compress.Describe(e))
+}
+print(text.HexEncode(compress.CompressRaw("abc", compress.STORED)))
+```
+
+```output
+29 bytes back: hello hello hello hello hello
+decoded data larger than the limit of 10 bytes
+010300fcff616263
+```
+
+## okay.archive
+
+File: `okayscript/okay/archive.okay`; `import okay.archive`. **Implemented** on all three targets. What okay.zip and
+okay.tar share, so both check names and write files the same way: the error type and the writing of one extracted
+entry.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ArchiveError`, `Describe` | `enum ArchiveError { Damaged(string_view reason), Unsupported(string reason), OverLimit(unsigned long limit), UnsafeName(string name), FileFailed(string path, os.IoError error) }` | what reading, extracting or writing an archive throws, and its words | |
+| `PathInside` | `function PathInside(string_view folder, string_view name) -> string throws ArchiveError` | `fs.JoinInside`, or `UnsafeName` | `UnsafeName` |
+| `Save` | `function Save(string_view folder, string_view name, bool isFolder, string_view data) throws ArchiveError` | one entry written under `folder`: a folder made, or a file written (its folders made first) | `UnsafeName`, `FileFailed` |
+
+## okay.zip
+
+File: `okayscript/okay/zip.okay`; `import okay.zip` (and `import okay.archive` to name `archive.ArchiveError`).
+**Implemented** on all three targets. ZIP archives in memory, written from PKWARE's APPNOTE.TXT (6.3.x): the local
+file header, the central directory, the end record, ZIP64's end record, locator and extra field, the MS-DOS date and
+time. Reading takes the central directory as the truth and checks each local header against it, checks every offset
+and length, and checks each entry's size and CRC-32 when it is extracted; an entry larger than the caller's limit is
+refused before anything is decoded. Writing makes stored or deflated entries with their sizes in the local headers,
+Unix modes (0644 files, 0755 folders), flag bit 11 for UTF-8 names, and ZIP64 records when there are 65,535 entries or
+more or a size or place does not fit 32 bits.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `STORED`, `DEFLATED` | `const int` (0 and 8) | APPNOTE's method numbers | |
+| `Entry` | `struct Entry { string name, string comment, unsigned long size, unsigned long packedSize, int method, unsigned int crc, time.DateTime modified, bool folder, bool utf8, bool encrypted, unsigned int unixMode }` | one directory entry; `modified` is the DOS time as written (2-second steps, no zone); `unixMode` 0 when not made on Unix | |
+| `Read` | `function Read(string_view bytes) -> List<Entry> throws archive.ArchiveError` | the entries, in the directory's order (ZIP64 read too) | `Damaged`, `Unsupported` (split archives) |
+| `Find` | `function Find(List<Entry> entries, string_view name) -> long` | the index of `name` (the last one), or -1 | |
+| `Extract` | `function Extract(string_view bytes, Entry entry, unsigned long limit) -> string throws archive.ArchiveError` | the entry's bytes, checked | `OverLimit`, `Damaged` (CRC-32, sizes, headers), `Unsupported` (encrypted, other methods) |
+| `ExtractAll` | `function ExtractAll(string_view bytes, string_view folder, unsigned long limit) -> unsigned long throws archive.ArchiveError` | every entry under `folder` (every name checked first; symbolic links left out; at most `limit` bytes in all); the files written | as `Extract`, `UnsafeName`, `FileFailed` |
+| `Writer` | `struct Writer`: `Add(name, content, int method = DEFLATED, time.DateTime modified = 1980-01-01) throws`, `AddFolder(name, modified) throws`, `Finish(string_view comment = "") -> string` | makes an archive; `DEFLATED` stores an entry that would not shrink; a name that `fs.JoinInside` refuses is `UnsafeName` | `UnsafeName`, `Unsupported` (a method other than 0 and 8) |
+| `FromDos`, `ToDos` | `function FromDos(unsigned int date, unsigned int time) -> time.DateTime`, `function ToDos(time.DateTime t) -> unsigned int` | APPNOTE 4.4.6's DOS date and time (an impossible date gives 1980-01-01; years outside 1980-2107 are clamped) | |
+
+Not done: encryption (cryptography, not ours to write), other methods than stored and deflated, split archives, data
+descriptors when writing (reading takes sizes from the directory, so archives that use them are read), names in IBM
+code page 437 are not converted (they are returned as bytes), the "extended timestamp" and other extra fields.
+
+```okayscript run
+import okay.zip
+import okay.archive
+import okay.time
+
+var w = zip.Writer()
+try {
+    try w.Add("notes/hello.txt", "hello, archive", zip.DEFLATED, time.FromUnix(1700000000))
+    string bytes = w.Finish()
+    foreach (e in try zip.Read(bytes)) {
+        print($"{e.name}: {e.size} bytes, {e.modified.Iso()}, \"{try zip.Extract(bytes, e, 1000)}\"")
+    }
+    try w.Add("../escape.txt", "no")
+} catch (archive.ArchiveError e) {
+    print(archive.Describe(e))
+}
+```
+
+```output
+notes/hello.txt: 14 bytes, 2023-11-14T22:13:20Z, "hello, archive"
+unsafe entry name "../escape.txt"
+```
+
+## okay.tar
+
+File: `okayscript/okay/tar.okay`; `import okay.tar` (and `import okay.archive` to name `archive.ArchiveError`).
+**Implemented** on all three targets. tar archives in memory, written from POSIX.1-1988's ustar format (512-byte
+blocks, octal fields, the header checksum, the name split into prefix and name) and POSIX.1-2001's pax extended
+headers (`path`, `linkpath`, `size`, `mtime`, `uid`, `gid`, `uname`, `gname`). Reading checks every header's checksum
+and every size; it reads GNU's older `"ustar  "` magic and pre-POSIX headers too. Links are reported, never made.
+Writing makes ustar headers, a pax header first for a name ustar cannot hold or a size of 8 GiB or more, and pads to
+whole 10,240-byte records. Gzip (`.tar.gz`) goes through okay.compress.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `FILE`, `FOLDER`, `LINK`, `HARD_LINK`, `OTHER` | `const int` | what an entry is (typeflag `0`, `5`, `2`, `1`, and devices, FIFOs, other letters) | |
+| `Entry` | `struct Entry { string name, int kind, unsigned long size, unsigned int mode, long modified, string linkName, unsigned long uid, unsigned long gid, string userName, string groupName }` | one entry; `modified` in Unix seconds; `linkName` a link's target (text only) | |
+| `Read` | `function Read(string_view bytes) -> List<Entry> throws archive.ArchiveError` | the entries in order (pax values applied to the entry they describe) | `Damaged`, `Unsupported` (GNU `L`/`K` records, base-256 numbers) |
+| `Extract` | `function Extract(string_view bytes, Entry entry, unsigned long limit) -> string throws archive.ArchiveError` | a file's bytes ("" for other kinds) | `OverLimit`, `Damaged` |
+| `ExtractAll` | `function ExtractAll(string_view bytes, string_view folder, unsigned long limit) -> unsigned long throws archive.ArchiveError` | files and folders under `folder` (names checked first, at most `limit` bytes); the files written | `UnsafeName`, `OverLimit`, `FileFailed` |
+| `FromGzip` | `function FromGzip(string_view gz, unsigned long limit) -> string throws archive.ArchiveError` | the tar bytes inside a `.tar.gz` | `Damaged`, `OverLimit` |
+| `Writer` | `struct Writer`: `Add(name, content, unsigned int mode = 420, long modified = 0) throws`, `AddFolder(name, unsigned int mode = 493, long modified = 0) throws`, `Finish() -> string`, `FinishGzip() -> string` | makes an archive (uid and gid 0, no user names) | `UnsafeName` |
+
+Not done: GNU's long-name records and base-256 numbers (refused), global pax headers (`g`, skipped), sparse files,
+writing links, devices and FIFOs, and keeping uid, gid and user names when writing.
+
+```okayscript run
+import okay.tar
+import okay.archive
+
+var w = tar.Writer()
+try {
+    try w.AddFolder("data")
+    try w.Add("data/a.txt", "first", 420, 1700000000)
+    string gz = w.FinishGzip()
+    string bytes = try tar.FromGzip(gz, 1000000)
+    foreach (e in try tar.Read(bytes)) {
+        print($"{e.name} kind {e.kind} size {e.size} mode {e.mode} [{try tar.Extract(bytes, e, 100)}]")
+    }
+} catch (archive.ArchiveError e) {
+    print(archive.Describe(e))
+}
+```
+
+```output
+data/ kind 1 size 0 mode 493 []
+data/a.txt kind 0 size 5 mode 420 [first]
+```
+
+## okay.image
+
+File: `okayscript/okay/image.okay`; `import okay.image`. **Implemented** on all three targets (tests
+`run/image_basic`, `run/media_fuzz`, `panic/image_outside`). Pictures in memory and the Netpbm, BMP and TGA files,
+written from the Netpbm format descriptions, Microsoft's BITMAPINFOHEADER / BITMAPV4HEADER / BITMAPV5HEADER
+documentation and the Truevision TGA 2.0 specification. An `Image` has a width, a height and 1 to 4 channels of 8 bits
+(`GRAY`, `GRAY_ALPHA`, `RGB`, `RGBA`, in that order inside a pixel), rows from the top. Colours are straight (not
+premultiplied) unless you call `Premultiply`. Files are untrusted input: sizes are checked against the bytes there
+before anything is made, images above `MAX_PIXELS` (2^28) are refused, and damaged files are an `ImageError`, never a
+panic or a read outside the bytes. **PNG** (2026-12-12, **Implemented**, three targets, `run/image_png`): every colour type and bit depth, Adam7 interlacing, tRNS transparency, each chunk's CRC-32 checked, with zlib's DEFLATE from okay.compress; written as 8-bit, not interlaced. **GIF and JPEG reading** (2026-12-12, **Implemented**, three targets, `run/image_gif`, `run/image_jpeg`, and the hand-made files of `run/image_gif_spec`, `run/image_jpeg_spec`): GIF from the GIF89a specification (every frame with its delay and disposal, local and global colour tables, transparency, interlacing, LZW up to 12-bit codes); JPEG from ITU-T T.81 and JFIF 1.02 (baseline, extended and progressive DCT, 8-bit, Huffman coded, grey or YCbCr with any sampling factors 1 to 4, restart intervals, 8 and 16-bit quantisation tables, the Exif orientation reported). Not there: writing GIF or JPEG; JPEG with arithmetic coding, lossless or hierarchical coding, 12-bit samples, 2 or 4 components (CMYK, YCCK) or a DNL height; GIF's background colour (disposal 2 clears to transparent) and loop count. The PNG row filters moved here from the engine port `engine/core/png_filter.okay` (it keeps only its C interface; `png_filter_compare` still checks them against the engine's C++).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Image` | `struct Image { int width; int height; int channels; List<unsigned char> pixels }` | the picture; `img.Get(x, y) -> Color`, `img.Set(x, y, Color)` (grey images take `Luma`, no alpha channel drops alpha), `img.Copy()`, `img.Stride()`, `img.Inside(x, y)` | `Get`/`Set` outside the image panic |
+| `Color`, `Rgba` | `struct Color { unsigned char r; g; b; a }`, `function Rgba(int r, int g, int b, int a = 255) -> Color` | one pixel (values outside 0 to 255 are clamped by `Rgba`) | |
+| `Blank` | `function Blank(int width, int height, int channels = RGBA) -> Image` | every byte 0 | negative size or channels outside 1 to 4 panic |
+| `Luma` | `function Luma(Color c) -> unsigned char` | grey of a colour: (77 r + 150 g + 29 b + 128) / 256 (BT.601's weights) | |
+| `Crop` | `function Crop(Image img, int x, int y, int w, int h) -> Image` | the part inside both the rectangle and the image (0 x 0 when none) | |
+| `FlipHorizontal`, `FlipVertical`, `Rotate90`, `Rotate180`, `Rotate270` | `function Rotate90(Image img) -> Image` | mirror images and quarter turns (90 is clockwise) | |
+| `Resize`, `Filter` | `function Resize(Image img, int width, int height, Filter filter = Filter.Bilinear) -> Image`; `enum Filter { Nearest, Bilinear, Box }` | Nearest: the pixel under each new centre; Bilinear: the four around it (edges repeated); Box: the exact area average (whole-number weights), the one for shrinking a lot. Each channel on its own, rounded | negative size panics |
+| `Convert` | `function Convert(Image img, int channels) -> Image` | another channel count: to grey by `Luma`, grey copied to R, G, B, new alpha 255, dropped alpha dropped | channels outside 1 to 4 panic |
+| `Premultiply`, `Unpremultiply` | `function Premultiply(ref Image img)` | colour times alpha / 255 (rounded) and back; images with no alpha are left as they are | |
+| `Over` | `function Over(Color src, Color dst) -> Color` | Porter and Duff's "over" on straight colours, in whole numbers, rounded | |
+| `Paste` | `function Paste(ref Image dst, Image src, int x, int y, bool blend = true)` | `src` put in at (x, y), drawn `Over` what is there or (blend false) replacing it; the parts outside are left out | |
+| `FillRect` | `function FillRect(ref Image img, int x, int y, int w, int h, Color color, bool blend = false)` | a rectangle set to a colour, or drawn `Over` | |
+| `Read` | `function Read(string_view bytes) -> Image throws ImageError` | by the first bytes: `BM` BMP, `P1` to `P7` Netpbm, the PNG signature PNG, `GIF8` GIF (its first picture), `FF D8 FF` JPEG, anything else TGA | `ImageError` |
+| `ReadGif`, `ReadGifFrames`, `GifFrame` | `function ReadGif(string_view d) -> Image throws ImageError`; `function ReadGifFrames(string_view d) -> List<GifFrame> throws ImageError`; `struct GifFrame { Image image; int delay; int disposal; int left; int top; int width; int height }` | GIF87a and GIF89a: `ReadGif` the first picture on a transparent canvas of the logical screen's size (RGBA; the transparent index gives alpha 0); `ReadGifFrames` every frame as the whole canvas once it is drawn, with its delay (hundredths of a second), disposal (2 clears the frame's rectangle to transparent, 3 puts back what was there) and rectangle. Interlaced frames, local tables, LZW codes up to 12 bits; extensions other than the Graphic Control Extension passed over; a missing trailer after a whole frame is accepted; all frames together at most `MAX_PIXELS` | `ImageError` (an LZW code out of range, an index past the colour table, data too short for the frame, a cut file) |
+| `ReadJpeg` | `function ReadJpeg(string_view d) -> Image throws ImageError` | SOF0, SOF1 and SOF2 (progressive: spectral selection and successive approximation), 8-bit, Huffman coded; 1 component (GRAY) or 3 (RGB from YCbCr by JFIF 1.02, or taken as RGB when an Adobe APP14 segment says transform 0); sampling factors 1 to 4 (4:4:4, 4:2:2, 4:2:0, 4:4:0...), chroma repeated over the pixels it covers; restart intervals; 8 and 16-bit quantisation tables. The inverse DCT is T.81's formula (A.3.3) in double precision, rounded once, so flat blocks come back exactly. The Exif orientation is not applied | `ImageError` (arithmetic, lossless, hierarchical, 12-bit, CMYK/YCCK and DNL files named as not read; bad markers, Huffman tables or codes, missing restart markers, a cut file, data too short for the size) |
+| `ReadJpegInfo`, `JpegInfo` | `function ReadJpegInfo(string_view d) -> JpegInfo throws ImageError`; `struct JpegInfo { int width; int height; int components; bool progressive; int orientation; bool jfif; bool adobe; int adobeTransform }` | the headers up to the first scan, without decoding it: size, components, progressive or not, the Exif Orientation tag (1 to 8, 1 when there is none: 6 means turn it a quarter clockwise with `Rotate90`, 8 with `Rotate270`, 3 with `Rotate180`), and the JFIF and Adobe segments | `ImageError` |
+| `ReadNetpbm`, `WriteNetpbm` | `function ReadNetpbm(string_view d) -> Image throws ImageError`; `function WriteNetpbm(Image img) -> string` | reads P1 to P7 (plain and raw, maxval up to 65535 scaled to 8 bits, `#` comments); writes P5 (grey), P6 (RGB) or P7 PAM (with alpha) | `ImageError` |
+| `ReadBmp`, `WriteBmp` | `function ReadBmp(string_view d) -> Image throws ImageError`; `function WriteBmp(Image img) -> string` | reads 1, 4, 8-bit paletted, 16, 24 and 32-bit, BI_RGB and BI_BITFIELDS (RGBA when there is an alpha mask), bottom-up and top-down; writes 24-bit, or 32-bit with a BITMAPV4HEADER when there is alpha | `ImageError` (also for run-length, JPEG or PNG inside, and the OS/2 header) |
+| `ReadTga`, `WriteTga` | `function ReadTga(string_view d) -> Image throws ImageError`; `function WriteTga(Image img, bool rle = false) -> string` | reads types 1, 2, 3, 9, 10, 11 (colour-mapped, true-colour, grey; 15, 16, 24, 32 bits; any origin); writes grey, 24 or 32-bit, top row first, run-length packets inside rows when asked | `ImageError` |
+| `ReadPng`, `WritePng` | `function ReadPng(string_view d) -> Image throws ImageError`; `function WritePng(Image img) -> string` | reads colour types 0, 2, 3, 4, 6 at bit depths 1 to 16 (16-bit samples keep their high byte; sub-byte grey scaled to 0..255), interlaced or not; tRNS becomes an alpha channel; ancillary chunks passed over, an unknown critical chunk refused; the image data may not decode to more than the image needs. Writes grey, grey+alpha, RGB or RGBA at 8 bits, rows filtered as `PngFilterRows` chooses, one zlib IDAT | `ImageError` |
+| `ImageError`, `Describe` | `enum ImageError { Invalid(string_view reason) }` | what was wrong with the file | |
+| `PngFilterRows`, `PngUnfilterRow`, `Paeth` | `function PngFilterRows(unsigned char[] pixels, unsigned long stride, unsigned long h, unsigned long bpp, unsigned char[] raw)`; `function PngUnfilterRow(int ft, unsigned char[] curRow, unsigned char[] prevRow, unsigned long bpp) -> bool` | the PNG row filters (PNG specification section 9): each row with the filter whose bytes have the smallest sum of absolute values, and undoing one row's filter (false for a filter above 4) | slices too short panic |
+| `GRAY`, `GRAY_ALPHA`, `RGB`, `RGBA`, `MAX_PIXELS` | `const int`, `const unsigned long` | channel counts; the largest image a reader makes | |
+
+```okayscript run
+import okay.image
+
+var img = image.Blank(2, 1, image.RGB)
+img.Set(0, 0, image.Rgba(255, 0, 0))
+img.Set(1, 0, image.Rgba(0, 0, 255))
+var turned = image.Rotate90(img)
+print($"{turned.width}x{turned.height}, top {turned.Get(0, 0).r}, bottom {turned.Get(0, 1).b}")
+string bmp = image.WriteBmp(img)
+try {
+    var back = try image.Read(bmp.AsStr())
+    var wide = image.Resize(back, 4, 1)
+    print($"BMP {bmp.Length()} bytes; resized: {wide.Get(1, 0).r} {wide.Get(2, 0).r}")
+    var gray = image.Convert(back, image.GRAY)
+    print(image.WriteNetpbm(gray).Length())
+    var cut = try image.Read("P5 2 2 255\n")
+} catch (image.ImageError e) {
+    print(image.Describe(e))
+}
+```
+
+```output
+1x2, top 255, bottom 255
+BMP 62 bytes; resized: 191 64
+13
+Netpbm: the raster is cut short
+```
+
+Reading a GIF and a JPEG's headers: the bytes here are the well-known 43-byte transparent GIF and a JPEG cut down to
+its frame header (32 x 16, one component), which `ReadJpegInfo` reads and `ReadJpeg` refuses, as it has no scan.
+
+```okayscript run
+import okay.image
+
+string gif = string()
+foreach (b in [71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 255, 255, 255, 0, 0, 0, 33, 249, 4, 1, 0, 0, 0, 0, 44, 0,
+               0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59]) { gif.PushByte(b as unsigned char) }
+string jpeg = string()
+foreach (b in [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 16, 0, 32, 1, 1, 0x11, 0, 0xFF, 0xD9]) { jpeg.PushByte(b as unsigned char) }
+try {
+    var dot = try image.Read(gif.AsStr())
+    print($"GIF {dot.width}x{dot.height}, {dot.channels} channels, alpha {dot.Get(0, 0).a}")
+    var info = try image.ReadJpegInfo(jpeg.AsStr())
+    print($"JPEG {info.width}x{info.height}, {info.components} component, orientation {info.orientation}")
+    var pic = try image.ReadJpeg(jpeg.AsStr())
+} catch (image.ImageError e) {
+    print(image.Describe(e))
+}
+```
+
+```output
+GIF 1x1, 4 channels, alpha 0
+JPEG 32x16, 1 component, orientation 1
+JPEG: the file has no scan
+```
+
+## okay.audio
+
+File: `okayscript/okay/audio.okay`; `import okay.audio`. **Implemented** on all three targets (tests `run/audio_sound`,
+`run/media_fuzz`). Sounds in memory and WAV files. A `Sound` holds a sample rate, a channel count and interleaved float
+samples (-1 to 1 is full scale). The WAV reader is the engine's (moved here from the engine port
+`engine/audio/wav.okay`, which keeps only its C interface `wav_c.okay`; `wav_compare` still checks it against the
+engine's C++): PCM 1 to 32 bits, IEEE float 32 and 64, A-law, mu-law, Microsoft and IMA ADPCM, and
+WAVE_FORMAT_EXTENSIBLE, with size limits for untrusted files. The rest is written from the RIFF/WAVE layout and plain
+arithmetic; the cubic resampler is Keys's cubic convolution (1981) with a = -1/2.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Sound` | `struct Sound { int sampleRate; int channels; List<float> samples }` | the sound; `s.Frames()`, `s.Seconds() -> double`, `s.At(frame, channel) -> float`, `s.Copy()` | `At` past the end panics |
+| `Silence` | `function Silence(int sampleRate, int channels, unsigned long frames) -> Sound` | that many frames of 0 | channels below 1 panic |
+| `ReadWav` | `function ReadWav(string_view bytes) -> Sound throws AudioError` | a WAV file (default limits); warnings such as a cut data chunk keep what could be read | `AudioError` with the reader's code and text |
+| `WriteWav`, `SampleFormat`, `FormatBits` | `function WriteWav(Sound s, SampleFormat format = SampleFormat.Pcm16) -> string`; `enum SampleFormat { Pcm8, Pcm16, Pcm24, Pcm32, Float32 }` | RIFF/WAVE with a 16-byte `fmt ` (PCM) or 18-byte one and a `fact` chunk (float); PCM clamped and rounded (halves to even), so a file read and written gives the same bytes. Not WAVE_FORMAT_EXTENSIBLE | over 4 GB panics |
+| `ToInteger` | `function ToInteger(float v, int bits) -> long` | one sample as a `bits`-bit signed number (clamped, times 2^(bits-1), rounded) | |
+| `FromS16`, `ToS16List`, `ToS16` | `function FromS16(short[] samples, int sampleRate, int channels) -> Sound`; `function ToS16List(Sound s) -> List<short>` | 16-bit samples to and from a Sound | |
+| `ToMono`, `ToStereo` | `function ToMono(Sound s) -> Sound` | mono: the channels averaged; stereo: mono on both sides, stereo kept, more channels the first two | |
+| `Gain`, `Clip`, `Peak`, `Normalize` | `function Normalize(ref Sound s, float target = 1.0) -> float` | times a gain; clamped to -1 to 1 (NaN to 0; returns how many changed); the largest absolute sample; scaled so the peak is `target` (returns the gain; silence left alone) | |
+| `FadeIn`, `FadeOut`, `FramesFor` | `function FadeIn(ref Sound s, unsigned long frames)` | straight fades over the first or last `frames` frames (the last frame of a fade-out is silent); frames in a length of seconds | |
+| `MixInto`, `Mix` | `function MixInto(ref Sound dst, Sound src, float gain = 1.0, unsigned long at = 0) -> bool`; `function Mix(List<Sound> sounds, float[] gains, ref Sound out) -> bool` | adds a sound times a gain from a frame on (growing `dst`); all of them added and clipped | false when rates or channels differ |
+| `Resample`, `Interpolation`, `SampleAt` | `function Resample(Sound s, int rate, Interpolation how = Interpolation.Linear) -> Sound`; `enum Interpolation { Linear, Cubic }` | another sample rate: frame k at k * from / to, frames * to / from of them; both keep constants, linear keeps straight lines between the ends, cubic inside. No low-pass first, so lowering the rate a lot can alias. `SampleAt` is the linear step (the engine's mixer uses it) | rates below 1 panic |
+| `AudioError`, `Describe` | `enum AudioError { Invalid(int code, string_view reason) }` | "reason (code N)" | |
+| `DecodeWav`, `WavAudio`, `Limits`, `DefaultLimits`, `EmptyWavAudio`, `Message`, `ImaStep`, `ImaIndexAdjust`, the `E_`, `W_` and encoding constants | `function DecodeWav(unsigned char[] d, Limits L, ref WavAudio out) -> int` | the engine's reader with its own limits, encoding, bit depth and warnings (what `wav_c.okay` gives C) | an error code |
+
+```okayscript run
+import okay.audio
+
+var s = audio.Silence(8000, 1, 4)
+s.samples[1] = 0.5
+s.samples[2] = -1.0
+string wav = audio.WriteWav(s)
+try {
+    var back = try audio.ReadWav(wav.AsStr())
+    var up = audio.Resample(back, 16000)
+    print($"{wav.Length()} bytes, {up.Frames()} frames at {up.sampleRate} Hz: {up.At(1, 0)} {up.At(3, 0)}")
+    var stereo = audio.ToStereo(up)
+    audio.Gain(ref stereo, 2.0)
+    print($"clipped {audio.Clip(ref stereo)}, peak {audio.Peak(stereo)}")
+    var bad = try audio.ReadWav("RIFF")
+} catch (audio.AudioError e) {
+    print(audio.Describe(e))
+}
+```
+
+```output
+52 bytes, 8 frames at 16000 Hz: 0.25 -0.25
+clipped 2, peak 1.0
+not a RIFF/WAVE file (code 1)
+```
+
+## okay.audio.flac
+
+File: `okayscript/okay/audio/flac.okay`; `import okay.audio.flac`. **Implemented** on all three targets (test
+`run/audio_flac`). FLAC files (RFC 9639, native FLAC, not FLAC in Ogg) to an `audio.Sound`: the engine's decoder,
+moved here from the engine port `engine/audio/flac.okay` with its frame CRCs (the engine keeps only its C interface
+`flac_c.okay`; `flac_compare` still checks it against the engine's C++). A frame whose header or CRC does not match is
+skipped, as the engine does.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ReadFlac` | `function ReadFlac(string_view bytes) -> audio.Sound throws audio.AudioError` | the whole file | `audio.AudioError` with this module's code and text |
+| `DecodeFlac` | `function DecodeFlac(unsigned char[] data, ref audio.Sound out) -> int` | the same with a slice and an error code | an error code |
+| `FlacStream` | `struct FlacStream`: `Open(own List<unsigned char>) -> int`, `Read(float[] dst, unsigned long maxFrames) -> unsigned long`, `Seek(long frame) -> bool`, `SampleRate()`, `Channels()`, `TotalFrames()`, `IsOpen()` | reading a piece at a time, and seeking | |
+| `Crc8`, `Crc16` | `function Crc8(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int` | FLAC's frame-header CRC-8 (polynomial 0x07) and frame CRC-16 (0x8005) | |
+| `Message`, `OK`, `E_NO_DATA` ... `E_NOT_READABLE` | `function Message(int code) -> string_view` | the error codes' texts | |
+
+```okayscript run
+import okay.audio
+import okay.audio.flac
+
+unsigned char[6] head = [0xFF, 0xF8, 0x60, 0x08, 0x00, 0x03]
+print($"{flac.Crc8(head):x}")
+try {
+    var s = try flac.ReadFlac("fLaC")
+} catch (audio.AudioError e) {
+    print(audio.Describe(e))
+}
+```
+
+```output
+b2
+truncated FLAC metadata (code 3)
+```
+
+## okay.cbor
+
+File: `okayscript/okay/cbor.okay`; `import okay.cbor`. **Implemented** on all three targets (test `run/cbor_basic`).
+CBOR (RFC 8949) to and from `dynamic` values ([okay.dynamic](#okaydynamic)), in the same shape as
+[okay.toml](#okaytoml). Bytes are held in a `string`, which may hold any bytes. Reading takes every major type in
+definite and indefinite lengths. Where CBOR has more than `dynamic` holds, these are the choices:
+
+- Integers outside a `long` (up to 2^64 - 1, down to -2^64) become the nearest `double`, as `FromUnsigned` does.
+- Byte strings become text holding the bytes (`dynamic` has no kind for bytes). `Write` writes text that is valid UTF-8
+  as a text string and other text as a byte string, so bytes that are not UTF-8 come back as they were. A byte string
+  that holds valid UTF-8 comes back as a text string.
+- Tags 2 and 3 (bignums) are read as the number: a `long` when it fits, else the nearest `double`, and a `ReadError`
+  when even a double cannot hold it. Every other tag is dropped and its content kept: `1(1363896240)` reads as
+  `1363896240`.
+- `undefined` reads as null. Other simple values (0 to 19, 32 to 255) are a `ReadError`.
+- Map keys must be text, bytes, or integers that fit a `long`. Integers become their decimal digits (`1` becomes
+  `"1"`). Any other key is a `ReadError`, and so is a key given twice once that change is made.
+- Text strings, and each chunk of an indefinite one, must be valid UTF-8.
+
+Everything the RFC calls not well-formed is a `ReadError` with the byte offset. That covers additional information 28
+to 30, an indefinite integer or tag, a two-byte simple value below 32, a stray break, wrong chunks, cut-short bytes,
+and bytes left after the item. Against hostile input, a length or count larger than the bytes left is refused before
+anything is made from it. Arrays, maps and tags nest at most `kMaxDepth` (512) deep, and no input makes `Read` panic.
+`Write` gives RFC 8949 section 4.2.1's core deterministic encoding, all of it:
+
+- Every head (the bytes that give an item's type and length) is in its shortest form.
+- Only definite lengths are written.
+- Map keys are sorted by the bytes of their encodings.
+- Each float is written as the shortest of half, single and double that keeps its value. NaN is written as `f97e00`
+  (so NaN payloads are not kept), and a whole-number double stays a float.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view bytes) -> dynamic throws ReadError` | the one item in `bytes` | `ReadError` |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(unsigned long offset, string_view reason) }` | "byte N: reason" | |
+| `Write` | `function Write(dynamic value) -> string throws WriteError` | the value in the core deterministic encoding | `WriteError` |
+| `WriteError`, `DescribeWriteError` | `enum WriteError { TooDeep }` | lists and maps nested more than 512 deep | |
+| `kMaxDepth` | `const long kMaxDepth = 512` | the nesting limit for reading and writing | |
+
+```okayscript run
+import okay.cbor
+
+dynamic save = DynamicMap()
+save.Set("speed", FromDouble(1.5))
+save.Set("level", FromLong(3))
+save.Set("name", FromText("Ann"))
+string bytes = cbor.Write(save) catch string("not written")
+print(HexEncode(bytes.AsStr()))
+print(cbor.Read(bytes.AsStr()) catch dynamic())
+try {
+    dynamic bad = try cbor.Read("a")
+} catch (cbor.ReadError e) {
+    print(cbor.Describe(e))
+}
+```
+
+```output
+a3646e616d6563416e6e656c6576656c03657370656564f93e00
+{"name":"Ann","level":3,"speed":1.5}
+byte 0: a string length larger than the bytes left
+```
+
+## okay.msgpack
+
+File: `okayscript/okay/msgpack.okay`; `import okay.msgpack`. **Implemented** on all three targets (test
+`run/msgpack_basic`). MessagePack (the specification's `spec.md`) to and from `dynamic` values, in the same shape as
+[okay.cbor](#okaycbor). Reading takes every format, with these choices:
+
+- A uint 64 above a `long`'s range becomes the nearest `double`.
+- A `bin` becomes text holding the bytes. `Write` writes text that is valid UTF-8 as a `str` and other text as a
+  `bin`, so the bytes come back as they were.
+- A `str` must be valid UTF-8.
+- Map keys must be a `str`, a `bin`, or an integer that fits a `long`. Integers become their decimal digits. Any other
+  key is a `ReadError`, and so is a key given twice once that change is made.
+- The extension types (`fixext`, `ext 8/16/32`, the timestamp, type -1, among them) are a `ReadError`: an
+  extension's bytes mean what its type number says, and `dynamic` has no kind that keeps both.
+- `0xC1`, which the specification never uses, is a `ReadError`.
+
+The limits are the same as okay.cbor's: lengths larger than the bytes left are refused first, nesting is at most 512
+deep, bytes after the value are an error, and no input makes `Read` panic. `Write` uses the format with the fewest
+bytes for each value:
+
+- A `long` takes the smallest fixint, int or uint format that holds it.
+- A double takes float 32 when a float holds it exactly, else float 64. NaN is written as `ca7fc00000`.
+- Text takes `fixstr`, `str 8/16/32`, or `bin 8/16/32`.
+- Lists and maps take the smallest array and map formats. Map keys keep their order.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view bytes) -> dynamic throws ReadError` | the one value in `bytes` | `ReadError` |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(unsigned long offset, string_view reason) }` | "byte N: reason" | |
+| `Write` | `function Write(dynamic value) -> string throws WriteError` | the value, each part in its smallest format | `WriteError` |
+| `WriteError`, `DescribeWriteError` | `enum WriteError { TooDeep, TooLong }` | nested more than 512 deep; text, a list or a map of more than 2^32 - 1 bytes or items | |
+| `kMaxDepth` | `const long kMaxDepth = 512` | the nesting limit for reading and writing | |
+
+```okayscript run
+import okay.msgpack
+
+dynamic tags = DynamicList()
+tags.Push(FromText("ok"))
+dynamic d = DynamicMap()
+d.Set("id", FromLong(300))
+d.Set("tags", tags)
+string bytes = msgpack.Write(d) catch string("not written")
+print(HexEncode(bytes.AsStr()))
+print(msgpack.Read(bytes.AsStr()) catch dynamic())
+try {
+    dynamic bad = try msgpack.Read("ab")
+} catch (msgpack.ReadError e) {
+    print(msgpack.Describe(e))
+}
+```
+
+```output
+82a26964cd012ca47461677391a26f6b
+{"id":300,"tags":["ok"]}
+byte 1: bytes after the end of the value
+```
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
 - Windows on macOS, Wayland, a local X server through its Unix socket, notifications, a system tray icon, printing,
   drag and drop and accessibility for okay.window (the capability tracker's section 2).
-- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
-  no time-zone database, rule 19a).
+- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http;
+  reading mail (POP3, IMAP); kerning and embedded fonts in okay.pdf; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http (okay.compress decodes them; okay.http does not ask for them yet)
+- Time zones on Windows: okay.zone reads the TZif files Linux and other POSIX systems keep; Windows keeps its zones in
+  the registry, which nothing reads yet, so there only a TZ variable holding a POSIX rule works. No time-zone database
+  is bundled anywhere (rule 19a). Also not there: leap-second zone files (the `right/` zones), local names of months
+  and weekdays (English only), and reading `%z`/`%Z` back in `ParseFormat`.
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
 - File permissions, symbolic links, file locks.
-- An XML writer, a DTD in an XML document, and other encodings than UTF-8 (okay.xml reads UTF-8 documents without a DTD;
-  okay.csv, okay.ini and okay.toml read and write).
+- Signals sent to this program (SIGINT, SIGTERM; Ctrl+C on Windows): it cannot learn that one came, so it cannot
+  clean up first. A safe design needs more than the library has: on Linux a handler that returns needs a restorer
+  (an `rt_sigreturn` stub written as machine code) or, with signalfd, the signals blocked in every thread from the
+  start and unblocked again in every started program before execve; on Windows SetConsoleCtrlHandler calls back into
+  the program on a thread of its own with the Microsoft x64 convention, which needs an adapter the compiler does not
+  make yet. A started program can be asked to stop (`process.Process.Stop`).
+- A DTD in an XML document, XML namespaces, and other encodings than UTF-8 (okay.xml reads and writes UTF-8 documents
+  without a DTD; okay.csv, okay.ini and okay.toml read and write).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
-  worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
-- Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
-  tables such as Unicode's, CLAUDE.md rule 19a).
+  worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)), or named placeholders
+  filled at run time with [okay.locale](#okaylocale)'s `Fill` (`"{count} items"`).
+- The rest of CLDR in okay.locale (it has plural rules, number marks, month and day names and the medium date pattern):
+  sorting by language (collation), calendars other than the gregorian, time-zone names, currencies, units, other date
+  and time patterns (full, long, short, times, day periods), stand-alone and narrow names, local digits, compact and
+  scientific numbers, likely subtags and locale aliases, the locales below "modern" coverage (the generator can add
+  them); and RFC 5646's grandfathered tags (from the IANA registry).
+- Compression formats other than DEFLATE, zlib and gzip (Brotli, LZMA, Zstandard, bzip2), streaming (piece by piece)
+  compression, ZIP encryption, and converting ZIP names in IBM code page 437 (it would need the code page's table).
+- In okay.image: writing GIF or JPEG; JPEG with arithmetic coding, lossless, hierarchical, 12-bit or CMYK/YCCK; GIF's
+  loop count and background colour; other formats (WebP, TIFF...), PNG text and colour-space chunks (passed over), writing 16-bit or
+  paletted PNG, run-length BMP and the OS/2 BMP header, paletted BMP or TGA writing, turning by other angles than quarter
+  turns, and colour spaces or gamma (pixels are bytes as stored).
+- In okay.audio: other sound formats (Ogg Vorbis, MP3, FLAC writing, FLAC in Ogg), WAVE_FORMAT_EXTENSIBLE writing,
+  a windowed-sinc resampler and a low-pass before lowering the rate, and effects (filters, reverb: the engine's own are
+  in `okayscript/engine/audio/`).
+- UTM coordinates in okay.geo (the Krüger series): not written yet.
+- In okay.unicode.chars and okay.unicode.normal (the Unicode tables are there, UCD 18.0.0): collation (sorting by the
+  Unicode Collation Algorithm, UTS #10, and its DUCET table), text segmentation (UAX #29: grapheme clusters, word and
+  sentence boundaries; ToTitle uses a simple word rule), line breaking (UAX #14), the bidirectional algorithm (UAX #9),
+  scripts and blocks (Script, Script_Extensions, Blocks.txt), East Asian Width from the UCD (okay.unicode's CellWidth
+  keeps the engine's ranges), character names (Name, NamesList), numeric values (Numeric_Value: the digit 7 of
+  another script as the number 7), the other binary properties (Alphabetic, Emoji, ID_Start/ID_Continue for
+  identifiers and the like), the normalization quick-check properties (NFC_QC...; IsNormalized normalizes and
+  compares, after a one-pass check of its own), and case mapping tailored for other languages than Turkish, Azeri and
+  Lithuanian.
 
 ## Names kept for now
 
@@ -4443,9 +6387,14 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 - `okayscript/okay/jobs.okay` (okay.jobs): the POSIX crontab description (XCU "crontab", the five fields and the rule
   for the two day fields); the job queue and scheduler are our own design.
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
-  `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
+  `math.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `unicode/chars.okay`, `unicode/normal.okay` (with the generated `unicode/chartables.okay` and
+  `unicode/normaltables.okay`, `scripts/gen_unicode_tables.py`), `checksum.okay`, `base64.okay`, `csv.okay`, `image.okay`, `audio.okay`, `audio/flac.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `cbor.okay` (RFC 8949), `msgpack.okay` (MessagePack spec.md), `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `locale/formats.okay`, `locale/data.okay` (generated), `config.okay`: every public name, its comment
   and its code.
+- `okayscript/okay/compress.okay` (RFC 1950, 1951, 1952), `archive.okay`, `zip.okay` (PKWARE APPNOTE.TXT 6.3.x),
+  `tar.okay` (POSIX.1-1988 ustar, POSIX.1-2001 pax); tests `compress_roundtrip`, `zip_archive`, `tar_archive`.
+- `okayscript/okay/locale/data.okay` (generated by `scripts/gen_cldr_tables.py` from CLDR 49's core.zip; UTS #35 parts 1, 3
+  and 4); tests `locale_basic`, `locale_cldr`, `locale_cldr_plurals` (every plural rule sample of CLDR 49).
 - `okayscript/okay/geometry.okay` (shoelace formula, even-odd rule, Douglas & Peucker 1973, Visvalingam & Whyatt 1993,
   Sutherland & Hodgman 1974, Liang & Barsky 1984, the OSM wiki's multipolygon description) and
   `okayscript/okay/spatial.okay` (Guttman 1984, Leutenegger, Lopez & Edgington 1997, Hjaltason & Samet 1999, the
@@ -4466,7 +6415,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 - `okayscript/okay/osm.okay`: written from the OpenStreetMap wiki page "PBF Format" (fileformat.proto and
   osmformat.proto field numbers, framing, limits, features, coordinates).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
-  `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).
+  `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`, `time_dates`, `time_calendar`, `time_zone`), `okayscript/native/tests/math/` (the comparison with the C library).
 - `okayscript/okay/jwt.okay`: written from RFC 7519 (JWT), RFC 7515 (JWS, sections 2, 4.1, 5 and 7.1, appendix A.1)
   and RFC 4648 section 5; tests `run/jwt_rfc`, `run/jwt_checks`.
 - `okayscript/okay/supabase.okay`: written from the PostgREST API documentation ("Tables and Views", "Pagination and

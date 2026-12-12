@@ -5,6 +5,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/detail/TypedNumbers.hpp"   // the typed number model (standalone value only)
+#include "okayscript/Dynamic.hpp"   // `dynamic` (design note 236)
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -119,6 +120,58 @@ template <class V> bool IsCallableValue(const V& v) {
     auto m = v.AsMap();
     return m && (m->count("__lambda") || m->count("__fn") || m->count("__event"));
 }
+/// okay.collections' sort (List.Sort, SortBy, PartialSort of everything; design note 226), the same steps as the
+/// native code so items equal by the order end in the same places on both sides: introsort with the median of three
+/// moved to the front, Hoare's split, insertion sort for runs of 16 or fewer, heapsort past 2 * log2(n) levels.
+/// Our own code, from collections.okay's SortItems (a textbook algorithm).
+template <class T, class Before> void SiftDownRange(std::vector<T>& a, std::size_t first, std::size_t at, std::size_t n,
+                                                    const Before& before) {
+    std::size_t root = at;
+    while (root * 2 + 1 < n) {
+        std::size_t child = root * 2 + 1;
+        if (child + 1 < n && before(a[first + child], a[first + child + 1])) ++child;
+        if (!before(a[first + root], a[first + child])) return;
+        std::swap(a[first + root], a[first + child]);
+        root = child;
+    }
+}
+template <class T, class Before> void SortRange(std::vector<T>& a, std::size_t first, std::size_t n, std::size_t depth,
+                                                const Before& before) {
+    while (n > 16) {
+        if (depth == 0) {   // heapsort
+            for (std::size_t start = n / 2; start > 0;) SiftDownRange(a, first, --start, n, before);
+            for (std::size_t end = n; end > 1;) { --end; std::swap(a[first], a[first + end]); SiftDownRange(a, first, 0, end, before); }
+            return;
+        }
+        --depth;
+        const std::size_t mid = first + n / 2, last = first + n - 1;
+        if (before(a[mid], a[first])) std::swap(a[mid], a[first]);
+        if (before(a[last], a[first])) std::swap(a[last], a[first]);
+        if (before(a[last], a[mid])) std::swap(a[last], a[mid]);
+        std::swap(a[first], a[mid]);
+        std::size_t i = first, j = first + n;
+        while (true) {
+            ++i;
+            while (before(a[i], a[first])) ++i;
+            --j;
+            while (before(a[first], a[j])) --j;
+            if (i >= j) break;
+            std::swap(a[i], a[j]);
+        }
+        std::swap(a[first], a[j]);
+        const std::size_t left = j - first, right = n - left - 1;
+        if (left < right) { SortRange(a, first, left, depth, before); first = j + 1; n = right; }
+        else { SortRange(a, j + 1, right, depth, before); n = left; }
+    }
+    for (std::size_t k = first + 1; k < first + n; ++k)   // insertion sort, stable
+        for (std::size_t m = k; m > first && before(a[m], a[m - 1]); --m) std::swap(a[m], a[m - 1]);
+}
+template <class T, class Before> void IntroSort(std::vector<T>& a, const Before& before) {
+    std::size_t depth = 0;
+    for (std::size_t n = a.size(); n > 1; n /= 2) depth += 2;
+    SortRange(a, 0, a.size(), depth, before);
+}
+
 /// A plain-class object: a map tagged with the class that made it.
 template <class V> bool IsClassInstance(const V& v) {
     auto m = v.AsMap();
@@ -355,6 +408,7 @@ template <class V> V OptionalValue(V v, unsigned char kind);
 template <class V> V TypedCollection(V v, unsigned char items, bool ownCopy = false) {
     if constexpr (HasInt<V>::value) {
         if (!items || !TypedNumbersOn()) return v;
+        if (items == kDynamicValue) return dyn::From(v);   // `dynamic d = 5` (design note 236)
         if (items & kOptionalItems) return OptionalValue(std::move(v), (unsigned char)(items & 0x0F));   // design note 138
         // a list's or map's items of a `T?` (design note 192) are kept as kOptionalItems with T's kind
         const unsigned char k = (items & kOptionalListItems) ? (unsigned char)(kOptionalItems | (items & 0x0F))
@@ -463,6 +517,36 @@ template <class V> [[noreturn]] void IndexPanic(const V& index, std::size_t n) {
     const std::int64_t* w = IntOf(index);
     const long long i = w ? (long long)*w : SafeInt64(index.AsFloat());
     throw PanicError("index out of bounds (index " + std::to_string(i) + ", length " + std::to_string(n) + ")", 0);
+}
+
+// ---- Queries (L-60, design note 231; detail/Query.ipp has the steps) ----
+/// A view: {"__query": [[step, argument], ..], "__src": the source}.
+template <class V> bool IsQueryView(const V& v) {
+    auto m = v.IsMap() ? v.AsMap() : nullptr;
+    return m && m->count("__query");
+}
+/// A Map of the program (not a library object, an optional, an enum case, a function value or a view: those are
+/// maps with a "__" key).
+template <class V> bool IsPlainMap(const V& v) {
+    auto m = v.IsMap() ? v.AsMap() : nullptr;
+    if (!m || IsClassInstance(v)) return false;
+    for (auto& kv : *m)
+        if (kv.first.compare(0, 2, "__") == 0) return false;
+    return true;
+}
+template <class V> V QueryView(const V& src) {
+    V view = V::MakeMap();
+    (*view.AsMap())["__query"] = V::MakeArray();
+    (*view.AsMap())["__src"] = src;
+    return view;
+}
+/// One query's items as one value: the item, or a tuple of an index or a key and the item (natively QValue).
+template <class V> V QueryItemValue(const std::vector<V>& item) {
+    if (item.size() == 1) return item[0];
+    V t = V::MakeArray();
+    *t.AsArray() = item;
+    if constexpr (HasInt<V>::value) t.AsArray()->tuple = true;
+    return t;
 }
 
 // What `new List<T>()`, `new Dictionary<K, V>()` and `new T[n]` turn into (the parser lowers them to calls of
@@ -744,10 +828,119 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
         if constexpr (HasInt<V>::value) t.AsArray()->tuple = true;
         return t;
     };
+    // __tuple_as(t, "long", "double"): the tuple with each item converted to the type written (checked: OS2002), as
+    // natively a `(long, double)` holds those (design note 218)
+    b["__tuple_as"] = [](std::vector<V>& a) -> V {
+        if (a.empty()) return V{};
+        auto items = a[0].AsArray();
+        if (!items) return a[0];
+        if (items->size() != a.size() - 1)
+            throw RuntimeError("error OS2002: expected a tuple of " + std::to_string(a.size() - 1) + " items, found " +
+                               std::to_string(items->size()), 0);
+        V t = V::MakeArray();
+        for (std::size_t k = 0; k < items->size(); ++k)
+            t.AsArray()->push_back(GenericArg<V>(a[k + 1].AsString(), (*items)[k]));
+        if constexpr (HasInt<V>::value) t.AsArray()->tuple = true;
+        return t;
+    };
+    // __unpack_tuple(t, n): t, when it is a tuple of n items (OS2162 as natively; design note 218)
+    b["__unpack_tuple"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return a.empty() ? V{} : a[0];
+        if constexpr (HasInt<V>::value) {
+            auto items = a[0].AsArray();
+            const std::size_t n = (std::size_t)NumOf(a[1]);
+            if (items && items->tuple && items->size() != n)
+                throw RuntimeError("error OS2162: this tuple has " + std::to_string(items->size()) + " items, and " +
+                                   std::to_string(n) + " names are given", 0);
+        }
+        return a[0];
+    };
+    // Queries (design note 231): `(a..b).Convert(..)` is __query_range(a, b), `Iterate(start, step)` is
+    // __query_iterate(start, step): views with no steps yet. `foreach (a, b in x)` walks __foreach_pairs(x, 2) (a
+    // Map's keys and values, or a view) and unpacks each item with __foreach_item(item, 2).
+    b["__query_range"] = [](std::vector<V>& a) -> V {
+        if (a.size() != 2) throw RuntimeError("a range is `a..b`", 0);
+        V lo = a[0], hi = a[1];
+        RangeEnds<V>(lo, hi, false);
+        V r = V::MakeMap();
+        (*r.AsMap())["__range"] = V{true};
+        (*r.AsMap())["lo"] = lo;
+        (*r.AsMap())["hi"] = hi;
+        return QueryView<V>(r);
+    };
+    b["__query_iterate"] = [](std::vector<V>& a) -> V {
+        if (a.size() != 2)
+            throw RuntimeError("error OS2005: `Iterate(start, step)` takes 2 arguments, got " + std::to_string(a.size()), 0);
+        V r = V::MakeMap();
+        (*r.AsMap())["__iterate"] = V{true};
+        (*r.AsMap())["start"] = a[0];
+        (*r.AsMap())["step"] = a[1];
+        return QueryView<V>(r);
+    };
+    b["__foreach_pairs"] = [](std::vector<V>& a) -> V {
+        if (a.empty()) return V{};
+        if (IsQueryView(a[0])) return a[0];
+        if (IsPlainMap(a[0])) return QueryView<V>(a[0]);
+        const std::size_t n = a.size() > 1 ? (std::size_t)NumOf(a[1]) : 2;
+        if constexpr (HasInt<V>::value) {   // `foreach (i, v in d)` of a dynamic: each item's position and the item (note 236)
+            if (n == 2 && dyn::IsDynamic(a[0]) && TypedNumbersOn()) {
+                const V items = dyn::LoopItems(a[0]);
+                V out = V::MakeArray();
+                for (std::size_t i = 0; i < items.AsArray()->size(); ++i) {
+                    V pair = V::List({V::Int((std::int64_t)i, IntKind::U64), (*items.AsArray())[i]});
+                    pair.AsArray()->tuple = true;
+                    out.AsArray()->push_back(std::move(pair));
+                }
+                return out;
+            }
+        }
+        throw RuntimeError("error OS2163: this value gives 1 value per turn, and the foreach names " + std::to_string(n) +
+                           " (an index comes from `.Indexed()`)", 0);
+    };
+    b["__foreach_item"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return a.empty() ? V{} : a[0];
+        const std::size_t n = (std::size_t)NumOf(a[1]);
+        auto items = a[0].AsArray();
+        std::size_t has = 1;
+        if constexpr (HasInt<V>::value) if (items && items->tuple) has = items->size();
+        if (has != n)
+            throw RuntimeError("error OS2163: this query gives " + std::to_string(has) + (has == 1 ? " value" : " values") +
+                               " per turn, and the foreach names " + std::to_string(n), 0);
+        return a[0];
+    };
     // __lend(x): x itself, not copied where it is kept: an array lent to a slice parameter (design note 212)
     b["__lend"] = [](std::vector<V>& a) -> V { return a.empty() ? V{} : a[0]; };
     // __error_of(e, "E"): whether a caught error is a case of the enum E ("" matches any): which `catch (E e)` clause of
     // several takes it (design note 211)
+    // __error_from(e, "E", "W", "Case", n): the error e of a `try` call made W's case `Case(from E e)` (number n), which
+    // the code then throws (design note 234); an error of another type is given back as it was (and thrown again), and
+    // an error of the VM itself goes on as it was
+    b["__error_from"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 5) return a.empty() ? V{} : a[0];
+        auto m = a[0].AsMap();
+        auto en = m ? m->find("__enum") : decltype(m->end()){};
+        if (!m || en == m->end() || en->second.AsString() != a[1].AsString()) {
+            if (m && !m->count("__enum") && m->count("message") && m->count("line"))
+                throw RuntimeError((*m)["message"].AsString(), (int)NumOf((*m)["line"]));
+            return a[0];
+        }
+        V c = V::MakeMap();
+        auto& cm = *c.AsMap();
+        cm["__enum"] = a[2];
+        cm["name"] = a[3];
+        cm["value"] = MakeInt<V>((std::int64_t)SafeInt64(NumOf(a[4])));
+        cm["items"] = ListOf<V>({a[0]});
+        return c;
+    };
+    // __rethrow_error(e): a caught error of the VM itself (the record {line, message, value} a `catch` gets for it, not
+    // a thrown value) raised again as it was, when no typed clause took it (design note 234)
+    b["__rethrow_error"] = [](std::vector<V>& a) -> V {
+        auto m = a.empty() ? nullptr : a[0].AsMap();
+        if (!m || m->count("__enum") || !m->count("message") || !m->count("line")) return V{};
+        const auto value = m->find("value");
+        if (value != m->end() && !(value->second.IsString() && value->second.AsString() == (*m)["message"].AsString())) return V{};
+        throw RuntimeError((*m)["message"].AsString(), (int)NumOf((*m)["line"]));
+    };
     b["__error_of"] = [](std::vector<V>& a) -> V {
         if (a.size() < 2) return V{false};
         const std::string want = a[1].AsString();

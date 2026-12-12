@@ -1,0 +1,70 @@
+module http_router_limit
+import okay.http
+import okay.http.router
+import okay.http.limit
+import okay.json
+
+// okay.http.router and okay.http.limit, no network: requests made by hand and given to Router.Handle; the rate
+// limiter driven by a clock in milliseconds passed in. Expected values worked out by hand.
+
+struct User : json.Fields {
+    public long id
+    public string name
+}
+
+function Ask(router.Router r, string_view method, string_view target) {
+    http.Request q = http.NewRequest(method, target)
+    http.Response a = r.Handle(q)
+    print($"{method} {target} -> {a.status} {a.body.AsStr()} [{a.headers.Get("Allow") ?? ""}]")
+}
+
+function main() {
+    router.Router r = router.Router()
+    print(r.Add("GET", "/", (http.Request q, router.Params p) => http.NewResponse(200, "home")))
+    r.Add("GET", "/users/:id", (http.Request q, router.Params p) => router.Json(200, User { id = 7, name = string(p.Get("id") ?? "?") }))
+    r.Add("DELETE", "/users/:id", (http.Request q, router.Params p) => http.NewResponse(204, ""))
+    r.Add("POST", "/users", (http.Request q, router.Params p) => {
+        try {
+            User u = try router.ReadJson<User>(q)
+            return router.Json(201, u)
+        } catch (json.ReadError e) {
+            return router.JsonError(400, json.Describe(e).AsStr())
+        }
+    })
+    r.Add("GET", "/files/*rest", (http.Request q, router.Params p) => http.NewResponse(200, $"file [{p.Get("rest") ?? "none"}]".AsStr()))
+    print(r.Add("GET", "/a/*rest/b", (http.Request q, router.Params p) => http.NewResponse(200, "")))
+    print(r.Add("GET", "no-slash", (http.Request q, router.Params p) => http.NewResponse(200, "")))
+    print(r.Add("GE T", "/x", (http.Request q, router.Params p) => http.NewResponse(200, "")))
+
+    Ask(r, "GET", "/")
+    Ask(r, "GET", "/users/ada%20l?x=1")
+    Ask(r, "HEAD", "/users/1")
+    Ask(r, "DELETE", "/users/1")
+    Ask(r, "PUT", "/users/1")
+    Ask(r, "GET", "/users/1/more")
+    Ask(r, "GET", "/files/a/b/c.txt")
+    Ask(r, "GET", "/files")
+    Ask(r, "GET", "/files/%2e%2e/secret")
+    Ask(r, "GET", "/nope")
+    http.Request post = http.NewRequest("POST", "/users")
+    post.body = string("{\"id\": 3, \"name\": \"Grace\"}")
+    http.Response made = r.Handle(post)
+    print($"{made.status} {made.headers.Get("Content-Type") ?? ""} {made.body.AsStr()}")
+    post.body = string("{\"id\": \"three\"}")
+    http.Response refused = r.Handle(post)
+    print($"{refused.status} {refused.body.AsStr()}")
+    r.NotFound((http.Request q) => http.NewResponse(404, $"no page {q.Path()}".AsStr()))
+    Ask(r, "GET", "/nope")
+
+    // rate limits: 2 a second, bursts of 3, 2 keys at most
+    limit.Limiter l = limit.Limiter(2.0, 3.0, 2)
+    string got = string("")
+    for (int i = 0; i < 5; i++) {
+        got.Append(if (l.Allow("a", 1000)) "y" else "n")
+    }
+    print($"a at 1000: {got.AsStr()} retry {l.RetryAfterMs("a", 1000)} ms")
+    print($"a at 1499: {l.Allow("a", 1499)} at 1500: {l.Allow("a", 1500)} {l.Allow("a", 1500)}")
+    print($"b: {l.Allow("b", 1500)} c (table full): {l.Allow("c", 1500)} refused {l.refusedFull}")
+    print($"c at 4000 (a and b full again, dropped): {l.Allow("c", 4000)} keys {l.Keys()}")
+    print($"retry unknown {l.RetryAfterMs("zzz", 4000)}")
+}

@@ -1,0 +1,26 @@
+// okay.os's SleepMs, SetEnv, UnsetEnv, EnvList, MonotonicNs, UnixTimeNs, Args and Exit on both sides (design note 219): Exit ends the program there.
+import okay.os
+os.SleepMs(2)
+try {
+    try os.SetEnv("OKAY_TEST_VAR", "seven")
+    string v = string("")
+    print(os.Env("OKAY_TEST_VAR", ref v))
+    print(v)
+    bool found = false
+    foreach (e in os.EnvList()) {
+        if (e.AsStr() == "OKAY_TEST_VAR=seven") {
+            found = true
+        }
+    }
+    print(found)
+    try os.UnsetEnv("OKAY_TEST_VAR")
+    string w = string("")
+    print(os.Env("OKAY_TEST_VAR", ref w))
+} catch (os.IoError e) {
+    print("io error")
+}
+print(os.MonotonicNs() > 0)
+print(os.UnixTimeNs() > 1700000000000000000)
+print(os.Args().Length() >= 1)
+os.Exit(0)
+print("never")

@@ -13276,7 +13276,7 @@ only sockets stays static) and every protocol on a TcpStream gets TLS the same w
 and Read/Write wait on WANT_READ/WANT_WRITE within the timeout. An end without close_notify is NetError.Tls (a body cut
 short must not look complete). NetError.Tls carries no text (a payload would make NetError a value that moves, breaking
 every `last = e`); tls.LastError() keeps the reason per thread. okay.https parses https URLs through http.ParseUrl
-(port 443 when none) and uses http.PrepareRequest, Stream and ServeConnection. Windows (SChannel): not done, NotSupported.
+(port 443 when none) and uses http.PrepareRequest, Stream and ServeConnection. Windows (SChannel): the client and the server since 2026-12-12 (okay.tls's SchStart for the credentials, SCH_CREDENTIALS for TLS 1.3 with SCHANNEL_CRED as the fall back; okay.net's handshake and record layer; the server's certificate from a PFX file); a real-Windows test (run/tls_windows) is in okaycodegen-run, not run yet.
 Test: `tests/tls/run_tls.sh` makes a CA, a server certificate for localhost and 127.0.0.1 and an untrusted CA with the
 openssl program, starts `openssl s_server -WWW`, and runs `tls_client_server.okay` (16 lines: an OkayScript HTTPS
 server and client, POST, a 200,000-byte body streamed, a plain client refused, an untrusted CA, a wrong host, an IP
@@ -13641,3 +13641,650 @@ while reading.
 
 **Written from, and IP.** Written from our own round E6 rules and the VM's list code. **Possible IP conflicts:** none
 found.
+
+## 218. Tuples in the script VM, the two gaps: item types and the unpack count of a call's tuple (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-26. Design note 217 left two gaps: a tuple type's items were not converted or checked
+(`(long, double) p = (1, 2)` printed `(1, 2)`; natively `(1, 2.0)`), and `var (a, b) = Three()` of a three-item tuple
+from a call ran.
+
+- **Item types.** A declaration `(T, U) x = ..` and a function's `-> (T, U)` result keep their item types
+  (`TupleTypesAt`); the value is `__tuple_as(value, "T", "U")`, which converts each item with the generic machinery's
+  `GenericArg` (design note 153) when it runs and refuses one that does not fit (OS2002), and a tuple written there has
+  its count and items checked while reading with the native words (`TupleTyped`, `CheckValue`).
+- **The unpack count.** `var (a, b) = value` checks, when it runs, that a tuple value has as many items as names
+  (`__unpack_tuple`, OS2162 at the line); a tuple written there is still checked while reading.
+- Not done: a tuple type on a parameter is read but not converted.
+
+**Tests.** `both/agree/tuple_types`; `both/refuse/tuple_item_type`, `tuple_unpack_call_count`.
+
+**Written from, and IP.** Our own round E6 rules and VM code. **Possible IP conflicts:** none found.
+
+## 219. One library surface, fourth step: okay.os's process functions in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-4, L-5, L-8, L-9, L-10, L-13, L-19, L-22 (work order step 9). Each native okay.os and
+okay.fs function of these rows was run through both sides with the same program. Clocks (`MonotonicNs`, `UnixTimeNs`),
+`Args`, `Env` and the file functions (`ReadAll`, `WriteAll`, `Append`, `Stat`, `Exists`, `IsDir`) already gave the
+same answers (design notes 178 and 182); `SleepMs`, `SetEnv`, `UnsetEnv`, `EnvList` and `Exit` were "not in okay.os (in
+the script VM)".
+
+**What changed** (`src/StdlibSystem.cpp`, the command line's okay.os): `SleepMs(ms)` (nanosleep, Windows `Sleep`; no
+`<thread>`, rule 21a), `SetEnv(name, value)` and `UnsetEnv(name)` (setenv/unsetenv, Windows `_putenv_s`; a name that
+is empty or has `=` or a zero byte is IoError.InvalidInput, a failure the system's error), `EnvList()` ("NAME=value" in
+the system's order; Windows' hidden "=C:" entries left out, as natively) and `Exit(code)` (the process ends with the
+code's low eight bits, as natively, through the runner's own exit). The VM's lowercase builtins (`exit`, `env`, `clock`,
+`now`, `sleep`, `file_*`) stay beside them for older scripts.
+
+**Not verified:** the Windows branches (`Sleep`, `_putenv_s`, `_environ`) were not compiled here (no MinGW in this
+machine) or run on Windows.
+
+**Tests.** `both/agree/lib_os_process` (SleepMs, SetEnv, Env, EnvList, UnsetEnv, MonotonicNs, UnixTimeNs, Args, Exit
+ending the program); `both/agree/lib_fs_os` (the files).
+
+**Written from, and IP.** Written from our own `okay/os.okay` and the POSIX and Microsoft C runtime documentation of
+nanosleep, setenv, unsetenv, environ and _putenv_s. **Possible IP conflicts:** none found.
+
+## 220. One library surface, fifth step: the native format marks in a script's interpolation (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-37 (work order step 9). The native compiler reads a hole's marks as our own short set,
+in this order: `x`/`X`, `+`, `0`, a width, `.N` (design note on round E5; ModuleParser.cpp `ReadFormatMarks`). A
+script turned every spec into `format("{0:spec}")`, whose spec is the other mini-language: `{u:X4}` was not a spec
+there (the number as it is), `{-1:x}` gave `-1` and not the bits, and text with a width went to the left (`ab    `)
+where natively it goes to the right (`    ab`). Probe: 20 holes, 6 gave other text.
+
+**What changed.** In the typed number model (`okayscript script`), a hole whose marks are written in the native set
+calls `__marks(value, "marks")` (`detail::FormatHoleMarks`, Text.hpp), which writes them as okay.text's AppendHex,
+AppendLongMarked, AppendUnsignedMarked, AppendDoubleMarked and PadStart do: hex is the bits at the value's own width
+(an int literal 32 bits), filled with zeros to the width; `+` on numbers that are not negative (every unsigned, not
+-0.0 or nan); `0` zeros after the sign (none for nan and inf); a width counts UTF-8 characters and puts spaces before
+anything else; `.N` rounds from the exact binary value. A mark the value's type does not take stops the script with
+OS2152 when the hole is written (natively when it compiles; both name the line). A spec outside the native set
+(`.2f`, `>8`) is still `format`'s, so older scripts and `format("{0:6}")` are unchanged; the engine's VM is unchanged.
+
+**Tests.** `both/agree/interp_marks_typed` (hex of every width and sign, `+`, `0`, widths of numbers, text, bool and
+UTF-8 text, `.N`, nan, -0.0, a float32's shortest digits); `both/refuse/interp_hex_double`, `interp_plus_text`.
+
+**Written from, and IP.** Our own native marks (ModuleParser.cpp, okay/text.okay) and C's printf `%.*f` documentation.
+**Possible IP conflicts:** none found.
+
+## 221. One library surface, sixth step: okay.text's string appends in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-41 (work order step 9). Natively a `string` is built with its appends (`s.AppendI64(v)`,
+`AppendU64`, `AppendHex`, `AppendFixed` ...); a script refused every one ("'AppendI64' isn't a method of s"), and also
+`Length()` and `Slice(from, to)`, so a program that builds text could not run as a script.
+
+**What changed.** In the typed number model, a statement `s.M(args)` on a `string` (a name, a dotted field, a `ref`
+parameter or a List item, whose type the reader knows) with M one of Append, Push, PushByte, AppendI64, AppendU64,
+AppendF64, AppendF32, AppendHex, AppendFixed or Reserve is read as `s += __text_piece("M", args)`; `s.Clear()` as
+`s = ""`. Each argument is checked while reading where its type is known (`s.AppendI64(2.5)`: OS2002) and converted
+to the parameter's type when it runs (`s.AppendU64(-1)`: "-1 does not fit in unsigned long"), as a call of the
+script's own function is. `detail::AppendedText` (Text.hpp) gives the text each adds, as okay.text writes it: the bits of a whole number
+(so `AppendU64` of the largest unsigned long and `AppendI64` of the smallest long are right), the shortest digits of a
+double or a float (`Value::FormatReal`), hex filled with zeros to `digits`, `AppendFixed` through `DecimalsText` (also what
+the `.N` mark uses now, design note 220). `Length()` gives the bytes as an `unsigned long`; `Slice` stops with the
+native messages when the range is outside the text or starts or ends inside a character.
+
+**Not done.** The marked appends, `PadStart`, `AppendGeneral`, `AppendBytes`, `AppendUtf16` (programs only). A script's
+append copies the text (`s += x` does the same), so a long build is slower than natively.
+
+**Tests.** `both/agree/lib_text_appends` (every append, a `ref string` parameter, a field, a List item, Clear, Length,
+Slice); `both/panic/text_slice_boundary`, `text_slice_range`; `both/refuse/text_append_negative`, `text_append_double`.
+
+**Written from, and IP.** Our own okay/text.okay. **Possible IP conflicts:** none found.
+
+## 222. One library surface, seventh step: okay.text's parsing, prefix readers and UTF-8 in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-39, L-40, L-29 (work order step 9). Every public function of okay.text was looked up in
+the script VM's okay.text: 24 of them were "not in okay.text (in the script VM)", and `foreach (c in s)` over text ran
+its body no times in a script (natively it walks the characters).
+
+**What changed.** `src/StdlibModules.cpp` adds `ParseF64Status`, `ParseF32Status`, `ParseF32` (the grammar ParseF64
+reads, then the C library's strtod or strtof, which round correctly as okay.text does: status 2 where they set
+ERANGE), `ReadF64Prefix` and `ReadF32Prefix` (strtod and strtof on the start of the text; the native readers were
+checked against the C library by interop/strtod_prefix), `ReadI64Prefix` and `ReadU64Prefix` (our own reader, the
+native one's rules: white space, a sign, `0x` and `0b` where the base allows them, base 0 picks the base, status 2 when
+the number does not fit and status 1 for a bad base), `ByteRange`, `IsValidUtf8`, `Chars`, `AppendUtf16`, the ten ASCII
+character classes, `UpperChar`, `LowerChar`, `DigitOf` and `HexDigitOf`. `detail::ReadUtf8Char` (Text.hpp) reads one
+character as okay.core's Utf8Decode does (Unicode's Table 3-7; a broken sequence is one U+FFFD over its longest valid
+start, 1 to 3 bytes), and the VM's `foreach` over text in the typed number model walks the characters it gives
+(`char` values). The engine's VM is unchanged.
+
+**Tests.** `both/agree/lib_text_parse_utf8`: each function on ordinary, broken, out-of-range and empty text (overflow,
+underflow, a float's subnormal, `inf`, `nan(..)`, hex floats, `0x` and `0b` in bases 0, 10 and 16, a bad base, cut and
+overlong UTF-8, surrogates), and `foreach` over text.
+
+**Written from, and IP.** Our own okay/text.okay and okay/core.okay, the C standard's strtod, strtof and strtol, and
+Unicode's Table 3-7 (the well-formed UTF-8 byte sequences; a specification, not code). **Possible IP conflicts:** none
+found.
+
+## 223. Character-boundary slicing: `s[a..b]` of text in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-28 (work order step 9). Natively `s[a..b]`, `s[a..]` and `s[..b]` of a `string_view` are
+bytes a..b, and the program stops when the range is outside the text ("slice range out of bounds (range a..b, length
+n)") or starts or ends inside a character ("string slice not on a character boundary ..."). A script refused every
+slice ("a range is written only after `in` in a loop").
+
+**What changed.** In the typed number model the reader takes `x[a..b]`, `x[a..]` and `x[..b]` as `__text_slice(x, a,
+b)`; `detail::TextSlice` (Text.hpp) makes the two native checks, and is now also what `s.Slice`, `s.ByteRange` and
+`text.ByteRange` use (ByteRange without the character check, as natively), so the three copies of the range check are
+one. A constant range that runs backwards (`s[4..2]`) is OS2023 before the script runs, as natively.
+
+**Not done.** Slices of arrays and Lists: natively a view that shares the items, which the VM's values cannot be yet;
+the script VM refuses them with their line (`both/vm_refuses/array_range_slice`). A slice of a `string` (natively
+OS2012: take `s.AsStr()[a..b]`) is not refused, because the reader does not tell `string` from `string_view` yet.
+
+**Tests.** `both/agree/text_slices`; `both/panic/text_range_boundary`, `text_range_past`;
+`both/refuse/text_range_backwards`; `both/vm_refuses/array_range_slice`.
+
+**Written from, and IP.** Our own native slice rules (okay/core.okay, the checker). **Possible IP conflicts:** none
+found.
+
+## 224. Equality, Hashing, Ordered, Copying and Text from the fields in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-60 (found while checking L-1, print). Natively a struct that lists okay.core's interfaces
+gets their methods made from its fields (round E3, design note 67). In `okayscript script` such a struct was not read as
+a struct at all: `struct P : Text` took the engine's component-class path, its fields became top-level names, and a
+second struct with a field of the same name was "already defined".
+
+**What changed.**
+- The reader knows the five as interfaces in the typed number model (and sets that model before its first scans, so
+  `ScanUserClasses` sees them).
+- `BasicRuntime::DerivedMethod` makes Equals (every field `==`), Compare (the first field that differs; a nested struct
+  by its own Compare), Hash (h * 31 + each field's Hash, wrapping; a List's count then its items, as List.Hash; a plain
+  enum case its index) and Copy (each field copied; a List gets its own items) when the struct lists the interface and
+  does not write the method; `==`, `<` and the others use them, and so does `Sort()` of a List of structs
+  (`SortObjects`). `Text` writes `Name { field = value, .. }`, or calls the struct's own `AppendText(ref out)`.
+- Numbers, bool and char have `Hash()` (okay.hash's HashU64, HashF64, HashF32: `detail::HashU64`, `NumberOrTextHash`; the
+  text hash moved beside them).
+- A field of a struct type that has neither the interface nor the method is OS2132 at the field before the script
+  runs; printing a struct without Text is OS2150 when it is printed (natively OS2002 when compiled; the same line).
+- A struct-typed field with no value starts as that struct's zero value (before: 0, so `u.at.x = 4` was lost).
+- `Sort()` of whole numbers compares them exactly (before: as 32-bit floats, so longs past 2^24 could be misordered).
+
+**Tests.** `both/agree/derive_text`, `derive_methods`, `derive_nested`, `struct_field_zero`, `number_hash`;
+`both/refuse/derive_field_without_equality`, `print_struct_without_text`.
+
+**Not done, unverified.** The Hash of an enum case with data inside such a struct (natively EnumHash over its
+fields) was not tested; Text of a class (not a struct) keeps the VM's older text.
+
+**Written from, and IP.** Our own okay/core.okay (the interfaces' default bodies), okay/hash.okay and
+okay/collections.okay. **Possible IP conflicts:** none found.
+
+## 225. Three gaps closed: `print` of a big literal, a slice of a `string`, the Hash of an enum case with data (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-1, L-28, T-60 (work order step 9; the gaps listed in design notes 223 and 224).
+
+- **`print(2147483648)`.** Natively a whole literal given to `print` is an `int`, so one past its range is OS2003
+  ("does not fit in int"); a script printed it. The reader now refuses it the same way (`as long` writes it).
+- **`s[a..b]` of a `string`.** Natively OS2012 (a slice is of an array, a slice or a `string_view`: take
+  `s.AsStr()[a..b]` or `s.Slice(a, b)`). The reader marks a local declared `string` (kOwnedText) and refuses its slice;
+  a `string_view`, a `var` of text and a literal are sliced as before.
+- **Hash of an enum case with data** inside a struct that lists Hashing: okay.core's EnumHash, the case's index and
+  then h * 31 + each value's Hash, the same numbers as natively.
+
+**Tests.** `both/agree/print_literals`, `derive_enum_hash`; `both/refuse/print_literal_past_int`, `text_slice_of_string`.
+
+**Not done.** A `string` field or parameter sliced is not refused yet (only a local declared `string`). The reader
+takes an enum case value without a name (`Graze(double)`), which natively is OS1002.
+
+**Written from, and IP.** Our own okay/core.okay and the native checker's rules. **Possible IP conflicts:** none found.
+
+## 226. Sorting: the native introsort's order of equal items, StableSort and SortBy in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-55 (work order step 9). Natively `Sort`, `SortBy` and `PartialSort` of everything are
+okay.collections' introsort, which is not stable: items equal by the order end in places the algorithm decides.
+`okayscript script` sorted with the C++ library (std::sort, std::stable_sort), so equal items could end elsewhere, and
+it had no `SortBy`, `StableSort` or `StableSortBy` on a List.
+
+**What changed.** `detail::IntroSort` (Support.hpp) takes the native steps exactly (median of three to the front,
+Hoare's split, insertion sort of 16 or fewer, heapsort past 2 * log2(n) levels), and is what `SortBy`, `PartialSort`
+of everything and `Sort` of a List of structs use. `StableSort` and `StableSortBy` are a stable sort: with equal items
+kept in order there is one answer, so any stable sort gives the native merge sort's.
+
+**Tests.** `both/agree/lib_sorting_ties` (200 numbers by a key with many ties, PartialSortBy of everything, a struct
+whose Compare looks at one field of two).
+
+**Written from, and IP.** Our own okay/collections.okay (SortItems, a textbook introsort). **Possible IP conflicts:**
+none found.
+
+## 227. The two gaps left by design note 225: a `string` field or parameter sliced, an enum value without a name (2026-12-12)
+
+- **`p.name[a..b]` and `s[a..b]` of a `string` parameter** are OS2012 in `okayscript script` as natively: the reader
+  marks a field declared `string` (KnownTy.owned) and a parameter declared `string` (kOwnedText), as design note 225
+  did for locals.
+- **`Graze(double)`**, an enum case value with a type and no name, is OS1002 ("expected a name for the case's value")
+  on both sides; the reader's enum scan took it.
+
+**Tests.** `both/refuse/text_slice_of_string_field`, `text_slice_of_string_param`, `enum_case_value_without_name`.
+
+**Written from, and IP.** The native parser's and checker's rules. **Possible IP conflicts:** none found.
+
+## 228. okay.base64 in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-93 (work order step 9). Both sides had Base64 under different names: programs
+`okay.base64` (design note 120; strict decoders), scripts the lenient `base64_encode`/`base64_decode` builtins, and
+`import okay.base64` was "not in the script VM".
+
+**What changed.** `okayscript script` has `import okay.base64` with `STANDARD`, `URL`, `Value`, `Chars`,
+`EncodedLength`, `DecodedLimit`, `EncodeText(bytes, alphabet, pad)` and `DecodeText(text, ref out, alphabet, pad)`
+with the native strict rules (padded: a length that is a multiple of 4 and at most two '=' at the very end; unpadded:
+no '=', not 1 more than a multiple of 4, the unused bits zero; `out` unchanged when false). The VM's one Base64
+encoder (`detail::Base64Encode`) takes the alphabet and padding now instead of a second copy; the strict decoder is
+`detail::Base64DecodeStrict` beside the lenient one the old builtins keep. okay.text's HexEncode, HexDecode,
+PercentEncode and PercentDecode already agreed.
+
+**Not done.** The slice functions (`Encode`, `DecodeLenient`, `DecodePadded`, `DecodeUnpadded` into a caller's byte
+array) are programs only.
+
+**Tests.** `both/agree/lib_base64_encodings` (RFC 4648's test vectors, both alphabets, with and without padding, bad
+lengths, stray characters, nonzero unused bits, hex and percent decoding of broken text). The VM test of the module list
+in a refusal now names okay.base64.
+
+**Written from, and IP.** RFC 4648 and our own okay/base64.okay. **Possible IP conflicts:** none found.
+
+## 229. okay.random's last functions in scripts, arrays lent to Shuffle, arrays of two-word types (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-94 (work order step 9). Every okay.random function was run on both sides with one seed.
+Found and fixed:
+- `ForkNamedBytes` and `ShuffleI32` were not in the script VM; both are there now (ForkNamed and ForkNamedBytes share
+  one FNV-1a).
+- `r.ShuffleList(ref xs)` was refused in a script (the `ref` mark reached the library function, which gave no `ref`
+  result back); it now shuffles the List.
+- `r.Shuffle(a)` of a fixed array (`long[8] a`) shuffled a copy in a script: the array is now lent, as to a slice
+  parameter of the script's own functions (design note 212).
+- A declaration of an array of a two-word number type (`unsigned char[] b = [..]`, `unsigned long[2] v`) was read as a
+  number in a script ("'b' is an int, so it can't hold a list"): DeclKindAhead now reads it as an array, as `long[]`.
+
+**Tests.** `both/agree/lib_random_all` (every Rng function after one seed), `array_two_word_types`.
+
+**Written from, and IP.** Our own okay/random.okay and okay/hash.okay. **Possible IP conflicts:** none found.
+
+## 230. okay.math's last functions in scripts; the bit operations row (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-45, L-43 (work order step 9). Every public function of okay.math was looked up in the
+script VM: `MinOrFirst`, `MaxOrFirst`, `CheckedAdd`, `CheckedSub`, `CheckedMul`, `CheckedDiv`, `SaturatingAdd`,
+`SaturatingSub`, `SaturatingMul` were missing; they are in `okayscript script` now, with T the arguments' type: the
+checked ones give a `T?` (None when the result does not fit T, the divisor is 0, or the smallest signed value is
+divided by -1), the saturating ones the nearest end (a sum or difference by the sign of the second argument, a product
+by whether the signs differ, as okay.math). Our own overflow tests: exact for 64 bits without wider numbers (MSVC has no
+128-bit type), 64-bit arithmetic and the type's range for 32 bits or fewer. `MinOrFirst(NaN, 1.0)` keeps the NaN.
+
+L-43: the native language has bit operators and checked shifts and no bit library functions; both sides already agree
+on them (design note 160 and the both/ tests). The engine VM's 32-bit `bit_*`, `shl`, `shr` builtins have no native
+counterpart and stay for older scripts.
+
+**Not done.** `math.Narrow<To>(x)` (NarrowFrom, whose From the compiler adds) is programs only.
+
+**Tests.** `both/agree/lib_math_checked` (every function at the ends of long, int, unsigned char, unsigned long and
+short).
+
+**Written from, and IP.** Our own okay/math.okay. **Possible IP conflicts:** none found.
+
+**L-46 checked too (no change).** The transcendental functions were run on both sides for ten doubles and five floats
+(special values, 1e-300, 1e300, past exp's range): every value agrees except `math.Sin(2.5)`, which is 1 ulp apart
+(natively 0.5984721441039564 from okay.math's own Sin, in the script 0.5984721441039565 from the C library the VM
+calls). A bit-for-bit match needs the VM to run okay.math's own algorithms; listed on L-46, not done.
+
+## 231. Queries in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-60 (work order step 9). `okayscript script` had none of the native query steps
+(`xs.Keep(..)` was "'Keep' isn't a method"), `foreach (i, x in xs.Indexed())` was a parse error, and `(0..5)` and
+`Iterate` could not start a query.
+
+**What changed.** `detail/Query.ipp` (new) runs a query in the script VM: a view step (Keep, Convert, Indexed, First,
+After, Reversed, Paired) gives a view, a map naming the source and the steps; a result step (Total, Combine, CountOf
+and Count, Any, All, FindFirst and Find, IndexOf, Smallest, Largest, SmallestBy, LargestBy, ToList, Sorted, SortedBy,
+Unique, Grouped, Joined) or a foreach walks it with a cursor that takes one item at a time through every step before
+reading the next. So the lambdas run in the native order and as often (First and the results that stop at a match stop
+reading; `xs.Convert(Loud).First(2).Total()` calls Loud three times on both sides). The sources are a List or array,
+text (its characters), a Map (a key and a value), a struct with Next() (walked on a copy, as natively), `(a..b)` and
+`Iterate(start, step)`. A lambda gets the item's values one each, or one tuple when it takes one; another count is
+OS2164. Results take the native types: counts and indexes `unsigned long`, FindFirst, Smallest and the rest a `T?`,
+Total the item type's zero plus the items. `foreach (a, b in x)` (a Map, or a query of two values or more per turn)
+unpacks each turn's tuple; a different count is OS2163. Only the typed number model has queries (the engine's VM keeps
+its own Where/Select).
+
+The reader refuses, as natively: a lambda of statements in a query step (OS2164), a view left at the end of an
+expression when its source is known (a List or Map variable, text, a range, Iterate, another step; OS2165), and
+`(a..b)` not followed by a query step (OS2161). The runtime refuses `Reversed()` after another step and a result of
+`Iterate` with no end (OS2165), and a step given the wrong count of arguments (OS2005).
+
+**Not done.** In a script a Map's key is text and a Map is walked in the order of that text (the VM Map, L-53), so an
+unsorted result over a Map can differ; a view kept in a variable whose source the reader does not know (a struct
+array, a call's result) is refused only when it is used. `Unique` compares item by item (natively a hash map).
+
+**Tests.** `both/agree/lib_queries` (every step, every source, the order the lambdas run in, empty Lists, -0.0);
+`both/refuse/query_view_kept`, `query_lambda_arity`, `query_map_lambda_arity`, `query_lambda_statements`,
+`query_reversed_not_first`, `query_foreach_names`, `query_range_kept`, `query_iterate_endless`,
+`query_step_arguments`.
+
+**Written from, and IP.** The native compiler's query rules (native/src/Check.cpp, round E6). **Possible IP
+conflicts:** none found.
+
+## 232. Events in scripts, the native form (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-65 (work order step 9). Natively an event is okay.core's `Event<F>`: `event Died(string_view
+who, int hit)`, `+=`, `-=`, `emit`, `Count()`, `Clear()`, `Subscribe(f)` (a number), `Cancel(n)`, `Unsubscribe(f)`, and
+handlers are functions or `own` lambdas. `okayscript script` read only `event Died` with no parameters ("write
+`function Died(...) -> event`" for the native form), had none of the methods, kept a top-level event's handlers in the
+runtime's own list, and read `own (n) => ..` as a parse error.
+
+**What changed.** The reader takes `event Name(T a, U b)` at the top level and in structs and classes, with OS2222 (a
+`ref` or `own` parameter) and OS2223 (a result) as natively. In the typed number model every event is one value that
+keeps its handlers and their numbers ("__subs", "__ids", "__last"; detail/Runtime.ipp's EventAdd, EventDrop,
+EventUnsubscribe), a top-level one too; `emit` with another count of arguments is OS2221. Count, Clear, Subscribe,
+Cancel and Unsubscribe are BasicRuntime::EventMethod, with okay.core's rules: numbers count from 1 per event, Cancel
+and Unsubscribe say whether one was there, `-=` and Unsubscribe take the most recently added equal handler, a handler
+removed while an emit runs is blanked and erased when the outermost emit ends. `own (..) => ..` makes a lambda whose
+closure boxes are copied when it is made (BasicRuntime::OwnedEnv), so a later change to a name it uses is not seen
+and its own changes stay in it, as natively.
+
+**Not done.** A handler's type checked against the event's (OS2002), the borrowing rule (OS2064), OS2224, and OS2112
+(a top-level variable used in a function, missing in scripts for every variable); `own` does not copy the top level's
+globals (the VM keeps them by name) and does not move a List (natively OS2059 after it).
+
+**Tests.** `both/agree/events_methods`, `events_own_handlers`; `both/refuse/event_emit_count`, `event_result`,
+`event_ref_param`, `event_emit_not_event`, `event_emit_no_call`. `run/events_basic` and `run/events_order` now give the
+native output under `okayscript script` too (checked by hand, not in a harness).
+
+**Written from, and IP.** Our own okay/core.okay Event and the native checker's event rules. **Possible IP
+conflicts:** none found.
+
+## 233. okay.async in scripts; an import before a type declaration (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-77 (work order step 9). The native async tests were run under `okayscript script`:
+`run/async_basic` and `async_tasks` already agreed; `async_errors` stopped at "call to undefined function
+'async.Delay'"; `async_files`, `async_net`, `async_process` are module files (programs only); `async_values` needs
+okay.sync (not in scripts).
+
+**What changed.**
+- `import okay.async` is a library module in `okayscript script` (StdlibModules.cpp InstallAsync): `Delay(ms)` is the
+  VM's delay task, `Offload()` a task that ends at once (one thread: no blocking pool to move to). The engine's VM
+  keeps its built-in `import okay.async` (nothing to load).
+- `await F(x) catch v` catches the awaited task's error, as natively; the VM had put the `catch` on the call, which
+  gives a task and never fails.
+- An `import okay.x` line followed by an enum, struct or class declaration was dropped: the reader took its words for
+  the declaration's modifiers (`import okay.math` + `struct P` read as `import okay.math struct P`), so `math.Abs`
+  was "undefined". Modifiers are now only the words on the declaration's own line.
+
+**Not done.** okay.async's file tasks, okay.sync, a worker pool (scripts run tasks on one thread, so output that
+depends on two tasks' timing can differ where timers are close), and refusing `await` at the top level (OS2202
+natively): the engine's scripts, the CLI cases and examples use it, so that is a separate migration.
+
+**Tests.** `both/agree/async_library` (Delay, Offload, Done, Wait, `await .. catch`, `try await`, typed errors through
+tasks, an import before an enum); `both/refuse/async_delay_arguments`.
+
+**Written from, and IP.** Our own okay/async.okay and the native checker's async rules. **Possible IP conflicts:**
+none found.
+
+## 234. Typed errors in scripts: `from` cases, one clause takes its own errors only (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-101 (work order step 9). The 21 native `run/err_*` programs (all but `err_thread`) were run
+under `okayscript script` with their `module` line taken out: 7 already gave the native output.
+
+**What changed.**
+- A case that takes another error, `Low(from Small s)`, had the type "from Small" in the script VM, so `throw
+  Wrapped.Low(e)` stopped with "expected from Small, found Small". The reader now takes the word after `from` as the
+  type (`err_several_catches` now agrees).
+- `catch (E e)` with one clause took every error in the script VM, the VM's own too (a call too deep, an unknown
+  function), and a `match` over E then failed with "no arm takes the value". In the typed model one clause of an enum of
+  the file now goes the way several do (design note 211): it takes E's errors only, and anything else goes on; an
+  error of the VM itself goes on as it was, with its own message and line (`__rethrow_error`).
+- `try F(x)` where F throws E, in code that throws W with a case `Case(from E e)`, passed E on unchanged in the
+  script VM (the wiki said "not in the script VM"). The reader now marks that call (CatchExpr with fromEnum and
+  fromCase), and the compiler wraps it: an E becomes W.Case(e) and is thrown on (`__error_from`); any other error
+  goes on as it was.
+
+**Not done (listed on L-101).** Recursion past the VM's 200 calls (`err_recursion` recurses 2,000 deep), `Box`, `ref`
+results, `okay.mem`, errors through generic functions and interfaces (`err_generic`, `err_interface`), the order of
+`defer` cleanups when an error passes (`err_cleanup`), OS2094 ("nothing in this `try` can fail with E"), `throw` as a
+value (`err_from`), a function type with `throws` (`err_func_value`), and `c < '0'` of an unsigned char
+(`err_catch_return`).
+
+**Tests.** `both/agree/err_from_clauses` (also `try F()` turned into the `from` case); `both/refuse/err_try_block_other_type` (OS2092 on both sides, already in
+the VM); a VM test in `test_errors.cpp` (a VM error passes a typed `catch`).
+
+**Written from, and IP.** The native checker's typed-error rules. **Possible IP conflicts:** none found.
+
+## 235. okay.math's own code in the script VM; the build change (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-46 (approved by the coordinator; branch `local/okayscript-vm-math`). Design note 230 found
+`math.Sin(2.5)` 1 ulp apart: the script VM worked the transcendental functions out with the C library in long double
+and rounded once, and okay.math has its own algorithms. A bit-for-bit match needs the VM to run okay.math's code.
+
+**What changed.**
+- `okayscript/src/MathKernels.okay` (new): one `export "C"` function per transcendental function and width
+  (`okay_vm_math_Sin_d(double)`, `okay_vm_math_Sin_f(float)`, ... 27 functions, 54 exports), each only calling
+  okay.math: no algorithm is written in C++. Compiled with `okayscript build --emit obj --release` (the object has its
+  own runtime inside, with no global name but the 54; COFF for windows-x64).
+- `okayscript/src/MathKernels.cpp` (new): `LinkedMathKernels()`, the table of their addresses; compiled with
+  `OKAYSCRIPT_NO_MATH_KERNELS` it returns nothing, with `OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE` the C library's. `StdlibModules.cpp`'s okay.math calls the table for Exp, Exp2, Log,
+  Log2, Log10, Sin, Cos, Tan, Asin, Acos, Atan, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh, Cbrt, Expm1, Log1p, Erf, Erfc,
+  Gamma, LogGamma, Pow, Atan2 and Hypot (a float argument runs okay.math's float version, not the double one
+  rounded); with no table those stop the script with "okay.math's compiled code is not linked into this okayscript (a
+  bootstrap build ...)", never the C library's answer (only the bootstrap compiler inside build.sh has no table). The
+  exact functions (Sqrt, Floor, Ceil, Trunc, Round,
+  RoundEven, Fmod, CopySign, NextAfter, Fma, Ldexp) stay on <cmath>: IEEE 754 rounds them correctly, so both agree.
+  The X-macro list of the functions is in `src/StdlibShared.hpp`, once.
+
+**The build change.**
+- `okayscript/native/build.sh`: the compiler writes the object, so it is built in two steps. A bootstrap okayscript is
+  linked with MathKernels.cpp compiled under `OKAYSCRIPT_NO_MATH_KERNELS`, writes `obj/okayscript_math_kernels.o`, and
+  is deleted; the real okayscript is linked with the object. This runs again only when the object is older than
+  MathKernels.okay, okay/*.okay or the compiler's sources. `--windows` writes a COFF object with a host okayscript:
+  `OKAYSCRIPT_HOST` if given, else one built first with the host's g++ (`HOST_CXX`) in `<out>/host`.
+- CMake (`cmake/OkayScriptSystems.cmake`, `okay_okayscript_math_kernels`): the host native compiler the engine's
+  OkayScript systems already build writes the object for the build's target (linux-x64, linux-arm64, windows-x64 with
+  MinGW), and every program that links okayscript_lang links it. Where OkayScript cannot write objects (MSVC, macOS, the
+  web, or `-DOKAY_OKAYSCRIPT_SYSTEMS=OFF`) okayscript_lang is built with `OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE`: the
+  table is the C library's functions as before (long double, rounded once; they can be 1 ulp from okay.math), so the
+  engine's and players' scripts run there, and configure says "okay.math in scripts: the C library (..); math.Sin and
+  the like can differ from a compiled program's by 1 ulp in this build". A configure check stops when okayscript_lang
+  has neither the object nor that define, or has the bootstrap's define.
+- CI: the jobs that run `build.sh --windows` with a linux okayscript already made pass it as `OKAYSCRIPT_HOST`
+  (dev-build.yml: CMake's `build-win/okayscript-native/okayscript`; okaycodegen-run.yml: the native build of the same
+  job; scripts/build-windows-dist.sh: CMake's host compiler). The windows object is named
+  `okayscript_math_kernels_windows.o`, so it is never taken for the host's ELF one in a shared output folder.
+
+**Build time.** native build.sh: about 3.5 s more when the object is made again (one more link of the compiler and
+1 s to compile the object), nothing when it is not; `--windows` from a clean folder (JOBS=2, 4 cores, load about 2.5): 177 s with
+`OKAYSCRIPT_HOST` (the object about 1 s of it), 347 s without (a host compiler built first, about 170 s).
+CMake: about 1 s for the object after the host compiler, which the engine's systems build anyway.
+
+**Speed.** One call of okay.math's Sin from C++ is about 10 ns here, where the long double C library call the VM made
+was about 120 ns; a script loop of a million `math.Sin` calls takes the same time as one of `math.Floor` (about 1.07
+s, the interpreter's own work).
+
+**Tests.** `both/agree/math_hard_inputs` (Sin, Cos, Tan, Exp, Log, Atan, Sinh, Cbrt, Pow, Atan2 at 2.5 and 7 more
+inputs, double and float). Checked by hand: the bootstrap build's message; the CMake-built CLI (Linux) gives the same
+bits as the native one; the MinGW CMake build and `build.sh --windows` link the object (not run: no Windows here).
+
+**Written from, and IP.** Our own okay/math.okay. **Possible IP conflicts:** none found.
+
+## 236. `dynamic` and ParseJson in the script VM; the walk order of a plain Map (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-88 (work order step 9). Natively `dynamic` is okay.dynamic's struct (null, bool, long,
+double, string, list, or a map that keeps its keys in the order they were added), and the checker turns the language's
+forms on it into calls of that module (design note 62). `okayscript script` had none of it: `dynamic d = 5` was a plain
+number, `print(d)` of a string had no quotes, there were no methods, no `ParseJson`, `DescribeJsonError` or `JsonError`,
+and the engine's `from_json` reads leniently (`from_json("[1, 2")` is `[1, 2]`).
+
+**What changed.**
+- A dynamic in the VM is a box, a map {"__dynamic": kind, "v": what it holds} (a list holds its items' boxes; a map holds
+  each key's box and "keys", the keys in the order they were added). `include/okayscript/Dynamic.hpp` and
+  `src/Dynamic.cpp` have every rule and message of okay/dynamic.okay: `From` (a value where a dynamic is wanted; a char,
+  a struct or an enum is OS2002), `as` (AsBool, AsLong, AsWholeIn with the type's range, AsDouble, AsString; OS2016 for
+  another type), `d[i]` and `d["key"]` (a read panics for a missing key or an index out of range, a write adds a key),
+  the operators (two longs give a long with the language's long arithmetic and panics, a double on either side a
+  double, `+` joins two strings, `==` and the order compare a long and a double exactly; a plain value beside a dynamic
+  becomes one first; `&` and the other bit operators are OS2012), unary `-`, `foreach (v in d)` and `foreach (i, v in d)`,
+  every method of the struct, `print(d)` and `ToJson` as JSON, and the builtins `ParseJson`, `DescribeJsonError`,
+  `DynamicList`, `DynamicMap`, `dynamic()`, `PrintDynamic` and the `From` functions (builtins, so a file's own function
+  of the same name comes first, as natively).
+- The reader marks a `dynamic` declaration, parameter, field and `-> dynamic` result with the item byte kDynamicValue
+  (0xC0, the optional bit and the list bit, which no other type gives): its value goes through `__dynamic(v)`, and
+  `dynamic d` with no value is null. Bytecode format 1.9 reads that byte.
+- `d["a"]["b"] = v` and `d["a"] += 1`: the `[ ]` reads on the way to the place are the place's own (the Index
+  instruction's `a` is 1 there), so a missing key is added as null and a null becomes a map, as natively AtKey does.
+- A file that uses `dynamic` or one of okay.dynamic's names gets okay.dynamic's two enums, `DynamicKind` and `JsonError`
+  (`Invalid(long line, long column, string_view reason)`), read after its last line (Parser.cpp,
+  AddDynamicDeclarations), so `DynamicKind.Long`, `catch (JsonError e)` and `match` on the case work; a file that
+  declares one itself keeps its own. `ParseJson` is known to throw JsonError, so a call of it with neither `try` nor
+  `catch` is OS2090 in a script too.
+- ParseJson reads with okay.json Reader's steps: the same white space, number, string, escape, surrogate-pair and UTF-8
+  checks (Unicode table 3-7), nesting up to 512, a key once per object, and the same place for each mistake (line, and
+  a column counted in UTF-8 lead bytes) and the same words. A whole number that fits a long is a long, -0 the double
+  -0.0, anything else the nearest double (the C library's strtod, correctly rounded; a number past the doubles is "too
+  large for a double").
+
+**The walk order of a plain Map.** A dynamic map keeps its keys in the order they were added on both sides now. A plain
+`Map<K, V>` does not: natively it walks its slots (okay.collections' open addressing: the key's Hash, linear probing,
+growing at three quarters, removed markers), so `apple, pear, fig` can come out as `pear, apple, fig`; the VM's Map is a
+sorted tree and walks its keys in order. The same order in scripts would need the VM's Map to be that table written a
+second time in C++ (the same probing, growth and removal steps, and every key type's Hash, kept in step with
+collections.okay by hand), which rule 19c's one-copy rule is against, and okay.collections' order is not one a program
+should depend on (it changes with the table's size). So it is a documented difference (L-53): a program that prints a
+Map's keys sorts them first, or uses a dynamic map, or SortedMap natively.
+
+**Speed.** The checks are on paths that already test the value's kind: the binary operators look for a dynamic only
+after the number paths failed, a method call and `x[i]` only after the class-instance test, `as` only for a map, and a
+box is found by its first key without copying the map's shared pointer (`Value::MapPtr`, one length compare for any
+other map). Measured against a build of the commit before (five to eight runs each, a million turns of one loop):
+class method calls 0.99 s both, `as` casts 0.61 s both, list reads 0.39 s both, `Map<string, long>` reads 0.369 s
+before and 0.373 s after (about 1%, the length compare of the first key). The native compiler is not changed, so the
+benchmark check does not move.
+
+**Not done.** The ownership rules of a dynamic in scripts (OS2006 and OS2057 for a dynamic changed or moved inside its
+own `foreach`, OS2058 for an item moved out); `"a" < d` (a plain value on the left of an order comparison) runs in a
+script and is OS2012 natively; a `List<dynamic>`'s items are not made dynamic in a script (`xs.Push("a")` keeps plain
+text). `run/dynamic_json_big` gives the native output but takes about 30 s in the script VM, most of it in building
+its 1.3 MB text with `Append` (the VM copies the text on each append; not new here).
+
+**Tests.** `both/agree/dynamic_values`, `dynamic_json`; `both/panic/dynamic_wrong_kind`, `dynamic_missing_key`,
+`dynamic_add_kinds`; `both/refuse/dynamic_from_struct`, `dynamic_parse_ignored`, `dynamic_as_char`. Checked by hand:
+the native `run/dynamic_basic`, `dynamic_ops`, `dynamic_json`, `dynamic_json_big` and the 9 `panic/dynamic_*` give the
+native output under `okayscript script` (with their `module` line and `LiveBlocks` lines taken out).
+
+**Written from, and IP.** Our own okay/dynamic.okay and okay/json.okay, and RFC 8259 (JSON text) and the Unicode
+standard's table 3-7 (well-formed UTF-8). **Possible IP conflicts:** none found.
+
+## 237. Events' handlers checked in scripts; a function cannot use a top-level variable in `okayscript script` (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-65, S-79, M-38, U-9 (work order step 9; design note 232 left these out). Natively a handler
+is a value of the event's function type, an event keeps it longer than the code that subscribes it, and a program file's
+top-level variables are its generated `main`'s locals, so no function sees them (OS2112). `okayscript script` ran all
+of these: `Tick += Show` with `Show(string_view s)` failed only when the event was raised, a lambda that changed a
+top-level variable was kept, `emit Make().Opened(1)` raised the event of a copy, and functions read and changed the
+top level's variables as globals.
+
+**What changed (Parser.cpp, while the file is read; only in the typed number model).**
+- Before the file is read, each event's parameter types (top-level and in a struct or class) and each top-level
+  function's type are spelled as written (`(int, string_view) => void`; ScanEventTypes). At `E += f` with a known event,
+  a function of the file of another type is OS2002 with the native words ("expected (int) => void, found (string_view)
+  => void"; a function with a result is another type too). A field's event is found through the type the reader knows
+  of its object.
+- A lambda records the variables of the code around it that it reads or changes (NoteRead, NoteBorrow; a `const` is
+  no variable). Given to an event's `+=` without `own`, a lambda that borrows one is OS2064 with the native words.
+- An event named through a call or an item (`emit Make().Opened(1)`, `doors[0].Opened += f`) is OS2224.
+- A function (or a lambda in one) that reads or changes a variable of the top-level code is OS2112, the earliest such
+  use in the file, as natively. A file an `import "file.okay"` loads is not a program's top level: its variables stay
+  its functions' (natively a module's variables), so Import marks its parse (ParsingImportedModule). This settles
+  design note 191's question for `okayscript script` only; the engine's rules keep globals, which game scripts use.
+- `tests/okayscript_cli/async_events.okay` used top-level variables in functions: its handlers are now top-level
+  lambdas (and its top level waits with `t.Wait()`, design note 238); its output is unchanged.
+
+**Not checked in scripts yet.** A typed lambda's parameter types against the event's; a borrowing lambda held in a
+variable and then subscribed (natively OS2064 too); a method as a handler.
+
+**Speed.** Reading only: one pass over the tokens for the event and function types, and a scope walk per name a lambda
+reads. Running is unchanged.
+
+**Tests.** `both/refuse/event_handler_type`, `event_handler_result`, `event_borrowing_handler`, `event_emit_call_place`,
+`event_subscribe_item_place`, `toplevel_variable_in_function`, `toplevel_event_in_function`; `both/agree/
+event_handlers_checked` (a function of the event's type, a field's event, an `own` lambda, a lambda that uses only its own
+names and a constant). The CLI cases (`tests/okayscript_cli`, run with the native build's okayscript) fail the same 6 as
+before the change and no more.
+
+**Written from, and IP.** The native checker's event and top-level rules (okayscript/native/src/Check.cpp). **Possible IP
+conflicts:** none found.
+
+## 238. `await` only inside an async function in `okayscript script`; the scripts that used it at the top level (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-77 (design note 233 left it as a migration of its own). Natively `await` stands only
+inside an `async function` (OS2202): the top level and a plain function wait with `t.Wait()`, which runs the tasks (in
+a script, on its one thread) until t ends. The script VM took `await t` at a script's top level too, and the CLI case
+`tests/okayscript_cli/async_events.okay`, the example `examples/okayscript_async/async_events_script.okay` and three
+wiki examples used it.
+
+**What changed.**
+- Parser.cpp ParseAwait: in the typed number model (`okayscript script`), `await` outside an async function (the top
+  level, a plain function, a lambda) is OS2202 with the native words. The engine's rules keep `await` at a game script's
+  top level and the older message in a plain function (the engine refuses a top-level wait for a delay on its own,
+  design note 74).
+- Migrated to `t.Wait()`: `tests/okayscript_cli/async_events.okay` (with design note 237's change), `await_not_task.okay`
+  (its `await` is now inside an async function; the recorded VM output in `okayscript/tests/vm_expected.txt` names line
+  4), `examples/okayscript_async/async_events_script.okay` (the same output), and the wiki's Scripts-and-Programs,
+  Multithreading-and-Async and Working-Code-Examples (the game script's functions also take the spawner as a parameter,
+  since a function cannot use a top-level variable, design note 237). `await_plain_function.err` has the native message.
+
+**Speed.** Reading only.
+
+**Tests.** `both/refuse/await_top_level`, `await_in_lambda`; `both/agree/await_top_level_wait`; the CLI cases above.
+
+**Written from, and IP.** The native checker's async rules. **Possible IP conflicts:** none found.
+
+## 239. okay.sync's Atomic in scripts; `t.Wait()` inside a task (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-77, Q-8 (the last part of design note 233's list). `run/async_values` stopped in
+`okayscript script` at `import okay.sync`, and after it at `Inner().Wait()` inside an async function ("a task cannot
+wait for another with wait()"); natively a worker that waits sleeps while another worker runs the tasks.
+
+**What changed.**
+- `import okay.sync` is a library module in scripts (StdlibModules.cpp InstallSync): `sync.Order` (its five cases),
+  `sync.Fence(order)` and `sync.Atomic<T>(v)` with Load, Store, Exchange, CompareExchange, Add, Sub, And, Or and Xor,
+  okay.sync's answers: each gives the value from before, Add and Sub wrap in T's width (as the processor's add does),
+  CompareExchange stores only when it saw the value expected, a load that would release and a store that would acquire
+  panic with okay.sync's words. A script has one thread, so an Atomic is a plain value and the orders change nothing
+  else. The type written (`Atomic<long>`) converts the starting value.
+- An order written as a constant that the operation cannot take (`n.Load(sync.Order.Release)`) is OS2086 while reading,
+  with the native words (Parser.cpp CheckAtomicOrder).
+- `t.Wait()` inside a task (typed number model only) runs the other tasks until t ends: the running task is not in the
+  ready queue, so it is never stepped inside itself, and a wait for a task that waits for this one ends with "this task
+  can never end". The engine's rules still refuse it (a game frame must not run tasks inside a task).
+
+**Not done.** Mutex, Guard, Channel, Condition, Once, WaitGroup, Semaphore, Barrier, RwLock, Topic and Select: they
+exist to share between threads, which scripts do not have; `import okay.sync` gives only the names above. A type
+argument of two words (`Atomic<unsigned char>`) is not read by the script reader.
+
+**Tests.** `both/agree/sync_atomics`; `both/refuse/sync_atomic_load_release`; `run/async_values` gives the native output
+under `okayscript script` (checked by hand).
+
+**Written from, and IP.** Our own okay/sync.okay. **Possible IP conflicts:** none found.
+
+## 240. Work order step 10 checked again; okay.math's overflow tests, MinValue, MaxValue and Narrow in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` work order step 10 (library gaps), T-13, T-14, M-22, Q-17, L-76. Step 10's state said "Left:
+channel select, Semaphore/Barrier, dates, Base64/hex/URL and CRC in `okay.*`, HTTP client". Each was looked up in the
+library and its tests: `sync.Select` (`run/thread_channel_select`), Semaphore and Barrier (`run/thread_semaphore_barrier`),
+`okay.time` with time zones (L-11, L-12), `okay.base64`, okay.text's hex and percent-encoding, `okay.checksum` (L-93,
+L-97), compression (L-96) and `okay.http` (L-84) are all there, so the step is done natively; its row now says so. Q-17
+still said "Missing" for Condition, Once, WaitGroup, Semaphore, Barrier and RwLock, which L-76 records as there: the
+row points at L-76 now, and L-76's "no Semaphore or Barrier" is gone.
+
+**What changed in scripts.** T-13, T-14 and M-22 still said "the VM has none"; design note 230 had put CheckedAdd ..
+CheckedDiv and SaturatingAdd .. SaturatingMul in `okayscript script`, but `math.AddOverflows`, `SubOverflows`,
+`MulOverflows`, `DivOverflows`, `MinValue<T>()`, `MaxValue<T>()` and `Narrow<To>(x)` stopped a script ("not in okay.math
+(in the script VM)"). They are in StdlibModules.cpp now: the Overflows tests are the same overflow test the Checked
+functions use (a divisor of 0 overflows, as natively), MinValue and MaxValue give the type's ends with its type, and
+Narrow gives `Has(x)` as To or None, never the low bits. The type written comes as the call's first argument.
+
+**Not done.** A script works out T from the arguments only: natively a literal argument also takes the type the result
+goes to (`long? a = math.CheckedAdd(9223372036854775807, 1)` is a long sum natively; in a script the two literals make
+it an int sum, which overflows, so both give None here, by chance), and two literals that do not fit int are OS2003
+natively and computed as int in a script (`SaturatingAdd(9223372036854775807, 5)`). A type argument of two words
+(`MaxValue<unsigned char>()`, `sync.Atomic<unsigned char>`) is not read by the script reader.
+
+**Tests.** `both/agree/math_overflow_tests` (the four tests on long and int, MinValue, MaxValue, Narrow).
+
+**Written from, and IP.** Our own okay/math.okay and the native checker's MathIntrinsic. **Possible IP conflicts:**
+none found.

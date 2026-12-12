@@ -28,6 +28,7 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [okayscript fmt](#okayscript-fmt)
 - [okayscript test](#okayscript-test)
 - [okayscript doc](#okayscript-doc)
+- [okayscript serve](#okayscript-serve)
 - [okayscript bench and okayscript repl](#okayscript-bench-and-okayscript-repl)
 - [Debugging with gdb](#debugging-with-gdb)
 - [Debugging on Windows: the PDB](#debugging-on-windows-the-pdb)
@@ -125,6 +126,8 @@ other files are found through `import` ("one source file at a time" is a usage e
 |---|---|---|
 | `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64, `.wasm` for wasm32 (its loader `.js` beside it); `.o` for `--emit obj` |
 | `--target <t>` | `linux-x64`, `linux-arm64`, `windows-x64` or `wasm32` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
+| `--no-threads` | wasm32 only: one thread and plain (not shared) memory, for hosts that refuse shared memory (Supabase's Edge Runtime); starting a thread then fails (EAGAIN) | threads on: a program that can start one gets shared memory and runs in Web Workers |
+| `--no-jspi` | wasm32 only: the module waits (sleeps, sockets, TLS, crypto, name lookup) without JSPI, by stopping and going on by itself (the loader drives it); for hosts without WebAssembly.Suspending (Supabase's Edge Runtime); somewhat bigger (a web server example: 1.15 times) | JSPI where the host has it, else calls that wait cannot wait |
 | `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines and moves loop-invariant code | off (a debug build) |
 | `-O` (also `--optimize`) | the full optimizer (inlining, loop-invariant code motion), as `--release`, but integer overflow still panics: a debug build's checks with release speed elsewhere | off |
 | `--no-opt` | skip the optimizer (every pass); wins over `-O` and `--release`'s optimizing | off |
@@ -236,7 +239,7 @@ word of the language, gives `program`). The program's `main` is always the symbo
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
 simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
-642 of the 674 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
+709 of the 748 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
 per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |
@@ -284,8 +287,18 @@ The program's `export "C"` functions are the module's exports, which JavaScript 
 JavaScript functions the page gives in `imports`. Whole numbers of 32 bits or fewer, `bool`, `char`, plain enums and
 pointers are JavaScript numbers, `long` and `unsigned long` are BigInts, `float` and `double` are numbers, and a
 `string_view` is a JavaScript string (the loader copies one from JavaScript into the program's heap for the call; an
-export's `string_view` result must point at text that stays, such as a literal). Anything else is refused with OS2264,
-and so is a JavaScript function that gives back a `string_view`. Calling an `extern "C"` function needs an
+export's `string_view` result must point at text that stays, such as a literal). A slice of numbers (`int[]`,
+`const unsigned char[]`, `double[]`, and every whole-number and floating type) is a typed array of the same kind
+(`Int32Array`, `Uint8Array`, `Float64Array`, `BigInt64Array` for `long[]` ...): an export takes a typed array or a plain
+array, which the loader copies into the program's heap for the call, and a typed array gets the program's changes copied
+back after it; a JavaScript function is given a typed array over the program's own memory, so what it writes there the
+program sees (only during the call: the memory can move when it grows). A slice result, and a slice of anything else
+(bool, char, structs, text), is refused with OS2264, as is a JavaScript function that gives back a `string_view`. A
+struct in C's layout (numbers, `bool`, pointers, arrays of them and structs of them; its fields `public` to be read
+from another module) is a plain JavaScript object with the same field names, as a parameter and as a result, both
+ways: an export copies the object into the program's heap for the call (a missing field is 0, `long` fields are
+BigInts, an array field is an array) and gives back a struct result as a new object; a JavaScript function is given an
+object and may give one back. A struct with text, a slice or a class object inside has no C layout (OS2041). Calling an `extern "C"` function needs an
 `unsafe` block, as on every target:
 
 ```okayscript check target=wasm32
@@ -301,6 +314,14 @@ export "C" function AddPoints(int score, int points) -> int {
     return total
 }
 
+export "C" function Average(double[] values) -> double {
+    double sum = 0.0
+    foreach (v in values) {
+        sum += v
+    }
+    return if (values.length > 0) sum / values.length as double else 0.0
+}
+
 function main() {
     print(AddPoints(0, 10))
 }
@@ -310,11 +331,41 @@ function main() {
 const game = await loadOkayScript("page.wasm", { imports: { show_score: (n) => console.log("score", n) } });
 game.run();                          // main: prints 10 (and calls show_score)
 game.exports.AddPoints(10, 5);       // 15
+game.exports.Average([1, 2, 6]);     // 3 (a Float64Array works too)
 ```
 
-Not yet on wasm32: files, sockets and processes (the browser has none: an IoError), structs and arrays
-across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's
-position are printed). Design and status: `docs/design/okayscript_wasm.md`.
+Waiting: in a browser with JSPI (WebAssembly.Suspending, which Chromium has), a program that sleeps (`os.SleepMs`)
+or reads standard input waits without freezing the page: `run()` and `runOkayScript` give a Promise, the page's timers
+and events go on meanwhile, and the page's `stdin` function may answer with a Promise of the bytes. Without JSPI a
+sleep is a busy wait.
+
+Sockets: TCP works where the host has it, through `options.net`, an object shaped like Deno's `Deno.connect` and
+`Deno.listen` (under Deno the loader uses Deno itself; a browser has no TCP). `prog.waiting.Name(...)` calls an exported
+function as a Promise that may wait on sockets; such calls and main run one at a time. A server program (`net.Listen`
+and `http.Serve`) runs as a Supabase Edge Function or under any `Deno.serve` through the loader's `serveOkayScript`:
+each request reaches the program as a connection on its listener, and its answer comes back as a `Response`.
+Supabase's Edge Runtime has neither shared memory nor JSPI: build for it with `--no-threads --no-jspi`. Experimental: tested in Chromium (also with JSPI removed) and plain Node, and a real server (OpenWar's) runs this way on Supabase Edge Functions.
+
+HTTP in a page: a browser has no sockets, so `http.Send`, `Get` and `Post` and `https.Send`, `Get` and `Post` go through
+the page's `fetch` while main waits (with JSPI, or a `--no-jspi` build), with the same calls and the same `Response`.
+What the browser does by itself differs from a socket: it follows redirects, sets `Host`, `Connection` and
+`Content-Length` itself, checks https certificates itself (a `tls.ClientConfig` does not reach it), lets a page read only
+the fields CORS allows, and refuses another origin that does not allow the page (seen as a refused connection). The
+streamed calls (`Open`, `OpenGet`) still need sockets. Where the host has sockets (Deno), okay.http speaks HTTP/1.1
+itself, as on every other target. Experimental: tested in Chromium (GET, POST, a 404, another origin through CORS, a
+closed port; also with JSPI removed).
+
+```text
+import { serveOkayScript } from "./server.js";
+Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }));
+```
+
+A panic prints its message, the failed check's position and then the stack as `  at <function>` lines (the
+JavaScript engine's WebAssembly frames, by the module's function names; without lines and columns, which only the
+failed check has).
+
+Not yet on wasm32: files and processes (the browser has none: an IoError), UDP, `net.Poller`, structs and arrays across
+the JavaScript boundary. Design and status: `docs/design/okayscript_wasm.md`.
 
 ## Debug and release builds: --release, -O, --no-opt
 
@@ -1198,6 +1249,25 @@ example.) Not done yet: the methods an `extend` block adds, links between pages.
 | 2 | a file has a mistake (the other files are still done) |
 | 64 | usage: no file, an unknown option |
 | 66 / 73 | a file cannot be read / a page cannot be written |
+
+## okayscript serve
+
+**Status: Implemented** 2026-12-12 (branch `local/okayscript-web-3`; tested on Linux x86-64 by
+`okayscript/native/tests/web_dev/run_dev.sh`; not run on Windows yet).
+
+```text
+okayscript serve <folder> [--port N] [--api <server.okay>]
+```
+
+The development server for a web front end and its OkayScript back end (stage W6 of
+`docs/design/okayscript_web.md`). It serves the folder's files on `http://127.0.0.1:N` (8000 when no port is given) with
+no caching, and every open HTML page reloads itself when a file in the folder changes (`okay.http.dev`'s live reload).
+With `--api`, it also builds the back end with this same compiler, starts it with the `PORT` environment variable set to
+a free port (the back end listens on 127.0.0.1 at that port), and forwards every request to `/api` or `/api/...` to it,
+so the page and its back end share one origin. When a file under the back end's folder changes, the back end is rebuilt
+and restarted; a change that does not build keeps the old one running and prints the compiler's message. Ctrl+C stops
+it. The server itself is an OkayScript program kept inside the compiler (`okayscript/native/src/serve.okay`), built for
+this machine each time.
 
 ## okayscript bench and okayscript repl
 

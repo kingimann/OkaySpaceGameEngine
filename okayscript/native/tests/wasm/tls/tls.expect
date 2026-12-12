@@ -1,0 +1,5 @@
+tls echo: HELLO OVER TLS
+server said: S
+starttls echo: AFTER STARTTLS
+wrong.test: TLS failed: the TLS handshake or the server's certificate failed
+server: TLS failed: libssl is not in a WebAssembly program: on wasm32 okay.tls has Connect and StartClient (the host's TLS)

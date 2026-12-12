@@ -1539,6 +1539,12 @@ struct Key : Equality {
 print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
 ```
 
+In `okayscript script` (since 2026-12-12, design note 224) a struct that lists these gets the same methods with the
+same answers: `==`, `<` and `Sort()` use them, a `Map` takes such a struct as a key, `print` and `$"{v}"` write
+`Name { field = value, .. }` (or the struct's own `AppendText`), and a field that cannot take part is OS2132 before the
+script runs. A struct that does not list `Text` and has no `AppendText` cannot be printed in a script either. A field
+whose type is a struct of the file starts as that struct's zero value, as natively.
+
 ## Saving and loading: JSON and binary from the fields
 
 **Status: Implemented** (round E4, 2026-12-05; design note section 68) on linux-x64, linux-arm64 and windows-x64; not
@@ -2023,7 +2029,13 @@ emit Moved(1)
 
 In the script VM, `event Died` (no parameter list: script values have no fixed types) declares an event in a script or
 a class; `+=`, `-=` and `emit Died(args)` work the same way, with the same order and removal rule, and calling the
-event (`Died(args)`) raises it as `emit` does.
+event (`Died(args)`) raises it as `emit` does. Since 2026-12-12 (design note 232) `okayscript script` also takes the
+native form: `event Died(string_view who, int lastHit)` at the top level and in a struct or class, `own (..) => ..`
+handlers that keep copies of the values they use, `Count()`, `Clear()`, `Subscribe(f)` with its number, `Cancel(n)` and
+`Unsubscribe(f)`, and OS2221, OS2222 and OS2223 as natively. Since design note 237 it also refuses, while reading, a
+function of another type as a handler (OS2002), a lambda that borrows a variable as one (OS2064), an event named through
+a call or an item (OS2224), and a top-level event used in a function (OS2112). Not yet in scripts: a typed lambda's
+parameter types against the event's, and a borrowing lambda kept in a variable before it is subscribed.
 
 ```okayscript vm
 class Enemy {

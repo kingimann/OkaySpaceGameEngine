@@ -1,0 +1,58 @@
+module http_files
+import okay.fs
+import okay.os
+import okay.http
+import okay.http.files
+
+// okay.http.files over a folder made under $OKAY_TEST_DIR: files served with their types, a folder by its index.html,
+// paths that try to leave the folder or reach hidden files refused, 304 for a matching If-None-Match, 405 for POST.
+
+function Show(string_view label, http.Response r) {
+    print($"{label}: {r.status} [{r.headers.Get("Content-Type") ?? ""}] {r.body.AsStr()}")
+}
+
+function Get(string_view root, string_view path) -> http.Response {
+    return files.Serve(root, path, http.NewRequest("GET", path))
+}
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base = fs.TempDir()
+    }
+    string root = fs.Join(base.AsStr(), "site")
+    try {
+        try fs.MakeDirs(fs.Join(root.AsStr(), "css").AsStr())
+        try fs.WriteAll(fs.Join(root.AsStr(), "index.html").AsStr(), "<p>home</p>")
+        try fs.WriteAll(fs.Join(root.AsStr(), "css/main.CSS").AsStr(), "p{}")
+        try fs.WriteAll(fs.Join(root.AsStr(), "game.wasm").AsStr(), "wasm")
+        try fs.WriteAll(fs.Join(root.AsStr(), ".env").AsStr(), "SECRET=1")
+        try fs.WriteAll(fs.Join(base.AsStr(), "outside.txt").AsStr(), "outside")
+    } catch (os.IoError e) {
+        print("could not make the folder")
+        return
+    }
+    string_view r = root.AsStr()
+    Show("/", Get(r, "/"))
+    Show("/css/main.CSS", Get(r, "/css/main.CSS"))
+    Show("/game.wasm", Get(r, "/game.wasm"))
+    Show("/css/", Get(r, "/css/"))
+    Show("/../outside.txt", Get(r, "/../outside.txt"))
+    Show("/css/%2e%2e/%2e%2e/outside.txt", Get(r, "/css/%2e%2e/%2e%2e/outside.txt"))
+    Show("/..%2Foutside.txt", Get(r, "/..%2Foutside.txt"))
+    Show("/.env", Get(r, "/.env"))
+    Show("/c:%5Cwindows", Get(r, "/c:%5Cwindows"))
+    Show("/missing", Get(r, "/missing"))
+    http.Response first = Get(r, "/index.html")
+    string etag = string(first.headers.Get("ETag") ?? "")
+    print($"etag weak {etag.AsStr().StartsWith("W/\"")} last-modified {first.headers.Has("Last-Modified")}")
+    http.Request again = http.NewRequest("GET", "/index.html")
+    again.headers.Add("If-None-Match", $"\"other\", {etag.AsStr()}".AsStr())
+    http.Response same = files.Serve(r, "/index.html", again)
+    print($"again: {same.status} body {same.body.Length()} etag same {(same.headers.Get("ETag") ?? "") == etag.AsStr()}")
+    http.Request post = http.NewRequest("POST", "/index.html")
+    http.Response no = files.Serve(r, "/index.html", post)
+    print($"post: {no.status} allow {no.headers.Get("Allow") ?? ""}")
+    print($"{files.TypeFor("a.JPEG")} {files.TypeFor("noext")} {files.TypeFor("x.mjs")}")
+    print($"{files.ETagFor(255, 4096).AsStr()} {files.NoneMatchHas("*", "W/\"1\"")} {files.NoneMatchHas("\"1\"", "W/\"1\"")} {files.NoneMatchHas("\"2\"", "W/\"1\"")}")
+}

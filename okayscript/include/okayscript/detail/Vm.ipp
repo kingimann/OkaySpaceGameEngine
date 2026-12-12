@@ -4,6 +4,7 @@
 // return, break and continue are plain control flow, no C++ exceptions; a runtime error is a RuntimeError, and one
 // raised inside a try body goes to its catch through the handler TryBegin set up.
 #include "okayscript/detail/Runtime.ipp"
+#include "okayscript/detail/Text.hpp"
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -365,6 +366,14 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     }
                     case Op::Index: {
                         V& a = bp[sp - 2];
+                        if constexpr (detail::HasInt<V>::value) {   // the object of an assignment (design note 236)
+                            if (in.a == 1 && dyn::IsDynamic(a) && detail::TypedNumbersOn()) {
+                                V r = dyn::IndexRead(a, bp[sp - 1], true);
+                                a = std::move(r);
+                                --sp;
+                                break;
+                            }
+                        }
                         V r = IndexRead(a, bp[sp - 1]);
                         a = std::move(r);
                         --sp;
@@ -443,7 +452,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         bp[sp++] = std::move(v);
                         break;
                     }
-                    case Op::MakeLambda: bp[sp] = MakeLambda(c.lambdas[(std::size_t)in.k]); ++sp; break;
+                    case Op::MakeLambda: bp[sp] = MakeLambda(c.lambdas[(std::size_t)in.k], in.a != 0); ++sp; break;
                     case Op::New: {
                         std::vector<V> vals;
                         vals.reserve((std::size_t)in.a);
@@ -564,7 +573,13 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         // the loop variable lives in the current scope
                         if (in.c >= 0) declare(in.c, V{}); else Define(strs[in.k], V{});
                         st.kind = 0;
+                        st.query.reset();
                         if (GeneratorOf(st.coll)) { st.kind = 1; break; }
+                        if (detail::IsQueryView(st.coll)) {   // a query view, walked item by item (design note 231)
+                            st.query = QueryStart(st.coll);
+                            st.kind = 3;
+                            break;
+                        }
                         if (!classes.empty() && detail::IsClassInstance(st.coll)) {   // an iterator object
                             const UserClass* k = ClassOf(st.coll);
                             if (!FindMethod(k, "MoveNext") && FindMethod(k, "GetEnumerator")) {
@@ -574,6 +589,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                             if (GeneratorOf(st.coll)) { st.kind = 1; break; }
                             if (FindMethod(ClassOf(st.coll), "MoveNext")) { st.kind = 2; break; }
                         }
+                        if constexpr (detail::HasInt<V>::value)   // text: its characters, as natively (design note 222)
+                            if (detail::TypedNumbersOn() && st.coll.IsString()) st.coll = detail::Utf8Chars<V>(st.coll.AsString());
+                        if constexpr (detail::HasInt<V>::value)   // a dynamic list's items, a map's values (design note 236)
+                            if (dyn::IsDynamic(st.coll) && detail::TypedNumbersOn()) st.coll = dyn::LoopItems(st.coll);
                         if (auto arr = st.coll.AsArray()) st.n = arr->size();
                         else if (auto m = st.coll.AsMap()) {
                             st.keys.reserve(m->size());
@@ -586,7 +605,11 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         const std::string& var = strs[in.k];
                         auto& st = iters[(std::size_t)in.a];
                         auto put = [&](const V& v) { if (in.c >= 0) assignSlot(in.c, v, var); else Assign(var, v); };
-                        if (st.kind == 1) {   // a generator: its next value
+                        if (st.kind == 3) {   // a query view: its next item (a tuple for two values or more)
+                            std::vector<V> item;
+                            if (!st.query || !QueryNext(*st.query, item)) { st.coll = V{}; st.query.reset(); pc = in.b; break; }
+                            put(detail::QueryItemValue(item));
+                        } else if (st.kind == 1) {   // a generator: its next value
                             V v;
                             Generator<V>* g = GeneratorOf(st.coll);
                             if (!g || !Resume(*g, v)) { st.coll = V{}; pc = in.b; break; }

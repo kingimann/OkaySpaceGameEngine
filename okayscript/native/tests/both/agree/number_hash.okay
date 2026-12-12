@@ -1,0 +1,8 @@
+// Number Hash() as natively: okay.hash's HashU64, HashF64, HashF32 (design note 224).
+long x = 2
+int i = -3
+double d = 1.5
+bool b = true
+char c = 0x41 as char
+unsigned char u = 7 as unsigned char
+print(x.Hash(), i.Hash(), d.Hash(), b.Hash(), c.Hash(), u.Hash(), "b".Hash())

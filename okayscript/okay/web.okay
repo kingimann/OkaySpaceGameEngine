@@ -1,0 +1,304 @@
+module okay.web
+import okay.mem as mem
+
+// The web page a program built with `--target wasm32` runs in (docs/design/okayscript_wasm.md, "The page"): its
+// elements (the DOM) with their text, attributes, classes, styles and form values; events, timers and a call every
+// frame; the page's own storage; the browser's console. Importing it for any other target is refused (OS2265).
+//     import okay.web as web
+//     web.Element button = web.Make("button")
+//     button.SetText("Count")
+//     web.Body().Append(button)
+//     button.On("click", own () => { web.Log("clicked") })
+//     web.Run()   // main ends here; the handlers go on running
+// The work is done by the JavaScript loader `okayscript build` writes beside the module (okay_loader.js): each
+// function below is a JavaScript function it gives the module, and text crosses as an address and a length (UTF-8).
+// A handler (On, After, EachFrame) is kept for as long as the page lives: its function value is moved to a block of
+// the heap that is never freed, and the loader calls it through the module's table when the event comes.
+// Our own code and names, written from the WHATWG DOM Living Standard (Document, Element, EventTarget), the WHATWG
+// HTML Living Standard (localStorage, setTimeout, requestAnimationFrame, document.title) and the W3C High Resolution
+// Time specification (performance.now).
+
+when os == web {
+    extern "C" {
+        function okay_web_body() -> unsigned int
+        function okay_web_find(ptr<unsigned char> selector, unsigned long length) -> unsigned int
+        function okay_web_by_id(ptr<unsigned char> id, unsigned long length) -> unsigned int
+        function okay_web_make(ptr<unsigned char> tag, unsigned long length) -> unsigned int
+        function okay_web_append(unsigned int parent, unsigned int child)
+        function okay_web_remove(unsigned int element)
+        function okay_web_release(unsigned int element)
+        function okay_web_set_text(unsigned int element, ptr<unsigned char> text, unsigned long length)
+        function okay_web_text(unsigned int element) -> long
+        function okay_web_set_attribute(unsigned int element, ptr<unsigned char> name, unsigned long nameLength,
+                                        ptr<unsigned char> value, unsigned long valueLength)
+        function okay_web_attribute(unsigned int element, ptr<unsigned char> name, unsigned long length) -> long
+        function okay_web_remove_attribute(unsigned int element, ptr<unsigned char> name, unsigned long length)
+        function okay_web_set_style(unsigned int element, ptr<unsigned char> property, unsigned long propertyLength,
+                                    ptr<unsigned char> value, unsigned long valueLength)
+        function okay_web_class(unsigned int element, ptr<unsigned char> name, unsigned long length, int change) -> int
+        function okay_web_value(unsigned int element) -> long
+        function okay_web_set_value(unsigned int element, ptr<unsigned char> text, unsigned long length)
+        function okay_web_focus(unsigned int element)
+        function okay_web_on(unsigned int element, ptr<unsigned char> event, unsigned long length, unsigned long code,
+                             unsigned long env)
+        function okay_web_after(double ms, unsigned long code, unsigned long env)
+        function okay_web_each_frame(unsigned long code, unsigned long env)
+        function okay_web_title() -> long
+        function okay_web_set_title(ptr<unsigned char> text, unsigned long length)
+        function okay_web_store(ptr<unsigned char> key, unsigned long keyLength, ptr<unsigned char> value,
+                                unsigned long valueLength) -> int
+        function okay_web_stored(ptr<unsigned char> key, unsigned long length) -> long
+        function okay_web_forget(ptr<unsigned char> key, unsigned long length)
+        function okay_web_log(ptr<unsigned char> text, unsigned long length)
+        function okay_web_now() -> double
+        function okay_web_take(ptr<unsigned char> to)
+        function okay_web_event_target() -> unsigned int
+        function okay_web_event_key() -> long
+        function okay_web_prevent_default()
+        function okay_web_run()
+    }
+
+    // The text the loader has ready (its UTF-8 length `n`, from the call just made) appended to `out`; false for -1
+    // (there was none: no such attribute, nothing stored under the key).
+    function Take(long n, ref string out) -> bool {
+        if (n < 0) {
+            return false
+        }
+        if (n == 0) {
+            return true
+        }
+        unsafe {
+            ptr<unsigned char> buffer = mem.Alloc(n as unsigned long)
+            okay_web_take(buffer)
+            out.AppendBytes(buffer, n as unsigned long)
+            mem.Free(buffer, n as unsigned long)
+        }
+        return true
+    }
+
+    // The heap block a handler is moved to (its two words, the code and the captures), which the page keeps: never
+    // freed.
+    unsafe function HandlerBlock() -> ptr<unsigned long> {
+        return mem.Alloc(16) as ptr<unsigned long>
+    }
+
+    // An element of the page (or none: Exists is false). A small number the loader gives; copying it copies the number,
+    // and both copies are the same element.
+    public struct Element {
+        internal unsigned int id
+
+        // Whether there is an element (Find and ById give one without, when the page has no match).
+        public function Exists(this) -> bool {
+            return id != 0
+        }
+        // Its text (DOM textContent): set replaces everything inside it with this text.
+        public function SetText(this, string_view text) {
+            unsafe {
+                okay_web_set_text(id, text.Data(), text.Length())
+            }
+        }
+        public function Text(this) -> string {
+            string out = string("")
+            unsafe {
+                Take(okay_web_text(id), ref out)
+            }
+            return out
+        }
+        // An attribute (`href`, `id`, `disabled` ...): set, read (false when it has none) and remove.
+        public function SetAttribute(this, string_view name, string_view value) {
+            unsafe {
+                okay_web_set_attribute(id, name.Data(), name.Length(), value.Data(), value.Length())
+            }
+        }
+        public function Attribute(this, string_view name, ref string out) -> bool {
+            unsafe {
+                return Take(okay_web_attribute(id, name.Data(), name.Length()), ref out)
+            }
+        }
+        public function RemoveAttribute(this, string_view name) {
+            unsafe {
+                okay_web_remove_attribute(id, name.Data(), name.Length())
+            }
+        }
+        // One style property (CSS: `color`, `font-size` ...); an empty value removes it.
+        public function SetStyle(this, string_view property, string_view value) {
+            unsafe {
+                okay_web_set_style(id, property.Data(), property.Length(), value.Data(), value.Length())
+            }
+        }
+        // Its classes (DOM classList).
+        public function AddClass(this, string_view name) {
+            unsafe {
+                okay_web_class(id, name.Data(), name.Length(), 1)
+            }
+        }
+        public function RemoveClass(this, string_view name) {
+            unsafe {
+                okay_web_class(id, name.Data(), name.Length(), -1)
+            }
+        }
+        public function HasClass(this, string_view name) -> bool {
+            unsafe {
+                return okay_web_class(id, name.Data(), name.Length(), 0) != 0
+            }
+        }
+        // A form field's value (input, textarea, select).
+        public function Value(this) -> string {
+            string out = string("")
+            unsafe {
+                Take(okay_web_value(id), ref out)
+            }
+            return out
+        }
+        public function SetValue(this, string_view text) {
+            unsafe {
+                okay_web_set_value(id, text.Data(), text.Length())
+            }
+        }
+        // `child` as this element's last child (moved there when it was somewhere else on the page).
+        public function Append(this, Element child) {
+            unsafe {
+                okay_web_append(id, child.id)
+            }
+        }
+        // Taken off the page (it can be appended again).
+        public function Remove(this) {
+            unsafe {
+                okay_web_remove(id)
+            }
+        }
+        public function Focus(this) {
+            unsafe {
+                okay_web_focus(id)
+            }
+        }
+        // `handler` runs each time the event (`click`, `input`, `keydown` ...) happens on this element.
+        public function On(this, string_view event, own () => void handler) {
+            unsafe {
+                ptr<unsigned long> h = HandlerBlock()
+                *(h as ptr<() => void>) = handler
+                okay_web_on(id, event.Data(), event.Length(), h[0], h[1])
+            }
+        }
+        // The loader forgets the element (when the program keeps no copy of it any more and it is off the page).
+        public function Release(this) {
+            unsafe {
+                okay_web_release(id)
+            }
+        }
+    }
+
+    // The page's body (document.body).
+    public function Body() -> Element {
+        unsafe {
+            return Element { id = okay_web_body() }
+        }
+    }
+    // The first element a CSS selector matches (document.querySelector), or one that does not exist.
+    public function Find(string_view selector) -> Element {
+        unsafe {
+            return Element { id = okay_web_find(selector.Data(), selector.Length()) }
+        }
+    }
+    // The element with this id (document.getElementById), or one that does not exist.
+    public function ById(string_view name) -> Element {
+        unsafe {
+            return Element { id = okay_web_by_id(name.Data(), name.Length()) }
+        }
+    }
+    // A new element of a tag (`div`, `button`, `input` ...), not on the page until appended.
+    public function Make(string_view tag) -> Element {
+        unsafe {
+            return Element { id = okay_web_make(tag.Data(), tag.Length()) }
+        }
+    }
+
+    // The page's title (document.title).
+    public function Title() -> string {
+        string out = string("")
+        unsafe {
+            Take(okay_web_title(), ref out)
+        }
+        return out
+    }
+    public function SetTitle(string_view text) {
+        unsafe {
+            okay_web_set_title(text.Data(), text.Length())
+        }
+    }
+
+    // The page's storage (localStorage): text kept under a key across visits; Store is false when the browser refuses
+    // (storage full or turned off), Stored false when nothing is kept under the key.
+    public function Store(string_view key, string_view value) -> bool {
+        unsafe {
+            return okay_web_store(key.Data(), key.Length(), value.Data(), value.Length()) != 0
+        }
+    }
+    public function Stored(string_view key, ref string out) -> bool {
+        unsafe {
+            return Take(okay_web_stored(key.Data(), key.Length()), ref out)
+        }
+    }
+    public function Forget(string_view key) {
+        unsafe {
+            okay_web_forget(key.Data(), key.Length())
+        }
+    }
+
+    // Milliseconds since the page started (performance.now): for timing and animation.
+    public function Now() -> double {
+        unsafe {
+            return okay_web_now()
+        }
+    }
+    // `handler` runs once, `ms` milliseconds from now (setTimeout).
+    public function After(double ms, own () => void handler) {
+        unsafe {
+            ptr<unsigned long> h = HandlerBlock()
+            *(h as ptr<() => void>) = handler
+            okay_web_after(ms, h[0], h[1])
+        }
+    }
+    // `handler` runs before every frame the browser draws (requestAnimationFrame), from the next one on.
+    public function EachFrame(own () => void handler) {
+        unsafe {
+            ptr<unsigned long> h = HandlerBlock()
+            *(h as ptr<() => void>) = handler
+            okay_web_each_frame(h[0], h[1])
+        }
+    }
+    // Inside a handler of On: the element the event happened on (DOM event.target; for a click on a button inside a
+    // list, the button), the key of a keyboard event (`Enter`, `a`, `ArrowUp` ...; "" for other events), and stopping
+    // the browser's own action for it (a form's submit, a link's navigation). Outside a handler: no element, "", nothing.
+    public function EventTarget() -> Element {
+        unsafe {
+            return Element { id = okay_web_event_target() }
+        }
+    }
+    public function EventKey() -> string {
+        string out = string("")
+        unsafe {
+            Take(okay_web_event_key(), ref out)
+        }
+        return out
+    }
+    public function PreventDefault() {
+        unsafe {
+            okay_web_prevent_default()
+        }
+    }
+    // A line on the browser's console (console.log).
+    public function Log(string_view text) {
+        unsafe {
+            okay_web_log(text.Data(), text.Length())
+        }
+    }
+    // Ends main here and leaves the program running for its handlers: the end-of-program cleanup (and a debug build's
+    // leak report) does not run, since the handlers still use what the program made. A panic or os.Exit in a handler
+    // ends the program.
+    public function Run() {
+        unsafe {
+            okay_web_run()
+        }
+    }
+}

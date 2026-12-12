@@ -797,6 +797,7 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
     if (!g_sdlRenderer) return nullptr;
     OKAY_PROFILE("Render3D");
     if (slot < 0 || slot >= kView3DSlots) slot = 0;
+    const okay::visibility::ViewIdScope lodView(okay::visibility::kViewEditor + slot);   // each view's own LOD memory
     w = w < 1 ? 1 : (w > 4096 ? 4096 : w);
     h = h < 1 ? 1 : (h > 4096 ? 4096 : h);
     ApplySceneLight(scene);                      // a Light object aims the shading
@@ -1117,6 +1118,7 @@ okay::ui2d::Tex RenderCameraStackView(const Scene& scene, int w, int h, int slot
     if (slot < 0 || slot >= kView3DSlots) slot = 0;
     w = w > 4096 ? 4096 : w; h = h > 4096 ? 4096 : h;
     okay::ApplySceneLight(scene);
+    const okay::visibility::ViewIdScope lodView(okay::visibility::kViewEditor + slot);   // the stack's cameras count from it
     const okay::CameraStackPlan plan = okay::PlanCameraStack(scene, w, h, playIgnore);
     if (plan.singleFullFrame) return nullptr;
     std::vector<std::uint32_t> composited;

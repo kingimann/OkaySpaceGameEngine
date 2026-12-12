@@ -59,11 +59,14 @@ const DisplayResolution kStandard[] = {
 // The water: the FFT ocean and the caustics from High (Gerstner waves per pixel below), its screen-space reflections from
 // Medium, refraction, foam and the underwater view at every level. The lens flare (round 9) at every level. The particles'
 // light and soft edges (round 10) at every level.
+// Detail of far objects (LOD): Low at Low up to Ultra at Ultra (LodBiasOf: each level kept 0.5 / 0.75 / 1 / 2 times as far).
+// Smooth detail changes (the LOD cross-fade) at every level: it draws an object twice only for the few frames its level
+// changes. Mesh memory as the texture memory: 256 MB at Low, 512 MB at Medium and High, 1 GB at Ultra.
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0, 1, 0}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 2}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -73,6 +76,7 @@ const char* const kShadowChoices[] = {"Off", "Low", "Medium", "High", "Ultra"};
 const char* const kTextureChoices[] = {"256 MB", "512 MB", "1 GB", "2 GB"};
 const char* const kScaleChoices[] = {"100 %", "85 %", "67 %", "50 %"};
 const char* const kDynamicChoices[] = {"Off", "30 fps", "60 fps", "120 fps"};
+const char* const kDetailChoices[] = {"Low", "Medium", "High", "Ultra"};
 const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"aa", 4, "Smooth edges",
      "Anti-aliasing. Quick: edge smoothing on the finished picture (FXAA-style). Multisample: MSAA, 4 samples a pixel. "
@@ -231,6 +235,55 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
      "world's two upright axes and mixed by the slope, so rock on a cliff keeps its size instead of stretching down it. "
      "Costs two more picture reads per layer on steep ground only. Needs Sharp painted ground. From Medium. Off: the "
      "pictures follow the terrain's flat map and stretch on cliffs.", nullptr, "OKAY_TERRAIN_CLIFFS"},
+    {"object_detail", 4, "Detail of far objects",
+     "Level of detail (LOD): how far away objects that have simpler versions of their mesh switch to them. Low switches "
+     "at half the distance, Medium at three quarters, High at the distances the objects were set up with, Ultra at twice "
+     "those. Shadows draw one version simpler than the view.", kDetailChoices, nullptr},
+    {"lod_cross_fade", 2, "Smooth detail changes",
+     "LOD cross-fade: when an object switches to a simpler or a more detailed version of its mesh, the two are mixed "
+     "over a few frames with a fine dot pattern (a dithered cross-fade) instead of popping. Off: the switch happens in "
+     "one frame.", nullptr, "OKAY_LOD_CROSS_FADE"},
+    {"mesh_memory", 4, "Mesh memory",
+     "Mesh streaming budget: the graphics memory the objects' meshes may use before the ones not drawn for the longest "
+     "are dropped (they load again when they are seen).", kTextureChoices, nullptr},
+};
+
+// The settings lists (the editor's Graphics features window, the game's Settings screen): every switch once, by group,
+// with the switch it works with. Shading in corners must be "Detailed" (2) for the contact shadows (they ride on its
+// horizon pass); Smooth edges must be "Over time" (3) for the render scale's rows (TAA brings the picture to full size);
+// the shadows of see-through objects and of particles are a second picture beside the shadow maps, so they need Shadows
+// on; the pictures on cliffs are the painted ground's layers, so they need Sharp painted ground. No group has more rows
+// than the Settings screen has places (SettingsScreen::kGraphicsSlots, 6): that is why the fog stands with the particles,
+// the colour grading with the grain, "Many lights at once" with the speed switches (it lets more lamps light a frame
+// without slowing it) and the surfaces' own looks (depth, painted ground, skin, see-through order) in a group of theirs.
+const char* const kGroupNames[kRendererSwitchGroups] = {
+    "Edges and surfaces", "Light and shadow", "Speed and memory", "Ray tracing", "Sky", "Camera", "Film look",
+    "Fog and particles", "Resolution", "Water", "Surfaces",
+};
+using RS = RendererSwitch;
+const RendererSwitchRow kRows[kRendererSwitches] = {
+    {RS::AntiAliasing, 0, RS::Count, -1}, {RS::Reflections, 0, RS::Count, -1}, {RS::AmbientOcclusion, 0, RS::Count, -1},
+    {RS::Decals, 0, RS::Count, -1},
+    {RS::ShadowQuality, 1, RS::Count, -1}, {RS::SoftShadows, 1, RS::ShadowQuality, -1},
+    {RS::ContactShadows, 1, RS::AmbientOcclusion, 2}, {RS::ShadowCache, 1, RS::ShadowQuality, -1},
+    {RS::SeeThroughShadows, 1, RS::ShadowQuality, -1}, {RS::ScreenGi, 1, RS::Count, -1},
+    {RS::GpuCulling, 2, RS::Count, -1}, {RS::ManyLights, 2, RS::Count, -1}, {RS::TextureMemory, 2, RS::Count, -1},
+    {RS::MeshMemory, 2, RS::Count, -1}, {RS::ObjectDetail, 2, RS::Count, -1}, {RS::LodCrossFade, 2, RS::Count, -1},
+    {RS::RayTracing, 3, RS::Count, -1}, {RS::RayTracedOcclusion, 3, RS::RayTracing, -1},
+    {RS::RayTracedReflections, 3, RS::RayTracing, -1}, {RS::RayTracedGi, 3, RS::RayTracing, -1},
+    {RS::RayTracedDenoise, 3, RS::RayTracing, -1},
+    {RS::Atmosphere, 4, RS::Count, -1}, {RS::Clouds, 4, RS::Count, -1}, {RS::CloudShadows, 4, RS::Clouds, -1},
+    {RS::AutoExposure, 5, RS::Count, -1}, {RS::Bloom, 5, RS::Count, -1}, {RS::DepthOfField, 5, RS::Count, -1},
+    {RS::MotionBlur, 5, RS::Count, -1}, {RS::LensFlare, 5, RS::Count, -1},
+    {RS::ColourGrading, 6, RS::Count, -1}, {RS::FilmGrain, 6, RS::Count, -1},
+    {RS::VolumetricFog, 7, RS::Count, -1}, {RS::ParticleLighting, 7, RS::Count, -1}, {RS::SoftParticles, 7, RS::Count, -1},
+    {RS::ParticleShadows, 7, RS::ShadowQuality, -1},
+    {RS::RenderScale, 8, RS::AntiAliasing, 3}, {RS::Sharpening, 8, RS::AntiAliasing, 3},
+    {RS::DynamicResolution, 8, RS::AntiAliasing, 3},
+    {RS::OceanWaves, 9, RS::Count, -1}, {RS::WaterRefraction, 9, RS::Count, -1}, {RS::WaterReflections, 9, RS::Count, -1},
+    {RS::WaterFoam, 9, RS::Count, -1}, {RS::Caustics, 9, RS::Count, -1}, {RS::Underwater, 9, RS::Count, -1},
+    {RS::Relief, 10, RS::Count, -1}, {RS::TerrainLayers, 10, RS::Count, -1}, {RS::TerrainCliffs, 10, RS::TerrainLayers, -1},
+    {RS::SubsurfaceBlur, 10, RS::Count, -1}, {RS::BlendedTransparency, 10, RS::Count, -1},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -252,7 +305,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };
@@ -890,6 +943,25 @@ float DisplaySettings::RenderScaleOf(int value) {
 float DisplaySettings::DynamicResolutionTargetMs(int value) {
     static const float kMs[4] = {0.0f, 1000.0f / 30.0f, 1000.0f / 60.0f, 1000.0f / 120.0f};
     return kMs[std::clamp(value, 0, 3)];
+}
+
+float DisplaySettings::LodBiasOf(int value) {
+    static const float kBias[4] = {0.5f, 0.75f, 1.0f, 2.0f};
+    return kBias[std::clamp(value, 0, 3)];
+}
+
+const RendererSwitchRow& DisplaySettings::SwitchRow(int i) { return kRows[std::clamp(i, 0, kRendererSwitches - 1)]; }
+const char* DisplaySettings::SwitchGroupName(int group) { return kGroupNames[std::clamp(group, 0, kRendererSwitchGroups - 1)]; }
+
+bool DisplaySettings::SwitchRowUsable(const RendererSwitchRow& row, std::string* why) {
+    if (row.parent == RendererSwitch::Count) return true;
+    const RendererSwitchInfo& p = SwitchInfo(row.parent);
+    const int pv = RendererSwitchValue(row.parent);
+    if (row.parentNeeds < 0 ? pv != 0 : pv == row.parentNeeds) return true;
+    if (why)
+        *why = std::string("it works with \"") + p.label + "\" " +
+               (row.parentNeeds < 0 || !p.choices ? std::string("on.") : std::string("at \"") + p.choices[row.parentNeeds] + "\".");
+    return false;
 }
 
 float DisplaySettings::TextureBudgetBytes(int level) {

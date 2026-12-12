@@ -1,0 +1,35 @@
+// One page in the pre-installed headless Chromium (through its Playwright driver) for the wasm32 tests: the files a
+// test gives are served from a made-up localhost origin by the script itself (nothing goes to the network), with the
+// cross-origin isolation headers shared memory needs (localhost is a secure context, which isolation also needs).
+//   const { browser, page, origin } = await openPage({ "/index.html": ["text/html", text or Buffer], ... });
+// Every other path answers 404. The page is opened at origin + "/index.html". Our own code.
+const { chromium } = require("playwright");
+
+const ORIGIN = "http://localhost:47913";
+const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
+
+async function openPage(files, prepare = () => {}) {
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  prepare(page);
+  await page.route(ORIGIN + "/**", (route) => {
+    const file = files[new URL(route.request().url()).pathname];
+    const [contentType, body] = file || ["text/plain", ""];
+    return route.fulfill({ status: file ? 200 : 404, contentType, body: typeof body === "function" ? body() : body,
+                           headers: ISOLATED });
+  });
+  await page.goto(ORIGIN + "/index.html");
+  return { browser, page, origin: ORIGIN };
+}
+
+// A page with one program: index.html (`body` inside), the loader as /okay_loader.js and the module as /prog.wasm.
+function programPage(loader, wasm, body = "", prepare = () => {}) {
+  const fs = require("fs");
+  return openPage({
+    "/index.html": ["text/html", "<!doctype html><title>t</title>" + body],
+    "/okay_loader.js": ["text/javascript", fs.readFileSync(loader)],
+    "/prog.wasm": ["application/wasm", fs.readFileSync(wasm)],
+  }, prepare);
+}
+
+module.exports = { openPage, programPage, ORIGIN, ISOLATED };

@@ -1,5 +1,6 @@
 module okay.compress
 import okay.mem
+import okay.binary    // PutLittle
 import okay.checksum  // CRC-32 and Adler-32 for the zlib and gzip trailers
 
 // DEFLATE compression (RFC 1951) and its two wrappers, zlib (RFC 1950) and gzip (RFC 1952), both ways. The engine's one
@@ -1726,13 +1727,7 @@ function AppendRaw(ref string out, string_view data, int how) {
     }
 }
 
-// `v` as 4 bytes, least significant first (gzip) or most significant first (zlib).
-function PutLe32(ref string out, unsigned int v) {
-    out.PushByte((v & 255) as unsigned char)
-    out.PushByte(((v >> 8) & 255) as unsigned char)
-    out.PushByte(((v >> 16) & 255) as unsigned char)
-    out.PushByte((v >> 24) as unsigned char)
-}
+// `v` as 4 bytes, most significant first (zlib); gzip's least significant first is okay.binary's PutLittle.
 function PutBe32(ref string out, unsigned int v) {
     out.PushByte((v >> 24) as unsigned char)
     out.PushByte(((v >> 16) & 255) as unsigned char)
@@ -1788,7 +1783,7 @@ public function CompressGzip(string_view data, int how = NORMAL, GzipHeader head
     if (header.modified > 0 && header.modified <= 0xFFFFFFFF) {
         mtime = header.modified as unsigned int
     }
-    PutLe32(ref out, mtime)
+    binary.PutLittle(ref out, mtime as unsigned long, 4)
     out.PushByte(0)
     out.PushByte((header.os & 255) as unsigned char)
     if (name.length != 0) {
@@ -1800,8 +1795,8 @@ public function CompressGzip(string_view data, int how = NORMAL, GzipHeader head
         out.PushByte(0)
     }
     AppendRaw(ref out, data, how)
-    PutLe32(ref out, checksum.Crc32Str(data))
-    PutLe32(ref out, (data.length & 0xFFFFFFFF) as unsigned int)
+    binary.PutLittle(ref out, checksum.Crc32Str(data) as unsigned long, 4)
+    binary.PutLittle(ref out, data.length & 0xFFFFFFFF, 4)
     return out
 }
 

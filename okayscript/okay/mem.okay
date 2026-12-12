@@ -172,8 +172,20 @@ public unsafe function Realloc(ptr<unsigned char> p, unsigned long oldSize, unsi
     return q
 }
 
+// wasm32: a copy of 64 bytes or more is one memory.copy instruction (OkayCodegen writes this call as it; the engine's
+// own copy is faster than a loop there, and the call costs more than a short loop)
+when arch == wasm32 {
+    extern "C" function okay_wasm_memory_copy(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)
+}
+
 // Copy n bytes from `from` to `to` (the two must not overlap), 8 at a time while it can.
 public unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n) {
+    when arch == wasm32 {
+        if (n >= 64) {
+            okay_wasm_memory_copy(to, from, n)
+            return
+        }
+    }
     unsigned long i = 0
     unsigned long words = n / 8
     ptr<unsigned long> tw = to as ptr<unsigned long>
@@ -191,6 +203,12 @@ public unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from,
 
 // Move n bytes from `from` to `to` when the two may overlap (the copy runs backwards when `to` is after `from`).
 public unsafe function MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n) {
+    when arch == wasm32 {
+        if (n >= 64) {
+            okay_wasm_memory_copy(to, from, n)  // memory.copy moves overlapping ranges correctly
+            return
+        }
+    }
     if (to as unsigned long <= from as unsigned long) {
         unsigned long i = 0
         while (i < n) {

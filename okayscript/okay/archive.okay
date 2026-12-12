@@ -1,0 +1,60 @@
+module okay.archive
+import okay.fs
+import okay.os
+
+// What okay.zip and okay.tar share: their error type and the writing of one extracted entry into a folder, so the two
+// formats check names and write files the same way (one copy). Our own code.
+
+// What reading, extracting or writing an archive throws. Damaged: the bytes break the format (the reason in words).
+// Unsupported: valid, but something these modules do not do (encryption, another compression method, a split archive).
+// OverLimit: an entry, or all of them for ExtractAll, would be larger than the caller's limit. UnsafeName: a name that
+// could reach outside the folder it is extracted to (fs.JoinInside), or that the format may not hold. FileFailed:
+// writing a file or folder failed.
+public enum ArchiveError {
+    Damaged(string_view reason),
+    Unsupported(string reason),
+    OverLimit(unsigned long limit),
+    UnsafeName(string name),
+    FileFailed(string path, os.IoError error)
+}
+
+// The error in words.
+public function Describe(ArchiveError e) -> string {
+    string out = string("")
+    match (e) {
+        Damaged(reason) => out.Append($"damaged archive: {reason}")
+        Unsupported(reason) => out.Append($"not supported: {reason}")
+        OverLimit(limit) => out.Append($"larger than the limit of {limit} bytes")
+        UnsafeName(name) => out.Append($"unsafe entry name \"{name}\"")
+        FileFailed(path, error) => out.Append($"{path}: {os.ErrorText(error)}")
+    }
+    return out
+}
+
+// The path of entry `name` under `folder` (fs.JoinInside), or UnsafeName.
+public function PathInside(string_view folder, string_view name) -> string throws ArchiveError {
+    string path = string("")
+    if (!fs.JoinInside(folder, name, ref path)) {
+        throw ArchiveError.UnsafeName(string(name))
+    }
+    return path
+}
+
+// One extracted entry written under `folder`: a folder made (with the folders above it), or a file written with
+// `data` (its folders made first). The name is checked again with PathInside.
+public function Save(string_view folder, string_view name, bool isFolder, string_view data) throws ArchiveError {
+    string path = try PathInside(folder, name)
+    try {
+        if (isFolder) {
+            try fs.MakeDirs(path.AsStr())
+        } else {
+            string_view parent = fs.Parent(path.AsStr())
+            if (parent.length > 0) {
+                try fs.MakeDirs(parent)
+            }
+            try fs.WriteAll(path.AsStr(), data)
+        }
+    } catch (os.IoError err) {
+        throw ArchiveError.FileFailed(path.Copy(), err)
+    }
+}

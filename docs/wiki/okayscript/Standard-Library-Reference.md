@@ -61,6 +61,10 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.geo](#okaygeo)
 - [okay.locale](#okaylocale)
 - [okay.config](#okayconfig)
+- [okay.compress](#okaycompress)
+- [okay.archive](#okayarchive)
+- [okay.zip](#okayzip)
+- [okay.tar](#okaytar)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
 - [Sources](#sources)
@@ -279,6 +283,7 @@ Collections](Arrays-and-Collections).
 | `RemoveAt` | `function RemoveAt(ref this, unsigned long i) -> T` | takes item i out | `index out of bounds` |
 | `Clear` | `function Clear(ref this)` | cleans up every item; keeps the room | |
 | `Join` | `function Join(this, string_view sep) -> string` | round E5: the items' text (their AppendText) with `sep` between them, the reverse of okay.text's `Split` | |
+| `JoinInside` | `function JoinInside(string_view folder, string_view name, ref string out) -> bool` | `name` (a relative path from outside, such as an archive entry) joined to `folder`; false when it could reach outside it or means something else somewhere: empty, a leading `/`, any `\`, `:` or 0 byte, or a `..` name (`.` and empty names are dropped) | |
 | `Swap` | `function Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | `index out of bounds` |
 | `Sort` | `function Sort(ref this)` | ascending by `<` (introsort, not stable) | |
 | `SortBy` | `function SortBy<F: (T, T) => bool>(ref this, F before)` | in the order `before` gives (not stable); round E6: F is the lambda's own type, so the sort calls it directly | |
@@ -3418,11 +3423,168 @@ example.org from environment variable DEMO_SERVER_HOST
 server.timeout is not set (looked in: defaults, app.toml, environment variable DEMO_SERVER_TIMEOUT, command line --server.timeout=...)
 ```
 
+## okay.compress
+
+File: `okayscript/okay/compress.okay`; `import okay.compress`. **Implemented** on all three targets. DEFLATE (RFC 1951)
+and its two wrappers, zlib (RFC 1950) and gzip (RFC 1952), both ways. This is the engine's one decoder and one
+encoder: `engine.core.inflate` and `engine.core.deflate` keep only their C interfaces on top of it, and the interop
+tests still compare it with the engine's C++ (same bytes, results and error messages). Bytes go in as a `string_view`
+and come out as a `string`. Every decompression takes a limit on the output size: a few bytes of DEFLATE can stand for
+up to 1032 times as many (a "decompression bomb"), and a stream that would decode to more is refused before the extra
+bytes are made. The encoder has one setting besides storing (no levels): LZ77 with hash chains (32 KiB window, chains
+of 48), then a dynamic-Huffman block, or stored blocks where those are smaller.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `STORED`, `NORMAL` | `const int` | how to compress: stored blocks only (5 bytes more per 65,535), or look for repeats and Huffman-code them | |
+| `CompressRaw` | `function CompressRaw(string_view data, int how = NORMAL) -> string` | raw DEFLATE: no header, no checksum (what ZIP stores) | |
+| `CompressZlib` | `function CompressZlib(string_view data, int how = NORMAL) -> string` | header `78 9C` (`78 01` for `STORED`), the DEFLATE data, Adler-32 most significant byte first | |
+| `CompressGzip` | `function CompressGzip(string_view data, int how = NORMAL, GzipHeader header = GzipHeader()) -> string` | one gzip member: the header (name, comment, time, OS byte, text flag from `header`), the DEFLATE data, CRC-32 and size | |
+| `DecompressRaw` | `function DecompressRaw(string_view data, unsigned long limit) -> string throws DecompressError` | the bytes of a raw DEFLATE stream that fills `data` exactly | `Damaged` (including bytes after the stream), `OverLimit` |
+| `DecompressZlib` | `function DecompressZlib(string_view data, unsigned long limit) -> string throws DecompressError` | header, data and Adler-32 checked; nothing may follow | `Damaged`, `OverLimit` |
+| `DecompressGzip` | `function DecompressGzip(string_view data, unsigned long limit, bool oneMember = false) -> string throws DecompressError` | every member one after another (a gzip file is a series of members), each CRC-32 and size checked; `oneMember`: exactly one, nothing after it; `limit` counts all members | `Damaged`, `OverLimit` |
+| `ReadGzipHeader` | `function ReadGzipHeader(string_view data) -> GzipHeader throws DecompressError` | the first member's header fields, without decoding the data | `Damaged` |
+| `GzipHeader` | `struct GzipHeader { string name, string comment, long modified = 0, int os = 255, bool text = false }` | FNAME, FCOMMENT, MTIME (Unix seconds, 0: not given), OS, FTEXT | |
+| `DecompressError`, `Describe` | `enum DecompressError { Damaged(string_view reason), OverLimit(unsigned long limit) }` | the reason in words ("invalid deflate code", "gzip checksum mismatch", ...), or "decoded data larger than the limit of N bytes" | |
+| `InflateInto`, `DeflateInto`, `DeflateScratchSize`, `Message` | pointers and a `grow` callback | for C interfaces only (the engine's `okay_inflate` and `okay_deflate`): the caller's buffer and scratch memory, not OkayScript's heap | |
+
+Not done: the gzip header's own CRC-16 (FHCRC) is skipped, not checked; a preset dictionary in zlib (FDICT) is refused;
+there is no streaming (piece by piece) interface: the whole input and output are in memory.
+
+```okayscript run
+import okay.compress
+import okay.text
+
+var z = compress.CompressZlib("hello hello hello hello hello")
+try {
+    string back = try compress.DecompressZlib(z, 1000)
+    print($"{back.Length()} bytes back: {back}")
+    string tooMuch = try compress.DecompressZlib(z, 10)
+    print(tooMuch)
+} catch (compress.DecompressError e) {
+    print(compress.Describe(e))
+}
+print(text.HexEncode(compress.CompressRaw("abc", compress.STORED)))
+```
+
+```output
+29 bytes back: hello hello hello hello hello
+decoded data larger than the limit of 10 bytes
+010300fcff616263
+```
+
+## okay.archive
+
+File: `okayscript/okay/archive.okay`; `import okay.archive`. **Implemented** on all three targets. What okay.zip and
+okay.tar share, so both check names and write files the same way: the error type and the writing of one extracted
+entry.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ArchiveError`, `Describe` | `enum ArchiveError { Damaged(string_view reason), Unsupported(string reason), OverLimit(unsigned long limit), UnsafeName(string name), FileFailed(string path, os.IoError error) }` | what reading, extracting or writing an archive throws, and its words | |
+| `PathInside` | `function PathInside(string_view folder, string_view name) -> string throws ArchiveError` | `fs.JoinInside`, or `UnsafeName` | `UnsafeName` |
+| `Save` | `function Save(string_view folder, string_view name, bool isFolder, string_view data) throws ArchiveError` | one entry written under `folder`: a folder made, or a file written (its folders made first) | `UnsafeName`, `FileFailed` |
+
+## okay.zip
+
+File: `okayscript/okay/zip.okay`; `import okay.zip` (and `import okay.archive` to name `archive.ArchiveError`).
+**Implemented** on all three targets. ZIP archives in memory, written from PKWARE's APPNOTE.TXT (6.3.x): the local
+file header, the central directory, the end record, ZIP64's end record, locator and extra field, the MS-DOS date and
+time. Reading takes the central directory as the truth and checks each local header against it, checks every offset
+and length, and checks each entry's size and CRC-32 when it is extracted; an entry larger than the caller's limit is
+refused before anything is decoded. Writing makes stored or deflated entries with their sizes in the local headers,
+Unix modes (0644 files, 0755 folders), flag bit 11 for UTF-8 names, and ZIP64 records when there are 65,535 entries or
+more or a size or place does not fit 32 bits.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `STORED`, `DEFLATED` | `const int` (0 and 8) | APPNOTE's method numbers | |
+| `Entry` | `struct Entry { string name, string comment, unsigned long size, unsigned long packedSize, int method, unsigned int crc, time.DateTime modified, bool folder, bool utf8, bool encrypted, unsigned int unixMode }` | one directory entry; `modified` is the DOS time as written (2-second steps, no zone); `unixMode` 0 when not made on Unix | |
+| `Read` | `function Read(string_view bytes) -> List<Entry> throws archive.ArchiveError` | the entries, in the directory's order (ZIP64 read too) | `Damaged`, `Unsupported` (split archives) |
+| `Find` | `function Find(List<Entry> entries, string_view name) -> long` | the index of `name` (the last one), or -1 | |
+| `Extract` | `function Extract(string_view bytes, Entry entry, unsigned long limit) -> string throws archive.ArchiveError` | the entry's bytes, checked | `OverLimit`, `Damaged` (CRC-32, sizes, headers), `Unsupported` (encrypted, other methods) |
+| `ExtractAll` | `function ExtractAll(string_view bytes, string_view folder, unsigned long limit) -> unsigned long throws archive.ArchiveError` | every entry under `folder` (every name checked first; symbolic links left out; at most `limit` bytes in all); the files written | as `Extract`, `UnsafeName`, `FileFailed` |
+| `Writer` | `struct Writer`: `Add(name, content, int method = DEFLATED, time.DateTime modified = 1980-01-01) throws`, `AddFolder(name, modified) throws`, `Finish(string_view comment = "") -> string` | makes an archive; `DEFLATED` stores an entry that would not shrink; a name that `fs.JoinInside` refuses is `UnsafeName` | `UnsafeName`, `Unsupported` (a method other than 0 and 8) |
+| `FromDos`, `ToDos` | `function FromDos(unsigned int date, unsigned int time) -> time.DateTime`, `function ToDos(time.DateTime t) -> unsigned int` | APPNOTE 4.4.6's DOS date and time (an impossible date gives 1980-01-01; years outside 1980-2107 are clamped) | |
+
+Not done: encryption (cryptography, not ours to write), other methods than stored and deflated, split archives, data
+descriptors when writing (reading takes sizes from the directory, so archives that use them are read), names in IBM
+code page 437 are not converted (they are returned as bytes), the "extended timestamp" and other extra fields.
+
+```okayscript run
+import okay.zip
+import okay.archive
+import okay.time
+
+var w = zip.Writer()
+try {
+    try w.Add("notes/hello.txt", "hello, archive", zip.DEFLATED, time.FromUnix(1700000000))
+    string bytes = w.Finish()
+    foreach (e in try zip.Read(bytes)) {
+        print($"{e.name}: {e.size} bytes, {e.modified.Iso()}, \"{try zip.Extract(bytes, e, 1000)}\"")
+    }
+    try w.Add("../escape.txt", "no")
+} catch (archive.ArchiveError e) {
+    print(archive.Describe(e))
+}
+```
+
+```output
+notes/hello.txt: 14 bytes, 2023-11-14T22:13:20Z, "hello, archive"
+unsafe entry name "../escape.txt"
+```
+
+## okay.tar
+
+File: `okayscript/okay/tar.okay`; `import okay.tar` (and `import okay.archive` to name `archive.ArchiveError`).
+**Implemented** on all three targets. tar archives in memory, written from POSIX.1-1988's ustar format (512-byte
+blocks, octal fields, the header checksum, the name split into prefix and name) and POSIX.1-2001's pax extended
+headers (`path`, `linkpath`, `size`, `mtime`, `uid`, `gid`, `uname`, `gname`). Reading checks every header's checksum
+and every size; it reads GNU's older `"ustar  "` magic and pre-POSIX headers too. Links are reported, never made.
+Writing makes ustar headers, a pax header first for a name ustar cannot hold or a size of 8 GiB or more, and pads to
+whole 10,240-byte records. Gzip (`.tar.gz`) goes through okay.compress.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `FILE`, `FOLDER`, `LINK`, `HARD_LINK`, `OTHER` | `const int` | what an entry is (typeflag `0`, `5`, `2`, `1`, and devices, FIFOs, other letters) | |
+| `Entry` | `struct Entry { string name, int kind, unsigned long size, unsigned int mode, long modified, string linkName, unsigned long uid, unsigned long gid, string userName, string groupName }` | one entry; `modified` in Unix seconds; `linkName` a link's target (text only) | |
+| `Read` | `function Read(string_view bytes) -> List<Entry> throws archive.ArchiveError` | the entries in order (pax values applied to the entry they describe) | `Damaged`, `Unsupported` (GNU `L`/`K` records, base-256 numbers) |
+| `Extract` | `function Extract(string_view bytes, Entry entry, unsigned long limit) -> string throws archive.ArchiveError` | a file's bytes ("" for other kinds) | `OverLimit`, `Damaged` |
+| `ExtractAll` | `function ExtractAll(string_view bytes, string_view folder, unsigned long limit) -> unsigned long throws archive.ArchiveError` | files and folders under `folder` (names checked first, at most `limit` bytes); the files written | `UnsafeName`, `OverLimit`, `FileFailed` |
+| `FromGzip` | `function FromGzip(string_view gz, unsigned long limit) -> string throws archive.ArchiveError` | the tar bytes inside a `.tar.gz` | `Damaged`, `OverLimit` |
+| `Writer` | `struct Writer`: `Add(name, content, unsigned int mode = 420, long modified = 0) throws`, `AddFolder(name, unsigned int mode = 493, long modified = 0) throws`, `Finish() -> string`, `FinishGzip() -> string` | makes an archive (uid and gid 0, no user names) | `UnsafeName` |
+
+Not done: GNU's long-name records and base-256 numbers (refused), global pax headers (`g`, skipped), sparse files,
+writing links, devices and FIFOs, and keeping uid, gid and user names when writing.
+
+```okayscript run
+import okay.tar
+import okay.archive
+
+var w = tar.Writer()
+try {
+    try w.AddFolder("data")
+    try w.Add("data/a.txt", "first", 420, 1700000000)
+    string gz = w.FinishGzip()
+    string bytes = try tar.FromGzip(gz, 1000000)
+    foreach (e in try tar.Read(bytes)) {
+        print($"{e.name} kind {e.kind} size {e.size} mode {e.mode} [{try tar.Extract(bytes, e, 100)}]")
+    }
+} catch (archive.ArchiveError e) {
+    print(archive.Describe(e))
+}
+```
+
+```output
+data/ kind 1 size 0 mode 493 []
+data/a.txt kind 0 size 5 mode 420 [first]
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http.
+- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http (okay.compress decodes them; okay.http does not ask for them yet).
 - Time zones on Windows: okay.zone reads the TZif files Linux and other POSIX systems keep; Windows keeps its zones in
   the registry, which nothing reads yet, so there only a TZ variable holding a POSIX rule works. No time-zone database
   is bundled anywhere (rule 19a). Also not there: leap-second zone files (the `right/` zones), local names of months
@@ -3439,6 +3601,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
   plural rules for a language whose catalog gives none) and RFC 5646's grandfathered tags (from the IANA registry):
   **waiting on an owner decision** (rule 19a: no third-party data tables). okay.locale takes the marks from the caller
   and the plural rule from the catalog.
+- Compression formats other than DEFLATE, zlib and gzip (Brotli, LZMA, Zstandard, bzip2), streaming (piece by piece)
+  compression, ZIP encryption, and converting ZIP names in IBM code page 437 (it would need the code page's table).
 - UTM coordinates in okay.geo (the Krüger series): not written yet.
 - Unicode tables (upper and lower case, character classes, normalization): not in the library (the project adds no
   third-party data tables such as Unicode's, CLAUDE.md rule 19a; waiting on the owner). Encodings are in okay.unicode.
@@ -3473,6 +3637,8 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `config.okay`: every public name, its comment
   and its code.
+- `okayscript/okay/compress.okay` (RFC 1950, 1951, 1952), `archive.okay`, `zip.okay` (PKWARE APPNOTE.TXT 6.3.x),
+  `tar.okay` (POSIX.1-1988 ustar, POSIX.1-2001 pax); tests `compress_roundtrip`, `zip_archive`, `tar_archive`.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
   `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `okay.arch.linux_x64`;
   `okayscript/native/src/Target.cpp` (the system-call table).

@@ -215,15 +215,17 @@ fi
 # okay.tls through the host's TLS (tls/): a verified connection, STARTTLS, a wrong name refused
 page_test tls tls "$HERE/tls" tls.okay tls "$HERE/tls/run_tls.js" "$HERE/tls/tls.expect"
 # a panic's stack (panic/): the failed check's position, then the WebAssembly frames by function name
-if [[ -z "$FILTER" || "trace" == *"$FILTER"* ]]; then
-  if (cd "$HERE/panic" && "$OK" build --target wasm32 trace.okay -o "$W/trace.wasm" > "$W/build.txt" 2>&1) &&
-     timeout 300 node "$HERE/browser_run.js" "$W/trace.js" "$W/trace.wasm" &&
-     cmp -s "$W/trace.wasm.stderr" "$HERE/panic/trace.expect" && [[ "$(cat "$W/trace.wasm.code")" == 70 ]]; then
+# (trace_loop: the panic in a loop moved into a function of its own, which the trace does not show)
+for t in trace trace_loop; do
+  [[ -n "$FILTER" && "$t" != *"$FILTER"* ]] && continue
+  if (cd "$HERE/panic" && "$OK" build --target wasm32 $t.okay -o "$W/$t.wasm" > "$W/build.txt" 2>&1) &&
+     timeout 300 node "$HERE/browser_run.js" "$W/$t.js" "$W/$t.wasm" &&
+     cmp -s "$W/$t.wasm.stderr" "$HERE/panic/$t.expect" && [[ "$(cat "$W/$t.wasm.code")" == 70 ]]; then
     pass=$((pass + 1))
   else
-    echo "FAIL wasm trace: $(head -c 300 "$W/build.txt") $(head -c 400 "$W/trace.wasm.stderr" 2>/dev/null)"; fail=$((fail + 1))
+    echo "FAIL wasm $t: $(head -c 300 "$W/build.txt") $(head -c 400 "$W/$t.wasm.stderr" 2>/dev/null)"; fail=$((fail + 1))
   fi
-fi
+done
 # the platform's secure random source (random/): getrandom answered by crypto.getRandomValues
 if [[ -z "$FILTER" || "random" == *"$FILTER"* ]]; then
   if (cd "$HERE/random" && "$OK" build --target wasm32 random.okay -o "$W/random.wasm" > "$W/build.txt" 2>&1) &&

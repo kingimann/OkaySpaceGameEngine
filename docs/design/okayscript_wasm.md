@@ -280,6 +280,56 @@ addresses are 64-bit values wrapped to 32 bits at every access, and the bounds c
 through function values go through a forwarding function). These are the next speed items; the native compiler's speed
 target (rule 2b) is for native code and is not changed by this target.
 
+### 7.1 Loops moved out of the functions that run once (2026-12-12)
+
+V8 compiles a WebAssembly function first with its quick baseline compiler (Liftoff) and moves it to its optimizing
+compiler (TurboFan) for its *next* call; a loop that is running keeps the code it started in (V8 has no on-stack
+replacement for WebAssembly). So the loops of `main`, which is called once, never ran optimized: in Node, matmul_bench
+took 333 ms as built, 111 ms with V8's optimizing compiler forced (`--no-liftoff`) and 283 ms with only the baseline
+one; string_bench 77 against 36 ms, particles 160 against 88.
+
+OkayCodegen's wasm32 back end now moves each outermost loop of the entry function, and of each function it calls once
+outside its loops (and so on; never a function whose address is taken), into a function of its own (`main$loop0` ...,
+`outlineOnceLoops` in `wasm/module.cpp`). The values the loop reads at its header go to a frame area of the caller
+before the call (with the frame addresses the loop takes, worked out once before it); the values live after a way out
+come back the same way; the result says which way out was taken. The moved function counts the turns of every loop in
+it and gives control back at its outer loop's back edge after 50,000 (`kLoopTurns`), with the values saved; the caller
+calls it again, and from the second call on it runs optimized. Loops with SIMD vectors stay. A panic's trace prints
+the moved loop as its own function (the loader folds `main$loop1` into `main`; test `panic/trace_loop.okay`).
+
+Checks: `run_wasm.sh` (733 programs, every output the native one), the same with every program built `--no-jspi`, and
+both again with `OKAY_WASM_LOOP_TURNS=3`, which makes every moved loop give control back every three turns: all pass.
+
+Measured with `measure.sh` in headless Chromium, before and after, one run each on a shared machine (times move by
+10 to 30%; the native times are from the later run). Same output as native on all 18. Geometric mean of the wasm
+times: 0.72 of before; wasm against native: 2.06x before, 1.52x after.
+
+| Benchmark | wasm ms before | wasm ms after | native ms | wasm / native after | wasm bytes before | wasm bytes after |
+|---|---|---|---|---|---|---|
+| crc_bench | 175 | 144 | 93 | 1.54 | 46369 | 48320 |
+| derive_bench | 333 | 219 | 163 | 1.35 | 63414 | 66764 |
+| dispatch_bench | 143 | 71 | 56 | 1.27 | 48817 | 50574 |
+| float_bench | 211 | 136 | 156 | 0.88 | 35442 | 35889 |
+| json_bench | 246 | 213 | 151 | 1.42 | 161254 | 165514 |
+| json_typed_bench | 229 | 174 | 91 | 1.91 | 173785 | 177393 |
+| lexer_bench | 154 | 100 | 73 | 1.37 | 50880 | 52212 |
+| list_bench | 113 | 105 | 88 | 1.19 | 50145 | 52354 |
+| map_bench | 498 | 268 | 179 | 1.50 | 50838 | 54861 |
+| matmul_bench | 326 | 129 | 67 | 1.94 | 47445 | 49680 |
+| noise_bench | 170 | 154 | 95 | 1.62 | 38489 | 38850 |
+| particles_bench | 167 | 113 | 63 | 1.81 | 47496 | 49357 |
+| query_bench | 1199 | 893 | 534 | 1.67 | 53860 | 57933 |
+| raster_bench | 1265 | 1255 | 1053 | 1.19 | 53372 | 55755 |
+| scene_bench | 109 | 144 | 50 | 2.91 | 58314 | 61253 |
+| string_bench | 83 | 51 | 23 | 2.19 | 51980 | 54667 |
+| text_bench | 213 | 147 | 90 | 1.64 | 68018 | 71819 |
+| vec3_bench | 37 | 24 | 23 | 1.04 | 38158 | 39732 |
+
+Still slowest: scene_bench and string_bench (about 2 to 3x native in this run), matmul (1.9x: 64-bit addresses wrapped
+to 32 bits at each access), json_typed. Next: fewer frame-memory values (locals instead), `br_table` for dense switches
+(OkayCodegen's Switch already is one), bulk memory (`memory.copy`, `memory.fill`) for copies, and SIMD128 where the x86-64
+back end vectorises.
+
 ## 7a. Server-side wasm: Supabase Edge Functions (Deno) — Planned
 
 Asked for on 2026-12-12 for OpenWar, which the owner wants hosted only on Supabase. Its OkayScript game logic would run

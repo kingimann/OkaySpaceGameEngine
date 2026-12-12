@@ -19,6 +19,7 @@ is done, is [Faster Than C++](Faster-Than-Cpp).
 - [Debug builds and release builds](#debug-builds-and-release-builds)
 - [Compile time](#compile-time)
 - [Writing fast OkayScript](#writing-fast-okayscript)
+- [WebAssembly (wasm32)](#webassembly-wasm32)
 - [What is still slow, and why](#what-is-still-slow-and-why)
 - [How to run the measurements](#how-to-run-the-measurements)
 - [Sources](#sources)
@@ -396,6 +397,43 @@ Two counts rose by a negligible amount: thread_scope_bench (+3,988 instructions,
 thread handle's destructor, which has a path without a call, is now inlined inside a loop where that path is the rare
 one. The goal of 0.90x against fully optimized C++ is **not reached** by this round (geometric mean about 1.05 in
 these runs); see [What is still slow](#what-is-still-slow-and-why).
+
+## WebAssembly (wasm32)
+
+The same benchmarks built with `okayscript build --release --target wasm32` and run in headless Chromium, against the
+native linux-x64 program (`okayscript/native/tests/wasm/measure.sh`; 2026-12-12, one run each on the shared machine,
+so single numbers move by 10 to 30%). Every output is byte for byte the native one. **Geometric mean: 1.52x native**
+(was 2.06x the same day, before the change below). The native speed rule (rule 2b) is for native code; wasm32 has no
+target of its own yet.
+
+| Benchmark | wasm ms | native ms | wasm / native |
+|---|---|---|---|
+| crc_bench | 144 | 93 | 1.54 |
+| derive_bench | 219 | 163 | 1.35 |
+| dispatch_bench | 71 | 56 | 1.27 |
+| float_bench | 136 | 156 | 0.88 |
+| json_bench | 213 | 151 | 1.42 |
+| json_typed_bench | 174 | 91 | 1.91 |
+| lexer_bench | 100 | 73 | 1.37 |
+| list_bench | 105 | 88 | 1.19 |
+| map_bench | 268 | 179 | 1.50 |
+| matmul_bench | 129 | 67 | 1.94 |
+| noise_bench | 154 | 95 | 1.62 |
+| particles_bench | 113 | 63 | 1.81 |
+| query_bench | 893 | 534 | 1.67 |
+| raster_bench | 1255 | 1053 | 1.19 |
+| scene_bench | 144 | 50 | 2.91 |
+| string_bench | 51 | 23 | 2.19 |
+| text_bench | 147 | 90 | 1.64 |
+| vec3_bench | 24 | 23 | 1.04 |
+
+Why it was slower, and what changed: V8 runs a WebAssembly function first with its quick baseline compiler and uses
+its optimizing compiler only from the function's next call; a loop that is already running keeps its code. The loops
+of `main` (called once) therefore never ran optimized. Since 2026-12-12 the wasm32 back end moves the outer loops of
+functions that run once into functions of their own that give control back now and then, so they are called again
+and run optimized (matmul 326 to 129 ms, dispatch 143 to 71, map 498 to 268). Design and checks:
+`docs/design/okayscript_wasm.md` section 7.1. Writing advice: hot work in a function that is called many times is
+optimized soonest in a browser.
 
 ## What is still slow, and why
 

@@ -1,0 +1,7 @@
+file: 60 bytes
+flac: 1 ch 8000 Hz 4 frames: 0.000000 0.500000 -1.000000 0.999969
+empty: no audio data (code 1)
+not flac: not a FLAC file (code 2)
+metadata cut: truncated FLAC metadata (code 3)
+crc-16 wrong: not a readable FLAC file (code 7)
+crc-8 of the frame header b2

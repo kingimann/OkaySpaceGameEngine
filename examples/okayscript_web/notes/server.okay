@@ -1,6 +1,7 @@
 // Notes: a small full-stack web application, the reference application for OkayScript's web back end
 // (docs/design/okayscript_web.md, section 4). The back end is this OkayScript program: a REST API over JSON
-// (okay.http.router), the page and its script served from site/ (okay.http.files), a rate limit (okay.http.limit) and
+// (okay.http.router), the page and its script served from site/ (okay.http.files), a list page made on the server
+// (okay.html, /list), a rate limit (okay.http.limit) and
 // a token check in front of the writes (okay.http.auth, middleware). The front end is site/index.html, site/style.css
 // and site/app.js, plain JavaScript type-checked against site/contract.d.ts, the TypeScript declarations this program
 // writes from its own message types (okay.json.typescript), so the two sides share one definition of every message.
@@ -17,6 +18,7 @@
 // Our own code. Written from RFC 9110 (methods and status codes), RFC 8259 (JSON) and our own okay.http modules.
 module notes_server
 import okay.http
+import okay.html
 import okay.http.auth
 import okay.http.files
 import okay.http.limit
@@ -161,6 +163,39 @@ function ChangeNote(Book g, http.Request q, router.Params p) -> http.Response {
     return Fail(404, "no such note")
 }
 
+// The notes as a page made on the server (works without JavaScript): okay.html escapes every title and text.
+function ListPage(Book g, http.Request _q, router.Params _p) -> http.Response {
+    html.Page page = html.Page()
+    page.Set(page.Root(), "lang", "en")
+    long head = page.Add(page.Root(), "head")
+    long meta = page.Add(head, "meta")
+    page.Set(meta, "charset", "utf-8")
+    long title = page.Add(head, "title")
+    page.Text(title, "Notes (server-made)")
+    long css = page.Add(head, "link")
+    page.Set(css, "rel", "stylesheet")
+    page.Set(css, "href", "/style.css")
+    long main = page.Add(page.Add(page.Root(), "body"), "main")
+    page.Text(page.Add(main, "h1"), "Notes")
+    long list = page.Add(main, "ul")
+    foreach (n in g.notes) {
+        long li = page.Add(list, "li")
+        if (n.done) {
+            page.Set(li, "class", "done")
+        }
+        long body = page.Add(li, "div")
+        page.Text(page.Add(body, "h2"), n.title.AsStr())
+        page.Text(page.Add(body, "p"), n.text.AsStr())
+    }
+    if (g.notes.Length() == 0) {
+        page.Text(page.Add(main, "p"), "No notes yet.")
+    }
+    long more = page.Add(main, "a")
+    page.Set(more, "href", "/")
+    page.Text(more, "Open the editor")
+    return http.NewResponse(200, page.Render().AsStr(), "text/html; charset=utf-8")
+}
+
 function DeleteNote(Book g, http.Request _q, router.Params p) -> http.Response {
     long id = IdOf(p)
     for (unsigned long i = 0; i < g.notes.Length(); i++) {
@@ -222,6 +257,7 @@ function Routes(string_view token) -> router.Router {
     r.Add("GET", "/api/notes/:id", own (http.Request q, router.Params p) => GetNote(g, q, p))
     r.Add("PUT", "/api/notes/:id", own (http.Request q, router.Params p) => ChangeNote(g, q, p))
     r.Add("DELETE", "/api/notes/:id", own (http.Request q, router.Params p) => DeleteNote(g, q, p))
+    r.Add("GET", "/list", own (http.Request q, router.Params p) => ListPage(g, q, p))
     r.Add("GET", "/*rest", Site)
     r.Before(own (http.Request q) => Guard(g, q))
     r.After(Fields)
@@ -263,10 +299,11 @@ function Client(unsigned short port) -> List<string> {
     out.Push(Call("GET", $"{b}/api/notes".AsStr(), "", false))
     out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"milk\"}", false))
     out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"milk\",\"text\":\"two litres\"}", true))
-    out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"bread\"}", true))
+    out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"bread <b>&</b>\"}", true))
     out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":\"\"}", true))
     out.Push(Call("POST", $"{b}/api/notes".AsStr(), "{\"title\":5}", true))
     out.Push(Call("PUT", $"{b}/api/notes/1".AsStr(), "{\"title\":\"milk\",\"text\":\"two litres\",\"done\":true}", true))
+    out.Push(Call("GET", $"{b}/list".AsStr(), "", false))
     out.Push(Call("DELETE", $"{b}/api/notes/2".AsStr(), "", true))
     out.Push(Call("GET", $"{b}/api/notes/2".AsStr(), "", false))
     out.Push(Call("GET", $"{b}/api/notes/x1".AsStr(), "", false))
@@ -321,7 +358,7 @@ function main() {
             print("notes: could not start the demo client")
             os.Exit(1)
         }
-        unsigned long answered = try http.Serve(listener, (http.Request q) => r.Handle(q), 14, 5000)
+        unsigned long answered = try http.Serve(listener, (http.Request q) => r.Handle(q), 15, 5000)
         long code = client.Wait() catch -1
         print($"server answered {answered} requests; the client ended with {code}")
     } catch (http.HttpError e) {

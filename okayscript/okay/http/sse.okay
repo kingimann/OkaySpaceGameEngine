@@ -1,5 +1,6 @@
 module okay.http.sse
 import okay.http
+import okay.sync
 
 // okay.http.sse: Server-Sent Events, a server pushing events to a browser over one long HTTP response (the browser's
 // EventSource reads them). For a server, on a connection it reads requests from (one thread per connection):
@@ -114,4 +115,103 @@ public function Send(ref http.Connection c, ref http.Stream s, Event e) throws h
 // client that has gone (the write fails).
 public function KeepAlive(ref http.Connection c, ref http.Stream s) throws http.HttpError {
     try c.WriteChunk(ref s, ":\n\n")
+}
+
+// ---- many idle streams without a thread each (2026-12-12)
+
+// One stream a Hub keeps: its connection (the head already sent), its state, and its topic.
+struct Listener {
+    public http.Connection conn
+    public http.Stream stream
+    public string topic
+
+    // `chunk` sent now; false (and the connection closed) when the write failed or timed out: the client went away
+    // or is too slow to keep.
+    public function Push(ref this, string_view chunk) -> bool {
+        try {
+            try conn.WriteChunk(ref stream, chunk)
+        } catch (http.HttpError e) {
+            conn.Close()
+            return false
+        }
+        return true
+    }
+}
+
+// Event streams kept open with no thread waiting on them: a server's worker starts a stream (Start), hands its
+// connection to the Hub (Add) and goes back to serving other requests; Publish later writes an event to every stream of a
+// topic, from whatever thread has news. Thousands of idle browsers then cost memory and a socket each, not a thread.
+// A write that fails or takes longer than the Hub's write timeout drops that stream (the browser reconnects with its
+// Last-Event-ID and the server sends what it missed); KeepAlive, called every 15 to 30 seconds, finds streams whose
+// browser has gone. A `shareable class`: any thread may call it. Publish holds the Hub's lock while it writes, so it
+// writes the event to the streams one after another (each write is a small send that the system buffers).
+// Our own design, on okay.http's Stream and okay.sync.
+public shareable class Hub {
+    internal sync.Mutex<List<Listener>> listeners
+    internal long writeMs
+
+    // `writeTimeoutMs` (at least 1): how long one write to one stream may wait before that stream is dropped.
+    public constructor(long writeTimeoutMs) {
+        listeners = sync.Mutex<List<Listener>>(List<Listener>())
+        writeMs = if (writeTimeoutMs < 1) 1 else writeTimeoutMs
+    }
+
+    // Keep the stream on `c` (its head sent by Start; events the browser missed may be sent before) for `topic`.
+    public function Add(this, own http.Connection c, own http.Stream s, string_view topic) {
+        c.SetTimeout(writeMs)
+        var g = listeners.Lock()
+        g.At().Push(Listener { conn = c, stream = s, topic = string(topic) })
+    }
+
+    // How many streams are kept.
+    public function Count(this) -> unsigned long {
+        var g = listeners.Lock()
+        return g.Get().Length()
+    }
+
+    // `e` written to every stream of `topic` ("" for every stream); the streams that failed are dropped. How many got it.
+    public function Publish(this, string_view topic, Event e) -> unsigned long throws http.HttpError {
+        string chunk = try Text(e)
+        return Each(topic, chunk.AsStr())
+    }
+
+    // A comment line to every stream (sse.KeepAlive's), dropping those whose browser has gone. How many are left.
+    public function KeepAlive(this) -> unsigned long {
+        Each("", ":\n\n")
+        return Count()
+    }
+
+    // Every stream ended (the last chunk sent) and dropped, as a server stops.
+    public function CloseAll(this) {
+        var g = listeners.Lock()
+        ref List<Listener> all = g.At()
+        for (unsigned long i = 0; i < all.Length(); i++) {
+            try {
+                bool _kept = try all.At(i).conn.EndStream(ref all.At(i).stream)
+            } catch (http.HttpError e) {
+            }
+            all.At(i).conn.Close()
+        }
+        all.Clear()
+    }
+
+    internal function Each(this, string_view topic, string_view chunk) -> unsigned long {
+        var g = listeners.Lock()
+        ref List<Listener> all = g.At()
+        unsigned long sent = 0
+        unsigned long i = 0
+        while (i < all.Length()) {
+            if (topic.length > 0 && all[i].topic.AsStr() != topic) {
+                i++
+                continue
+            }
+            if (all.At(i).Push(chunk)) {
+                sent++
+                i++
+            } else {
+                all.RemoveAt(i)
+            }
+        }
+        return sent
+    }
 }

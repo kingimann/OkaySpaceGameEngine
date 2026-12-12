@@ -52,6 +52,9 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
   got="$(cd "$NW" && timeout 60 "$W/notes_server" demo)"
   if [[ "$got" == "$want" ]]; then pass=$((pass + 1)); else
     echo "FAIL shipped example okayscript_web/notes demo ($flags): got '$got'"; fail=$((fail + 1)); fi
+  # the shared contract: site/contract.d.ts must be what the server's message types give now
+  if "$W/notes_server" contract | cmp -s - "$NW/site/contract.d.ts"; then pass=$((pass + 1)); else
+    echo "FAIL shipped example okayscript_web/notes ($flags): site/contract.d.ts is not what 'server contract' writes"; fail=$((fail + 1)); fi
 done
 echo "shipped examples (examples/okayscript_native, okayscript_async echo, okayscript_web notes): $pass passed, $fail failed"
 # Demos that import engine ports, which the release copies next to them (scripts/build-windows-dist.sh): each is laid out

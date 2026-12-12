@@ -48,6 +48,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
 - [okay.http's web modules](#okayhttps-web-modules)
+- [okay.html](#okayhtml)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.os.layer (internal)](#okayoslayer-internal)
@@ -2518,6 +2519,7 @@ once, accept on your own and give each connection to `ServeConnection` on a thre
 | `ParseUrl` | `function ParseUrl(string_view text) -> Url throws HttpError` | `http://host[:port][/path][?query][#fragment]`; host a name, IPv4 or `[IPv6]`. Refused: another scheme, no host, `user@`, a port over 65535, a space, control character or byte over 127 |
 | `Url` | `struct Url { host; port; authority; target }` | `host` without brackets, `port` (80 when none), `authority` as written (the `Host` value), `target` the path and query (`/` when empty; no fragment) |
 | `Serve` | `function Serve<F: (Request) => Response>(net.TcpListener listener, F handler, unsigned long connections, long ms = 10000) -> unsigned long throws HttpError` | accepts `connections` connections (0: for ever) and serves each in turn; how many requests were answered. Throws only when `Accept` fails |
+| `NextRequest`, `Answer` | `function NextRequest(ref Connection c) -> Request?`, `function Answer(ref Connection c, Request q, own Response r) -> bool` | a server's two steps per request (2026-12-12; `ServeConnection` and `router.ServeThreads` are made of them): the next request, or None when the connection is to end (an unreadable request is answered with `StatusFor`'s status first); the answer sent with the Connection field both sides ask for, and whether the connection stays open |
 | `ServeConnection` | `function ServeConnection<F: (Request) => Response>(ref Connection c, F handler) -> unsigned long` | answers requests on `c` until it ends; a request it cannot read gets `StatusFor`'s status and the connection is closed |
 | `Over` | `function Over(own net.TcpStream stream) -> Connection` | a `Connection` on a TCP stream made by hand |
 | `Connection` | `.ReadRequest() -> Request?`, `.WriteResponse(ref Response r, string_view method)`, `.WriteRequest(ref Request r)`, `.ReadResponse(string_view method) -> Response`, `.SetTimeout(ms)`, `.Close()`, `.IsOpen()`, `maxBody`, `.ReadBytes(ref string out) -> bool`, `.WriteBytes(string_view data)` (raw bytes after a 101 answer; 2026-12-12) | one TCP connection's messages, with bytes read ahead kept for the next message. `ReadRequest` gives None when the client closed before a request; `method` says whether the answer has a body (`HEAD`) |
@@ -2609,12 +2611,14 @@ session ids, password hashing; and https/wss wait on its TLS.
 |---|---|---|
 | `okay.http.form` | `Parse(input) -> Values`, `Encode(Values) -> string`, `Values` (`.Get(name) -> string_view?`, `.GetAll`, `.Has`, `.GetLong(name, fallback)`, `.Add`, `.Count`, `.Name(i)`, `.Value(i)`, `cut`), `Segments(path, ref List<string>) -> bool`, `kMaxPairs` | query strings and form bodies, WHATWG URL 5.1 and 5.2 (`+` a space, a bad `%` kept); at most 1,000 pairs (`cut` says more were dropped); `Segments` decodes a path and refuses `.`, `..`, `%2F` and `%00` in a segment |
 | `okay.http.cookie` | `Read(headers) -> Jar` (`.Get`, `.Has`, `.Count`), `ReadLine(ref Jar, line)`, `SetCookie` (`name`, `value`, `path`, `domain`, `maxAge`, `expiresUnix`, `secure`, `httpOnly`, `sameSite`), `New(name, value)`, `Remove(name, path = "/")`, `Text(SetCookie) -> string throws HttpError`, `Add(ref Headers, SetCookie) throws HttpError`, `SameSite { Unset, Strict, Lax, None }`, `IsCookieOctet`, `IsCookieValue` | RFC 6265: reading is lenient (a bad pair is skipped), writing strict (a name that is not a token, a value with `;`, CR or LF, or SameSite=None without Secure is refused) |
-| `okay.http.router` | `Router` (`.Add(method, pattern, own handler) -> bool`, `.Handle(request) -> Response`, `.Before(own step)`, `.After(own step)`, `.NotFound(own handler)`), `Params` (`.Get(name)`), `Json<T>(status, value)`, `ReadJson<T>(request) -> T throws json.ReadError`, `JsonError(status, message)` | patterns with `:name` and a last `*rest`; first match wins; 405 with `Allow` when only other methods match; HEAD served by a GET route; a bad path 400; `Before` steps (`(Request) => Response?`) may answer early, `After` steps (`(Request, Response) => Headers`) add fields to every answer |
+| `okay.http.router` | `Router` (`.Add(method, pattern, own handler) -> bool`, `.Handle(request) -> Response`, `.Before(own step)`, `.After(own step)`, `.NotFound(own handler)`), `Params` (`.Get(name)`), `Json<T>(status, value)`, `ReadJson<T>(request) -> T throws json.ReadError`, `JsonError(status, message)` | patterns with `:name` and a last `*rest`; first match wins; 405 with `Allow` when only other methods match; HEAD served by a GET route; a bad path 400; `Before` steps (`(Request) => Response?`) may answer early, `After` steps (`(Request, Response) => Headers`) add fields to every answer; **`ServeThreads(listener, Site site, workers, connections, ms = 10000, maxBody = kDefaultMaxBody) -> unsigned long throws HttpError`** serves with `workers` threads, each with its own Router from `site.Routes(ref out)`; `interface Site { Routes(this, ref Router out); Direct(this, Request, ref Connection) -> bool }` is a `shareable class` (its state behind `sync` types), and `Direct` may answer a request on the connection itself (Server-Sent Events, a WebSocket upgrade); `StreamTopic(this, Request) -> string?` and `Adopt(this, Request, own Connection, own Stream, topic)` hand an event stream to the site (an `sse.Hub`) after its head is sent, so the worker is free again |
 | `okay.http.limit` | `Limiter(perSecond, burst, maxKeys)` (`.Allow(key, nowMs) -> bool`, `.RetryAfterMs(key, nowMs)`, `.DropFull(nowMs)`, `.Keys()`, `refusedFull`) | token buckets per key; the clock is passed in; a full table drops buckets that are full again and otherwise refuses new keys |
 | `okay.http.files` | `Serve(root, urlPath, request) -> Response`, `SafePath(root, urlPath, ref string) -> bool`, `TypeFor(name)`, `ETagFor(size, modifiedNs)`, `NoneMatchHas(list, etag)`, `kMaxFile` | static files under `root` only (hidden files, `..`, `\` and `:` refused), a folder's index.html, Content-Type, weak ETag, Last-Modified, 304, 405 for other methods, 413 over 64 MiB |
 | `okay.http.auth` | `Credentials(headers, scheme) -> string_view?`, `Bearer(headers) -> string_view?`, `Basic(headers, ref user, ref password) -> bool`, `Challenge(scheme, realm) -> Response throws HttpError` | RFC 9110 11, RFC 6750 2.1, RFC 7617; no password hashing (cryptography module) |
 | `okay.http.session` | `Store<T: Copying>(idleMs, maxAgeMs, maxSessions)` (`.Create(id, own data, nowMs) -> bool`, `.Get(id, nowMs) -> T?`, `.Put`, `.Remove`, `.Sweep`, `.Count`), `Cookie(name, id, maxAgeMs, secure) -> cookie.SetCookie`, `kMinIdLength` | sessions in memory with idle and absolute timeouts and a bounded table; the id comes from the program (at least 22 cookie characters) until the cryptography module gives secure random ones |
-| `okay.http.sse` | `Start(ref Connection, Request) -> http.Stream`, `Send(ref Connection, ref http.Stream, Event)`, `KeepAlive(ref Connection, ref http.Stream)`, `Event { name; data; id; retryMs }`, `Message(data) -> Event`, `Text(Event) -> string throws HttpError`, `LastEventId(Request)`, `Wants(Request)` | Server-Sent Events (WHATWG HTML 9.2): a 200 `text/event-stream` answer kept open, each event sent at once as `id:`, `event:`, `retry:` and one `data:` line per line of the data; a comment line keeps an idle stream open; a reconnecting browser's `Last-Event-ID`; an event name or id with a line break is refused |
+| `okay.http.sse` | `Start(ref Connection, Request) -> http.Stream`, `Send(ref Connection, ref http.Stream, Event)`, `KeepAlive(ref Connection, ref http.Stream)`, `Event { name; data; id; retryMs }`, `Message(data) -> Event`, `Text(Event) -> string throws HttpError`, `LastEventId(Request)`, `Wants(Request)` | Server-Sent Events (WHATWG HTML 9.2): a 200 `text/event-stream` answer kept open, each event sent at once as `id:`, `event:`, `retry:` and one `data:` line per line of the data; a comment line keeps an idle stream open; a reconnecting browser's `Last-Event-ID`; an event name or id with a line break is refused; **`Hub(writeTimeoutMs)`** (a `shareable class`: `.Add(own Connection, own Stream, topic)`, `.Publish(topic, Event) -> unsigned long`, `.KeepAlive()`, `.Count()`, `.CloseAll()`) keeps streams open with no thread waiting on them: a worker hands the connection over and serves other requests, any thread publishes to a topic ("" for all), a write that fails or times out drops that stream |
+| `okay.http.dev` | `Server(folder, pollMs)` (a `shareable class`, a `router.Site` for `router.ServeThreads`), `WithReload(page) -> string`, `Snapshot(folder) -> string`, `kReloadPath`, `kReloadScript` | a development server: the folder's files with no caching, HTML pages given a small script that opens an EventSource on `/__reload`, whose Server-Sent Events stream sends `reload` once a file under the folder was added, removed or changed; the page then reloads itself. `examples/okayscript_web/devserver.okay` runs it on a folder. Not yet: restarting an OkayScript back end when its files change |
+| `okay.http.multipart` | `Read(request) -> Form throws HttpError`, `Parse(body, boundary) -> Form throws HttpError`, `Form` (`.Get(name) -> Part?`, `.Value(name, fallback) -> string`, `.Count()`, `parts`), `Part { name; filename; isFile; contentType; body }`, `Parameter(value, name) -> string?`, `BaseName(name)`, `Attachment(filename) -> string`, `kMaxParts`, `kMaxPartHead` | file uploads (RFC 7578 on RFC 2046's multipart syntax): parts with their field name, file name (any folder part taken off), type and bytes; at most 100 parts and 8 KiB of fields a part; a broken body is BadMessage. `Attachment` writes a download's Content-Disposition (RFC 6266; a non-ASCII name also as `filename*=UTF-8''...`, RFC 8187) |
 | `okay.http.websocket` | `CheckUpgrade(request) -> string throws WsError`, `Refusal(WsError) -> Response`, `AcceptInput(key)`, `AcceptValue(sha1Digest)`, `UpgradeResponse(accept, protocol)`, `EncodeFrame(ref out, opcode, payload, fin, masked, maskKey)`, `Decoder` (`.Feed`, `.Next(ref Frame) -> bool`), `Assembler` (`.Feed`, `.Next(ref Message) -> bool`, `.TakePending()`), `Socket` (`.Read() -> Message`, `.SendText`, `.SendBinary`, `.Ping`, `.Close(code, reason)`), `Over(own http.Connection) -> Socket`, `IsSendableCloseCode`, `WsError`, `ErrorText`, `kText` and the other opcodes | RFC 6455: the handshake checked; frames with masking, shortest lengths, no reserved bits; fragments joined with control frames between; pings answered; close codes checked and echoed; Text checked as UTF-8; protocol errors close with 1002, 1007 or 1009. **The accept value needs SHA-1**: `AcceptValue` takes the 20-byte digest from the caller until the cryptography module has it |
 | `okay.json.typescript` | `Contract` (`.Text()`, `.Count()`), `Declare<T>(ref Contract)`, `TypeOf<T>(ref string, ref Contract)` | TypeScript declarations of the JSON `okay.json` writes: `boolean`, `number`, `string`, `T[]`, `Record<string, T>`, `T \| null`, enum unions (numbers, or names with `@json(names)`), interfaces keyed as `@json` says; so a TypeScript front end uses the back end's message types |
 
@@ -2720,6 +2724,47 @@ refused
 
 The reference application that uses them all is `examples/okayscript_web/notes/` (an OkayScript REST server and static
 page, with a front end in HTML, CSS and type-checked JavaScript using the generated declarations).
+
+## okay.html
+
+File: `okayscript/okay/html.okay`; `import okay.html`. **Implemented** (2026-12-12, branch `local/okayscript-web`, not
+merged yet; stage W4 of `docs/design/okayscript_web.md`): HTML pages built as values and written out safely, for pages
+made on the server. Text and attribute values are escaped as the WHATWG HTML standard's serialisation (13.3) does;
+element and attribute names are checked; event-handler attributes (`on...`), `javascript:` and `vbscript:` URLs (as a
+browser reads them: spaces, tabs, newlines and case do not hide them) and `data:` URLs other than a picture's, sound's or
+video's `src` are refused; void elements take no children; `script` and `style` hold raw text, refused when it holds
+their own end tag. A refused call changes nothing and adds 1 to `refused`. Tested on linux-x64, the linux-arm64
+simulator and the windows-x64 stand-ins (`tests/run/html_page`). Not in the script VM.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Page` | `struct Page`, `.Root() -> long`, `.Add(parent, tag) -> long`, `.Text(element, s) -> bool`, `.Set(element, name, value) -> bool`, `.Flag(element, name) -> bool`, `.Render() -> string`, `.RenderNode(n) -> string`, `.Count()`, `refused` | a tree whose root is `<html>` (node 0); `Add` gives the new element's number (-1 refused); `Render` writes `<!DOCTYPE html>` and the tree, `RenderNode` one element and what is under it |
+| `AppendText`, `AppendAttr`, `Escape` | `function AppendText(ref string out, string_view s)`, `function AppendAttr(ref string out, string_view s)`, `function Escape(string_view s) -> string` | text escaped for between tags (`& < >` and U+00A0) or for a double-quoted attribute value (`& "` and U+00A0) |
+| `GoodTag`, `GoodAttrName`, `IsVoid`, `IsRawText`, `SafeUrl` | | the checks `Page` makes, for code that writes HTML itself |
+
+```okayscript run
+import okay.html
+
+html.Page p = html.Page()
+long body = p.Add(p.Root(), "body")
+long h = p.Add(body, "h1")
+p.Text(h, "Tom & <Jerry>")
+long a = p.Add(body, "a")
+print(p.Set(a, "href", "/notes?id=1&sort=new"))
+print(p.Set(a, "href", " JavaScript:alert(1)"))
+print(p.Set(a, "onclick", "steal()"))
+p.Text(a, "open")
+print(p.Render())
+print(p.refused)
+```
+
+```output
+true
+false
+false
+<!DOCTYPE html><html><body><h1>Tom &amp; &lt;Jerry&gt;</h1><a href="/notes?id=1&amp;sort=new">open</a></body></html>
+2
+```
 
 ## okay.net.dns
 

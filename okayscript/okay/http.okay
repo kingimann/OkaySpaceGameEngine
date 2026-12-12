@@ -1253,6 +1253,47 @@ public function Post(string_view url, string_view contentType, string_view body,
 
 // ---- server
 
+// The next request on `c`, or None when the connection is to end: the client closed it, or a request could not be read
+// (then StatusFor's status was sent, with "Connection: close"). A server's first step for each request (ServeConnection
+// and okay.http.router's ServeThreads use it).
+public function NextRequest(ref Connection c) -> Request? {
+    try {
+        return try c.ReadRequest()
+    } catch (HttpError e) {
+        int status = StatusFor(e)
+        if (status != 0) {
+            Response bad = NewResponse(status, ErrorText(e).AsStr())
+            bad.headers.Add("Connection", "close")
+            try {
+                try c.WriteResponse(ref bad, "GET")
+            } catch (HttpError w) {
+            }
+        }
+    }
+    return None
+}
+
+// `r` sent on `c` as the answer to `q`, with the Connection field the two ask for: "close" added when the connection is
+// to end (either side said so, or HTTP/1.0 without keep-alive), "keep-alive" for an HTTP/1.0 client that keeps it.
+// Whether the connection may carry another request (false too when the write failed). A server's second step.
+public function Answer(ref Connection c, Request q, own Response r) -> bool {
+    bool keep = q.KeepAlive()
+    if (r.headers.HasToken("Connection", "close")) {
+        keep = false
+    }
+    if (!keep && !r.headers.HasToken("Connection", "close")) {
+        r.headers.Add("Connection", "close")
+    } else if (keep && q.version == 10) {
+        r.headers.Set("Connection", "keep-alive")
+    }
+    try {
+        try c.WriteResponse(ref r, q.method.AsStr())
+    } catch (HttpError e) {
+        return false
+    }
+    return keep
+}
+
 // Requests on `c` answered by `handler` until the connection ends: the client closes it, a request or response says
 // "Connection: close" (or is HTTP/1.0 without keep-alive), a read waits longer than the connection's timeout, or a
 // request cannot be read (then StatusFor's status is sent, with "Connection: close"). How many requests it answered.
@@ -1260,44 +1301,13 @@ public function Post(string_view url, string_view contentType, string_view body,
 public function ServeConnection<F: (Request) => Response>(ref Connection c, F handler) -> unsigned long {
     unsigned long served = 0
     while (true) {
-        Request? next = None
-        try {
-            next = try c.ReadRequest()
-        } catch (HttpError e) {
-            int status = StatusFor(e)
-            if (status != 0) {
-                Response bad = NewResponse(status, ErrorText(e).AsStr())
-                bad.headers.Add("Connection", "close")
-                try {
-                    try c.WriteResponse(ref bad, "GET")
-                } catch (HttpError w) {
-                }
-            }
-            break
-        }
+        Request? next = NextRequest(ref c)
         if (next is None) {
             break
         }
         Request q = next ?? Request()
-        string method = string(q.method.AsStr())
-        bool keep = q.KeepAlive()
-        Response r = handler(q)
-        if (r.headers.HasToken("Connection", "close")) {
-            keep = false
-        }
-        if (!keep && !r.headers.HasToken("Connection", "close")) {
-            r.headers.Add("Connection", "close")
-        } else if (keep && q.version == 10) {
-            r.headers.Set("Connection", "keep-alive")
-        }
-        bool ok = true
-        try {
-            try c.WriteResponse(ref r, method.AsStr())
-        } catch (HttpError e) {
-            ok = false
-        }
         served++
-        if (!ok || !keep) {
+        if (!Answer(ref c, q, handler(q))) {
             break
         }
     }

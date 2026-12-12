@@ -1,7 +1,11 @@
 module okay.http.router
 import okay.http
 import okay.http.form
+import okay.http.sse
 import okay.json
+import okay.net
+import okay.sync
+import okay.thread
 
 // okay.http.router: requests sent to handlers by method and path, with named parts of the path, and JSON answers. For a
 // server:
@@ -238,4 +242,125 @@ public function JsonError(int status, string_view message) -> http.Response {
     json.AppendQuoted(ref body, message)
     body.Append("}")
     return http.NewResponse(status, body.AsStr(), "application/json")
+}
+
+// ---- a threaded server (2026-12-12)
+
+// What ServeThreads serves: a `shareable class` (its state behind sync.Mutex and sync.Atomic, so worker threads may use
+// it at once) that gives each worker its routes and may answer a request itself on the connection.
+public interface Site {
+    // The routes, for one worker thread: each worker has a Router of its own, whose handlers reach the shared state
+    // through this object (`own` lambdas that keep a reference to it). (The Router comes back through `out`.)
+    function Routes(this, ref Router out)
+    // Answer `q` on `c` directly: a response sent in pieces (c.StartStream ... c.EndStream: Server-Sent Events, a long
+    // download) or a 101 answer and then another protocol (okay.http.websocket). True when it did; the connection then
+    // goes on to its next request while it is still open. False leaves the request to the routes (the default).
+    function Direct(this, http.Request q, ref http.Connection c) -> bool {
+        return false
+    }
+    // Long-lived event streams that no thread waits on: the topic when `q` opens one (None, the default: not such a
+    // stream). The worker then sends the event stream's head (okay.http.sse's Start) and gives the connection to Adopt.
+    function StreamTopic(this, http.Request q) -> string? {
+        return None
+    }
+    // The connection of a stream StreamTopic named, its head sent, handed over: the site keeps it (an sse.Hub's Add,
+    // after sending what a reconnecting browser missed: sse.LastEventId(q)) and the worker goes back to other requests.
+    // The default ends the stream.
+    function Adopt(this, http.Request q, own http.Connection c, own http.Stream s, string_view topic) {
+        try {
+            bool _kept = try c.EndStream(ref s)
+        } catch (http.HttpError e) {
+        }
+        c.Close()
+    }
+}
+
+// Connections accepted from `listener` and served by `workers` threads (at least 1) until `connections` were accepted
+// (0: for ever, until Accept fails). Each worker has its own Router from site.Routes and serves one connection at a
+// time (its requests in turn, kept alive as HTTP/1.1 allows); accepted connections wait in a queue of workers * 4 while
+// every worker is busy, so a slow client holds up only its own worker. Each read and write waits at most `ms`
+// milliseconds; a body over `maxBody` bytes is refused (413). How many requests were answered. Throws only when Accept
+// fails, after the workers finished the connections they had.
+public function ServeThreads(net.TcpListener listener, Site site, unsigned long workers, unsigned long connections,
+                             long ms = 10000, unsigned long maxBody = http.kDefaultMaxBody) -> unsigned long throws http.HttpError {
+    unsigned long n = if (workers == 0) 1 else workers
+    sync.Channel<net.TcpStream> queue = sync.Channel<net.TcpStream>(n * 4)
+    sync.Atomic<unsigned long> served = sync.Atomic<unsigned long>(0)
+    sync.Mutex<net.NetError?> failed = sync.Mutex<net.NetError?>(None)   // why Accept failed, if it did
+    thread.Scope((thread.Tasks s) => {
+        for (unsigned long i = 0; i < n; i++) {
+            s.Start(() => {
+                served.Add(Worker(queue, site, ms, maxBody), sync.Order.SeqCst)
+            })
+        }
+        unsigned long accepted = 0
+        while (connections == 0 || accepted < connections) {
+            try {
+                net.TcpStream c = try listener.Accept()
+                queue.Send(c)
+                accepted++
+            } catch (net.NetError e) {
+                var why = failed.Lock()
+                why.At() = e
+                break
+            }
+        }
+        queue.Close()
+    })
+    var why = failed.Lock()
+    match (why.Get()) {
+        Has(e) => throw http.HttpError.Net(e)
+        None => {}
+    }
+    return served.Load(sync.Order.SeqCst)
+}
+
+// One worker: connections from the queue until it is closed and empty.
+function Worker(sync.Channel<net.TcpStream> queue, Site site, long ms, unsigned long maxBody) -> unsigned long {
+    Router r = Router()
+    site.Routes(ref r)
+    unsigned long served = 0
+    while (true) {
+        net.TcpStream s = net.TcpStream()
+        if (!queue.Receive(ref s)) {
+            return served
+        }
+        http.Connection c = http.Over(s)
+        c.SetTimeout(ms)
+        c.maxBody = maxBody
+        served = served + ServeOne(c, r, site)
+    }
+    return served
+}
+
+// The requests of one connection until it ends or is handed to the site as a kept stream; how many.
+function ServeOne(own http.Connection c, Router r, Site site) -> unsigned long {
+    unsigned long served = 0
+    while (c.IsOpen()) {
+        http.Request? next = http.NextRequest(ref c)
+        if (next is None) {
+            break
+        }
+        http.Request q = next ?? http.Request()
+        served++
+        if (site.Direct(q, ref c)) {
+            continue
+        }
+        string? topic = site.StreamTopic(q)
+        if (!(topic is None)) {
+            http.Stream st = http.Stream()
+            try {
+                st = try sse.Start(ref c, q)
+            } catch (http.HttpError e) {
+                break
+            }
+            site.Adopt(q, c, st, (topic ?? string("")).AsStr())
+            return served
+        }
+        if (!http.Answer(ref c, q, r.Handle(q))) {
+            break
+        }
+    }
+    c.Close()
+    return served
 }

@@ -1,0 +1,242 @@
+module msgpack_basic
+import okay.msgpack
+import okay.math
+import okay.random
+
+// okay.msgpack. The bytes below were worked out by hand from the MessagePack specification's formats table (format
+// bytes, big-endian numbers, two's complement): each is read, printed as JSON, and written again ("same" when Write
+// gives the bytes back, as it does for every value already in its smallest format, else the bytes it gives). Then
+// values written from code, damaged and hostile input, the depth limit, and random round trips.
+
+function Bytes(string_view hex) -> string {
+    string out = string()
+    if (!HexDecode(hex, ref out)) {
+        print("bad hex in the test")
+    }
+    return out
+}
+
+function Show(string_view hex) {
+    string b = Bytes(hex)
+    try {
+        dynamic v = try msgpack.Read(b.AsStr())
+        string w = msgpack.Write(v) catch string("write failed")
+        string back = HexEncode(w.AsStr())
+        if (back.AsStr() == hex) {
+            print($"{hex}: {v.ToJson()} same")
+        } else {
+            print($"{hex}: {v.ToJson()} -> {back}")
+        }
+    } catch (msgpack.ReadError e) {
+        print($"{hex}: {msgpack.Describe(e)}")
+    }
+}
+
+function Put(dynamic v) {
+    string w = msgpack.Write(v) catch string("write failed")
+    string hex = HexEncode(w.AsStr())
+    if (hex.Length() > 40) {
+        print($"{hex.Slice(0, 40)}... ({w.Length()} bytes)")
+    } else {
+        print($"{v.ToJson()} -> {hex}")
+    }
+}
+
+function BadBytes(string_view label, string_view b) {
+    try {
+        dynamic v = try msgpack.Read(b)
+        print($"{label}: read as {v.ToJson()} (should fail)")
+    } catch (msgpack.ReadError e) {
+        print($"{label}: {msgpack.Describe(e)}")
+    }
+}
+
+function Bad(string_view hex) {
+    string b = Bytes(hex)
+    BadBytes(hex, b.AsStr())
+}
+
+function Repeat(unsigned long n, string_view hex) -> string {
+    string out = string()
+    for i in 0..n {
+        out.Append(hex)
+    }
+    return out
+}
+
+// `n` copies of the bytes of `open`, then a nil.
+function Nested(unsigned long n, string_view open) -> string {
+    string hex = Repeat(n, open)
+    hex.Append("c0")
+    return Bytes(hex.AsStr())
+}
+
+function RandomValue(ref random.Rng r, long depth) -> dynamic {
+    unsigned int pick = r.Below(if (depth > 0) 9 else 7)
+    if (pick == 0) {
+        return FromBool(r.Bool())
+    }
+    if (pick == 1) {
+        long[8] edges = [127, 128, -32, -33, -129, 9223372036854775807, -9223372036854775807 - 1, 4294967296]
+        if (r.Bool()) {
+            return FromLong(edges[r.Below(8) as unsigned long])
+        }
+        return FromLong(r.RangeI64(-100000000000, 100000000000))
+    }
+    if (pick == 2) {
+        if (r.Bool()) {
+            return FromDouble(r.Value() as double)  // a float holds it: float 32
+        }
+        return FromDouble(math.FromBits(r.NextUInt64() & 0x7FEFFFFFFFFFFFFF))
+    }
+    if (pick == 3) {
+        string_view[5] texts = ["", "plain", "é ünïcode", "水", "a text that is longer than thirty-one bytes"]
+        return FromText(texts[r.Below(5) as unsigned long])
+    }
+    if (pick == 4) {
+        string raw = string()
+        for i in 0..r.Below(6) {
+            raw.PushByte(((r.NextUInt32() & 255) | 128) as unsigned char)  // high bytes: mostly not UTF-8
+        }
+        return FromString(raw)
+    }
+    if (pick == 5) {
+        return dynamic()
+    }
+    if (pick == 6) {
+        return FromLong(r.RangeI64(-40, 140))
+    }
+    if (pick == 7) {
+        dynamic list = DynamicList()
+        for i in 0..r.Below(20) {
+            list.Push(RandomValue(ref r, depth - 1))
+        }
+        return list
+    }
+    string_view[6] keys = ["a", "b", "", "longer key", "ключ", "1"]
+    dynamic m = DynamicMap()
+    for i in 0..r.Below(5) {
+        m.Set(keys[r.Below(6) as unsigned long], RandomValue(ref r, depth - 1))
+    }
+    return m
+}
+
+function main() {
+    print("-- read and written again")
+    string_view[46] vectors = [
+        "c0", "c2", "c3",
+        "00", "7f", "cc80", "ccff", "cd0100", "cdffff", "ce00010000", "ceffffffff", "cf0000000100000000",
+        "cf7fffffffffffffff", "cfffffffffffffffff",
+        "ff", "e0", "d0df", "d080", "d1ff7f", "d18000", "d2ffff7fff", "d280000000", "d3ffffffff7fffffff",
+        "d38000000000000000",
+        "cc05", "d000", "d0ff", "d1ffff", "d3ffffffffffffffff",
+        "ca3fc00000", "cb3ff8000000000000", "cb3ff199999999999a", "ca7f800000", "ca80000000",
+        "a0", "a161", "d90161", "da000161", "db0000000161", "c40161", "c402ff00",
+        "90", "93010203", "dc000101", "dd0000000101", "92a161c0"]
+    for k in 0..46 {
+        Show(vectors[k])
+    }
+    Show("80")
+    Show("81a16101")
+    Show("82a16101a162920102")
+    Show("de0001a16101")
+    Show("df00000001a16101")
+    Show("820102ff03")  // integer keys: their decimal digits
+    Show("81c402ff0001")  // a bin key that is not UTF-8
+
+    print("-- written from values")
+    Put(FromText("abcdefghijklmnopqrstuvwxyz01234"))  // 31 bytes: fixstr
+    Put(FromText("abcdefghijklmnopqrstuvwxyz012345"))  // 32 bytes: str 8
+    Put(FromText(Repeat(256, "x").AsStr()))  // str 16
+    Put(FromText(Repeat(65536, "x").AsStr()))  // str 32
+    Put(FromString(Bytes(Repeat(300, "ff80").AsStr())))  // 600 bytes that are not UTF-8: bin 16
+    dynamic list = DynamicList()
+    for i in 0..15 {
+        list.Push(FromLong(1))
+    }
+    Put(list)
+    list.Push(FromLong(1))
+    Put(list)  // 16 items: array 16
+    dynamic m = DynamicMap()
+    for i in 0..16 {
+        string key = string()
+        key.AppendI64(i as long)
+        m.Set(key.AsStr(), dynamic())
+    }
+    Put(m)  // 16 keys: map 16
+    Put(FromDouble(0.0 / 0.0))
+    Put(FromDouble(1.0e300))
+    Put(FromDouble(-1.0 / 0.0))
+
+    print("-- invalid or hostile")
+    string_view[24] bad = [
+        "", "c1", "cd01", "d90561", "a261", "9201", "81a161", "d40102", "c7010500", "d6ff00000000",
+        "81ca3f80000001", "81c001", "8291", "82a16101a16102", "a1ff", "a2c328",
+        "ddffffffff", "dfffffffff", "dbffffffff", "c6ffffffff", "dc0002", "de0001", "0000", "cb3ff0"]
+    for k in 0..24 {
+        Bad(bad[k])
+    }
+
+    print("-- depth")
+    dynamic deep = msgpack.Read(Nested(512, "91").AsStr()) catch FromText("refused")
+    print($"512 nested arrays: {deep.IsList()}")
+    BadBytes("513 nested arrays", Nested(513, "91").AsStr())
+    BadBytes("513 nested maps", Nested(513, "81a0").AsStr())
+    dynamic tooDeep = DynamicList()
+    for i in 0..513 {
+        dynamic outer = DynamicList()
+        outer.Push(tooDeep)
+        tooDeep = outer
+    }
+    try {
+        string never = try msgpack.Write(tooDeep)
+        print("wrote 514 levels (should fail)")
+    } catch (msgpack.WriteError e) {
+        print(msgpack.DescribeWriteError(e))
+    }
+
+    print("-- truncated values")
+    long refused = 0
+    long prefixes = 0
+    for k in 0..46 {
+        string b = Bytes(vectors[k])
+        for n in 0..b.Length() {
+            prefixes++
+            string cut = string()
+            unsafe {
+                cut.AppendBytes(b.AsStr().Data(), n)
+            }
+            dynamic v = msgpack.Read(cut.AsStr()) catch FromText("refused")
+            if (v.IsString() && v.AsString() == "refused") {
+                refused++
+            }
+        }
+    }
+    print($"{refused} of {prefixes} cut-short values refused")
+
+    print("-- random values")
+    random.Rng r = random.Rng(2013)
+    long lost = 0
+    long changed = 0
+    for round in 0..400 {
+        dynamic v = RandomValue(ref r, 4)
+        string first = msgpack.Write(v) catch string("x")
+        dynamic back = msgpack.Read(first.AsStr()) catch FromText("refused")
+        if (!back.Equals(v)) {
+            lost++
+        }
+        string second = msgpack.Write(back) catch string("y")
+        if (second.AsStr() != first.AsStr()) {
+            changed++
+        }
+    }
+    print($"values that did not come back: {lost}, encodings that changed: {changed}")
+    for round in 0..3000 {
+        string junk = string()
+        for i in 0..r.Below(12) {
+            junk.PushByte((r.NextUInt32() & 255) as unsigned char)
+        }
+        dynamic v = msgpack.Read(junk.AsStr()) catch dynamic()
+    }
+    print("3000 random byte strings read without a panic")
+}

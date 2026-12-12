@@ -772,42 +772,52 @@ void CourtyardMirrorProbe(OkayRenderer& r, const char* where, const float clear[
     const Vec3 sailAt = c.sail->transform->localPosition;
     const Vec3 image{sailAt.x, -sailAt.y, sailAt.z};
     const long at = CourtyardPixel(vp, W, H, c.eye + (image - c.eye) * (c.eye.y / (c.eye.y - image.y)));
-    SceneRenderer::Stats first{}, last{};
-    int uploads = 0, overBudget = 0;
-    auto mirror = [&](int frames) {
-        std::vector<std::uint32_t> sum;
-        for (int k = 0; k < frames; ++k) {
-            const std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H);
-            const SceneRenderer::Stats& st = sc->LastStats();
-            if (k == 0) first = st;
-            last = st;
-            uploads += st.rtUploadRecords > 0 ? 1 : 0;
-            overBudget += st.rtOverBudget ? 1 : 0;   // dup-allow: temporary PR 1720 WARP bisect probe
-            if (k + 8 < frames) continue;
-            if (sum.empty()) sum.assign(px.size(), 0);
-            for (std::size_t i = 0; i < px.size(); ++i) sum[i] += px[i];
-        }
+    // The reddest point within 4 pixels of the mirror point in one picture.
+    auto red = [&](const std::vector<std::uint8_t>& px) {
         int best = -255;
-        if (at < 0 || sum.empty()) return best;
+        if (at < 0) return best;
         const int x0 = (int)((at / 4) % W), y0 = (int)((at / 4) / W);
         for (int y = std::max(y0 - 4, 0); y <= std::min(y0 + 4, H - 1); ++y)
             for (int x = std::max(x0 - 4, 0); x <= std::min(x0 + 4, W - 1); ++x) {
                 const std::size_t i = ((std::size_t)y * W + (std::size_t)x) * 4;
-                best = std::max(best, (int)((sum[i] + 4) / 8) - (int)((sum[i + 1] + 4) / 8));
+                best = std::max(best, (int)px[i] - (int)px[i + 1]);
             }
         return best;
     };
-    const int traced = mirror(48);
-    std::printf("  [mirror probe] %s: first frame: traced %d, instances %u, triangles %llu, trees built %u, records sent %u,"
-                " over budget %d, GI probes %u; last frame: traced %d, instances %u, triangles %llu, reflectors %u, history %d,"
-                " SSR mask %d, GI %d; frames that sent records %d, over budget %d\n", where, (int)first.rayTraced, first.rtInstances,
-                (unsigned long long)first.rtTriangles, first.rtMeshesBuilt, first.rtUploadRecords, (int)first.rtOverBudget,
-                first.rtGIProbes, (int)last.rayTraced, last.rtInstances, (unsigned long long)last.rtTriangles, last.rtReflectors,
-                (int)last.rtHistory, (int)last.rtSsrMask, (int)last.rtGI, uploads, overBudget);
+    // `frames` frames; the redness of each of the last 8, written into `line`; returns their mean.
+    auto run = [&](int frames, std::string& line) {
+        int sum = 0;
+        line.clear();
+        for (int k = 0; k < frames; ++k) {
+            const int v = red(rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H));
+            if (k + 8 < frames) continue;
+            sum += v;
+            line += std::to_string(v) + " ";
+        }
+        return sum / 8;
+    };
+    std::string a, b, cc, d, e;
+    const int va = run(40, a);
+    // One frame with the rays off (the frame counter and TAA's history pair move on; the rays' history pair does not).
     SceneRenderer::RayTracing() = false;
-    const int plain = mirror(12);
-    std::printf("  [mirror probe] %s: %d traced, %d without the rays (ray tracing history %.2f, the TAA jitter undone %s)\n",
-                where, traced, plain, SceneRenderer::RayTracedHistory(), ScreenEffects::UndoJitter() ? "yes" : "no");
+    rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H);
+    SceneRenderer::RayTracing() = true;
+    const int vb = run(40, b);
+    // One frame without anti-aliasing (the rays' history pair moves on, TAA's does not).
+    sc->Screen().antiAliasing = AntiAliasing::Off;
+    rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H);
+    sc->Screen().antiAliasing = AntiAliasing::Temporal;
+    const int vc = run(40, cc);
+    // No temporal history for the rays.
+    const float histWas = SceneRenderer::RayTracedHistory();
+    SceneRenderer::RayTracedHistory() = 0.0f;
+    const int vd = run(40, d);
+    SceneRenderer::RayTracedHistory() = histWas;
+    SceneRenderer::RayTracing() = false;
+    const int ve = run(12, e);
+    std::printf("  [mirror probe] %s: as found %d (%s); after a frame without rays %d (%s); after a frame without AA %d (%s);"
+                " no ray history %d (%s); without the rays %d (%s)\n", where, va, a.c_str(), vb, b.c_str(), vc, cc.c_str(), vd,
+                d.c_str(), ve, e.c_str());
     CourtyardSwitches(*sc, false, keep);
 }
 

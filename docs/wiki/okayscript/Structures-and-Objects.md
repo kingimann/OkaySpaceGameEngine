@@ -2032,8 +2032,10 @@ a class; `+=`, `-=` and `emit Died(args)` work the same way, with the same order
 event (`Died(args)`) raises it as `emit` does. Since 2026-12-12 (design note 232) `okayscript script` also takes the
 native form: `event Died(string_view who, int lastHit)` at the top level and in a struct or class, `own (..) => ..`
 handlers that keep copies of the values they use, `Count()`, `Clear()`, `Subscribe(f)` with its number, `Cancel(n)` and
-`Unsubscribe(f)`, and OS2221, OS2222 and OS2223 as natively. Not yet in scripts: the handler's type checked against
-the event's (OS2002), a lambda that borrows (OS2064), and OS2224.
+`Unsubscribe(f)`, and OS2221, OS2222 and OS2223 as natively. Since design note 237 it also refuses, while reading, a
+function of another type as a handler (OS2002), a lambda that borrows a variable as one (OS2064), an event named through
+a call or an item (OS2224), and a top-level event used in a function (OS2112). Not yet in scripts: a typed lambda's
+parameter types against the event's, and a borrowing lambda kept in a variable before it is subscribed.
 
 ```okayscript vm
 class Enemy {

@@ -1335,22 +1335,24 @@ function Exp2FloatCore(double w) -> double {
     return EXP_T_HI[n & 63] * p * Pow2(n >> 6)
 }
 
-// log2 x for a double x > 0 that came from a finite float (so it is normal in double): x = 2^e m with m in [sqrt(1/2),
-// sqrt 2), s = (m - 1)/(m + 1), ln m = 2 (s + s^3/3 + ... + s^13/13) (|s| <= 0.172; the next term is below 2^-46 of
-// it, enough for Pow, whose exponent multiplies it), log2 x = e + ln m / ln 2.
+// log2 x for a double x > 0 that came from a finite float (so it is normal in double), with LogCore's reduction and
+// tables: x = 2^e m, the top 7 fraction bits pick an interval j whose rounded 1/c is LOG_INVC[j] (m/2 from j = 53 on),
+// r = m invc - 1 (|r| < 2^-7.5; exact enough: the product's rounding is 2^-53), ln x = e ln2 + ln(1/invc) + ln(1 + r)
+// with ln(1/invc) = LOG_C_HI[j] + LOG_C_LO[j] and ln(1 + r) = r - r^2/2 + r^3/3 - r^4/4 + r^5/5 (the next term is
+// below 2^-48), so log2 x = e + ln(c x/2^e) / ln 2 is good to about 2^-50 absolute, more than Pow needs. No division: about a third of the time of the s = (m - 1)/(m + 1) series it replaces.
 function Log2FloatCore(double x) -> double {
     unsigned long b = Bits(x)
     long e = ((b >> 52) as long) - 1023
-    double m = FromBits((b & FRAC) | 4607182418800017408)  // the fraction with exponent 0: m in [1, 2)
-    if (m > 1.4142135623730951) {
-        m = m * 0.5
+    long j = ((b >> 45) & 127) as long
+    unsigned long mb = (b & FRAC) | 4607182418800017408  // the significand as a number in [1, 2)
+    if (j >= 53) {
+        mb = mb - HIDDEN  // m/2
         e = e + 1
     }
-    double s = (m - 1.0) / (m + 1.0)
-    double z = s * s
-    double lm = 2.0 * s + 2.0 * s * z * (0.3333333333333333 + z * (0.2 + z * (0.14285714285714285 + z * (0.1111111111111111 +
-             z * (0.09090909090909091 + z * 0.07692307692307693)))))
-    return (e as double) + lm * INV_LN2_HI
+    double r = FromBits(mb) * LOG_INVC[j] - 1.0
+    double z = r * r
+    double p = r - z * (0.5 - r * (0.3333333333333333 - r * (0.25 - r * 0.2)))
+    return (e as double) + (LOG_C_HI[j] + (p + LOG_C_LO[j])) * INV_LN2_HI
 }
 
 // atan a for a >= 0 (inf too): a > 1 uses pi/2 - atan(1/a); t > tan(pi/12) uses pi/6 + atan((t sqrt3 - 1)/(sqrt3 + t));
@@ -1811,7 +1813,16 @@ public function Expm1<T: Floating>(T x) -> T {
 // ln(1 + x) (C's log1p): 1 + x as hi + lo (exact), then its logarithm with the low part kept.
 public function Log1p<T: Floating>(T x) -> T {
     when T == float {
-        return Log1p(x as double) as float
+        // float: 1 + x is exact in double for every float above -1 below 2^29 (and its rounding above is far below a
+        // float's ulp of the logarithm), so ln(1 + x) is Log2FloatCore's; below 2^-25 x - x^2/2 rounds to x itself
+        double v = x as double
+        if (!(v > -1.0 && v < INF)) {
+            return Log1p(v) as float  // NaN, -1, below -1, inf
+        }
+        if (AbsNumber(v) < 0.0000000298023223876953125) {
+            return x
+        }
+        return (Log2FloatCore(1.0 + v) * LN2_FULL_HI) as float
     } else {
         if (x != x || x == INF) {
             return x

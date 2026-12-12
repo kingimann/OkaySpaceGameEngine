@@ -1,5 +1,6 @@
 // async, await and events in an OkayScript script (the script VM, design note 73).
 // Try it: okayscript script async_events_script.okay
+// The top level waits for a task with t.Wait(); `await` is for async functions (design note 238).
 async function Step(name, n) {
     for (var i = 0; i < n; i++) {
         print(name + " " + i)
@@ -13,9 +14,9 @@ async function Fails() {
 }
 var a = Step("a", 2)
 var b = Step("b", 2)
-print(await a + await b)
+print(a.Wait() + b.Wait())
 try {
-    await Fails()
+    Fails().Wait()
 } catch (e) {
     print("caught: " + e)
 }

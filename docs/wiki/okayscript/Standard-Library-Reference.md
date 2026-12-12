@@ -2185,6 +2185,7 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `TryReceive` | `function TryReceive(this, ref T out) -> bool` | design note 118, **Implemented**: the next item only if one is there now; `false` when empty (open or closed: `Closed()` says which) | |
 | `ReceiveFor` | `function ReceiveFor(this, ref T out, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for an item; `false` when the time ran out, or closed and empty | |
 | `Closed`, `Length` | `function Closed(this) -> bool` | design note 118, **Implemented**: whether `Close` was called; how many items wait now (for reports: other threads change it at once) | |
+| `SendDroppingOldest` | `function SendDroppingOldest(this, own T value) -> int` | 2026-12-12, **Implemented**: sends without ever waiting; when full, the oldest item is dropped (cleaned up) to make room. 1 sent, 2 sent after dropping one, 0 closed (the value cleaned up) | |
 | `Select` | `public struct Select` | design note 120, **Implemented**: waits on several channels at once; cases are `Receive` calls inside `while (sel.Next())`; the first ready case written wins | |
 | `Select(ms)` | `constructor(long ms = -1)` | at most `ms` milliseconds; 0 only looks once (the default branch); negative: no limit | |
 | `Select.Next` | `function Next(ref this) -> bool` | starts the next round; waits until a channel changes when the last round received nothing; `false` once a case received, the time ran out or every channel is closed and empty | |
@@ -2194,6 +2195,67 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Shared<T>(v)` | `constructor(own T v)` | | |
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |
 | `Get` | `function Get(this) -> ref T` | the T, to read only (changing it through `Get` is OS2006) | |
+
+### Topics: publish/subscribe between threads (2026-12-12)
+
+Status: **Implemented**, tested on all three targets (`run/sync_topic`).
+
+A `Topic<T>` hands every message to every subscriber. Each subscriber has a bounded inbox of its own (a `Channel<T>`);
+`Publish` puts a copy of the value into each open inbox and **never waits**: when an inbox is full its oldest message is
+dropped to take the new one, and counted (`Dropped`), so a slow subscriber loses old messages and holds up nobody. T must
+have `Copy()` (numbers, `bool`, `char`, `string`, and structs and enums made `Copying`): each subscriber gets its own
+copy. Publish, Subscribe and Subscribers may be called from any thread (the list of inboxes is under a `Mutex`). Share
+the Topic as a Channel is shared (`sync.Shared<sync.Topic<T>>`); a `Subscription` may move to the thread that reads it.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Topic<T>` | `public struct Topic<T>`, `constructor()` | a topic with no subscribers | |
+| `Subscribe` | `function Subscribe(this, unsigned long capacity) -> Subscription<T>` | a new subscriber with an inbox of `capacity` messages; it gets what is published after this call; on a closed Topic the subscription is closed at once | panic for capacity 0 |
+| `Publish` | `function Publish(this, T value) -> unsigned long` | a copy to every open subscriber, without waiting; how many got it (0 after `Close`) | |
+| `Subscribers` | `function Subscribers(this) -> unsigned long` | the open subscribers now (closed ones are taken off the list here or at the next `Publish`) | |
+| `Published` | `function Published(this) -> unsigned long` | how many times `Publish` ran while open | |
+| `Close`, `Closed` | `function Close(this)` | ends the Topic: every inbox closes (its reader gets what is left, then `false`) | |
+| `Subscription<T>` | `public struct Subscription<T>` | one subscriber's end; its end (or `Close`) unsubscribes | |
+| `Receive`, `TryReceive`, `ReceiveFor` | `function Receive(this, ref T out) -> bool` | as `Channel`'s: wait for the next message, only look, or wait at most `ms`; `false` once closed and empty | |
+| `Dropped` | `function Dropped(this) -> unsigned long` | messages dropped from this inbox because it was full (the oldest each time) | |
+| `Pending` | `function Pending(this) -> unsigned long` | messages waiting now | |
+| `Inbox` | `function Inbox(this) -> ref Channel<T>` | the inbox, for a `Select` case: `sel.Receive(sub.Inbox(), ref msg)` | |
+| `Close`, `Closed` | `function Close(this)` | unsubscribe: nothing more comes in; what waits can still be received | |
+
+```okayscript run
+module topic_example
+import okay.sync
+
+function main() {
+    var prices = sync.Topic<long>()
+    var fast = prices.Subscribe(8)
+    var slow = prices.Subscribe(2)
+    for i in 1..5 {
+        prices.Publish((i * 10) as long)
+    }
+    long p = 0
+    while (fast.TryReceive(ref p)) {
+        print(p)
+    }
+    print(slow.Dropped())
+    while (slow.TryReceive(ref p)) {
+        print(p)
+    }
+    slow.Close()
+    print(prices.Subscribers())
+}
+```
+
+```output
+10
+20
+30
+40
+2
+30
+40
+1
+```
 
 ```okayscript run
 module sync_example

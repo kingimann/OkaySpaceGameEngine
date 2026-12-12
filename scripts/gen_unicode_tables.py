@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Write okayscript/okay/unicode/data.okay, the Unicode Character Database tables of okay.unicode.chars.
+"""Write the Unicode Character Database tables of okay.unicode.chars and okay.unicode.normal (and the normalization
+test's data).
 
 Usage:
   python3 scripts/gen_unicode_tables.py --from DIR       read the UCD files from DIR (downloaded by hand)
@@ -22,7 +23,7 @@ case mappings), CaseFolding.txt (statuses C, S, F and T) and NormalizationTest.t
 License v3, okayscript/okay/unicode/LICENSE-Unicode.txt. The file formats are the ones UAX #44 describes; this script is
 our own and uses only Python's standard library. Rerun it with a newer UCD to update the tables.
 
-How the tables are laid out (okay.unicode.chars reads them):
+How the tables are laid out (the generated modules also hold PropsOf, ClassOf and CaseRecordOf, which read them):
 - Every code point has a property record (its general category, combining class and some yes/no properties packed in
   one number, PROP_RECORDS) and a case record (the differences to its simple upper, lower and title case and simple
   case folding: CASE_UPPER, CASE_LOWER, CASE_TITLE, CASE_FOLD). Equal records are stored once. A three-level table
@@ -36,7 +37,7 @@ How the tables are laid out (okay.unicode.chars reads them):
   Full_Composition_Exclusion): COMPOSE_KEYS = first << 21 | second, sorted, COMPOSE_INTO the composite.
 - SpecialCasing.txt's unconditional lines: SPECIAL_KEYS with SPECIAL_LOWER, SPECIAL_TITLE, SPECIAL_UPPER as UTF-8 text.
   CaseFolding.txt's F lines: FOLD_KEYS with FOLD_TEXT. The conditional lines (Final_Sigma, Lithuanian, Turkish and
-  Azeri) are written out in okay.unicode.chars.
+  Azeri) are written out in okay.unicode.chars; this script stops if they change (KNOWN_CONDITIONAL).
 """
 
 import argparse

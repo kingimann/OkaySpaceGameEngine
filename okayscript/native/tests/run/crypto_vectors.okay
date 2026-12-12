@@ -32,13 +32,13 @@ function main() throws crypto.CryptoError {
     print(base64.EncodeText(accept))
 
     // Ed25519, RFC 8032 TEST 1 (empty message) and TEST 2 (one byte 0x72)
-    crypto.SignKeys a = try crypto.SignKeyPairFromSeed(Bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
+    crypto.SignKeys a = try crypto.SignKeyPairFromSeed(Bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))   // lint-allow: secret (RFC 8032 7.1 TEST 1 public test vector)
     print(Hex(a.publicKey))
     string sig = try crypto.Sign(a.secretKey, "")
     print(Hex(sig))
     print(try crypto.Verify(a.publicKey, "", sig))                // true
     print(try crypto.Verify(a.publicKey, "x", sig))               // false
-    crypto.SignKeys b = try crypto.SignKeyPairFromSeed(Bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"))
+    crypto.SignKeys b = try crypto.SignKeyPairFromSeed(Bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"))   // lint-allow: secret (RFC 8032 7.1 TEST 2 public test vector)
     print(Hex(try crypto.Sign(b.secretKey, Bytes("72"))))
     crypto.SignKeys fresh = try crypto.SignKeyPair()
     string s2 = try crypto.Sign(fresh.secretKey, "a message")
@@ -46,8 +46,8 @@ function main() throws crypto.CryptoError {
     print(try crypto.Verify(a.publicKey, "a message", s2))        // false
 
     // X25519, RFC 7748 6.1
-    crypto.ExchangeKeys alice = try crypto.ExchangeKeyPairFromSecret(Bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))
-    crypto.ExchangeKeys bob = try crypto.ExchangeKeyPairFromSecret(Bytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))
+    crypto.ExchangeKeys alice = try crypto.ExchangeKeyPairFromSecret(Bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))   // lint-allow: secret (RFC 7748 6.1 public test vector)
+    crypto.ExchangeKeys bob = try crypto.ExchangeKeyPairFromSecret(Bytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))   // lint-allow: secret (RFC 7748 6.1 public test vector)
     print(Hex(alice.publicKey))
     print(Hex(bob.publicKey))
     print(Hex(try crypto.SharedSecret(alice.secretKey, bob.publicKey)))

@@ -1394,7 +1394,11 @@ when freestanding {
 
     public unsafe function PanicSite(ptr<unsigned long> site, long _a, long _b, long _c) {
         unsafe {
-            var info = PanicInfo { message = SiteText(site[0], site[1]), file = SiteText(site[2], site[3]),
+            string_view message = SiteText(site[0], site[1])
+            if ((site[6] & 15) == 7) {  // `panic(text)` (design note 211): the text is at _a, _b
+                message = SiteText(_a as unsigned long, _b as unsigned long)
+            }
+            var info = PanicInfo { message = message, file = SiteText(site[2], site[3]),
                                    line = site[4] as long, column = site[5] as long }
             if (panicHandlerBits[0] != 0) {
                 (PanicInfo) => void handler = PanicStop
@@ -1414,6 +1418,9 @@ when freestanding {
             unsigned long kind = site[6]
             unsigned long shape = kind & 15
             WriteAll(2, site[0] as ptr<unsigned char>, site[1])
+            if (shape == 7) {  // `panic(text)` with a message worked out while running (design note 211): a, b
+                WriteAll(2, a as ptr<unsigned char>, b as unsigned long)
+            }
             if (shape == 1) {
                 ErrStr(" (index ")
                 ErrNumber(a, (kind & 16) != 0)
@@ -1450,8 +1457,13 @@ when freestanding {
                 ErrNumber(site[5] as long, true)
                 ErrStr("\n")
                 when panic_hook {
-                    okayscript_panic(site[0] as ptr<unsigned char>, site[1], site[2] as ptr<unsigned char>, site[3], site[4] as long,
-                                     site[5] as long)
+                    if (shape == 7) {
+                        okayscript_panic(a as ptr<unsigned char>, b as unsigned long, site[2] as ptr<unsigned char>, site[3],
+                                         site[4] as long, site[5] as long)
+                    } else {
+                        okayscript_panic(site[0] as ptr<unsigned char>, site[1], site[2] as ptr<unsigned char>, site[3],
+                                         site[4] as long, site[5] as long)
+                    }
                 }
             } else {
                 ErrTrace(site, sys.FramePointer(), table)

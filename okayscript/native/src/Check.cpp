@@ -923,9 +923,23 @@ private:
     // The `try { } catch (E e)` blocks around the statement being checked (design note 35), innermost last: the error
     // type their `try` calls and `throw`s must give, and the flow at each of those (merged where the catch starts).
     struct TryCtx {
-        const Type* error = nullptr;
+        const Type* error = nullptr;  // the first `catch`'s type
         std::vector<Flow> fails;
+        std::vector<const Type*> errors;     // every `catch`'s type, in order (design note 211: several clauses)
+        std::vector<const Type*> failTypes;  // the error type of each entry of `fails`
     };
+    // The type a `try` block's clause takes for an error `err`: its own when one catches it, else the first (the one
+    // the messages and `Case(from E e)` are worked out against).
+    const Type* TryWant(const Type* err) const {
+        const TryCtx& t = tries.back();
+        for (const Type* e : t.errors) if (e == err) return e;
+        return t.error;
+    }
+    std::string TryCatches() const {
+        std::string out;
+        for (std::size_t i = 0; i < tries.back().errors.size(); ++i) out += (i ? ", " : "") + tries.back().errors[i]->name;
+        return out;
+    }
     std::vector<TryCtx> tries;
     // Round E8 (`defer`): the `defer`s of the blocks around the statement being checked, oldest first, with the variables
     // each uses (they cannot move until it has run); and, while a deferred statement is checked (deferDepth_ > 0), the
@@ -2680,7 +2694,9 @@ private:
         auto key = std::make_pair(templ, args);
         auto it = funcInst.find(key);
         if (it != funcInst.end()) {
-            if (!at.empty()) P.funcs[static_cast<std::size_t>(it->second)].templateCheck = false;  // a real call uses it too
+            // a real call uses it too (not one in a body that is itself only checked, design note 211)
+            const FuncInfo* o = Outermost();
+            if (!at.empty() && !(o && o->templateCheck)) P.funcs[static_cast<std::size_t>(it->second)].templateCheck = false;
             return it->second;
         }
         const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
@@ -2727,6 +2743,10 @@ private:
         P.funcs.push_back(std::move(fi));
         funcInst[key] = id;
         FuncInfo& f = P.funcs[static_cast<std::size_t>(id)];
+        // A copy made for a lambda of a body that is only checked against its constraints (templateCheck, never
+        // compiled) is never compiled either: its lambda has no code (design note 211; `Start(() => ..)` inside a
+        // `thread.Scope` lambda of a constrained generic left "missing symbol ..lambda#2" at link time).
+        if (const FuncInfo* o = Outermost(); lambdaArg && o && o->templateCheck) f.templateCheck = true;
         InFile(f.file, [&] { InInstance(f, [&] { Signature(f); }); });
         return id;
     }
@@ -5975,10 +5995,12 @@ private:
         }
         case StmtKind::Throw: {  // design note 35
             if (deferDepth_ > 0 && tries.empty()) LeaveDefer(s.line, s.col, "`throw` would leave the `defer`");
+            const bool several = !tries.empty() && tries.back().errors.size() > 1;
             const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
-            const Type* et = Check(*s.expr, want);
+            const Type* et = Check(*s.expr, several ? nullptr : want);
             if (!want && TakesTopLevelError()) ErrorType(et, s.expr->line, s.expr->col);
-            if (want) Require(*s.expr, et, want);
+            if (several) want = TryWant(et);  // the clause of its type, or OS2092 below (PassError)
+            if (want && (!several || want == et)) Require(*s.expr, et, want);
             if (fn && s.expr->ty && SeesText(s.expr->ty)) ReturnView(*s.expr, true, !tries.empty());   // design note 194
             Consume(*s.expr, true);
             PassError(et, s.line, s.col, "`throw`");
@@ -5988,26 +6010,50 @@ private:
         case StmtKind::TryCatch: {
             const Type* et = Resolve(*s.declType, *mod);
             ErrorType(et, s.declType->line, s.declType->col);
-            tries.push_back(TryCtx{et, {}});
+            TryCtx open{et, {}, {et}, {}};
+            // more clauses, `catch (A a) { } catch (B b) { }` (design note 211): one per error type
+            for (auto& c : s.body) {
+                const Type* ct = Resolve(*c->declType, *mod);
+                ErrorType(ct, c->declType->line, c->declType->col);
+                for (const Type* seen : open.errors)
+                    if (seen == ct)
+                        Fail("OS2004", c->declType->line, c->declType->col,
+                             "this `try` already has a `catch` for " + ct->name + ": one clause per error type");
+                open.errors.push_back(ct);
+            }
+            tries.push_back(std::move(open));
             const int failsBefore = failCount_;
             Scoped(*s.thenS);
             TryCtx ctx = std::move(tries.back());
             tries.pop_back();
             // design note 117: a statement of the block failed, and it may have been the one that can fail
-            if (ctx.fails.empty() && failCount_ != failsBefore) ctx.fails.push_back(flow);
-            if (ctx.fails.empty())
-                Fail("OS2094", s.line, s.col, "nothing in this `try` block can fail with " + et->name +
-                                                  " (no `try` call or `throw` in it)");
+            const bool recovered = failCount_ != failsBefore;
             Flow afterTry = flow;
-            flow = ctx.fails[0];
-            for (std::size_t i = 1; i < ctx.fails.size(); ++i) flow = Merge(flow, ctx.fails[i]);
-            scopes.emplace_back();
-            CheckNewName(s.name, s.nameLine, s.nameCol);
-            s.var = NewVar(s.name, et, s.nameLine, false);
-            MarkSet(s.var);
-            Scoped(*s.elseS);
-            scopes.pop_back();
-            flow = Merge(afterTry, flow);
+            Flow end = afterTry;
+            for (std::size_t k = 0; k < ctx.errors.size(); ++k) {
+                Stmt& clause = k == 0 ? s : *s.body[k - 1];
+                const Type* ct = ctx.errors[k];
+                bool any = false;
+                Flow in;
+                for (std::size_t i = 0; i < ctx.fails.size(); ++i) {
+                    if (i < ctx.failTypes.size() && ctx.failTypes[i] != ct) continue;
+                    in = any ? Merge(in, ctx.fails[i]) : ctx.fails[i];
+                    any = true;
+                }
+                if (!any && recovered) { in = afterTry; any = true; }
+                if (!any)
+                    Fail("OS2094", clause.line, clause.col, "nothing in this `try` block can fail with " + ct->name +
+                                                                " (no `try` call or `throw` in it)");
+                flow = in;
+                scopes.emplace_back();
+                CheckNewName(clause.name, clause.nameLine, clause.nameCol);
+                clause.var = NewVar(clause.name, ct, clause.nameLine, false);
+                MarkSet(clause.var);
+                Scoped(*clause.elseS);
+                scopes.pop_back();
+                end = Merge(end, flow);
+            }
+            flow = end;
             return;
         }
         case StmtKind::Return: {
@@ -7220,14 +7266,20 @@ private:
         if (deferDepth_ > 0 && tries.empty()) LeaveDefer(line, col, what + " would pass its error out of the `defer`");
         if (TakesTopLevelError()) fn->error = err;
         if (fn && fn->inferError && !fn->error && tries.empty()) fn->error = err;  // design note 71: a task's error
-        const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
+        const Type* want = !tries.empty() ? TryWant(err) : fn ? fn->error : nullptr;
         if (want && want != err && call) {
-            // round E1 (X14): a case of the error type written `Case(from E e)` takes the error E of a `try` call
-            int fc = FromCase(want, err);
-            if (fc >= 0) {
+            // round E1 (X14): a case of the error type written `Case(from E e)` takes the error E of a `try` call (of
+            // any clause's type, design note 211)
+            std::vector<const Type*> targets = !tries.empty() ? tries.back().errors : std::vector<const Type*>{want};
+            for (const Type* to : targets) {
+                int fc = FromCase(to, err);
+                if (fc < 0) continue;
                 call->errFrom = fc;
-                call->errTo = want;
-                if (!tries.empty()) tries.back().fails.push_back(flow);
+                call->errTo = to;
+                if (!tries.empty()) {
+                    tries.back().fails.push_back(flow);
+                    tries.back().failTypes.push_back(to);
+                }
                 return;
             }
         }
@@ -7242,12 +7294,15 @@ private:
         if (want != err)
             Fail("OS2092", line, col,
                  what + " gives an error " + err->name + ", but " +
-                     (!tries.empty() ? "this `try` block catches " + want->name
+                     (!tries.empty() ? "this `try` block catches " + TryCatches()
                       : fn->decl && fn->decl->generated ? "the top-level code throws " + want->name
                                                         : "`" + fn->display + "` throws " + want->name) +
                      ": an error changes type only where the code says how (`try { .. } catch (" + err->name +
                      " e) { throw .. }`, or a case of " + want->name + " written `Case(from " + err->name + " e)`)");
-        if (!tries.empty()) tries.back().fails.push_back(flow);
+        if (!tries.empty()) {
+            tries.back().fails.push_back(flow);
+            tries.back().failTypes.push_back(err);
+        }
     }
 
     const Type* CheckInner(Expr& e, const Type* want) {
@@ -9684,8 +9739,9 @@ private:
         }
         if (name == "panic") {
             args(1);
-            if (e.kids[1]->kind != ExprKind::Str) FailAt("OS2002", *e.kids[1], "`panic` takes a literal \"...\": the message");
-            Check(*e.kids[1], strT);
+            // The message: a literal (kept in the program's data with its place), or since design note 211 any text
+            // (a string_view, a string, `$".."`), written out when the panic happens.
+            Require(*e.kids[1], Check(*e.kids[1], strT), strT);
             e.builtin = kPanic;
             return voidT;
         }
@@ -12135,7 +12191,8 @@ private:
             const std::size_t p = i + shift;
             const bool own = a.ownArg || e.builtin == kEnumMake || (g && p < g->modes.size() && g->modes[p] == ParamMode::Own);
             const bool object = a.ty->isClass || a.ty->kind == Type::Kind::Iface;
-            if (object && e.ty && (e.ty->isClass || e.ty->kind == Type::Kind::Iface || e.ty->kind == Type::Kind::Func))
+            if (object && e.ty && (e.ty->isClass || e.ty->kind == Type::Kind::Iface || e.ty->kind == Type::Kind::Func ||
+                                   !ViewsInsideFields(e.ty)))
                 continue;  // an object in, an object out (`Shape t = Bigger(c)`): a reference, not a view of its text
             if (!placesOnly && SeesText(a.ty)) ViewRoots(a, out);
             if (!own && (OwnsText(a.ty) || (sliceOut && OwnsItems(a.ty)))) {
@@ -12143,6 +12200,27 @@ private:
                 PlaceRoots(a, out);
             }
         }
+    }
+    // Whether a value of type t can hold a view (a string_view, a slice, an interface value) other than through a
+    // function value kept in a field, which is always an owning lambda (its captures are copies and counted
+    // references; a lambda that borrows is a local only): a struct of plain values and function fields made from a
+    // class object (`Routes(site) -> Router`) holds the object, not a view of its text (design note 211).
+    bool ViewsInsideFields(const Type* t, int depth = 0) {
+        if (!t || depth > 16) return false;
+        if (t->kind == Type::Kind::Func) return depth == 0;
+        if (t->kind == Type::Kind::Struct && !t->isClass) {
+            for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (ViewsInsideFields(fi.type, depth + 1)) return true;
+            return false;
+        }
+        if (t->kind == Type::Kind::Array || t->kind == Type::Kind::Ptr) return ViewsInsideFields(t->elem, depth + 1);
+        if (t->kind == Type::Kind::Enum) {
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& fi : v.fields)
+                    if (ViewsInsideFields(fi.type, depth + 1)) return true;
+            return false;
+        }
+        return t->kind == Type::Kind::Str || t->kind == Type::Kind::Iface || t->kind == Type::Kind::Slice;
     }
     // Round E6 (X22): whether a value of type t holds a slice (a view of items); and whether it owns items a slice
     // could look into (an array, a List or Map, a pointer's memory, or a struct holding one).

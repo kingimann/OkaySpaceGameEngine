@@ -1,0 +1,14 @@
+// `try` on a call that cannot fail (OS2094, S-99).
+enum E {
+    Fail,
+}
+
+function Get() -> int {
+    return 1
+}
+
+function Twice() -> int throws E {
+    return try Get() * 2
+}
+
+print(Twice() catch 0)

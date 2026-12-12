@@ -3,6 +3,7 @@
 // Microsoft C runtime documentation of fork/execv/waitpid/dup2 and _dup/_dup2/_spawnv.
 #include "Test.hpp"
 
+#include "DeclText.hpp"
 #include "Diag.hpp"
 #include "Format.hpp"
 #include "Frontend.hpp"
@@ -34,6 +35,7 @@ struct TestFunc {
     std::string name;
     int line = 0;
     int col = 0;
+    std::string error;  // `throws E` (design note 211): the error type; "" for a test that cannot fail with an error
 };
 
 // What the command looks for: tests (okay.test, `@test`) or benchmarks (okay.bench, `@bench`).
@@ -67,6 +69,9 @@ std::string MainText(const std::string& alias, const std::vector<TestFunc>& test
                  ".Start()\n        long okayBenchDone = 0\n        while (okayBenchDone < okayBenchCalls) {\n            " +
                  t.name + "()\n            okayBenchDone += 1\n        }\n        " + alias +
                  ".Stop(okayBenchStart, okayBenchCalls)\n";
+        else if (!t.error.empty())  // an error that leaves the test fails it, named (design note 211)
+            s += "        try {\n            try " + t.name + "()\n        } catch (" + t.error + " e) {\n            " + alias +
+                 ".EndedWithError($\"" + t.error + ".{e.Name()}\")\n        }\n";
         else
             s += "        " + t.name + "()\n";
         s += "    }\n";
@@ -309,13 +314,16 @@ int TestCommand(int argc, char** argv, const TestBuild& build) {
         bool bad = false;
         for (const FuncDecl& f : m.funcs) {
             if (!IsMarked(f.attrs, alias, mode)) continue;
-            if (!f.params.empty() || f.result || f.errorType || !f.typeParams.empty() || f.isAsync) {
+            // a test may say `throws E` (design note 211); a benchmark may not
+            if (!f.params.empty() || f.result || (f.errorType && mode.bench) || !f.typeParams.empty() || f.isAsync) {
                 std::cerr << path << ":" << f.line << ":" << f.col << ": a " << what << " function takes no parameters and "
-                          << "gives no result: `@" << mode.word() << " function " << f.name << "()`\n";
+                          << "gives no result: `@" << mode.word() << " function " << f.name << "()`"
+                          << (mode.bench ? "" : " (it may say `throws E`)") << "\n";
                 bad = true;
                 continue;
             }
-            if (filter.empty() || f.name.find(filter) != std::string::npos) tests.push_back({f.name, f.line, f.col});
+            if (filter.empty() || f.name.find(filter) != std::string::npos)
+                tests.push_back({f.name, f.line, f.col, f.errorType ? TypeRefText(f.errorType.get()) : std::string()});
         }
         for (const FuncDecl& f : m.funcs)
             if (f.name == "main" && !f.generated) {

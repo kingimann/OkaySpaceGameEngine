@@ -38,6 +38,8 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.tiles](#okaytiles)
 - [okay.mvt](#okaymvt)
 - [okay.math](#okaymath)
+- [okay.geometry](#okaygeometry)
+- [okay.spatial](#okayspatial)
 - [okay.bigint](#okaybigint)
 - [okay.decimal](#okaydecimal)
 - [okay.meta](#okaymeta)
@@ -3351,6 +3353,114 @@ hand, cleaning and turning of rings and lines, key and value de-duplication, wha
 (the examples read back with properties and ring roles, 400 random features written and read back, 32 malformed
 tiles with their errors, and the defaults and skipped extensions).
 
+## okay.geometry
+
+File: `okayscript/okay/geometry.okay`; `import okay.geometry`. **Implemented** on all three targets (tests
+`run/geometry_area`, `geometry_simplify`, `geometry_clip`, `geometry_rings`). Planar geometry on `double` coordinates
+(geography on the sphere is not here). y grows **up**: a counter-clockwise ring (y up) has a positive signed area and
+looks clockwise on a y-down screen or tile. A ring is a `List<Point>` whose last point equals its first; area, centroid
+and point-in-polygon also take one that is not closed. Functions that build rings (simplify, clip, assemble) give
+closed rings and drop rings left with fewer than 3 distinct corners or a zero area. NaN coordinates: areas and
+lengths become NaN, `Box.Expand` skips them, a point with one is never inside, `CheckRing` says `NotFinite`.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Point` | `struct Point { double x, y }` | a point; `==`, `Copy`, `Hash` (-0.0 equals 0.0, so it can be a Map key); prints `(x, y)` | |
+| `Box` | `struct Box { double minX, minY, maxX, maxY }` | closed axis-aligned box; `IsEmpty`, `Width`, `Height`, `Area`, `Center`, `Expand(ref this, Point)`, `ExpandBox`, `Union`, `Intersects` (touching counts), `Contains(Point)`, `ContainsBox`, `Buffer(margin)`; prints `[minX, minY, maxX, maxY]` | |
+| `EmptyBox`, `BoxOf`, `PolygonBox` | `function BoxOf(Point[] pts) -> Box` | the empty box (min above max); the box of points; of a polygon's exterior | |
+| `Line`, `Ring`, `Polygon`, `MultiPolygon`, `PolygonOf` | `type Ring = List<Point>`; `struct Polygon { List<Point> exterior; List<List<Point>> holes }`; `type MultiPolygon = List<Polygon>` | the shapes; `PolygonOf(own exterior)` has no holes | |
+| `SignedArea`, `WindingOf`, `Reverse` | `function SignedArea(Point[] ring) -> double` | shoelace area (positive counter-clockwise); `Winding.CounterClockwise`, `Clockwise` or `Flat`; turn a point list round in place | |
+| `PolygonArea`, `Orient` | `function Orient(ref Polygon p, bool exteriorCounterClockwise = true)` | exterior area less the holes'; wind the exterior one way and the holes the other | |
+| `Centroid`, `RingCentroid`, `Length` | `function Centroid(Polygon p) -> Point?` | area-weighted centre (holes taken out); `None` for zero or NaN area; a line's length | |
+| `Locate`, `LocateInRing`, `ContainsPoint` | `function Locate(Point p, Polygon poly) -> Location` | even-odd rule: `Location.Inside`, `Boundary` (on an edge or a hole's edge, by an exact zero cross product) or `Outside` (also inside a hole); `ContainsPoint` is Inside or Boundary | |
+| `SimplifyDouglasPeucker` | `function SimplifyDouglasPeucker(Point[] line, double tolerance) -> List<Point>` | Douglas & Peucker (1973), iterative (no deep recursion); keeps the ends and points farther than `tolerance` from the segment between kept points (one exactly at it is dropped) | |
+| `SimplifyVisvalingam` | `function SimplifyVisvalingam(Point[] line, double minArea) -> List<Point>` | Visvalingam & Whyatt (1993): drops the smallest effective-area point while below `minArea`, neighbours updated (a recomputed area below the dropped one's takes that area); a priority queue | |
+| `Simplifier`, `SimplifyLine`, `SimplifyRing`, `SimplifyPolygon` | `function SimplifyPolygon(Polygon p, Simplifier how, double tolerance) -> Polygon?` | either method; rings stay closed and collapse to an empty list; a polygon is `None` when its exterior collapses, collapsed holes are dropped | |
+| `ClipRing`, `ClipPolygon` | `function ClipPolygon(Polygon p, Box box, double buffer = 0.0) -> Polygon?` | Sutherland & Hodgman (1974) against the box grown by `buffer`; a concave ring that leaves and comes back stays ONE ring joined by zero-width edges along the box (as the method gives); `None` when nothing is left | |
+| `ClipLine` | `function ClipLine(Point[] line, Box box, double buffer = 0.0) -> List<List<Point>>` | Liang & Barsky (1984); one piece per stretch inside the box; corner touches and NaN segments give nothing | |
+| `SegmentsIntersect`, `RingSelfIntersects` | `function RingSelfIntersects(Point[] ring) -> bool` | closed segments share a point; a ring crosses, touches or folds back on itself (every edge pair: O(n^2)) | |
+| `CheckRing`, `CheckPolygon` | `function CheckRing(Point[] ring) -> RingCheck` | the first of `NotFinite`, `TooFewPoints` (under 4 with the closing one), `NotClosed`, `ZeroArea`, `SelfIntersecting`, else `Valid`; holes are not checked against the exterior | |
+| `AssembleRings` | `function AssembleRings(List<List<Point>> pieces) -> RingAssembly` | joins unordered pieces whose ends meet (any direction) into closed rings; `RingAssembly { rings, unclosed }` (`unclosed`: input indexes of pieces in no ring, sorted). Where more than two pieces meet the first fitting one is taken | |
+| `BuildPolygons` | `function BuildPolygons(List<List<Point>> outerPieces, List<List<Point>> innerPieces) -> PolygonBuild` | OpenStreetMap multipolygons: rings from both sets, each inner ring into the smallest outer that contains it (its first point not on that outer's edge decides); exteriors counter-clockwise, holes clockwise; `PolygonBuild { polygons, unclosedOuter, unclosedInner, orphanInner }` | |
+
+```okayscript run
+import okay.geometry as g
+
+List<g.Point> sq = List<g.Point>()
+sq.Push(g.Point(0.0, 0.0))
+sq.Push(g.Point(4.0, 0.0))
+sq.Push(g.Point(4.0, 4.0))
+sq.Push(g.Point(0.0, 4.0))
+sq.Push(g.Point(0.0, 0.0))
+var poly = g.PolygonOf(sq.Copy())
+print($"{g.PolygonArea(poly)} {g.WindingOf(sq.Items())} {g.Locate(g.Point(4.0, 1.0), poly)}")
+var clipped = g.ClipPolygon(poly, g.Box(2.0, 2.0, 10.0, 10.0))
+if (clipped is Has(c)) {
+    print(c.exterior)
+}
+List<g.Point> zig = List<g.Point>()
+zig.Push(g.Point(0.0, 0.0))
+zig.Push(g.Point(1.0, 0.1))
+zig.Push(g.Point(2.0, -0.1))
+zig.Push(g.Point(3.0, 5.0))
+zig.Push(g.Point(4.0, 0.0))
+print(g.SimplifyDouglasPeucker(zig.Items(), 0.5))
+```
+
+```output
+16.0 CounterClockwise Boundary
+[(2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0), (2.0, 2.0)]
+[(0.0, 0.0), (2.0, -0.1), (3.0, 5.0), (4.0, 0.0)]
+```
+
+## okay.spatial
+
+File: `okayscript/okay/spatial.okay`; `import okay.spatial` (it uses okay.geometry's `Box` and `Point`). **Implemented**
+on all three targets (tests `run/spatial_rtree`, which checks every query against a brute-force scan of 2,000 random
+boxes, and `run/spatial_geohash`). An R-tree of boxes with values, and geohash cells.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `RTree<T>` | `RTree<T>(unsigned long maxEntries = 16)` | an R-tree (Guttman 1984), M children per node at most, m = max(2, 2M/5) at least; entries are numbered in the order they were added | `maxEntries` under 4 panics |
+| `Insert` | `function Insert(ref this, geo.Box box, own T value)` | ChooseLeaf (least enlargement) and the quadratic split | |
+| `Remove` | `function Remove(ref this, geo.Box box, T value) -> bool` | takes out the first entry with this box and value (`==` on T); CondenseTree puts back the entries of nodes left under m; false when there is none. A removed value's memory stays until the tree ends | |
+| `Search`, `SearchPoint` | `function Search(this, geo.Box box) -> List<T>` | the values whose boxes intersect `box` (touching counts) / contain the point, in the tree's order (copies) | |
+| `Nearest` | `function Nearest(this, geo.Point p, unsigned long k) -> List<T>` | the k values with boxes nearest to p, nearest first, ties in entry order (best-first search, Hjaltason & Samet 1999); distance 0 inside a box | |
+| `Length`, `Height`, `Bounds`, `CheckShape` | `function CheckShape(this) -> bool` | entries; levels (1: the root is a leaf); box of everything; Guttman's invariants (one leaf depth, fill m to M, exact boxes) | |
+| `BulkLoad` | `function BulkLoad<T>(geo.Box[] boxes, own List<T> values, unsigned long maxEntries = 16) -> RTree<T>` | Sort-Tile-Recursive packing (Leutenegger, Lopez & Edgington 1997), with even shares per slice and node so every node holds at least m; the tree then takes Insert and Remove | lists of different lengths panic |
+| `BoxDistance2` | `function BoxDistance2(geo.Box b, geo.Point p) -> double` | squared distance from p to the box (0 inside) | |
+| `GeohashEncode` | `function GeohashEncode(double latitude, double longitude, long precision) -> string throws GeohashError` | 1 to 12 characters; bits alternate longitude, latitude; a value on a cell edge goes to the north or east cell | `BadPrecision`, `OutOfRange` (also NaN) |
+| `GeohashDecode` | `function GeohashDecode(string_view hash) -> geo.Box throws GeohashError` | the cell: x longitude, y latitude; `Center()` is the decoded point; capital letters are read as small ones | `Empty`, `TooLong` (over 12), `BadCharacter(position)` (from 1; a, i, l, o are not digits) |
+| `GeohashAdjacent`, `GeohashNeighbours` | `function GeohashAdjacent(string_view hash, long dx, long dy) -> string? throws GeohashError` | the cell dx east, dy north (longitude wraps; past a pole `None`); the 8 around, N, NE, E, SE, S, SW, W, NW, without those past a pole | as `GeohashDecode` |
+| `GeohashError`, `DescribeGeohashError` | `enum GeohashError { BadPrecision(long), OutOfRange, Empty, TooLong(long), BadCharacter(long) }` | the reason in words | |
+
+```okayscript run
+import okay.spatial
+import okay.geometry as geo
+
+spatial.RTree<long> t = spatial.RTree<long>()
+t.Insert(geo.Box(0.0, 0.0, 1.0, 1.0), 10)
+t.Insert(geo.Box(5.0, 5.0, 6.0, 6.0), 20)
+t.Insert(geo.Box(0.5, 0.5, 3.0, 3.0), 30)
+print(t.Search(geo.Box(0.8, 0.8, 0.9, 0.9)).Length())
+print(t.Nearest(geo.Point(4.0, 4.0), 2))
+try {
+    print(try spatial.GeohashEncode(57.64911, 10.40744, 11))
+    print(try spatial.GeohashNeighbours("s"))
+    print(try spatial.GeohashDecode("ezs4a"))
+} catch (spatial.GeohashError e) {
+    print(spatial.DescribeGeohashError(e))
+}
+```
+
+```output
+2
+[20, 30]
+u4pruydqqvj
+[u, v, t, m, k, 7, e, g]
+character 5 is not a geohash digit
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3397,6 +3507,10 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
+- `okayscript/okay/geometry.okay` (shoelace formula, even-odd rule, Douglas & Peucker 1973, Visvalingam & Whyatt 1993,
+  Sutherland & Hodgman 1974, Liang & Barsky 1984, the OSM wiki's multipolygon description) and
+  `okayscript/okay/spatial.okay` (Guttman 1984, Leutenegger, Lopez & Edgington 1997, Hjaltason & Samet 1999, the
+  public geohash description); tests `run/geometry_*` and `run/spatial_*`.
 - `okayscript/okay/xml.okay`'s pull reader (2026-12-12): its code and comments; XML 1.0 (Fifth Edition) for the events
   it gives (sections 2.4 to 2.8, 3.1, 4.1) and RFC 3629 for checking pieces as UTF-8; tests `run/xml_pull_events`,
   `xml_pull_errors`, `xml_pull_pieces`, `xml_pull_osm`, `xml_pull_file`.

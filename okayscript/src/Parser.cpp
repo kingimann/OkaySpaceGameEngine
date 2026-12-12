@@ -54,11 +54,35 @@ public:
             m_aliasError = std::make_unique<ScriptError>(e);
         }
         m_scoped = detail::TypedNumbersOn();   // design note 144
+        ExpandCollectionsAlias();   // design note 242
         m_importedModule = ParsingImportedModule();   // design note 237
         ScanEnums(); ScanInterfaces(); ScanUserClasses(); ScanGenerics();
         for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
             if (m_toks[i].type == Tok::Function && m_toks[i + 1].type == Tok::Ident) m_fnNames.insert(m_toks[i + 1].text);
         ScanDeclaredTypes();
+    }
+    // `import okay.collections` (as `c`): the collections are the prelude's in a script, so `collections.List<T>` and
+    // `c.Deque<T>()` are read as `List<T>` and `Deque<T>()` (design note 242). Only names okay.collections exports.
+    void ExpandCollectionsAlias() {
+        if (!m_scoped) return;
+        std::string alias;
+        for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
+            if (m_toks[i].type == Tok::Ident && m_toks[i].text == "import" && m_toks[i + 1].type == Tok::Ident &&
+                m_toks[i + 1].text == "okay.collections")
+                alias = m_toks[i + 2].type == Tok::Ident && m_toks[i + 2].text == "as" && m_toks[i + 3].type == Tok::Ident
+                            ? m_toks[i + 3].text : std::string("collections");
+        if (alias.empty()) return;
+        static const std::set<std::string> kNames = {"BinarySearch", "BinarySearchBy", "Deque", "List", "ListOf",
+            "LowerBound", "LowerBoundBy", "Map", "PriorityQueue", "PriorityQueueBy", "Set", "SortedMap", "SortedSet",
+            "SwapItems", "UpperBound", "UpperBoundBy"};
+        const std::string prefix = alias + ".";
+        for (Token& t : m_toks) {
+            if (t.type != Tok::Ident || t.text.size() <= prefix.size() || t.text.compare(0, prefix.size(), prefix) != 0) continue;
+            const std::string rest = t.text.substr(prefix.size());
+            if (!kNames.count(rest.substr(0, rest.find('.')))) continue;
+            t.text = rest;
+            t.column += (int)prefix.size();
+        }
     }
     // ---- What the file declares, read before the program (design note 190): each function's and method's result
     // type and each class's and struct's field types, so the reader knows the type of a call or a field wherever it is
@@ -1611,9 +1635,20 @@ public:
             if (!m_names[b].lambda) return;
         }
     }
-    void RefuseModuleFile() const {
+    void RefuseModuleFile() {
         const Token& t = m_toks[0];
-        if (t.type == Tok::Ident && t.text == "module" && m_toks[1].type == Tok::Ident && m_toks[1].line == t.line)
+        const bool module = t.type == Tok::Ident && t.text == "module" && m_toks[1].type == Tok::Ident && m_toks[1].line == t.line;
+        if (module && m_scoped) {
+            // `okayscript script` runs a module file as `okayscript run` does (design note 242): its variables are module
+            // variables its functions see (as an imported file's, design note 237), it holds declarations only
+            // (OS2111), and a program's has a `function main()` (OS2014)
+            m_pos = 2;
+            Match(Tok::Semicolon);
+            m_moduleFile = true;
+            m_importedModule = true;
+            return;
+        }
+        if (module)
             throw ScriptError("this is a module file (`module " + m_toks[1].text + "`): the script runner can't run it; "
                               "compile it with `okayscript run <file>` or `okayscript build <file>`", t.line, t.column);
     }
@@ -1624,6 +1659,13 @@ public:
         if (m_aliasError) throw *m_aliasError;
         std::vector<StmtPtr> top;
         ParseMembers(top, funcs);
+        if (m_firstTopStatement.line && funcs.count("main"))   // a program file's top level is its main (design note 242)
+            throw ScriptError("error OS2110: this file has `function main()` and statements at the top level: put the "
+                              "statements inside `main`, or delete `main` (the top-level statements are then the program)",
+                              m_firstTopStatement.line, m_firstTopStatement.column);
+        if (m_moduleFile && !ParsingImportedModule() && !funcs.count("main"))   // a program's module file runs its main
+            throw ScriptError("error OS2014: nothing to run: write statements at the top of the file, or a `function main()`",
+                              m_toks[0].line, m_toks[0].column);
         CheckInterfaces();   // design note 156
         if (m_constAsserts.empty()) return top;
         // `const assert` (design note 155): the top-level constants first, then the checks, then the rest
@@ -1638,6 +1680,12 @@ public:
     // The top level's members to the end; a `defer` there runs when the program's statements end (design note 143).
     void ParseMembers(std::vector<StmtPtr>& out, std::unordered_map<std::string, FunctionDecl>& funcs) {
         while (!Check(Tok::End)) {
+            if (m_moduleFile && !DeclarationAhead())
+                throw ScriptError("error OS2111: a module file holds declarations only; statements at the top level are for "
+                                  "a program file (no `module` line): move this into a function", Peek().line, Peek().column);
+            if (m_scoped && !m_moduleFile && !m_importedModule && !m_firstTopStatement.line && m_names.size() == 1 &&
+                !TypeOrFunctionAhead())
+                m_firstTopStatement = Peek();   // with a `function main()` too: OS2110 (design note 242)
             if (DeferAhead()) {
                 auto t = DeferStart();
                 const std::size_t usedAt = NoteDeferUses(t->line);
@@ -6344,6 +6392,38 @@ private:
                     kDynamicName = 32, kListName = 64, kMapName = 128 };   // 32..128: design note 241   // 8: design note 210; 16: a `string` (note 225)
     bool m_scoped = false;                   // the typed number model was on when the parser was made
     bool m_importedModule = false;           // a file `import "file.okay"` loads: its variables are its functions' too
+    bool m_moduleFile = false;               // a `module name` file in `okayscript script` (design note 242)
+    /// A declaration starts here (what a module file's top level may hold, design note 242): a function, a type, an
+    /// event, an import, a constant or a variable, with their modifiers and attributes.
+    Token m_firstTopStatement{Tok::End, "", 0, 0};   // a program file's first top-level statement (design note 242)
+    /// A function, a type, an import or a constant starts here: what a program file may hold beside `function main()`.
+    bool TypeOrFunctionAhead() const {
+        const Token& t = Peek();
+        if (t.type == Tok::Function || t.type == Tok::Semicolon || t.type == Tok::At) return true;
+        static const std::set<std::string> kWords = {"class", "struct", "enum", "interface", "import", "const", "type",
+            "async", "export", "extern", "extend", "test"};
+        if (t.type != Tok::Ident) return false;
+        if (kWords.count(t.text)) return true;
+        // `public function`, `public class`: a modifier before one of them
+        static const std::set<std::string> kMods = {"public", "private", "internal", "static", "unsafe", "shareable"};
+        std::size_t i = m_pos;
+        while (m_toks[i].type == Tok::Ident && kMods.count(m_toks[i].text)) ++i;
+        return i != m_pos && (m_toks[i].type == Tok::Function || (m_toks[i].type == Tok::Ident && kWords.count(m_toks[i].text)));
+    }
+    bool DeclarationAhead() const {
+        const Token& t = Peek();
+        if (t.type == Tok::Function || t.type == Tok::Var || t.type == Tok::Semicolon || t.type == Tok::At) return true;
+        static const std::set<std::string> kWords = {"class", "struct", "enum", "interface", "event", "import", "const",
+            "type", "public", "private", "internal", "async", "static", "export", "extern", "unsafe", "shareable",
+            "threadlocal", "extend", "test"};
+        if (t.type == Tok::Ident && kWords.count(t.text)) return true;
+        if (t.type == Tok::Ident && m_toks[m_pos + 1].type == Tok::LBracket) {   // `int[SIZE] primes = ..` (design note 154)
+            std::size_t j = m_pos + 2;
+            while (m_toks[j].type != Tok::End && m_toks[j].type != Tok::RBracket && m_toks[j].line == t.line) ++j;
+            if (m_toks[j].type == Tok::RBracket && m_toks[j + 1].type == Tok::Ident) return true;
+        }
+        return IsTypedVarDeclAhead();
+    }
     std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
     std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too
     std::set<std::string> m_fnNames;         // every `function Name` of the file (a name read after a block)

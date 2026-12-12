@@ -1,0 +1,340 @@
+module imap_client
+import okay.mime
+import okay.net
+import okay.imap
+
+// okay.imap against a pretend server on 127.0.0.1 run by a thread, which plays a written script of responses and keeps
+// every byte the client sent; the test prints those bytes (CRLF shown as "|"), so the tagged commands, the literals the
+// client sends (and its wait for "+" before each one, or LITERAL+'s "{n+}") and the AUTHENTICATE token are checked
+// exactly. linux-x64 and windows-x64 (the AArch64 simulator runs threads in turns on one host thread, so a server thread
+// blocked in Accept would stop them all). Expected lines worked out by hand from RFC 9051 (commands, responses, the
+// SELECT example's numbers), RFC 3501 5.1.3 (modified UTF-7: its "~peter/mail/&U,BTFw-/&ZeVnLIqe-" and "&Jjo-!"
+// examples; the others worked out bit by bit from UTF-16), RFC 4731 (ESEARCH), RFC 7888 (LITERAL+) and RFC 4616 (PLAIN).
+
+// The pretend server: the first response is the greeting; each later one answers one line the client sends (a line
+// that ends in a literal's "{n}" gets the "+"; the literal's bytes and the rest of the command are the next line). An
+// empty response sends nothing; one ending in "<close>" is sent without that word and the server closes. Then it reads
+// until the client closes. Gives what it read.
+function Serve(net.TcpListener l, List<string> replies) -> string throws net.NetError {
+    net.TcpStream c = try l.Accept()
+    c.SetTimeout(5000)
+    string got = string("")
+    for (unsigned long i = 0; i < replies.Length(); i++) {
+        if (i > 0) {
+            unsigned long seen = got.Length()
+            while (got.Length() == seen || !got.AsStr().EndsWith("\r\n")) {
+                if (try c.Read(ref got, 1) == 0) {
+                    return got
+                }
+            }
+        }
+        string_view r = replies.Get(i).AsStr()
+        if (r.EndsWith("<close>")) {
+            try c.Write(r.ByteRange(0, r.length - 7))
+            return got
+        }
+        if (r.length > 0) {
+            try c.Write(r)
+        }
+    }
+    while (try c.Read(ref got, 256) > 0) {}
+    return got
+}
+
+function Replies(string_view all) -> List<string> {
+    List<string> out = List<string>()
+    foreach (r in Split(all, "#")) {
+        out.Push(string(r))
+    }
+    return out
+}
+
+function Bars(string_view s) -> string {
+    return s.Replace("\r\n", "|")
+}
+
+function Problem(string_view what, imap.ImapError e, imap.Client c) {
+    print($"{what}: {imap.ErrorText(e).AsStr()} [{c.lastText.AsStr()}] open {c.IsOpen()}")
+}
+
+function Numbers(List<unsigned long> l) -> string {
+    string o = string("")
+    foreach (n in l) {
+        if (o.Length() > 0) {
+            o.Append(" ")
+        }
+        o.Append($"{n}")
+    }
+    return o
+}
+
+// Case `k` of the broken responses: a greeting (with its capabilities), then one command whose responses are wrong.
+function Broken(int k) throws net.NetError {
+    string_view hi = "* OK [CAPABILITY IMAP4rev1] hi\r\n#"
+    string_view[19] scripts = [
+        "hello there\r\n",
+        "* BYE too busy\r\n",
+        "A1 OK hi\r\n",
+        "",
+        "* LIST () \"/\" \"unended\r\nA1 OK\r\n",
+        "* LIST () \"/\" \"a\\qb\"\r\nA1 OK\r\n",
+        "* FLAGS (\\Seen\r\nA1 OK\r\n",
+        "* 12 FETCH (UID x)\r\nA1 OK\r\n",
+        "* 12 FETCH (BODY[HEADER \"x\")\r\nA1 OK\r\n",
+        "* 12 FETCH (BODY[] {5}\r\nab",
+        "* 12 FETCH (BODY[] {99999999999}\r\n",
+        "* 12 FETCH (BODY[] {200}\r\n",
+        "* 12 FETCH (BODY[] {12a}\r\nA1 OK\r\n",
+        "A9 OK\r\n",
+        "+ go on\r\n",
+        "A1 MAYBE\r\n",
+        "* OK [UIDVALIDITY 3 hi\r\nA1 OK\r\n",
+        "* ESEARCH ALL 1:4294967295\r\nA1 OK\r\n",
+        "* 12 FETCH (UID 4 FLAGS)\r\nA1 OK\r\n"]
+    string_view[19] names = ["not IMAP", "greeting BYE", "tagged greeting", "silence", "unended quoted string",
+        "bad escape", "unended list", "UID not a number", "unmatched bracket", "literal cut off", "literal of 99999999999",
+        "literal over maxResponse", "literal size 12a", "another tag", "unasked continuation", "tagged MAYBE",
+        "unended code", "ESEARCH too many", "FLAGS without a list"]
+    net.TcpListener l = try net.Listen(net.Loopback4(0))
+    net.Address a = try l.LocalAddress()
+    string script = string(if (k < 4) "" else hi)
+    script.Append(scripts[k as unsigned long])
+    List<string> r = Replies(script.AsStr())
+    var h = spawn () => Serve(l, r) catch string("server failed")
+    imap.Client c = imap.Client()
+    if (k == 11) {
+        c.maxResponse = 100
+    }
+    try {
+        try c.Open("127.0.0.1", a.port, 300)
+        switch (k) {
+            case 6: {
+                imap.MailboxInfo m = try c.Select("INBOX")
+                print($"selected {m.flags.Length()}?")
+            }
+            case 7, 8, 9, 10, 11, 12, 18: {
+                List<imap.FetchResult> f = try c.Fetch("12", imap.BODY)
+                print($"fetched {f.Length()}?")
+            }
+            case 17: {
+                imap.Criteria q = imap.Criteria()
+                List<unsigned long> found = try c.Search(q)
+                print($"found {found.Length()}?")
+            }
+            default: {
+                try c.Noop()
+                print("noop?")
+            }
+        }
+    } catch (imap.ImapError e) {
+        Problem(names[k as unsigned long], e, c)
+    }
+    c.Close()
+    h.Join()
+}
+
+function main() {
+    try {
+        // 1. a whole session: no capabilities in the greeting (CAPABILITY), Login refused without permission, LOGIN with
+        //    a literal for a user outside ASCII (the client waits for "+"), LIST with a modified UTF-7 name and one sent
+        //    as a literal, SELECT, UID SEARCH with a literal for a string outside ASCII, UID FETCH with a literal and an
+        //    item the client does not know, FetchMessage read by okay.mime, UID STORE, COPY refused (NO), EXPUNGE,
+        //    NOOP with a new EXISTS, CLOSE, LOGOUT
+        net.TcpListener l1 = try net.Listen(net.Loopback4(0))
+        net.Address a1 = try l1.LocalAddress()
+        string s1 = string("* OK IMAP4rev1 Service Ready\r\n")
+        s1.Append("#* CAPABILITY IMAP4rev1 IMAP4rev2 STARTTLS\r\nA1 OK CAPABILITY completed\r\n")
+        s1.Append("#+ Ready for literal data\r\n")
+        s1.Append("#A2 OK [CAPABILITY IMAP4rev1 IMAP4rev2 UTF8=ACCEPT] LOGIN completed\r\n")
+        s1.Append("#* LIST (\\HasNoChildren) \"/\" INBOX\r\n")
+        s1.Append("* LIST (\\HasChildren \\Noselect) \"/\" \"~peter/mail/&U,BTFw-/&ZeVnLIqe-\"\r\n")
+        s1.Append("* LIST () \".\" {12}\r\nEntw&APw-rfe\r\n")
+        s1.Append("* LIST (\\Noselect) NIL \"\"\r\n")
+        s1.Append("A3 OK LIST completed\r\n")
+        s1.Append("#* 172 EXISTS\r\n* 1 RECENT\r\n* OK [UNSEEN 12] Message 12 is first unseen\r\n")
+        s1.Append("* OK [UIDVALIDITY 3857529045] UIDs valid\r\n* OK [UIDNEXT 4392] Predicted next UID\r\n")
+        s1.Append("* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n")
+        s1.Append("* OK [PERMANENTFLAGS (\\Deleted \\Seen \\*)] Limited\r\n")
+        s1.Append("A4 OK [READ-WRITE] SELECT completed\r\n")
+        s1.Append("#+ go on\r\n")
+        s1.Append("#* SEARCH 2 84 882\r\nA5 OK UID SEARCH completed\r\n")
+        s1.Append("#* 12 FETCH (UID 2 FLAGS (\\Seen) RFC822.SIZE 44827 BODY[HEADER] {31}\r\nSubject: Hi\r\nFrom: a@b.test\r\n\r\n)\r\n")
+        s1.Append("* 13 FETCH (FLAGS () UID 84 RFC822.SIZE 10 BODY[HEADER] NIL X-UNKNOWN (a (b c) \"d\"))\r\n")
+        s1.Append("A6 OK UID FETCH completed\r\n")
+        s1.Append("#* 13 FETCH (UID 84 BODY[] {41}\r\nSubject: =?UTF-8?Q?Caf=C3=A9?=\r\n\r\nHello\r\n)\r\nA7 OK done\r\n")
+        s1.Append("#A8 OK STORE completed\r\n")
+        s1.Append("#A9 NO [TRYCREATE] no such mailbox\r\n")
+        s1.Append("#* 3 EXPUNGE\r\n* 3 EXPUNGE\r\n* 5 EXPUNGE\r\n* 8 EXPUNGE\r\nA10 OK EXPUNGE completed\r\n")
+        s1.Append("#* 169 EXISTS\r\nA11 OK NOOP completed\r\n")
+        s1.Append("#A12 OK CLOSE completed\r\n")
+        s1.Append("#* BYE IMAP4rev2 Server logging out\r\nA13 OK LOGOUT completed\r\n")
+        List<string> r1 = Replies(s1.AsStr())
+        var h1 = spawn () => Serve(l1, r1) catch string("server failed")
+        imap.Client c = imap.Client()
+        try {
+            try c.Open("127.0.0.1", a1.port, 5000)
+            print($"greeting [{c.lastText.AsStr()}]; capabilities {c.capabilities.Join(" ").AsStr()}; starttls {c.HasCapability("starttls")}")
+            try {
+                try c.Login("ann", "secret")
+            } catch (imap.ImapError e) {
+                print($"login without permission: {imap.ErrorText(e).AsStr()}")
+            }
+            c.allowPlainAuth = true
+            try c.Login("zo\xc3\xab", "pa ss\"w")
+            print($"login [{c.lastText.AsStr()}]; capabilities {c.capabilities.Join(" ").AsStr()}")
+            foreach (m in try c.ListMailboxes("", "*")) {
+                print($"mailbox [{m.name.AsStr()}] delimiter [{m.delimiter.AsStr()}] attributes {m.attributes.Join(" ").AsStr()}")
+            }
+            imap.MailboxInfo box = try c.Select("Entw\xc3\xbcrfe")
+            print($"select: exists {box.exists} recent {box.recent} uidvalidity {box.uidValidity} uidnext {box.uidNext} read-only {box.readOnly}")
+            print($"flags {box.flags.Join(" ").AsStr()}; permanent {box.permanentFlags.Join(" ").AsStr()}")
+            imap.Criteria q = imap.Criteria()
+            q.Unseen()
+            q.From("Smith")
+            q.Since(1994, 2, 1)
+            q.Subject("caf\xc3\xa9")
+            List<unsigned long> uids = try c.Search(q, true)
+            print($"uid search: {Numbers(uids).AsStr()}")
+            foreach (f in try c.Fetch("2,84", imap.FLAGS | imap.SIZE | imap.HEADER, true)) {
+                print($"fetch {f.number}: uid {f.uid} flags [{f.flags.Join(" ").AsStr()}] ({f.hasFlags}) size {f.size} header ({f.hasHeader}) [{Bars(f.header.AsStr()).AsStr()}]")
+            }
+            mime.ParsedMessage pm = try c.FetchMessage(84)
+            print($"message 84 read by okay.mime: subject {pm.FieldText("Subject").AsStr()}, text {Bars(pm.Text().AsStr()).AsStr()}")
+            List<string> flags = List<string>()
+            flags.Push(string("\\Seen"))
+            flags.Push(string("$Forwarded"))
+            try c.Store("2,84", imap.ADD, flags, true)
+            try {
+                try c.Copy("1:3", "Archiv/2024 \xc3\xbc")
+            } catch (imap.ImapError e) {
+                Problem($"copy (code {c.lastCode.Get(0).text.AsStr()})".AsStr(), e, c)
+            }
+            List<unsigned long> gone = try c.Expunge()
+            print($"expunged {Numbers(gone).AsStr()}; exists {c.exists}")
+            try c.Noop()
+            print($"after noop exists {c.exists}")
+            try c.CloseMailbox()
+            try c.Logout()
+            print($"logout [{c.lastStatus.AsStr()} {c.lastText.AsStr()}], open {c.IsOpen()}")
+        } catch (imap.ImapError e) {
+            Problem("session", e, c)
+        }
+        print("session sent:")
+        print(Bars(h1.Join().AsStr()).AsStr())
+
+        // 2. PREAUTH with capabilities in its code; AUTHENTICATE PLAIN without SASL-IR (the client waits for "+"), then
+        //    CAPABILITY (the OK had none); ENABLE UTF8=ACCEPT; EXAMINE with a UTF-8 name; LITERAL+ (no wait); ESEARCH;
+        //    a range at the largest number (no wrap); BAD; arguments refused before anything is sent; a LOGOUT answered by BYE and a closed connection
+        net.TcpListener l2 = try net.Listen(net.Loopback4(0))
+        net.Address a2 = try l2.LocalAddress()
+        string s2 = string("* PREAUTH [CAPABILITY IMAP4rev1 AUTH=PLAIN LITERAL+ UTF8=ACCEPT] hello\r\n")
+        s2.Append("#+ \r\n#A1 OK done\r\n")
+        s2.Append("#* CAPABILITY IMAP4rev1 AUTH=PLAIN LITERAL+ UTF8=ACCEPT ENABLE\r\nA2 OK\r\n")
+        s2.Append("#* ENABLED UTF8=ACCEPT\r\nA3 OK\r\n")
+        s2.Append("#* 0 EXISTS\r\nA4 OK [READ-ONLY] EXAMINE completed\r\n")
+        s2.Append("##A5 OK copied\r\n")
+        s2.Append("#* ESEARCH (TAG \"A6\") ALL 1:3,5,18446744073709551615:18446744073709551614 COUNT 6\r\nA6 OK\r\n")
+        s2.Append("#A7 BAD [CLIENTBUG] what\r\n")
+        s2.Append("#* BYE bye\r\n<close>")
+        List<string> r2 = Replies(s2.AsStr())
+        var h2 = spawn () => Serve(l2, r2) catch string("server failed")
+        imap.Client d = imap.Client()
+        d.allowPlainAuth = true
+        try {
+            try d.Open("127.0.0.1", a2.port, 5000)
+            print($"preauth {d.preauth}; capabilities {d.capabilities.Join(" ").AsStr()}")
+            try d.Login("ann", "secret")
+            print($"authenticate, then capability: {d.lastStatus.AsStr()}; enable listed {d.HasCapability("ENABLE")}")
+            print($"utf8 {try d.EnableUtf8()}")
+            imap.MailboxInfo box = try d.Examine("Entw\xc3\xbcrfe")
+            print($"examine: exists {box.exists} read-only {box.readOnly}")
+            try d.Copy("1", "a\nb")
+            imap.Criteria all = imap.Criteria()
+            all.All()
+            print($"esearch: {Numbers(try d.Search(all)).AsStr()}")
+            try {
+                try d.Noop()
+            } catch (imap.ImapError e) {
+                Problem("noop", e, d)
+            }
+            try {
+                try d.Fetch("1:x", imap.FLAGS)
+            } catch (imap.ImapError e) {
+                Problem("fetch 1:x", e, d)
+            }
+            List<string> bad = List<string>()
+            bad.Push(string("a b"))
+            try {
+                try d.Store("1", imap.ADD, bad)
+            } catch (imap.ImapError e) {
+                Problem("flag \"a b\"", e, d)
+            }
+            imap.Criteria late = imap.Criteria()
+            late.Since(2024, 13, 1)
+            try {
+                try d.Search(late)
+            } catch (imap.ImapError e) {
+                Problem("month 13", e, d)
+            }
+            try d.Logout()
+            print($"logout after BYE: [{d.lastText.AsStr()}], open {d.IsOpen()}")
+        } catch (imap.ImapError e) {
+            Problem("second session", e, d)
+        }
+        print("second session sent:")
+        print(Bars(h2.Join().AsStr()).AsStr())
+
+        // 3. LOGINDISABLED without AUTH=PLAIN: no way to log in (nothing is sent)
+        net.TcpListener l3 = try net.Listen(net.Loopback4(0))
+        net.Address a3 = try l3.LocalAddress()
+        List<string> r3 = Replies("* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] hi\r\n")
+        var h3 = spawn () => Serve(l3, r3) catch string("server failed")
+        imap.Client g = imap.Client()
+        g.allowPlainAuth = true
+        try {
+            try g.Open("127.0.0.1", a3.port, 5000)
+            try g.Login("ann", "secret")
+        } catch (imap.ImapError e) {
+            Problem("logindisabled", e, g)
+        }
+        g.Close()
+        print($"logindisabled sent: [{Bars(h3.Join().AsStr()).AsStr()}]")
+
+        // 4. responses that are wrong, each an error and never a panic
+        for (int k = 0; k < 19; k++) {
+            try Broken(k)
+        }
+
+        // 5. a line that never ends (over 65536 bytes without a line end)
+        net.TcpListener l5 = try net.Listen(net.Loopback4(0))
+        net.Address a5 = try l5.LocalAddress()
+        List<string> r5 = List<string>()
+        r5.Push("* OK ".Repeat(14000))
+        var h5 = spawn () => Serve(l5, r5) catch string("server failed")
+        imap.Client e5 = imap.Client()
+        try {
+            try e5.Open("127.0.0.1", a5.port, 2000)
+        } catch (imap.ImapError x) {
+            Problem("long line", x, e5)
+        }
+        h5.Join()
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+
+    // 6. modified UTF-7 (RFC 3501 5.1.3) both ways
+    string_view[7] names = ["INBOX", "Tom & Jerry", "Entw\xc3\xbcrfe", "~peter/mail/\xe5\x8f\xb0\xe5\x8c\x97/\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e",
+        "\xf0\x9f\x98\x80 smile", "\xe2\x98\xba!", "tab\there"]
+    foreach (n in names) {
+        string e = imap.EncodeMailboxName(n)
+        string back = string("")
+        bool ok = imap.DecodeMailboxName(e.AsStr(), ref back)
+        print($"utf-7 [{e.AsStr()}] back {ok} same {back.AsStr() == n}")
+    }
+    string_view[8] broken = ["&Jjo!", "a\x01b", "&AGE-", "&2D0-", "&/w-", "&U,BTFw-&ZeVnLIqe-", "&-&-", "&Jjo-!"]
+    foreach (b in broken) {
+        string out = string("kept")
+        bool ok = imap.DecodeMailboxName(b, ref out)
+        print($"decode [{b.Replace("\x01", "^A").AsStr()}]: {ok} [{out.AsStr()}]")
+    }
+}

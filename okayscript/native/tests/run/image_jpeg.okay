@@ -1,0 +1,784 @@
+module image_jpeg
+import okay.image
+import okay.math
+
+// JPEG files in okay.image (ITU-T T.81, JFIF 1.02): a small JPEG encoder of our own, here in the test only, written from
+// T.81: RGB to YCbCr as JFIF 1.02 gives it, chroma averaged over the pixels a sample covers, the forward DCT of section
+// A.3.3 worked in double precision, quantisation (B.2.4.1, tables in zig-zag order), Huffman codes made from a table's
+// counts and values as Annex C says, the sequential coding of section F.1.2 (DC differences, AC runs, EOB, ZRL), the
+// progressive coding of Annex G (spectral selection and successive approximation, EOB runs, correction bits), 0xFF
+// bytes stuffed with 0x00 and restart markers (F.1.2.3), and the markers and segments of Annex B. The baseline files use
+// the example tables of Annex K (K.1 and K.2 quantisation, K.3 to K.6 Huffman), which are part of the specification;
+// they are only used here, never by the reader. The progressive files use a plain table of our own (every symbol 8 or
+// 9 bits long), since Annex K's AC tables have no EOB-run symbols.
+//
+// Every picture is made here with known pixels, encoded, read back and compared pixel by pixel, the largest difference
+// of any channel against a stated limit:
+//   - flat colours with an all-ones quantisation table: within 1 (the samples are rounded to 8 bits, then the colour
+//     equations round again); with the Annex K tables a flat block's DC is rounded to a step of q/8 levels (16/8 = 2 for
+//     luminance, 17/8 for chrominance), so within 3.
+//   - 8x8 checkerboards lined up with the blocks: every block is flat, the same limits.
+//   - gradients, curves and one-pixel checkerboards: the limits written beside them, a little above the largest
+//     differences measured when the test was written (quantisation and 4:2:0 chroma lose detail; the reader repeats
+//     each chroma sample over the pixels it covers), so a reader that gets worse fails.
+// And the exact checks: the same picture as a progressive file (10 scans, successive approximation down to bit 0) and
+// as a baseline file with or without a restart interval decodes to the same pixels, byte for byte.
+
+// ---- a picture
+function Picture(int w, int h, int kind) -> image.Image {
+    image.Image img = image.Blank(w, h, image.RGB)
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            image.Color c = image.Rgba(0, 0, 0)
+            if (kind == 0) {
+                c = image.Rgba(200, 100, 50)
+            } else if (kind == 1) {
+                c = image.Rgba(128, 128, 128)
+            } else if (kind == 2) {
+                // a gentle gradient across both axes
+                c = image.Rgba(30 + x * 3, 40 + y * 2, 200 - x - y)
+            } else if (kind == 3) {
+                // 8x8 squares, lined up with the blocks
+                bool on = ((x / 8) + (y / 8)) % 2 == 0
+                c = if (on) image.Rgba(230, 40, 60) else image.Rgba(20, 90, 210)
+            } else if (kind == 4) {
+                // one-pixel checkerboard
+                bool on = (x + y) % 2 == 0
+                c = if (on) image.Rgba(255, 255, 255) else image.Rgba(0, 0, 0)
+            } else {
+                // a smooth picture with curves: grey levels from a sine, colours from the position
+                double v = 128.0 + 100.0 * math.Sin((x as double) / 5.0) * math.Cos((y as double) / 7.0)
+                c = image.Rgba(v as int, (x * 255 / w) as int, (y * 255 / h) as int)
+            }
+            img.Set(x, y, c)
+        }
+    }
+    return img
+}
+
+// ---- Huffman tables (Annex C): the code and length of each symbol from a table's 16 counts and its values
+struct HuffEnc {
+    public long[256] code
+    public long[256] size
+    public List<unsigned long> bits
+    public List<unsigned long> vals
+}
+
+function MakeHuff(unsigned long[] bits, unsigned long[] vals) -> HuffEnc {
+    long[256] code
+    long[256] size
+    long c = 0
+    unsigned long k = 0
+    for (unsigned long l = 1; l <= 16; l++) {
+        for (unsigned long i = 0; i < bits[l - 1]; i++) {
+            code[vals[k]] = c
+            size[vals[k]] = l as long
+            c++
+            k++
+        }
+        c = c * 2
+    }
+    List<unsigned long> b = List<unsigned long>()
+    foreach (x in bits) { b.Push(x) }
+    List<unsigned long> v = List<unsigned long>()
+    foreach (x in vals) { v.Push(x) }
+    return HuffEnc { code = code, size = size, bits = b, vals = v }
+}
+
+// Annex K, Tables K.3 to K.6 (the counts of codes of each length 1 to 16, then the values)
+unsigned long[16] kDcLumBits = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+unsigned long[12] kDcVals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+unsigned long[16] kDcChrBits = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+unsigned long[16] kAcLumBits = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7D]
+unsigned long[162] kAcLumVals = [
+    0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
+    0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0,
+    0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28,
+    0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+    0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+    0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+    0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
+    0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5,
+    0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2,
+    0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8,
+    0xF9, 0xFA]
+unsigned long[16] kAcChrBits = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77]
+unsigned long[162] kAcChrVals = [
+    0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
+    0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xA1, 0xB1, 0xC1, 0x09, 0x23, 0x33, 0x52, 0xF0,
+    0x15, 0x62, 0x72, 0xD1, 0x0A, 0x16, 0x24, 0x34, 0xE1, 0x25, 0xF1, 0x17, 0x18, 0x19, 0x1A, 0x26,
+    0x27, 0x28, 0x29, 0x2A, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+    0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+    0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+    0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5,
+    0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3,
+    0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA,
+    0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8,
+    0xF9, 0xFA]
+// Annex K, Tables K.1 and K.2 (natural order, row by row)
+unsigned long[64] kLumQ = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
+    14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+    49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
+unsigned long[64] kChrQ = [
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99,
+    47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]
+
+// Whether a table's values are the 162 AC symbols (runs 0 to 15 with sizes 1 to 10, EOB and ZRL), each once.
+function AllAcSymbols(unsigned long[] vals) -> bool {
+    bool[256] seen
+    foreach (v in vals) {
+        if (seen[v]) { return false }
+        seen[v] = true
+    }
+    for (unsigned long r = 0; r < 16; r++) {
+        for (unsigned long s = 1; s <= 10; s++) {
+            if (!seen[r * 16 + s]) { return false }
+        }
+    }
+    return vals.length == 162 && seen[0] && seen[0xF0]
+}
+
+// The zig-zag order (T.81 Figure 5), worked out on its own here: diagonal by diagonal, the odd ones down to the left.
+function Zigzag() -> List<unsigned long> {
+    List<unsigned long> z = List<unsigned long>()
+    for (unsigned long s = 0; s < 15; s++) {
+        for (unsigned long i = 0; i <= s; i++) {
+            unsigned long row = if (s % 2 == 1) i else s - i
+            if (row > 7 || s - row > 7) { continue }
+            z.Push(row * 8 + (s - row))
+        }
+    }
+    return z
+}
+
+// ---- writing bits: the first bit highest, 0x00 after every 0xFF byte (section F.1.2.3)
+struct BitOut {
+    public string out
+    public unsigned long acc
+    public unsigned long n
+    public function Put(ref this, long value, long count) {
+        for (long i = count - 1; i >= 0; i--) {
+            acc = acc * 2 + (((value >> (i as unsigned long)) & 1) as unsigned long)
+            n++
+            if (n == 8) {
+                out.PushByte(acc as unsigned char)
+                if (acc == 255) { out.PushByte(0) }
+                acc = 0
+                n = 0
+            }
+        }
+    }
+    // the last byte filled with 1 bits
+    public function Pad(ref this) {
+        while (n != 0) { Put(1, 1) }
+    }
+}
+
+// ---- the encoder
+struct Enc {
+    public long w
+    public long h
+    public long nc
+    public List<long> hs
+    public List<long> vs
+    public long hmax
+    public long vmax
+    public long mcux
+    public long mcuy
+    public List<long> bws
+    public List<long> bhs
+    public List<List<long>> coefs       // per component: bws x bhs blocks of 64 quantised coefficients, natural order
+    public List<long> preds
+    public long eobrun
+    public List<long> eobBits           // correction bits waiting for the EOB run (refinement scans)
+}
+
+function Category(long v) -> long {
+    long a = if (v < 0) -v else v
+    long s = 0
+    while (a > 0) {
+        s++
+        a = a >> 1
+    }
+    return s
+}
+// A value's bits after its category (section F.1.2.1): negative values as v - 1 in that many bits.
+function ValueBits(long v, long s) -> long {
+    return if (v < 0) v + ((1 as long) << (s as unsigned long)) - 1 else v
+}
+
+// separate: a sequential file with one scan per component (non-interleaved, section A.2.2) instead of one scan of all.
+function Encode(image.Image img, bool grey, long hy, long vy, bool annexK, long restart, bool progressive,
+                bool separate = false) -> string {
+    long w = img.width as long
+    long h = img.height as long
+    long nc = if (grey) 1 else 3
+    List<unsigned long> zz = Zigzag()
+    var e = Enc { w = w, h = h, nc = nc, hs = List<long>(), vs = List<long>(), hmax = hy, vmax = vy, mcux = 0, mcuy = 0,
+                  bws = List<long>(), bhs = List<long>(), coefs = List<List<long>>(), preds = List<long>(), eobrun = 0,
+                  eobBits = List<long>() }
+    for (long c = 0; c < nc; c++) {
+        e.hs.Push(if (c == 0) hy else 1)
+        e.vs.Push(if (c == 0) vy else 1)
+        e.preds.Push(0)
+    }
+    e.mcux = (w + 8 * hy - 1) / (8 * hy)
+    e.mcuy = (h + 8 * vy - 1) / (8 * vy)
+    // the samples of each component, with the picture's edge repeated out to whole MCUs
+    for (long c = 0; c < nc; c++) {
+        long bw = e.mcux * e.hs.Get(c as unsigned long)
+        long bh = e.mcuy * e.vs.Get(c as unsigned long)
+        e.bws.Push(bw)
+        e.bhs.Push(bh)
+        long sx = hy / e.hs.Get(c as unsigned long)
+        long sy = vy / e.vs.Get(c as unsigned long)
+        List<long> coef = ListOf((bw * bh * 64) as unsigned long, 0 as long)
+        for (long by = 0; by < bh; by++) {
+            for (long bx = 0; bx < bw; bx++) {
+                double[64] smp
+                for (long y = 0; y < 8; y++) {
+                    for (long x = 0; x < 8; x++) {
+                        double sum = 0.0
+                        for (long dy = 0; dy < sy; dy++) {
+                            for (long dx = 0; dx < sx; dx++) {
+                                long px = math.Min((bx * 8 + x) * sx + dx, w - 1)
+                                long py = math.Min((by * 8 + y) * sy + dy, h - 1)
+                                sum += Sample(img, px as int, py as int, c, grey)
+                            }
+                        }
+                        smp[(y * 8 + x) as unsigned long] = sum / ((sx * sy) as double)
+                    }
+                }
+                // the forward DCT (section A.3.3) and quantisation
+                for (long v = 0; v < 8; v++) {
+                    for (long u = 0; u < 8; u++) {
+                        double cu = if (u == 0) 0.7071067811865476 else 1.0
+                        double cv = if (v == 0) 0.7071067811865476 else 1.0
+                        double sum = 0.0
+                        for (long y = 0; y < 8; y++) {
+                            for (long x = 0; x < 8; x++) {
+                                sum += (smp[(y * 8 + x) as unsigned long] - 128.0) *
+                                    math.Cos(((2 * x + 1) * u) as double * math.PI / 16.0) *
+                                    math.Cos(((2 * y + 1) * v) as double * math.PI / 16.0)
+                            }
+                        }
+                        double f = 0.25 * cu * cv * sum
+                        unsigned long i = (v * 8 + u) as unsigned long
+                        double q = if (!annexK) 1.0 else if (c == 0) kLumQ[i] as double else kChrQ[i] as double
+                        coef[((by * bw + bx) * 64) as unsigned long + i] = math.Round(f / q) as long
+                    }
+                }
+            }
+        }
+        e.coefs.Push(coef)
+    }
+    string out = string()
+    Bytes(ref out, [0xFF, 0xD8])
+    // APP0 JFIF 1.02
+    Segment(ref out, 0xE0, [0x4A, 0x46, 0x49, 0x46, 0, 1, 2, 0, 0, 1, 0, 1, 0, 0])
+    // DQT: table 0 and 1, 8-bit, zig-zag order
+    for (unsigned long t = 0; t < (if (grey) 1 else 2) as unsigned long; t++) {
+        List<unsigned long> body = List<unsigned long>()
+        body.Push(t)
+        for (unsigned long k = 0; k < 64; k++) {
+            unsigned long z = zz.Get(k)
+            body.Push(if (!annexK) 1 else if (t == 0) kLumQ[z] else kChrQ[z])
+        }
+        Segment(ref out, 0xDB, body.Items())
+    }
+    // SOF0 or SOF2
+    List<unsigned long> sof = List<unsigned long>()
+    sof.Push(8)
+    sof.Push((h >> 8) as unsigned long)
+    sof.Push((h & 255) as unsigned long)
+    sof.Push((w >> 8) as unsigned long)
+    sof.Push((w & 255) as unsigned long)
+    sof.Push(nc as unsigned long)
+    for (long c = 0; c < nc; c++) {
+        sof.Push((c + 1) as unsigned long)
+        sof.Push((e.hs.Get(c as unsigned long) * 16 + e.vs.Get(c as unsigned long)) as unsigned long)
+        sof.Push(if (c == 0) 0 else 1)
+    }
+    Segment(ref out, if (progressive) 0xC2 else 0xC0, sof.Items())
+    // DHT
+    List<HuffEnc> dcT = List<HuffEnc>()
+    List<HuffEnc> acT = List<HuffEnc>()
+    if (progressive) {
+        // our own plain tables: DC categories 0 to 15 in 5 bits; AC symbols 0 to 127 in 8 bits, 128 to 255 in 9
+        unsigned long[16] dcBits = [0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        unsigned long[16] dcVals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        unsigned long[16] acBits = [0, 0, 0, 0, 0, 0, 0, 128, 128, 0, 0, 0, 0, 0, 0, 0]
+        unsigned long[256] acVals
+        for (unsigned long i = 0; i < 256; i++) { acVals[i] = i }
+        for (unsigned long t = 0; t < 2; t++) {
+            dcT.Push(MakeHuff(dcBits[0..16], dcVals[0..16]))
+            acT.Push(MakeHuff(acBits[0..16], acVals[0..256]))
+        }
+    } else {
+        dcT.Push(MakeHuff(kDcLumBits[0..16], kDcVals[0..12]))
+        dcT.Push(MakeHuff(kDcChrBits[0..16], kDcVals[0..12]))
+        acT.Push(MakeHuff(kAcLumBits[0..16], kAcLumVals[0..162]))
+        acT.Push(MakeHuff(kAcChrBits[0..16], kAcChrVals[0..162]))
+    }
+    for (unsigned long t = 0; t < (if (grey) 1 else 2) as unsigned long; t++) {
+        DhtSegment(ref out, 0, t, dcT.Get(t))
+        DhtSegment(ref out, 1, t, acT.Get(t))
+    }
+    if (restart > 0) { Segment(ref out, 0xDD, [(restart >> 8) as unsigned long, (restart & 255) as unsigned long]) }
+    if (!progressive && separate) {
+        for (long c = 0; c < nc; c++) { Scan(ref out, ref e, One(c), 0, 63, 0, 0, restart, dcT, acT, zz, 0) }
+    } else if (!progressive) {
+        List<long> all = List<long>()
+        for (long c = 0; c < nc; c++) { all.Push(c) }
+        Scan(ref out, ref e, all, 0, 63, 0, 0, restart, dcT, acT, zz, 0)
+    } else {
+        // the scans: DC first at bit 1; AC first bands at bit 2 (luminance) and 1 (chrominance); refinements to bit 0
+        List<long> all = List<long>()
+        for (long c = 0; c < nc; c++) { all.Push(c) }
+        Scan(ref out, ref e, all, 0, 0, 0, 1, restart, dcT, acT, zz, 1)
+        Scan(ref out, ref e, One(0), 1, 5, 0, 2, restart, dcT, acT, zz, 3)
+        for (long c = 1; c < nc; c++) { Scan(ref out, ref e, One(c), 1, 63, 0, 1, restart, dcT, acT, zz, 3) }
+        Scan(ref out, ref e, One(0), 6, 63, 0, 2, restart, dcT, acT, zz, 3)
+        Scan(ref out, ref e, One(0), 1, 63, 2, 1, restart, dcT, acT, zz, 4)
+        Scan(ref out, ref e, all, 0, 0, 1, 0, restart, dcT, acT, zz, 2)
+        for (long c = 1; c < nc; c++) { Scan(ref out, ref e, One(c), 1, 63, 1, 0, restart, dcT, acT, zz, 4) }
+        Scan(ref out, ref e, One(0), 1, 63, 1, 0, restart, dcT, acT, zz, 4)
+    }
+    Bytes(ref out, [0xFF, 0xD9])
+    return out
+}
+
+function One(long c) -> List<long> {
+    List<long> l = List<long>()
+    l.Push(c)
+    return l
+}
+
+// The value of component c (Y, Cb or Cr by JFIF 1.02, or the grey level) at a pixel, not rounded.
+function Sample(image.Image img, int x, int y, long c, bool grey) -> double {
+    image.Color p = img.Get(x, y)
+    double r = p.r as double
+    double g = p.g as double
+    double b = p.b as double
+    if (grey) { return r }
+    if (c == 0) { return 0.299 * r + 0.587 * g + 0.114 * b }
+    if (c == 1) { return -0.1687 * r - 0.3313 * g + 0.5 * b + 128.0 }
+    return 0.5 * r - 0.4187 * g - 0.0813 * b + 128.0
+}
+
+function Bytes(ref string out, unsigned long[] v) {
+    foreach (x in v) { out.PushByte(x as unsigned char) }
+}
+function Segment(ref string out, unsigned long marker, unsigned long[] body) {
+    Bytes(ref out, [0xFF, marker, (body.length + 2) >> 8, (body.length + 2) & 255])
+    Bytes(ref out, body)
+}
+function DhtSegment(ref string out, unsigned long tc, unsigned long th, HuffEnc t) {
+    List<unsigned long> body = List<unsigned long>()
+    body.Push(tc * 16 + th)
+    foreach (b in t.bits.Items()) { body.Push(b) }
+    foreach (v in t.vals.Items()) { body.Push(v) }
+    Segment(ref out, 0xC4, body.Items())
+}
+
+function Emit(ref BitOut bo, HuffEnc t, long sym) {
+    if (t.size[sym as unsigned long] == 0) { panic("the test's Huffman table has no code for a symbol") }
+    bo.Put(t.code[sym as unsigned long], t.size[sym as unsigned long])
+}
+
+// The EOB run so far (section G.1.2.2: EOBr with r = the run's top bit, then the run's other bits), then the correction
+// bits that wait for it.
+function FlushEob(ref BitOut bo, ref Enc e, HuffEnc ac) {
+    if (e.eobrun == 0) { return }
+    long r = Category(e.eobrun) - 1
+    Emit(ref bo, ac, r * 16)
+    if (r > 0) { bo.Put(e.eobrun - ((1 as long) << (r as unsigned long)), r) }
+    foreach (b in e.eobBits.Items()) { bo.Put(b, 1) }
+    e.eobrun = 0
+    e.eobBits = List<long>()
+}
+
+// One scan: `comps` in it, band ss..se, successive approximation ah/al; kind as the reader's: 0 sequential, 1 DC first,
+// 2 DC refinement, 3 AC first, 4 AC refinement.
+function Scan(ref string out, ref Enc e, List<long> comps, long ss, long se, long ah, long al, long restart,
+              List<HuffEnc> dcT, List<HuffEnc> acT, List<unsigned long> zz, int kind) {
+    List<unsigned long> body = List<unsigned long>()
+    body.Push(comps.Length())
+    foreach (c in comps.Items()) {
+        body.Push((c + 1) as unsigned long)
+        body.Push(if (c == 0) 0 else 0x11)
+    }
+    body.Push(ss as unsigned long)
+    body.Push(se as unsigned long)
+    body.Push((ah * 16 + al) as unsigned long)
+    Segment(ref out, 0xDA, body.Items())
+    var bo = BitOut { out = string(), acc = 0, n = 0 }
+    for (unsigned long c = 0; c < e.preds.Length(); c++) { e.preds[c] = 0 }
+    e.eobrun = 0
+    e.eobBits = List<long>()
+    long done = 0
+    long rst = 0
+    unsigned long endT = if (comps.Length() == 1 && comps.Get(0) != 0) 1 else 0   // the AC table of a one-component scan
+    // the units of the scan: one block for a scan of one component, an MCU otherwise
+    List<(long, long, long)> units = List<(long, long, long)>()   // (component, block x, block y), MCU starts marked by -1 entries
+    if (comps.Length() == 1) {
+        long c = comps.Get(0)
+        long cw = (e.w * e.hs.Get(c as unsigned long) + e.hmax - 1) / e.hmax
+        long ch = (e.h * e.vs.Get(c as unsigned long) + e.vmax - 1) / e.vmax
+        for (long by = 0; by < (ch + 7) / 8; by++) {
+            for (long bx = 0; bx < (cw + 7) / 8; bx++) {
+                units.Push((-1, 0, 0))
+                units.Push((c, bx, by))
+            }
+        }
+    } else {
+        for (long my = 0; my < e.mcuy; my++) {
+            for (long mx = 0; mx < e.mcux; mx++) {
+                units.Push((-1, 0, 0))
+                foreach (c in comps.Items()) {
+                    long hh = e.hs.Get(c as unsigned long)
+                    long vv = e.vs.Get(c as unsigned long)
+                    for (long by = 0; by < vv; by++) {
+                        for (long bx = 0; bx < hh; bx++) { units.Push((c, mx * hh + bx, my * vv + by)) }
+                    }
+                }
+            }
+        }
+    }
+    foreach (u in units.Items()) {
+        var (c, bx, by) = u
+        if (c < 0) {
+            if (restart > 0 && done > 0 && done % restart == 0) {
+                FlushEob(ref bo, ref e, acT.Get(endT))
+                bo.Pad()
+                out.Append(bo.out.AsStr())
+                bo = BitOut { out = string(), acc = 0, n = 0 }
+                Bytes(ref out, [0xFF, (0xD0 + rst % 8) as unsigned long])
+                rst++
+                for (unsigned long k = 0; k < e.preds.Length(); k++) { e.preds[k] = 0 }
+            }
+            done++
+            continue
+        }
+        unsigned long ci = c as unsigned long
+        unsigned long t = if (c == 0) 0 else 1
+        unsigned long at = ((by * e.bws.Get(ci) + bx) * 64) as unsigned long
+        List<long> blk = List<long>()
+        for (unsigned long i = 0; i < 64; i++) { blk.Push(e.coefs.Get(ci).Get(at + i)) }
+        if (kind == 0 || kind == 1) {
+            long dcv = blk.Get(0) >> (al as unsigned long)
+            long diff = dcv - e.preds.Get(ci)
+            e.preds[ci] = dcv
+            long s = Category(diff)
+            Emit(ref bo, dcT.Get(t), s)
+            if (s > 0) { bo.Put(ValueBits(diff, s), s) }
+        }
+        if (kind == 0) {
+            long r = 0
+            for (unsigned long k = 1; k < 64; k++) {
+                long v = blk.Get(zz.Get(k))
+                if (v == 0) {
+                    r++
+                    continue
+                }
+                while (r > 15) {
+                    Emit(ref bo, acT.Get(t), 0xF0)
+                    r -= 16
+                }
+                long s = Category(v)
+                Emit(ref bo, acT.Get(t), r * 16 + s)
+                bo.Put(ValueBits(v, s), s)
+                r = 0
+            }
+            if (r > 0) { Emit(ref bo, acT.Get(t), 0) }
+        } else if (kind == 2) {
+            bo.Put((blk.Get(0) >> (al as unsigned long)) & 1, 1)
+        } else if (kind == 3) {
+            long r = 0
+            for (long k = ss; k <= se; k++) {
+                long v = blk.Get(zz.Get(k as unsigned long))
+                long a = (if (v < 0) -v else v) >> (al as unsigned long)
+                if (a == 0) {
+                    r++
+                    continue
+                }
+                FlushEob(ref bo, ref e, acT.Get(t))
+                while (r > 15) {
+                    Emit(ref bo, acT.Get(t), 0xF0)
+                    r -= 16
+                }
+                long sv = if (v < 0) -a else a
+                long s = Category(sv)
+                Emit(ref bo, acT.Get(t), r * 16 + s)
+                bo.Put(ValueBits(sv, s), s)
+                r = 0
+            }
+            if (r > 0) {
+                e.eobrun++
+                if (e.eobrun == 0x7FFF) { FlushEob(ref bo, ref e, acT.Get(t)) }
+            }
+        } else if (kind == 4) {
+            // the last coefficient that becomes non-zero at this bit
+            long last = -1
+            for (long k = ss; k <= se; k++) {
+                long v = blk.Get(zz.Get(k as unsigned long))
+                if (((if (v < 0) -v else v) >> (al as unsigned long)) == 1) { last = k }
+            }
+            long r = 0
+            List<long> pending = List<long>()
+            for (long k = ss; k <= se; k++) {
+                long v = blk.Get(zz.Get(k as unsigned long))
+                long a = (if (v < 0) -v else v) >> (al as unsigned long)
+                if (a == 0) {
+                    r++
+                    continue
+                }
+                while (r > 15 && k <= last) {
+                    FlushEob(ref bo, ref e, acT.Get(t))
+                    Emit(ref bo, acT.Get(t), 0xF0)
+                    r -= 16
+                    foreach (b in pending.Items()) { bo.Put(b, 1) }
+                    pending = List<long>()
+                }
+                if (a > 1) {
+                    pending.Push(a & 1)
+                    continue
+                }
+                FlushEob(ref bo, ref e, acT.Get(t))
+                Emit(ref bo, acT.Get(t), r * 16 + 1)
+                bo.Put(if (v < 0) 0 else 1, 1)
+                foreach (b in pending.Items()) { bo.Put(b, 1) }
+                pending = List<long>()
+                r = 0
+            }
+            if (r > 0 || pending.Length() > 0) {
+                e.eobrun++
+                foreach (b in pending.Items()) { e.eobBits.Push(b) }
+                if (e.eobrun == 0x7FFF || e.eobBits.Length() > 900) { FlushEob(ref bo, ref e, acT.Get(t)) }
+            }
+        }
+    }
+    FlushEob(ref bo, ref e, acT.Get(endT))
+    bo.Pad()
+    out.Append(bo.out.AsStr())
+}
+
+// ---- checking
+function Diff(image.Image a, image.Image b) -> long {
+    if (a.width != b.width || a.height != b.height) { return 9999 }
+    long most = 0
+    for (int y = 0; y < a.height; y++) {
+        for (int x = 0; x < a.width; x++) {
+            image.Color p = a.Get(x, y)
+            image.Color q = b.Get(x, y)
+            most = math.Max(most, math.Abs((p.r as long) - (q.r as long)))
+            most = math.Max(most, math.Abs((p.g as long) - (q.g as long)))
+            most = math.Max(most, math.Abs((p.b as long) - (q.b as long)))
+        }
+    }
+    return most
+}
+
+function Check(string_view label, image.Image src, bool grey, long hy, long vy, bool annexK, long restart, bool progressive,
+               long limit) {
+    image.Image input = if (grey) image.Convert(src, image.GRAY) else src.Copy()
+    image.Image want = image.Convert(input, image.RGB)
+    string jpg = Encode(input, grey, hy, vy, annexK, restart, progressive)
+    try {
+        var img = try image.Read(jpg.AsStr())
+        long d = Diff(image.Convert(img, image.RGB), want)
+        string_view verdict = if (d <= limit) "ok" else "TOO FAR"
+        print($"{label}: {img.width}x{img.height}x{img.channels}, {jpg.Length()} bytes, largest difference {d} (limit {limit}) {verdict}")
+    } catch (image.ImageError e) {
+        print($"{label}: {image.Describe(e)}")
+    }
+}
+
+// Two encodings of one picture must decode to the same bytes.
+function Same(string_view label, image.Image src, long hy, long vy, bool annexK, long restartA, bool progA, long restartB, bool progB) {
+    string a = Encode(src, false, hy, vy, annexK, restartA, progA)
+    string b = Encode(src, false, hy, vy, annexK, restartB, progB)
+    try {
+        var ia = try image.ReadJpeg(a.AsStr())
+        var ib = try image.ReadJpeg(b.AsStr())
+        bool same = ia.pixels.Length() == ib.pixels.Length()
+        for (unsigned long i = 0; same && i < ia.pixels.Length(); i++) { same = ia.pixels.Get(i) == ib.pixels.Get(i) }
+        print($"{label}: {a.Length()} and {b.Length()} bytes, {if (same) "the same pixels" else "DIFFERENT pixels"}")
+    } catch (image.ImageError e) {
+        print($"{label}: {image.Describe(e)}")
+    }
+}
+
+function Part(string_view s, unsigned long a, unsigned long b) -> string {
+    string out = string("")
+    for (unsigned long i = a; i < b; i++) { out.PushByte(s[i]) }
+    return out
+}
+
+function Refuse(string_view label, string_view jpg) {
+    try {
+        var img = try image.ReadJpeg(jpg)
+        print($"{label}: read {img.width}x{img.height}")
+    } catch (image.ImageError e) {
+        print($"{label}: {image.Describe(e)}")
+    }
+}
+
+// The file with the bytes at `at` replaced.
+function Patch(string_view s, unsigned long at, unsigned long[] bytes) -> string {
+    string out = Part(s, 0, at)
+    Bytes(ref out, bytes)
+    out.Append(Part(s, at + bytes.length, s.length).AsStr())
+    return out
+}
+
+// Where marker FF m first is in the file.
+function Find(string_view s, unsigned long m) -> unsigned long {
+    for (unsigned long i = 0; i + 1 < s.length; i++) {
+        if (s[i] == 0xFF && (s[i + 1] as unsigned long) == m) { return i }
+    }
+    return s.length
+}
+
+function main() {
+    print($"Annex K AC tables hold every AC symbol once: {AllAcSymbols(kAcLumVals[0..162])} {AllAcSymbols(kAcChrVals[0..162])}")
+
+    Check("flat colour 4:4:4, quantisation 1", Picture(16, 16, 0), false, 1, 1, false, 0, false, 1)
+    Check("flat colour 4:2:0, quantisation 1", Picture(16, 16, 0), false, 2, 2, false, 0, false, 1)
+    Check("flat colour 4:4:4, Annex K", Picture(16, 16, 0), false, 1, 1, true, 0, false, 3)
+    Check("flat colour 4:2:0, Annex K", Picture(24, 16, 0), false, 2, 2, true, 0, false, 3)
+    Check("flat grey, Annex K", Picture(8, 8, 1), true, 1, 1, true, 0, false, 1)
+    Check("checkerboard 8x8 grey, Annex K", Picture(32, 24, 3), true, 1, 1, true, 0, false, 1)
+    Check("checkerboard 8x8 colour 4:4:4, Annex K", Picture(32, 24, 3), false, 1, 1, true, 0, false, 3)
+    Check("checkerboard 1x1 grey, quantisation 1", Picture(16, 16, 4), true, 1, 1, false, 0, false, 1)
+    Check("checkerboard 1x1 grey, Annex K", Picture(16, 16, 4), true, 1, 1, true, 0, false, 20)
+    Check("gradient 4:4:4, quantisation 1", Picture(37, 29, 2), false, 1, 1, false, 0, false, 2)
+    Check("gradient 4:4:4, Annex K", Picture(37, 29, 2), false, 1, 1, true, 0, false, 12)
+    Check("gradient 4:2:0, Annex K", Picture(37, 29, 2), false, 2, 2, true, 0, false, 12)
+    Check("gradient 4:2:2, Annex K", Picture(37, 29, 2), false, 2, 1, true, 0, false, 12)
+    Check("gradient 4:4:0, Annex K", Picture(37, 29, 2), false, 1, 2, true, 0, false, 12)
+    Check("gradient grey, Annex K", Picture(37, 29, 2), true, 1, 1, true, 0, false, 6)
+    Check("curves 4:2:0, Annex K, restart every 3 MCUs", Picture(50, 34, 5), false, 2, 2, true, 3, false, 35)
+    Check("curves 4:4:4, quantisation 1, progressive", Picture(50, 34, 5), false, 1, 1, false, 0, true, 2)
+    Check("curves 4:2:0, Annex K quantisation, progressive", Picture(50, 34, 5), false, 2, 2, true, 0, true, 35)
+    Check("curves grey, progressive, restart every 5", Picture(50, 34, 5), true, 1, 1, true, 5, true, 8)
+
+    Same("restart every MCU = no restart", Picture(41, 27, 5), 2, 2, true, 1, false, 0, false)
+    Same("progressive = baseline (4:2:0)", Picture(41, 27, 5), 2, 2, true, 0, true, 0, false)
+    Same("progressive with restarts = baseline (4:4:4)", Picture(41, 27, 2), 1, 1, false, 2, true, 0, false)
+    Same("progressive = baseline (4:2:2, curves)", Picture(70, 45, 5), 2, 1, true, 0, true, 7, false)
+
+    // one scan per component (4:2:0 and 37 x 29, so the chroma's own block count is not the MCU grid's) = one scan
+    string sepA = Encode(Picture(37, 29, 5), false, 2, 2, true, 0, false, true)
+    string sepB = Encode(Picture(37, 29, 5), false, 2, 2, true, 4, false)
+    try {
+        var ia = try image.ReadJpeg(sepA.AsStr())
+        var ib = try image.ReadJpeg(sepB.AsStr())
+        bool same = ia.pixels.Length() == ib.pixels.Length()
+        for (unsigned long i = 0; same && i < ia.pixels.Length(); i++) { same = ia.pixels.Get(i) == ib.pixels.Get(i) }
+        print($"one scan per component = interleaved with restarts: {if (same) "the same pixels" else "DIFFERENT pixels"}")
+    } catch (image.ImageError e) {
+        print($"one scan per component: {image.Describe(e)}")
+    }
+
+    // ReadJpegInfo, and the Exif orientation in II and MM byte order
+    string base = Encode(Picture(20, 10, 2), false, 2, 2, true, 0, false)
+    string ii = Part(base.AsStr(), 0, 2)
+    // APP1: "Exif" 0 0, "II" 42 offset 8; one entry: tag 274 type 3 count 1 value 6
+    Segment(ref ii, 0xE1, [0x45, 0x78, 0x69, 0x66, 0, 0, 0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0,
+                           6, 0, 0, 0, 0, 0, 0, 0])
+    ii.Append(Part(base.AsStr(), 2, base.Length()).AsStr())
+    string mm = Part(base.AsStr(), 0, 2)
+    Segment(ref mm, 0xE1, [0x45, 0x78, 0x69, 0x66, 0, 0, 0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 2, 0x01, 0x0F, 0, 2, 0, 0, 0, 4,
+                           0, 0, 0, 0, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 8, 0, 0, 0, 0, 0, 0])
+    mm.Append(Part(base.AsStr(), 2, base.Length()).AsStr())
+    foreach (f in [base.AsStr(), ii.AsStr(), mm.AsStr()]) {
+        try {
+            image.JpegInfo info = try image.ReadJpegInfo(f)
+            var img = try image.Read(f)
+            print($"info: {info.width}x{info.height}, {info.components} components, progressive {info.progressive}, orientation {info.orientation}, JFIF {info.jfif}, Adobe {info.adobe}; read {img.width}x{img.height}")
+        } catch (image.ImageError e) {
+            print($"info: {image.Describe(e)}")
+        }
+    }
+    string prog = Encode(Picture(9, 9, 1), true, 1, 1, true, 0, true)
+    try {
+        image.JpegInfo pi = try image.ReadJpegInfo(prog.AsStr())
+        print($"info: {pi.width}x{pi.height}, {pi.components} component, progressive {pi.progressive}")
+    } catch (image.ImageError e) {
+        print($"info: {image.Describe(e)}")
+    }
+    // an Adobe segment with transform 0: the three components are R, G and B as they are
+    string grey8 = Encode(Picture(8, 8, 0), false, 1, 1, false, 0, false)
+    string adobe = Part(grey8.AsStr(), 0, 2)
+    Segment(ref adobe, 0xEE, [0x41, 0x64, 0x6F, 0x62, 0x65, 0, 100, 0, 0, 0, 0, 0])
+    adobe.Append(Part(grey8.AsStr(), 2, grey8.Length()).AsStr())
+    try {
+        var img = try image.Read(adobe.AsStr())
+        image.Color c = img.Get(0, 0)
+        // 200, 100, 50 encodes as Y 124.2, Cb 86.1, Cr 182.1; read with no colour transform those are the R, G and B
+        print($"adobe transform 0: {c.r},{c.g},{c.b}")
+    } catch (image.ImageError e) {
+        print($"adobe: {image.Describe(e)}")
+    }
+
+    // damaged and unsupported files
+    string ok = Encode(Picture(48, 16, 2), false, 2, 2, true, 2, false)
+    unsigned long sof = Find(ok.AsStr(), 0xC0)
+    unsigned long dht = Find(ok.AsStr(), 0xC4)
+    unsigned long dqt = Find(ok.AsStr(), 0xDB)
+    unsigned long sos = Find(ok.AsStr(), 0xDA)
+    unsigned long rst = Find(ok.AsStr(), 0xD0)
+    Refuse("not jpeg", "nothing")
+    Refuse("only SOI", Part(ok.AsStr(), 0, 2).AsStr())
+    Refuse("cut in the headers", Part(ok.AsStr(), 0, sof + 5).AsStr())
+    Refuse("cut in the data", Part(ok.AsStr(), 0, sos + 40).AsStr())
+    Refuse("12-bit", Patch(ok.AsStr(), sof + 4, [12]).AsStr())
+    Refuse("height 0 (DNL)", Patch(ok.AsStr(), sof + 5, [0, 0]).AsStr())
+    Refuse("huge", Patch(ok.AsStr(), sof + 5, [255, 255, 255, 255]).AsStr())
+    Refuse("4 components", Patch(ok.AsStr(), sof + 9, [4]).AsStr())
+    Refuse("sampling 5", Patch(ok.AsStr(), sof + 11, [0x51]).AsStr())
+    Refuse("arithmetic", Patch(ok.AsStr(), sof, [0xFF, 0xC9]).AsStr())
+    Refuse("lossless", Patch(ok.AsStr(), sof, [0xFF, 0xC3]).AsStr())
+    Refuse("hierarchical", Patch(ok.AsStr(), sof, [0xFF, 0xC5]).AsStr())
+    Refuse("unknown marker", Patch(ok.AsStr(), dqt, [0xFF, 0x02]).AsStr())
+    // a Huffman table with 3 codes of length 1 (only 2 fit; the total stays the same)
+    Refuse("bad Huffman counts", Patch(ok.AsStr(), dht + 5, [3, 0, 3]).AsStr())
+    Refuse("Huffman class 2", Patch(ok.AsStr(), dht + 4, [0x20]).AsStr())
+    Refuse("quantisation precision 2", Patch(ok.AsStr(), dqt + 4, [0x20]).AsStr())
+    // the scan names component 9
+    Refuse("unknown component", Patch(ok.AsStr(), sos + 5, [9]).AsStr())
+    Refuse("sequential band", Patch(ok.AsStr(), sos + 12, [1]).AsStr())
+    Refuse("missing restart marker", Patch(ok.AsStr(), rst, [0xFF, 0xE5]).AsStr())
+    // the AC table of the first scan made of nothing but 1 bits past its codes: a code not in the table
+    string noCode = Part(ok.AsStr(), 0, sos + 14)
+    for (int i = 0; i < 40; i++) { Bytes(ref noCode, [0xFF, 0x00]) }
+    Bytes(ref noCode, [0xFF, 0xD9])
+    Refuse("code not in its table", noCode.AsStr())
+    Refuse("no scan", Patch(ok.AsStr(), sos, [0xFF, 0xD9]).AsStr())
+    Refuse("no end-of-image marker", Part(ok.AsStr(), 0, ok.Length() - 2).AsStr())
+    // the scan data far too short for a 4000 x 4000 picture
+    string tall = Patch(ok.AsStr(), sof + 5, [0x0F, 0xA0, 0x0F, 0xA0])
+    Refuse("data too short for the size", tall.AsStr())
+
+    // every cut of a progressive file with restarts, and many one-byte changes: an error or a picture, never a panic
+    string pr = Encode(Picture(20, 18, 5), false, 2, 2, true, 2, true)
+    unsigned long refused = 0
+    for (unsigned long n = 0; n < pr.Length(); n++) {
+        try { var img = try image.ReadJpeg(Part(pr.AsStr(), 0, n).AsStr()) } catch (image.ImageError e) { refused++ }
+    }
+    print($"cuts of a progressive file: {refused} of {pr.Length()} refused")
+    long x = 11
+    for (unsigned long round = 0; round < 300; round++) {
+        x = (x * 1103515245 + 12345) % 2147483648
+        unsigned long at = ((x >> 8) as unsigned long) % pr.Length()
+        x = (x * 1103515245 + 12345) % 2147483648
+        string changed = Patch(pr.AsStr(), at, [((x >> 8) & 255) as unsigned long])
+        try { var img = try image.ReadJpeg(changed.AsStr()) } catch (image.ImageError e) { }
+        string changed2 = Patch(ok.AsStr(), at % ok.Length(), [((x >> 16) & 255) as unsigned long])
+        try { var img = try image.ReadJpeg(changed2.AsStr()) } catch (image.ImageError e) { }
+    }
+    print("600 changed files: no panic")
+}

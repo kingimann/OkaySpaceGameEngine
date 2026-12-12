@@ -1,0 +1,4 @@
+// A literal that does not fit the type the call's value goes to: OS2003 (design note 241).
+import okay.math
+long ok = math.Max(3000000000, 1)
+int w = math.Max(3000000000, 1)

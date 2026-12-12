@@ -1,1 +1,1 @@
-bad/wasm_boundary_struct.okay:7:28: error OS2264: on wasm32 only numbers, bool, char, plain enums, pointers and string_view cross to JavaScript (Point does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)
+bad/wasm_boundary_struct.okay:8:28: error OS2041: Named cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> and a length; a char is an unsigned int)

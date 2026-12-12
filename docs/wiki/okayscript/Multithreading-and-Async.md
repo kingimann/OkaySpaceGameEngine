@@ -1292,8 +1292,10 @@ top level ends, and the `okayscript` command waits for every task and delay befo
 
 Since 2026-12-12 (design note 233) `okayscript script` also has `import okay.async` with `async.Delay(ms)` and
 `async.Offload()` (a task that ends at once: a script has one thread, so there is no pool to move to), `t.Wait()` and
-`t.Done()` as natively, and `await F(x) catch v` gives v when the awaited task fails. Not in scripts: okay.async's
-file tasks (ReadFile, WriteFile, AppendFile) and okay.sync.
+`t.Done()` as natively, and `await F(x) catch v` gives v when the awaited task fails. Since design note 239 a task may
+call `t.Wait()` (it runs the other tasks until t ends), and `import okay.sync` gives `sync.Atomic<T>`, `sync.Order` and
+`sync.Fence` with the native answers (a script has one thread, so the orders change nothing else). Not in scripts:
+okay.async's file tasks (ReadFile, WriteFile, AppendFile) and okay.sync's Mutex, Channel and the kinds that wait.
 
 ```okayscript vm
 async function Step(name, n) {

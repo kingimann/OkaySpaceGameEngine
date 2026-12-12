@@ -1370,6 +1370,27 @@ public:
                                   "copies)", at.line, at.column);
         }
     }
+    // `a.Load(sync.Order.Release)`, `a.Store(v, sync.Order.Acquire)`: an order written as a constant that the operation
+    // cannot take is OS2086 while reading, as natively (okay.sync; design note 239). Another order is checked when it runs.
+    void CheckAtomicOrder(const std::string& name, const CallExpr& call, const std::vector<Token>& starts) const {
+        const std::size_t dot = name.rfind('.');
+        if (dot == std::string::npos) return;
+        const std::string m = name.substr(dot + 1);
+        const bool load = m == "Load" && call.args.size() == 1, store = m == "Store" && call.args.size() == 2;
+        if (!load && !store) return;
+        const auto* v = dynamic_cast<const VarExpr*>(call.args.back().get());
+        const std::size_t at = call.args.size() - 1;
+        if (!v || at >= starts.size()) return;
+        const std::size_t o = v->n.rfind("Order.");
+        if (o == std::string::npos || (o > 0 && v->n[o - 1] != '.')) return;
+        const std::string c = v->n.substr(o + 6);
+        if (load && (c == "Release" || c == "AcqRel"))
+            throw ScriptError("error OS2086: an Atomic load cannot take Order." + c + " (a load only acquires): use "
+                              "Order.Acquire, Order.SeqCst or Order.Relaxed", starts[at].line, starts[at].column);
+        if (store && (c == "Acquire" || c == "AcqRel"))
+            throw ScriptError("error OS2086: an Atomic store cannot take Order." + c + " (a store only releases): use "
+                              "Order.Release, Order.SeqCst or Order.Relaxed", starts[at].line, starts[at].column);
+    }
     // An event named through something that is no name or field (`Make().Opened`, `doors[0].Opened`): OS2224.
     static bool NamesOrFields(const Expr* e) {
         while (e) {
@@ -6020,6 +6041,7 @@ private:
                 NoteFailingCall(call.get(), nameLine, nameCol);
                 LendToSlices(call.get(), call->args, &call->argNames);
                 CheckMoves(name, *call, starts);   // `own` arguments and `defer` (design note 192)   // checked against the function once it is known (note 146)
+                if (m_scoped) CheckAtomicOrder(name, *call, starts);   // okay.sync (design note 239)
                 if (const std::size_t dot = name.find('.'); m_scoped && dot != std::string::npos && call->args.size() == 1 &&
                     name.find('.', dot + 1) == std::string::npos && (name.compare(dot + 1, std::string::npos, "Add") == 0 ||
                                                                      name.compare(dot + 1, std::string::npos, "Push") == 0)) {

@@ -1559,6 +1559,107 @@ void InstallAsync(Interpreter& in) {
     }, Arity::Exactly(0));
 }
 
+// okay.sync in scripts (design note 239): Order, Fence and Atomic<T> with okay.sync's answers. A script has one thread,
+// so an Atomic is a plain value read and changed in place; the orders are checked as natively (a load cannot release,
+// a store cannot acquire) and otherwise change nothing. Add and Sub wrap in T's width, as the hardware's add does;
+// And, Or and Xor act on the bits; each gives the value from before. Mutex, Channel and the waiting kinds need threads,
+// which scripts do not have.
+constexpr const char* kAtomic = "okay.sync.Atomic";
+const std::vector<std::string> kOrders = {"Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"};
+std::string OrderName(Args& a, std::size_t i) {   // a case of Order (its number, when it was made with the model off)
+    auto m = i < a.Size() ? a[i].AsMap() : nullptr;
+    if (m && m->count("__enum") && (*m)["__enum"].AsString() == "Order") return (*m)["name"].AsString();
+    if (!m && i < a.Size() && a[i].IsNumber()) {
+        const double n = a[i].AsNumber();
+        if (n >= 0 && n < (double)kOrders.size() && n == std::floor(n)) return kOrders[(std::size_t)n];
+    }
+    a.Fail("argument " + std::to_string(i + 1) + " must be a sync.Order");
+}
+unsigned char KindOfInt(IntKind k) {   // the declaration kind of a whole-number type
+    switch (k) {
+        case IntKind::I8: return KI8; case IntKind::I16: return KI16; case IntKind::I64: return KI64;
+        case IntKind::U8: return KU8; case IntKind::U16: return KU16; case IntKind::U32: return KU32;
+        case IntKind::U64: return KU64; case IntKind::Char: return KChar; default: return KI32;
+    }
+}
+// v as the Atomic's type: a whole number converted to it (as natively a literal takes T), anything else as it is.
+V AtomicValue(Args& a, const Value::MapRef& self, std::size_t i) {
+    const V& held = (*self)["value"];
+    const Int64* h = held.IntValuePtr();
+    if (!h) return a[i];
+    if (!detail::IntOf(a[i])) a.Fail("argument " + std::to_string(i + 1) + " must be a whole number, as the Atomic holds");
+    V out;
+    if (!detail::TypedCoerce(KindOfInt(h->kind), a[i], out)) a.Fail("the value does not fit the Atomic's type");
+    return out;
+}
+V AtomicBits(Args& a, char op) {
+    auto self = Self(a, kAtomic);
+    OrderName(a, 2);
+    V& held = (*self)["value"];
+    const Int64* h = held.IntValuePtr();
+    if (!h) a.Fail("this operation needs an Atomic of a whole number");
+    const V old = held;
+    const V v = AtomicValue(a, self, 1);
+    const std::int64_t x = h->v, y = *detail::IntOf(v);
+    std::int64_t r = 0;
+    if (op == '+') r = (std::int64_t)((U64)x + (U64)y);
+    else if (op == '-') r = (std::int64_t)((U64)x - (U64)y);
+    else if (op == '&') r = x & y;
+    else if (op == '|') r = x | y;
+    else r = x ^ y;
+    held = detail::MakeTypedInt(detail::WrapTo(h->kind == IntKind::U64 ? (detail::Wide)(U64)r : (detail::Wide)r, h->kind), h->kind);
+    return old;
+}
+void InstallSync(Interpreter& in) {
+    ModuleBuilder m{in, "sync"};
+    m.Const("Order", EnumConst("Order", kOrders));
+    m.Fn("Fence", [](Args& a) { OrderName(a, 0); return V{}; }, Arity::Exactly(1));
+    m.Fn("Atomic", [](Args& a) {   // `sync.Atomic<long>(0)`: the type written comes first
+        V o = Object(kAtomic);
+        const bool typed2 = a.Size() > 1 && a[0].IsString();
+        V start = typed2 ? a[1] : a[0];
+        const unsigned char k = typed2 ? (unsigned char)(TypeKind(a[0].AsString()) & 0x0F) : (unsigned char)0;
+        V typed;
+        if (k && IsExactNumberKind(k) && detail::TypedCoerce(k, start, typed)) start = typed;
+        else if (const Int64* p = start.IntValuePtr(); p && p->kind == IntKind::Lit) start = V::Int(p->v, IntKind::I32);
+        (*o.AsMap())["value"] = start;
+        return o;
+    }, Arity::Between(1, 2));
+    const std::string T = kAtomic;
+    m.Method(T, "Load", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        const std::string o = OrderName(a, 1);
+        if (o == "Release" || o == "AcqRel") throw PanicError("an Atomic load cannot take Order.Release or Order.AcqRel", 0);
+        return (*self)["value"];
+    }, Arity::Exactly(2));
+    m.Method(T, "Store", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        const std::string o = OrderName(a, 2);
+        if (o == "Acquire" || o == "AcqRel") throw PanicError("an Atomic store cannot take Order.Acquire or Order.AcqRel", 0);
+        (*self)["value"] = AtomicValue(a, self, 1);
+        return V{};
+    }, Arity::Exactly(3));
+    m.Method(T, "Exchange", [](Args& a) {
+        auto self = Self(a, kAtomic);
+        OrderName(a, 2);
+        V old = (*self)["value"];
+        (*self)["value"] = AtomicValue(a, self, 1);
+        return old;
+    }, Arity::Exactly(3));
+    m.Method(T, "CompareExchange", [](Args& a) {   // the value seen; desired stored when it was the one expected
+        auto self = Self(a, kAtomic);
+        OrderName(a, 3);
+        V old = (*self)["value"];
+        if (ValuesEqual(old, AtomicValue(a, self, 1))) (*self)["value"] = AtomicValue(a, self, 2);
+        return old;
+    }, Arity::Exactly(4));
+    m.Method(T, "Add", [](Args& a) { return AtomicBits(a, '+'); }, Arity::Exactly(3));
+    m.Method(T, "Sub", [](Args& a) { return AtomicBits(a, '-'); }, Arity::Exactly(3));
+    m.Method(T, "And", [](Args& a) { return AtomicBits(a, '&'); }, Arity::Exactly(3));
+    m.Method(T, "Or", [](Args& a) { return AtomicBits(a, '|'); }, Arity::Exactly(3));
+    m.Method(T, "Xor", [](Args& a) { return AtomicBits(a, '^'); }, Arity::Exactly(3));
+}
+
 } // namespace libmod
 
 void InstallLibraryModules(Interpreter& in) {
@@ -1567,6 +1668,7 @@ void InstallLibraryModules(Interpreter& in) {
     InstallText(in);
     InstallBase64(in);
     InstallAsync(in);
+    InstallSync(in);
     InstallRandom(in);
     InstallTime(in);
     InstallJson(in);

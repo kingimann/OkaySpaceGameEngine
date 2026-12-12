@@ -689,7 +689,10 @@ template <class V> bool BasicRuntime<V>::FireTimers(bool wait) {
     return true;
 }
 template <class V> void BasicRuntime<V>::RunTasksUntil(const V& task, int line) {
-    if (runningTask != 0)
+    // `okayscript script`: t.Wait() in a task runs the other tasks until t ends, as natively a worker sleeps while
+    // another runs them (design note 239); the running task is not in the ready queue, so it is never stepped inside
+    // itself, and a wait for a task that waits for this one ends as "can never end". The engine's rules refuse it.
+    if (runningTask != 0 && !detail::TypedNumbersOn())
         throw RuntimeError("a task cannot wait for another with wait(): write `await` in its async function", line);
     TaskEntry* t = TaskOf(task);
     while (t && !t->done) {

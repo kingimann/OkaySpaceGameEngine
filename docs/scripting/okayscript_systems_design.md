@@ -14232,3 +14232,31 @@ wiki examples used it.
 **Tests.** `both/refuse/await_top_level`, `await_in_lambda`; `both/agree/await_top_level_wait`; the CLI cases above.
 
 **Written from, and IP.** The native checker's async rules. **Possible IP conflicts:** none found.
+
+## 239. okay.sync's Atomic in scripts; `t.Wait()` inside a task (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-77, Q-8 (the last part of design note 233's list). `run/async_values` stopped in
+`okayscript script` at `import okay.sync`, and after it at `Inner().Wait()` inside an async function ("a task cannot
+wait for another with wait()"); natively a worker that waits sleeps while another worker runs the tasks.
+
+**What changed.**
+- `import okay.sync` is a library module in scripts (StdlibModules.cpp InstallSync): `sync.Order` (its five cases),
+  `sync.Fence(order)` and `sync.Atomic<T>(v)` with Load, Store, Exchange, CompareExchange, Add, Sub, And, Or and Xor,
+  okay.sync's answers: each gives the value from before, Add and Sub wrap in T's width (as the processor's add does),
+  CompareExchange stores only when it saw the value expected, a load that would release and a store that would acquire
+  panic with okay.sync's words. A script has one thread, so an Atomic is a plain value and the orders change nothing
+  else. The type written (`Atomic<long>`) converts the starting value.
+- An order written as a constant that the operation cannot take (`n.Load(sync.Order.Release)`) is OS2086 while reading,
+  with the native words (Parser.cpp CheckAtomicOrder).
+- `t.Wait()` inside a task (typed number model only) runs the other tasks until t ends: the running task is not in the
+  ready queue, so it is never stepped inside itself, and a wait for a task that waits for this one ends with "this task
+  can never end". The engine's rules still refuse it (a game frame must not run tasks inside a task).
+
+**Not done.** Mutex, Guard, Channel, Condition, Once, WaitGroup, Semaphore, Barrier, RwLock, Topic and Select: they
+exist to share between threads, which scripts do not have; `import okay.sync` gives only the names above. A type
+argument of two words (`Atomic<unsigned char>`) is not read by the script reader.
+
+**Tests.** `both/agree/sync_atomics`; `both/refuse/sync_atomic_load_release`; `run/async_values` gives the native output
+under `okayscript script` (checked by hand).
+
+**Written from, and IP.** Our own okay/sync.okay. **Possible IP conflicts:** none found.

@@ -1,0 +1,4 @@
+// An item of a List<dynamic> moved out: OS2058 (design note 241).
+List<dynamic> xs = List<dynamic>()
+xs.Push(1)
+dynamic x = xs[0]

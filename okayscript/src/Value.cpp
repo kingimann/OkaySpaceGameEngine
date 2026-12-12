@@ -1,6 +1,7 @@
 // The standalone OkayScript value. Written for this project.
 // dup-allow-begin: the conversion rules of the engine's vs::VsValue (engine/include/okay/VisualScript/VsValue.hpp), repeated so the standalone value behaves the same; one value type for both is open (docs/status/UNFINISHED.md "OkayScript standalone core")
 #include "okayscript/Value.hpp"
+#include "okayscript/Dynamic.hpp"
 #include "okayscript/detail/Text.hpp"   // Utf8Encode
 #include <cctype>
 #include <cstdio>
@@ -151,6 +152,11 @@ std::string Value::AsString() const {
         if (auto o = (*m)->find("__optional"); o != (*m)->end()) {   // a `T?` (design note 135), printed as natively
             auto item = (*m)->find("value");
             return o->second.AsBool() && item != (*m)->end() ? "Has(" + item->second.AsString() + ")" : "None";
+        }
+        if ((*m)->count("__dynamic")) {   // a dynamic prints its JSON text, as natively (design note 236)
+            std::string json;
+            dyn::AppendJson(*this, json);
+            return json;
         }
         if (auto e = (*m)->find("__enum"); e != (*m)->end()) {   // an enum's case prints its name (design note 142)
             auto name = (*m)->find("name");

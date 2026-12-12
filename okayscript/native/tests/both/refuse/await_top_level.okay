@@ -1,0 +1,10 @@
+// `await` is only inside an async function: the top level waits with t.Wait() (OS2202 on both sides; design note 238).
+import okay.async
+
+async function Ten() -> long {
+    await async.Delay(1)
+    return 10
+}
+
+long n = await Ten()
+print(n)

@@ -5957,22 +5957,6 @@ int main() {
             }
             CHECK(n > 20 && eT < eN * 0.8);
         }
-        {   // A fast turn (the editor at 12 FPS: about 15 pixels a frame here) keeps little history, so the new frame shows: it
-            // must not shake by its jitter. Each frame's error against its own 16-sample reference changes from one frame to
-            // the next about as much as without anti-aliasing (68 against 71 here), not 1.5 times as much (110 before the jitter was undone).
-            // (bisect H3: the fast turn cut down: anti-aliasing off, the camera still, the reference at the frame's size)
-            Vec3 e3{0.0f, 0.0f, 4.0f};
-            const Mat4 vp3 = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e3, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-            sc->Screen().antiAliasing = AntiAliasing::Temporal;   // (H3: with TAA, not off)
-                for (int f = 0; f < 16; ++f) {
-                    (void)r->RenderScene(s, vp3, e3, W, W, black);
-                    (void)r->RenderScene(s, vp3, e3, W, W, black);
-                }
-            const double flickNone = 1.0, flickTaa = 1.0;
-            std::printf("  fast turn (bisect H3): cut down, not measured\n");
-            CHECK(flickTaa < flickNone * 1.15);
-            sc->Screen().antiAliasing = AntiAliasing::Temporal;
-        }
         // A box moving right by 1.5 pixels a frame: after it moved on, the floor it left must be the background again.
         sc->Screen().antiAliasing = AntiAliasing::Temporal;
         std::vector<std::uint8_t> moving, still;
@@ -9809,10 +9793,7 @@ int main() {
         const int W = 160, H = 120;
         const Vec3 eye{0.0f, 3.0f, 8.0f};
         const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        // The block's mirror image on the water (for the per-frame line).
-        const std::size_t atImage = rtScenePixel(vp, W, H, eye + (Vec3{0.0f, -6.0f, -6.0f} - eye) * (eye.y / (eye.y + 6.0f)));
-        // `log`: a line per frame (PR 1720's WARP bisect).
-        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st, std::string* log = nullptr) {
+        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st) {
             Scene s{"rt water"};
             GameObject* go = s.CreateGameObject("Water");
             auto* w = go->AddComponent<Water>();
@@ -9838,27 +9819,13 @@ int main() {
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             SceneRenderer::RayTracing() = traced;
             std::vector<std::uint8_t> px;
-            for (int f = 0; f < 3; ++f) {
-                px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-                if (!log) continue;
-                const SceneRenderer::Stats& fs = wsc->LastStats();
-                char line[400];
-                std::snprintf(line, sizeof line, "    frame %d (API frame %llu): red %d; traced %d, water traced %d (%u draws), reflectors %u,"
-                              " records sent %u, trees built %u, history %d, SSR mask %d; instances %u, triangles %llu; clustered %d\n", f,
-                              (unsigned long long)r->GetDevice()->LastFrame().apiFrame,
-                              (int)px[atImage] - std::max((int)px[atImage + 1], (int)px[atImage + 2]), (int)fs.rayTraced, (int)fs.rtWater,
-                              fs.rtWaterDraws, fs.rtReflectors, fs.rtUploadRecords, fs.rtMeshesBuilt, (int)fs.rtHistory, (int)fs.rtSsrMask,
-                              fs.rtInstances, (unsigned long long)fs.rtTriangles, (int)fs.clustered);
-                *log += line;
-            }
+            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
             SceneRenderer::RayTracing() = true;
             if (st) *st = wsc->LastStats();
             return px;
         };
         SceneRenderer::Stats stOn, stOff, stRip;
-        std::string logOn;
-        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn, &logOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
-        std::printf("  the flat water, traced, frame by frame:\n%s", logOn.c_str());
+        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
         // The block's centre (0, 6, -6) mirrored in y = 0 is (0, -6, -6): the ray from the eye to it crosses the water at t = 1/3.
         const Vec3 image{0.0f, -6.0f, -6.0f};
         const Vec3 onWater = eye + (image - eye) * (eye.y / (eye.y - image.y));

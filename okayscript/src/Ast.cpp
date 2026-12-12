@@ -637,6 +637,16 @@ void CheckSetBeforeUse(const Program& prog) {
     if (!msg.empty()) throw ScriptError(msg, line, col);
 }
 
+bool AssignsName(const Expr& e, const std::string& n) {
+    if ((e.kind == ExprKind::Assign && static_cast<const AssignExpr&>(e).n == n) ||
+        (e.kind == ExprKind::NullishAssign && static_cast<const NullishAssignExpr&>(e).n == n) ||
+        (e.kind == ExprKind::EventOrCompound && static_cast<const EventOrCompoundExpr&>(e).name == n))
+        return true;
+    bool found = false;
+    ExprChildren(e, [&](const Expr& x) { found = found || AssignsName(x, n); });
+    return found;
+}
+
 void CollectCapturedNames(const std::vector<std::string>& params, const StmtList& body, std::unordered_set<std::string>& out) {
     std::unordered_set<std::string> captured;
     UseWalker w{nullptr, &captured};

@@ -9456,6 +9456,9 @@ private:
     void RaceName(const Expr& e, const FuncInfo& f, const SpawnAt& s, bool written) {
         const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
         if (g.decl->isThreadLocal) return;
+        // A constant array (design note 82) is only read after the program starts, so threads may share it: there is
+        // nothing to race with. (A write to one is refused on its own.)
+        if (g.decl->constArray) return;
         const std::string spawnFn = P.funcs[static_cast<std::size_t>(s.callee)].display;
         const std::string starter = s.what.empty() ? "the thread `spawn " + spawnFn + "` starts"
                                     : s.what == "async" ? "okay.async's worker threads, as the task of `" + spawnFn + "`"

@@ -871,6 +871,10 @@ export async function loadOkayScript(source, options = {}) {
   instance = await WebAssembly.instantiate(module, { env });
   if (!memory) memory = instance.exports.memory;
   if (unwinds) unwindBuffer = Number(mapMemory(UNWIND_BUFFER));
+  if (waits && !unwinds && !canSuspend) {
+    console.warn("okayscript: this host has no JSPI (WebAssembly.Suspending), so the program's calls that wait (sleep, " +
+                 "sockets, TLS, crypto, name lookup) cannot wait here: build it with `okayscript build --target wasm32 --no-jspi`");
+  }
 
   function guard(fn) {
     // a call that ends the program (exit or panic) becomes an OkayExit for the caller to see
@@ -1196,7 +1200,13 @@ function usesThreads(module) {
 function sharedMemory(module) {
   const custom = WebAssembly.Module.customSections(module, "okay.threads");
   const pages = custom.length ? new DataView(custom[0]).getUint32(0, true) : 1;
-  const memory = new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true });
+  let memory;
+  try {
+    memory = new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true });
+  } catch (err) {
+    throw new Error("this host has no shared WebAssembly memory (" + err.message + "): build the program with " +
+                    "`okayscript build --target wasm32 --no-threads`");
+  }
   Atomics.store(new Int32Array(memory.buffer), HEAP_WORD, pages * PAGE);
   return memory;
 }

@@ -135,7 +135,11 @@ code on OkayCodegen's IR (no Binaryen).
 - **Tests:** `run_wasm.sh` `nojspi` builds wait, net, edge, tls and crypto with `--no-threads --no-jspi` and runs them on
   pages whose WebAssembly.Suspending and promising are removed (`OKAY_TEST_NO_JSPI`, `browser_page.js`): all pass.
   By hand: OpenWar's real server, built this way, on such a page, against a throwaway local PostgreSQL 16 with
-  SCRAM-SHA-256: /healthz 200, and 200 again after the database restarted. Not yet run on Supabase itself.
+  SCRAM-SHA-256: /healthz 200, and 200 again after the database restarted. `run_wasm.sh` `node` also runs the wait and
+  crypto programs built this way in plain Node 22, which has no JSPI at all. Not yet run on Supabase itself.
+- **Clear failures on the wrong build:** a module built for threads on a host without shared memory fails with "build
+  the program with --no-threads"; a module that waits through JSPI on a host without it gets a warning naming
+  `--no-jspi`.
 
 ## 4a. Threads
 

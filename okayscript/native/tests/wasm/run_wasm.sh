@@ -246,5 +246,16 @@ if [[ -z "$FILTER" || "nojspi" == *"$FILTER"* ]]; then
     echo "FAIL wasm nojspi/crypto: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
+# the same modules in plain Node, which has no JSPI at all (node/): no browser between our loader and the module
+if [[ -z "$FILTER" || "node" == *"$FILTER"* ]]; then
+  mkdir -p "$W/node"
+  if (cd "$HERE/wait" && "$OK" build --target wasm32 --no-threads --no-jspi wait.okay -o "$W/node/wait.wasm" > "$W/build.txt" 2>&1) &&
+     (cd "$HERE/crypto" && "$OK" build --target wasm32 --no-threads --no-jspi crypto.okay -o "$W/node/crypto.wasm" >> "$W/build.txt" 2>&1) &&
+     timeout 300 node "$HERE/node/run_node.mjs" "$W/node/wait.js" "$W/node" "$HERE"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm node: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"
 [[ "$fail" == 0 ]]

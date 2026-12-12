@@ -1231,7 +1231,11 @@ unsafe function OutAddress(unsigned long at) {
     }
 }
 
+// Set by WSAStartup: Winsock's GetAddrInfoW fails with WSANOTINITIALISED (10093) before it, as here.
+unsigned long wsaStarted = 0
+
 export "C" function __okay_standin_WSAStartup(ptr<unsigned long> a) -> long {
+    wsaStarted = 1
     unsafe {
         ptr<unsigned short> data = a[1] as ptr<unsigned short>
         data[0] = 514 as unsigned short  // wVersion 2.2
@@ -1558,6 +1562,9 @@ export "C" function __okay_standin_select(ptr<unsigned long> a) -> long {
 // ai_family at 4, ai_socktype 8, ai_protocol 12, ai_addrlen 16, ai_addr 32, ai_next 40), each with its sockaddr right
 // after it in one block of 80 bytes. Any other name: WSAHOST_NOT_FOUND (11001), given as the result.
 export "C" function __okay_standin_GetAddrInfoW(ptr<unsigned long> a) -> long {
+    if (wsaStarted == 0) {
+        return 10093
+    }
     unsafe {
         string name = Path(a[0])
         if (!IsVar($"{name.AsStr()}=", "localhost")) {

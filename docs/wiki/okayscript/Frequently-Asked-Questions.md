@@ -57,10 +57,12 @@ case mapping or normalization (no third-party data tables, by the project's rule
 ## Running and platforms
 
 **Which platforms can I compile for?**
-`--target linux-x64` (default on Linux), `linux-arm64` and `windows-x64`. Status: linux-x64 **Implemented**;
+`--target linux-x64` (default on Linux), `linux-arm64`, `windows-x64` and `wasm32`. Status: linux-x64 **Implemented**;
 linux-arm64 and windows-x64 **Experimental**: every test program runs for them in our own ARM64 simulator and through
 Linux stand-ins for `kernel32.dll`, and 36 programs (plus 11 C interop programs) run on real Windows and ARM64 machines in the
-`okaycodegen-run` workflow. macOS, Windows on ARM, WebAssembly, Android and iOS targets are not started. See
+`okaycodegen-run` workflow. wasm32 (WebAssembly in a browser) is **Experimental** since 2026-12-12: most test programs
+run in headless Chromium, without threads, SIMD or files. macOS, Windows on ARM, Android and iOS targets are not
+started. See
 [Platform Compatibility](Platform-Compatibility).
 
 **Does a compiled program need a runtime or the C library?**

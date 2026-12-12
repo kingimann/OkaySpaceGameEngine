@@ -505,7 +505,7 @@ Audited 2026-12-08 on main 2877ea1ca. Real-platform evidence is CI's `okaycodege
 | P-6 | macOS (Mach-O) | Missing (parked, rule 14) | - | - | - | - | - | - | - | - |
 | P-7 | iOS | Missing | - | engine VM build only | - | - | - | - | - | P-6 |
 | P-8 | Android | Incomplete | ARM64 objects follow AAPCS64, avoid x18; no target | engine VM | - | - | no Android `.so` linked or run | - | - | P-2 |
-| P-9 | WebAssembly | Missing | - | - | - | - | - | - | - | - |
+| P-9 | WebAssembly (`--target wasm32`) | Experimental (2026-12-12) | yes | - | `tests/wasm/run_wasm.sh`: 540 of 612 native test programs in headless Chromium give the native output; `tests/wasm/interop` | `bad/wasm_boundary_struct` (OS2264) | Chromium only; not Firefox, Safari or phones | threads, SIMD, files/processes/sockets, panic trace of OkayScript frames, strings across the JS boundary | `tools/okaycodegen/wasm/*`, `src/web/okay_loader.js`, `docs/design/okayscript_wasm.md` | - |
 | P-10 | VM platforms | Experimental | - | portable C++ | ctest `okayscript_next` | - | Linux CI (last green 2026-12-07); windows-tests green | Android/iOS/Web not verified | `okayscript/src/*` | - |
 | P-11 | Cross-compiling (Linux host to ARM64/Windows) | Complete for building | yes | - | audit probe (3 targets) | - | binaries ran on real runners | `HostTarget()` knows only Windows / not Windows | `Target.hpp:26-32` | - |
 | P-12 | Compiler on Windows (`okayscript.exe`, MinGW) | Experimental | build, run, `--release`, debug | - | - | - | CGR Windows: hello, primes, cdb | only that example checked | `build.sh --windows` | P-3 |

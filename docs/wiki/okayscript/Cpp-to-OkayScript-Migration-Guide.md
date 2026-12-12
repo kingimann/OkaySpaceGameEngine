@@ -946,7 +946,8 @@ Use this list before porting. "Planned" items have a place in the design note
 | A file read part by part at an offset (seek), buffered `okay.io` | **Incomplete** (design note 28.5) | read whole files or use `File` writes/reads in order |
 | Arrays over 1 MiB on the stack | **Planned** (23.2 row 23) | `List<T>` |
 | Calling C++ classes or mangled names | not planned: C functions only | wrap C++ in `extern "C"` functions |
-| macOS, Windows on ARM, WebAssembly targets | parked (CLAUDE.md rule 14) | |
+| macOS, Windows on ARM targets | parked (CLAUDE.md rule 14) | |
+| WebAssembly (`--target wasm32`) | **Experimental**: no threads, SIMD or files yet | the native targets for those |
 
 ## Upgrading older OkayScript: okayscript migrate
 

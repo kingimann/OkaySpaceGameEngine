@@ -227,6 +227,7 @@ program. Codes not in this list are not used.
 | OS2261 | a type alias that cannot be: it names itself, has the name of a type of the language, is written inside a function, or gives its parameter a constraint | ``the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it``; `` `int` is a type of the language: give the alias another name``; `a type alias is declared in the module, outside functions` |
 | OS2262 | a `const assert` that is false, or whose condition is not known while compiling | `const assert failed: LIMIT must be a multiple of 8`; `const assert failed: Small takes values of at most 8 bytes (in Small<Big>)`; `` `const assert` is checked while compiling, and `n` is a variable: its value is only known when the program runs (use constants, or `if` and `panic`)`` |
 | OS2263 | something done through a `ptr<void>` that needs the pointed-at type: `*p`, `p[i]`, `p[a..b]`, `p + n`, `q - p` | ``reading or writing through it (`*p`) needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)`` |
+| OS2264 | an `export "C"` or `extern "C"` function on wasm32 whose parameter or result is not one value (a struct, array, string or class object), or that takes more than six parameters or C's `...` | `on wasm32 only numbers, bool, char, plain enums and pointers cross to JavaScript, one value each (Point does not); pass a ptr<T> and read the memory` |
 
 ## Warnings
 

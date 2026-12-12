@@ -30,18 +30,57 @@ void section(Bytes& out, unsigned char id, const Bytes& body) {
     out.insert(out.end(), body.begin(), body.end());
 }
 
-// A function type: `params` i64 parameters and `results` i64 results.
+// A function type (5.3.6): its parameter and result types.
 struct Sig {
-    int params = 0;
-    int results = 2;
+    std::vector<unsigned char> params, results;
+    // `p` i64 parameters and `r` i64 results: the IR's own functions take and give only those
+    static Sig i64s(int p, int r) {
+        Sig s;
+        s.params.assign(static_cast<std::size_t>(p), kI64);
+        s.results.assign(static_cast<std::size_t>(r), kI64);
+        return s;
+    }
     bool operator<(const Sig& o) const { return params != o.params ? params < o.params : results < o.results; }
 };
+
+// A JavaScript-boundary kind (WasmOptions::Boundary) as a wasm value type.
+unsigned char boundaryType(char k) {
+    switch (k) {
+    case 'I': return kI64;
+    case 'f': return kF32;
+    case 'd': return kF64;
+    default: return kI32;
+    }
+}
+Sig boundarySig(const WasmOptions::Boundary& b) {
+    Sig s;
+    for (char k : b.params) s.params.push_back(boundaryType(k));
+    if (b.result != 'v') s.results.push_back(boundaryType(b.result));
+    return s;
+}
+// The IR's 64-bit form of a boundary value on the stack, from its wasm type, and back.
+void boundaryToIr(std::vector<unsigned char>& c, char k) {
+    switch (k) {
+    case 'i': c.push_back(kI64ExtendI32S); break;
+    case 'u': c.push_back(kI64ExtendI32U); break;
+    case 'f': c.push_back(kI32ReinterpretF32); c.push_back(kI64ExtendI32U); break;
+    case 'd': c.push_back(kI64ReinterpretF64); break;
+    default: break;  // I: already i64
+    }
+}
+void irToBoundary(std::vector<unsigned char>& c, char k) {
+    switch (k) {
+    case 'i': case 'u': c.push_back(kI32WrapI64); break;
+    case 'f': c.push_back(kI32WrapI64); c.push_back(kF32ReinterpretI32); break;
+    case 'd': c.push_back(kF64ReinterpretI64); break;
+    default: break;
+    }
+}
 
 struct ModuleState {
     std::map<Sig, std::uint32_t> types;
     std::vector<Sig> typeList;
     std::map<std::string, std::uint32_t> funcIndex;  // IR name (or import name) to wasm function index
-    std::map<std::string, Sig> funcSig;
     std::map<std::string, std::pair<int, int>> paramCounts;  // defined functions: integer and float parameters
     std::map<std::string, std::uint32_t> tableIndex;  // functions whose address is taken
     std::map<std::string, std::uint64_t> dataAddr;    // globals
@@ -120,7 +159,15 @@ private:
     // each value's wasm local: integer parameters are wasm parameters 0..params-1, float parameters follow; the other
     // values share the locals after them (shareLocals)
     std::vector<std::uint32_t> slot_;
-    std::uint32_t shared_ = 0;  // how many locals the other values share
+    // each value's class (classify): kInt values are i64 locals; a value only ever used as a double (kF64) or only
+    // as a float (kF32) is an f64 or f32 local, so float code needs no reinterpreting between its operations
+    enum Cls : unsigned char { kInt = 0, kF64Cls = 1, kF32Cls = 2 };
+    std::vector<unsigned char> cls_;
+    std::uint32_t nInt_ = 0, nF64_ = 0, nF32_ = 0;  // how many locals the other values share, per class
+    unsigned char clsOf(int v) const {
+        return v >= 0 && static_cast<std::size_t>(v) < cls_.size() ? cls_[static_cast<std::size_t>(v)] : static_cast<unsigned char>(kInt);
+    }
+    void classify();
     std::uint32_t loc(int v) const {
         if (v < f_.params) return static_cast<std::uint32_t>(v);
         return slot_[static_cast<std::size_t>(v)];
@@ -153,14 +200,27 @@ private:
     }
     void memarg(int align) { u(static_cast<std::uint64_t>(align)); u(0); }
 
+    // a value as its 64 bits (an f64 or f32 local reinterpreted)
     void get(const Operand& o) {
-        if (o.kind == Operand::Kind::Reg && o.reg >= 0) localGet(loc(o.reg));
-        else if (o.kind == Operand::Kind::Imm) i64c(o.imm);
-        else i64c(0);
+        if (o.kind == Operand::Kind::Reg && o.reg >= 0) {
+            localGet(loc(o.reg));
+            if (clsOf(o.reg) == kF64Cls) op(kI64ReinterpretF64);
+            else if (clsOf(o.reg) == kF32Cls) { op(kI32ReinterpretF32); op(kI64ExtendI32U); }
+        } else if (o.kind == Operand::Kind::Imm) {
+            i64c(o.imm);
+        } else {
+            i64c(0);
+        }
     }
+    // the 64 bits on the stack into a value (made a double or float for an f64 or f32 local)
     void set(int dst) {
-        if (dst >= 0) localSet(loc(dst));
-        else op(kDrop);
+        if (dst < 0) {
+            op(kDrop);
+            return;
+        }
+        if (clsOf(dst) == kF64Cls) op(kF64ReinterpretI64);
+        else if (clsOf(dst) == kF32Cls) { op(kI32WrapI64); op(kF32ReinterpretI32); }
+        localSet(loc(dst));
     }
     // the i64 on the stack cut to `width` bytes and extended back (zero or sign)
     void extend(int width, bool uns) {
@@ -174,8 +234,26 @@ private:
     }
     // a float operand of `width` bytes onto the stack as f32 or f64
     void fget(const Operand& o, int width) {
+        if (o.kind == Operand::Kind::Reg && o.reg >= 0 && clsOf(o.reg) == (width == 4 ? kF32Cls : kF64Cls)) {
+            localGet(loc(o.reg));
+            return;
+        }
+        if (o.kind == Operand::Kind::Imm) {  // the constant's bits as a float constant
+            op(width == 4 ? kF32Const : kF64Const);
+            for (int i = 0; i < width; ++i) code_.push_back(static_cast<unsigned char>(static_cast<std::uint64_t>(o.imm) >> (8 * i)));
+            return;
+        }
         get(o);
         if (width == 4) { op(kI32WrapI64); op(kF32ReinterpretI32); } else op(kF64ReinterpretI64);
+    }
+    // the f32 or f64 on the stack into value `dst`
+    void fset(int dst, int width) {
+        if (dst >= 0 && clsOf(dst) == (width == 4 ? kF32Cls : kF64Cls)) {
+            localSet(loc(dst));
+            return;
+        }
+        fput(width);
+        set(dst);
     }
     // the f32 or f64 on the stack back to its bits
     void fput(int width) {
@@ -222,6 +300,12 @@ void FuncWriter::emitReturn(const Inst* in) {
     op(kReturn);
 }
 
+// FNeg (Lower.cpp): a float's sign bit flipped by an xor with it
+static bool isSignFlip(const Inst& in) {
+    return in.b.kind == Operand::Kind::Imm &&
+           ((in.extra == 4 && in.b.imm == 0x80000000LL) || (in.extra == 8 && in.b.imm == INT64_MIN));
+}
+
 bool FuncWriter::emitCvt(const Inst& in) {
     if (!in.fp) return refuse("an integer Cvt");
     const int src = in.extra;
@@ -229,7 +313,8 @@ bool FuncWriter::emitCvt(const Inst& in) {
     if (src == 0) {
         get(in.a);
         op(code <= 4 ? kF32ConvertI64S : kF64ConvertI64S);
-        fput(code <= 4 ? 4 : 8);
+        fset(in.dst, code <= 4 ? 4 : 8);
+        return true;
     } else if (code <= 0) {
         // truncated toward zero; outside the range (and NaN) the x86-64 answer, the most negative number (Intel SDM
         // vol. 2, CVTTSD2SI), so every target prints the same
@@ -260,7 +345,8 @@ bool FuncWriter::emitCvt(const Inst& in) {
         fget(in.a, src);
         if (src == 4 && code == 8) op(kF64PromoteF32);
         else if (src == 8 && code <= 4) op(kF32DemoteF64);
-        fput(code <= 4 ? 4 : 8);
+        fset(in.dst, code <= 4 ? 4 : 8);
+        return true;
     }
     set(in.dst);
     return true;
@@ -367,7 +453,7 @@ bool FuncWriter::emitBit(const Inst& in) {
 bool FuncWriter::emitCall(const Inst& in) {
     // the call's two results (the stack holds result 0 under result 1) to dst and b
     auto results = [&]() {
-        if (in.b.kind == Operand::Kind::Reg) localSet(loc(in.b.reg));
+        if (in.b.kind == Operand::Kind::Reg) set(in.b.reg);
         else op(kDrop);
         set(in.dst);
     };
@@ -379,7 +465,7 @@ bool FuncWriter::emitCall(const Inst& in) {
             get(static_cast<std::size_t>(i) < in.fpArgs.size() ? in.fpArgs[static_cast<std::size_t>(i)] : Operand::none());
         address(in.a);
         op(kCallIndirect);
-        u(ms_.type(Sig{ms_.maxInts + ms_.maxFps, 2}));
+        u(ms_.type(Sig::i64s(ms_.maxInts + ms_.maxFps, 2)));
         u(0);
         results();
         return true;
@@ -390,7 +476,7 @@ bool FuncWriter::emitCall(const Inst& in) {
         op(kCall);
         u(ms_.syscallIndex);
         set(in.dst);
-        if (in.b.kind == Operand::Kind::Reg) { i64c(0); localSet(loc(in.b.reg)); }
+        if (in.b.kind == Operand::Kind::Reg) { i64c(0); set(in.b.reg); }
         return true;
     }
     std::string kind;
@@ -444,22 +530,11 @@ bool FuncWriter::emitCall(const Inst& in) {
     if (fn == "__okay_cpuid" || fn == "__okay_xgetbv") {
         // no x86 feature bits on wasm32: every feature test says "not there"
         if (in.dst >= 0) { i64c(0); set(in.dst); }
-        if (in.b.kind == Operand::Kind::Reg) { i64c(0); localSet(loc(in.b.reg)); }
+        if (in.b.kind == Operand::Kind::Reg) { i64c(0); set(in.b.reg); }
         return true;
     }
     auto it = ms_.funcIndex.find(fn);
     if (it == ms_.funcIndex.end()) return refuse("calls " + fn + ", which this module does not have");
-    const Sig s = ms_.funcSig[fn];
-    if (s.results == 1) {
-        // an import from JavaScript: all its arguments as given
-        for (const Operand& o : in.args) get(o);
-        for (const Operand& o : in.fpArgs) get(o);
-        op(kCall);
-        u(it->second);
-        set(in.dst);
-        if (in.b.kind == Operand::Kind::Reg) { i64c(0); localSet(loc(in.b.reg)); }
-        return true;
-    }
     // the callee's own counts: a missing argument is 0, an extra one is not passed
     const std::pair<int, int> counts = ms_.paramCounts[fn];
     for (int i = 0; i < counts.first; ++i)
@@ -478,8 +553,7 @@ bool FuncWriter::emitInst(const Inst& in) {
     if (in.fp && in.op == Op::Sqrt) {
         fget(in.a, in.extra);
         op(in.extra == 4 ? kF32Sqrt : kF64Sqrt);
-        fput(in.extra);
-        set(in.dst);
+        fset(in.dst, in.extra);
         return true;
     }
     if (in.fp && (in.op == Op::Add || in.op == Op::Sub || in.op == Op::Mul || in.op == Op::Div)) {
@@ -492,8 +566,7 @@ bool FuncWriter::emitInst(const Inst& in) {
         case Op::Mul: op(s ? kF32Mul : kF64Mul); break;
         default: op(s ? kF32Div : kF64Div); break;
         }
-        fput(in.extra);
-        set(in.dst);
+        fset(in.dst, in.extra);
         return true;
     }
     if (in.fp && (in.op == Op::Ceq || in.op == Op::Cne || in.op == Op::Clt || in.op == Op::Cle || in.op == Op::Cgt ||
@@ -512,6 +585,34 @@ bool FuncWriter::emitInst(const Inst& in) {
         }
         op(kI64ExtendI32U);
         set(in.dst);
+        return true;
+    }
+    if (in.fp && in.op == Op::Xor && isSignFlip(in)) {
+        fget(in.a, in.extra);
+        op(in.extra == 4 ? kF32Neg : kF64Neg);
+        fset(in.dst, in.extra);
+        return true;
+    }
+    if (in.op == Op::Mov && in.dst >= 0 && in.a.kind == Operand::Kind::Reg && in.extra != 1 && in.extra != 2 &&
+        in.extra != 4 && clsOf(in.dst) == clsOf(in.a.reg)) {
+        localGet(loc(in.a.reg));  // a copy within one class
+        localSet(loc(in.dst));
+        return true;
+    }
+    if (in.op == Op::Load && in.dst >= 0 && ((clsOf(in.dst) == kF64Cls && in.extra == 8) ||
+                                              (clsOf(in.dst) == kF32Cls && in.extra == 4))) {
+        address(in.a);
+        op(in.extra == 8 ? kF64Load : kF32Load);
+        memarg(in.extra == 8 ? 3 : 2);
+        localSet(loc(in.dst));
+        return true;
+    }
+    if (in.op == Op::Store && in.b.kind == Operand::Kind::Reg && in.b.reg >= 0 &&
+        ((clsOf(in.b.reg) == kF64Cls && (in.extra == 8 || in.extra == 0)) || (clsOf(in.b.reg) == kF32Cls && in.extra == 4))) {
+        address(in.a);
+        localGet(loc(in.b.reg));
+        op(clsOf(in.b.reg) == kF64Cls ? kF64Store : kF32Store);
+        memarg(clsOf(in.b.reg) == kF64Cls ? 3 : 2);
         return true;
     }
     if (in.fp && in.op != Op::Xor && in.op != Op::Mov && in.op != Op::Call && in.op != Op::Load &&
@@ -960,6 +1061,80 @@ bool FuncWriter::emitDispatch() {
     return true;
 }
 
+// Each value's class: a value whose every operation reads or writes it as a double (or every one as a float) is an f64
+// (f32) local; one an integer operation touches, or both widths, is i64. Copies, loads, stores, calls and returns move
+// any class (converting where the two sides differ), so they do not decide it.
+void FuncWriter::classify() {
+    std::vector<unsigned char> f8(static_cast<std::size_t>(nregs_), 0), f4(f8), in64(f8);
+    auto reg = [&](const Operand& o) { return o.kind == Operand::Kind::Reg && o.reg >= 0 && o.reg < nregs_ ? o.reg : -1; };
+    auto F = [&](const Operand& o, int w) {
+        const int r = reg(o);
+        if (r >= 0) (w == 4 ? f4 : f8)[static_cast<std::size_t>(r)] = 1;
+    };
+    auto FD = [&](int d, int w) {
+        if (d >= 0 && d < nregs_) (w == 4 ? f4 : f8)[static_cast<std::size_t>(d)] = 1;
+    };
+    auto I = [&](const Operand& o) {
+        const int r = reg(o);
+        if (r >= 0) in64[static_cast<std::size_t>(r)] = 1;
+    };
+    auto ID = [&](int d) {
+        if (d >= 0 && d < nregs_) in64[static_cast<std::size_t>(d)] = 1;
+    };
+    for (const Block& b : f_.blocks)
+        for (const Inst& in : b.code) {
+            const bool cmp = in.op == Op::Ceq || in.op == Op::Cne || in.op == Op::Clt || in.op == Op::Cle ||
+                             in.op == Op::Cgt || in.op == Op::Cge;
+            if (in.fp && in.op == Op::Cvt) {
+                if (in.extra == 0) I(in.a);
+                else F(in.a, in.extra);
+                const int code = in.b.kind == Operand::Kind::Imm ? static_cast<int>(in.b.imm) : 8;
+                if (code > 0) FD(in.dst, code);
+                else ID(in.dst);
+            } else if (in.fp && (in.op == Op::Add || in.op == Op::Sub || in.op == Op::Mul || in.op == Op::Div)) {
+                F(in.a, in.extra);
+                F(in.b, in.extra);
+                FD(in.dst, in.extra);
+            } else if (in.fp && in.op == Op::Sqrt) {
+                F(in.a, in.extra);
+                FD(in.dst, in.extra);
+            } else if (in.fp && cmp) {
+                F(in.a, in.extra);
+                F(in.b, in.extra);
+                ID(in.dst);
+            } else if (in.fp && in.op == Op::Xor && isSignFlip(in)) {
+                F(in.a, in.extra);
+                FD(in.dst, in.extra);
+            } else if (in.op == Op::Mov) {
+                if (in.extra == 1 || in.extra == 2 || in.extra == 4) {
+                    I(in.a);
+                    ID(in.dst);
+                }
+            } else if (in.op == Op::Load || in.op == Op::Store) {
+                I(in.a);
+            } else if (in.op == Op::Call) {
+                if (in.func.empty()) I(in.a);
+            } else if (in.op == Op::Ret) {
+                if (!in.fp && in.extra < 8) I(in.a);
+            } else if (in.op == Op::Select || in.op == Op::Br || in.op == Op::Switch) {
+                I(in.a);
+            } else if (in.op == Op::GLoad || in.op == Op::GStore || in.op == Op::Jmp) {
+            } else {
+                I(in.a);
+                I(in.b);
+                for (const Operand& o : in.args) I(o);
+                ID(in.dst);
+            }
+        }
+    cls_.assign(static_cast<std::size_t>(nregs_), kInt);
+    for (int v = f_.params; v < nregs_; ++v) {
+        const std::size_t k = static_cast<std::size_t>(v);
+        if (in64[k]) continue;
+        if (f8[k] && !f4[k]) cls_[k] = kF64Cls;
+        else if (f4[k] && !f8[k]) cls_[k] = kF32Cls;
+    }
+}
+
 // Values whose live intervals (the register allocator's, ir/ir.hpp assignRegs: the hull of every point where each is
 // live, from dataflow liveness) do not overlap never hold a value at the same time, so they share one wasm local
 // (interval colouring, as in Poletto and Sarkar's linear scan with no register limit). Fewer locals make each frame of
@@ -967,39 +1142,49 @@ bool FuncWriter::emitDispatch() {
 void FuncWriter::shareLocals() {
     const RegHomes h = assignRegs(f_, FloatPool());
     const std::uint32_t base = static_cast<std::uint32_t>(f_.params + nfp_);
-    slot_.assign(static_cast<std::size_t>(nregs_), base);
     std::vector<int> vs;
     for (int v = f_.params; v < nregs_; ++v) {
         const bool used = static_cast<std::size_t>(v) < h.liveBegin.size() && h.liveBegin[static_cast<std::size_t>(v)] >= 0;
         if (used) vs.push_back(v);
+        else cls_[static_cast<std::size_t>(v)] = kInt;  // only written: the i64 local every such value shares
     }
     std::sort(vs.begin(), vs.end(), [&](int a, int b) {
         return h.liveBegin[static_cast<std::size_t>(a)] < h.liveBegin[static_cast<std::size_t>(b)];
     });
-    std::vector<std::pair<int, std::uint32_t>> active;  // (end, local)
-    std::vector<std::uint32_t> freeLocals;
-    std::uint32_t next = 1;  // local 0 of the shared ones takes the values nothing reads (written, never live)
+    // one interval colouring per class; colour 0 of the i64 class takes the values nothing reads
+    std::vector<std::uint32_t> colour(static_cast<std::size_t>(nregs_), 0);
+    std::uint32_t next[3] = {1, 0, 0};
+    std::vector<std::pair<int, std::uint32_t>> active[3];  // (end, colour)
+    std::vector<std::uint32_t> freeLocals[3];
     for (int v : vs) {
+        const int c = cls_[static_cast<std::size_t>(v)];
         const int b = h.liveBegin[static_cast<std::size_t>(v)];
-        for (std::size_t i = 0; i < active.size();) {
-            if (active[i].first < b) {
-                freeLocals.push_back(active[i].second);
-                active.erase(active.begin() + static_cast<std::ptrdiff_t>(i));
+        for (std::size_t i = 0; i < active[c].size();) {
+            if (active[c][i].first < b) {
+                freeLocals[c].push_back(active[c][i].second);
+                active[c].erase(active[c].begin() + static_cast<std::ptrdiff_t>(i));
             } else {
                 ++i;
             }
         }
         std::uint32_t l;
-        if (!freeLocals.empty()) {
-            l = freeLocals.back();
-            freeLocals.pop_back();
+        if (!freeLocals[c].empty()) {
+            l = freeLocals[c].back();
+            freeLocals[c].pop_back();
         } else {
-            l = next++;
+            l = next[c]++;
         }
-        active.push_back({h.liveEnd[static_cast<std::size_t>(v)], l});
-        slot_[static_cast<std::size_t>(v)] = base + l;
+        active[c].push_back({h.liveEnd[static_cast<std::size_t>(v)], l});
+        colour[static_cast<std::size_t>(v)] = l;
     }
-    shared_ = next;
+    nInt_ = next[0];
+    nF64_ = next[1];
+    nF32_ = next[2];
+    // the i64 locals, then the f64 ones, then the f32 ones
+    const std::uint32_t start[3] = {base, base + nInt_, base + nInt_ + nF64_};
+    slot_.assign(static_cast<std::size_t>(nregs_), base);
+    for (int v = f_.params; v < nregs_; ++v)
+        slot_[static_cast<std::size_t>(v)] = start[cls_[static_cast<std::size_t>(v)]] + colour[static_cast<std::size_t>(v)];
 }
 
 bool FuncWriter::write(Bytes& body) {
@@ -1032,13 +1217,14 @@ bool FuncWriter::write(Bytes& body) {
         }
     if (f_.varIntNamed >= 0) return refuse("a variadic function");
     frameSize_ = (cursor + 15) / 16 * 16;
+    classify();
     shareLocals();
-    scratchBase_ = static_cast<std::uint32_t>(f_.params + nfp_) + shared_;
+    scratchBase_ = static_cast<std::uint32_t>(f_.params + nfp_) + nInt_ + nF64_ + nF32_;
     if (!analyze()) return false;
     // prologue: the float parameters into their values; the frame below the stack pointer
     for (int i = 0; i < nfp_; ++i) {
         localGet(static_cast<std::uint32_t>(f_.params + i));
-        localSet(loc(f_.fpParams[static_cast<std::size_t>(i)]));
+        set(f_.fpParams[static_cast<std::size_t>(i)]);
     }
     if (frameSize_ > 0) {
         op(kGlobalGet);
@@ -1063,8 +1249,14 @@ bool FuncWriter::write(Bytes& body) {
     op(kEnd);
     // the local declarations: the values that are not parameters, then the scratch locals
     Bytes locals;
-    uleb(locals, 4);
-    uleb(locals, shared_ + 5);  // the values' shared locals, fb, saved sp, t0, t1, t2: i64
+    uleb(locals, 7);
+    uleb(locals, nInt_);  // the values' shared locals per class
+    locals.push_back(kI64);
+    uleb(locals, nF64_);
+    locals.push_back(kF64);
+    uleb(locals, nF32_);
+    locals.push_back(kF32);
+    uleb(locals, 5);  // fb, saved sp, t0, t1, t2
     locals.push_back(kI64);
     uleb(locals, 1);
     locals.push_back(kI32);  // pc
@@ -1072,7 +1264,7 @@ bool FuncWriter::write(Bytes& body) {
     locals.push_back(kF64);
     uleb(locals, 1);
     locals.push_back(kF32);
-    // with the values first, the scratch locals start at params + nfp + shared_ (scratchBase_)
+    // with the values first, the scratch locals start at params + nfp + the shared ones (scratchBase_)
     Bytes fn;
     fn.insert(fn.end(), locals.begin(), locals.end());
     fn.insert(fn.end(), code_.begin(), code_.end());
@@ -1086,7 +1278,7 @@ bool FuncWriter::write(Bytes& body) {
 std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const WasmOptions& options) {
     ModuleState ms;
     // imports: the system call first, then JavaScript's functions
-    const std::uint32_t syscallType = ms.type(Sig{7, 1});
+    const std::uint32_t syscallType = ms.type(Sig::i64s(7, 1));
     std::uint32_t nextFunc = 0;
     ms.syscallIndex = nextFunc++;
     struct Import {
@@ -1097,27 +1289,33 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     imports.push_back({"syscall", syscallType});
     std::set<std::string> defined;
     for (const Function& f : m.funcs) defined.insert(f.name);
-    for (const auto& im : options.imports) {
-        if (defined.count(im.first)) continue;
-        // the argument count of the first call of it
-        int n = -1;
-        for (const Function& f : m.funcs)
-            for (const Block& b : f.blocks)
-                for (const Inst& in : b.code)
-                    if (n < 0 && in.op == Op::Call && in.func == im.first) n = static_cast<int>(in.args.size() + in.fpArgs.size());
-        if (n < 0) continue;  // never called: not imported
-        const Sig s{n, 1};
-        ms.funcIndex[im.first] = nextFunc++;
-        ms.funcSig[im.first] = s;
-        imports.push_back({im.second, ms.type(s)});
+    // JavaScript's functions: the ones the code calls (and does not define itself), each imported with its own
+    // JavaScript-facing type and reached through an adapter of the IR's form (made below, after the IR's functions)
+    std::set<std::string> called;
+    for (const Function& f : m.funcs)
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Call) called.insert(in.func);
+    std::vector<const WasmOptions::Boundary*> jsImports;
+    std::vector<std::uint32_t> rawImport;
+    for (const WasmOptions::Boundary& b : options.imports) {
+        if (defined.count(b.symbol) || !called.count(b.symbol)) continue;
+        jsImports.push_back(&b);
+        rawImport.push_back(nextFunc++);
+        imports.push_back({b.name, ms.type(boundarySig(b))});
     }
     std::vector<std::uint32_t> funcTypes;
     for (const Function& f : m.funcs) {
-        const Sig s{f.params + static_cast<int>(f.fpParams.size()), 2};
         ms.funcIndex[f.name] = nextFunc++;
-        ms.funcSig[f.name] = s;
         ms.paramCounts[f.name] = {f.params, static_cast<int>(f.fpParams.size())};
-        funcTypes.push_back(ms.type(s));
+        funcTypes.push_back(ms.type(Sig::i64s(f.params + static_cast<int>(f.fpParams.size()), 2)));
+    }
+    for (const WasmOptions::Boundary* b : jsImports) {
+        int ints = 0, fps = 0;
+        for (char k : b->params) (k == 'f' || k == 'd' ? fps : ints) += 1;
+        ms.funcIndex[b->symbol] = nextFunc++;
+        ms.paramCounts[b->symbol] = {ints, fps};
+        funcTypes.push_back(ms.type(Sig::i64s(ints + fps, 2)));
     }
     // the table: functions whose address is taken (by code or by data), from index 1
     std::vector<std::string> tableFuncs;
@@ -1147,7 +1345,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
                     ms.maxFps = std::max(ms.maxFps, static_cast<int>(in.fpArgs.size()));
                 }
     }
-    const std::uint32_t indirectType = ms.type(Sig{ms.maxInts + ms.maxFps, 2});
+    const std::uint32_t indirectType = ms.type(Sig::i64s(ms.maxInts + ms.maxFps, 2));
     // linear memory: [0, 1024) reserved, the stack, then the data
     const std::uint32_t stackBytes = (options.stackBytes + 15) / 16 * 16;
     const std::uint64_t stackTop = kLowReserved + stackBytes;
@@ -1179,13 +1377,84 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     };
     // the code
     Bytes code;
-    uleb(code, m.funcs.size() + tableFuncs.size() + (options.entry.empty() ? 0 : 1));
+    uleb(code, m.funcs.size() + jsImports.size() + options.exports.size() + tableFuncs.size() +
+                   (options.entry.empty() ? 0 : 1));
     for (const Function& f : m.funcs) {
         FuncWriter w(ms, f);
         if (!w.write(code)) {
             error = ms.error;
             return {};
         }
+    }
+    // the adapters of JavaScript's functions: the IR's integer and float arguments (C order within each class, as the
+    // front end placed them, System V AMD64 ABI 3.2.3) to the JavaScript-facing types, the result back
+    for (std::size_t i = 0; i < jsImports.size(); ++i) {
+        const WasmOptions::Boundary& b = *jsImports[i];
+        const int ints = ms.paramCounts[b.symbol].first;
+        Bytes c;
+        uleb(c, 0);
+        int ii = 0, fi = 0;
+        for (char k : b.params) {
+            c.push_back(kLocalGet);
+            uleb(c, static_cast<std::uint64_t>(k == 'f' || k == 'd' ? ints + fi++ : ii++));
+            irToBoundary(c, k);
+        }
+        c.push_back(kCall);
+        uleb(c, rawImport[i]);
+        if (b.result == 'v') {
+            c.push_back(kI64Const);
+            sleb(c, 0);
+        } else {
+            boundaryToIr(c, b.result);
+        }
+        c.push_back(kI64Const);
+        sleb(c, 0);
+        c.push_back(kEnd);
+        uleb(code, c.size());
+        code.insert(code.end(), c.begin(), c.end());
+    }
+    // the exports for JavaScript: the JavaScript-facing types to the IR's form, the result back
+    std::vector<std::pair<std::string, std::uint32_t>> jsExports;
+    for (const WasmOptions::Boundary& b : options.exports) {
+        if (!defined.count(b.symbol)) {
+            error = "export " + b.name + ": no function " + b.symbol;
+            return {};
+        }
+        Bytes c;
+        uleb(c, 0);
+        int ints = 0;
+        for (char k : b.params) ints += k == 'f' || k == 'd' ? 0 : 1;
+        const std::pair<int, int> want = ms.paramCounts[b.symbol];
+        // the integer-class parameters first, then the float ones (each in C order); a missing one is 0
+        int at = 0;
+        for (std::size_t k = 0; k < b.params.size(); ++k)
+            if (b.params[k] != 'f' && b.params[k] != 'd') {
+                if (at++ >= want.first) continue;
+                c.push_back(kLocalGet);
+                uleb(c, k);
+                boundaryToIr(c, b.params[k]);
+            }
+        for (; at < want.first; ++at) { c.push_back(kI64Const); sleb(c, 0); }
+        at = 0;
+        for (std::size_t k = 0; k < b.params.size(); ++k)
+            if (b.params[k] == 'f' || b.params[k] == 'd') {
+                if (at++ >= want.second) continue;
+                c.push_back(kLocalGet);
+                uleb(c, k);
+                boundaryToIr(c, b.params[k]);
+            }
+        for (; at < want.second; ++at) { c.push_back(kI64Const); sleb(c, 0); }
+        (void)ints;
+        c.push_back(kCall);
+        uleb(c, ms.funcIndex[b.symbol]);
+        c.push_back(kDrop);  // the second result
+        if (b.result == 'v') c.push_back(kDrop);
+        else irToBoundary(c, b.result);
+        c.push_back(kEnd);
+        uleb(code, c.size());
+        code.insert(code.end(), c.begin(), c.end());
+        jsExports.push_back({b.name, nextFunc++});
+        funcTypes.push_back(ms.type(boundarySig(b)));
     }
     // the forwarding functions the table holds: their first integer and float arguments to the function
     std::vector<std::uint32_t> tableEntries;
@@ -1270,7 +1539,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         uleb(code, c.size());
         code.insert(code.end(), c.begin(), c.end());
         startIndex = nextFunc++;
-        funcTypes.push_back(ms.type(Sig{2, 0}));
+        funcTypes.push_back(ms.type(Sig::i64s(2, 0)));
     }
     // the sections, in the order 5.5.16 gives
     Bytes out(kMagic, kMagic + 8);
@@ -1279,10 +1548,10 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         uleb(b, ms.typeList.size());
         for (const Sig& s : ms.typeList) {
             b.push_back(kFuncTypeLead);
-            uleb(b, static_cast<std::uint64_t>(s.params));
-            for (int i = 0; i < s.params; ++i) b.push_back(kI64);
-            uleb(b, static_cast<std::uint64_t>(s.results));
-            for (int i = 0; i < s.results; ++i) b.push_back(kI64);
+            uleb(b, s.params.size());
+            b.insert(b.end(), s.params.begin(), s.params.end());
+            uleb(b, s.results.size());
+            b.insert(b.end(), s.results.begin(), s.results.end());
         }
         section(out, kSecType, b);
     }
@@ -1340,14 +1609,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         std::vector<std::pair<std::string, std::uint32_t>> ex;
         ex.push_back({"memory", 0xFFFFFFFFu});
         if (!options.entry.empty()) ex.push_back({"_start", startIndex});
-        for (const auto& e : options.exports) {
-            auto it = ms.funcIndex.find(e.first);
-            if (it == ms.funcIndex.end() || !defined.count(e.first)) {
-                error = "export " + e.second + ": no function " + e.first;
-                return {};
-            }
-            ex.push_back({e.second, it->second});
-        }
+        for (const auto& e : jsExports) ex.push_back(e);
         uleb(b, ex.size() + 1);
         for (const auto& e : ex) {
             name(b, e.first);

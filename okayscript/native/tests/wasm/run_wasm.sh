@@ -101,5 +101,15 @@ for mod in "${progs[@]}"; do
   if cmp -s "$mod.cmp" "${expect[$mod]}"; then result "$id"
   else result "$id" "output differs: $(diff "$mod.cmp" "${expect[$mod]}" | head -n 4 | tr '\n' '|' | cut -c1-300)"; fi
 done
+# JavaScript interop (interop/): the exports called from JavaScript, the imports given by it
+if [[ -z "$FILTER" || "interop" == *"$FILTER"* ]]; then
+  if (cd "$HERE/interop" && "$OK" build --target wasm32 numbers.okay -o "$W/numbers.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/numbers.wasm" > /dev/null &&
+     timeout 300 node "$HERE/interop/run_interop.js" "$W/numbers.js" "$W/numbers.wasm" "$HERE/interop/numbers.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm interop/numbers: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"
 [[ "$fail" == 0 ]]

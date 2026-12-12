@@ -30,7 +30,7 @@ functions a Windows program calls, used to run Windows code on Linux.
 | `windows-x64` (Windows 10/11, x86-64) | **Experimental** | runs with the kernel32 stand-ins: 203 / 45 / 281 pass (2026-12-04, after #1552); every real `.exe` is checked by `check_pe` | the same 36 programs and 11 interop programs on a GitHub Windows runner (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
 | macOS, Windows on ARM, iOS | **Planned**, parked (CLAUDE.md rule 14) | none | none |
 | Android | **Incomplete**: no Android target; ARM64 objects for an Android `.so` are written but never linked or run on a device | | none |
-| WebAssembly | not planned until asked (design note 6.4) | | |
+| `wasm32` (WebAssembly in a browser) | **Experimental** (2026-12-12) | runs in headless Chromium: 540 of the 612 programs of `tests/both` and `tests/run` give the native output; 72 wait on threads, SIMD, files, processes or a deeper stack (`tests/wasm/expect_fail.txt`) | Chromium only (the headless one in our test container); not yet Firefox, Safari or a phone |
 
 "Experimental" here means: the code generation and the operating-system layer for the target are written and every
 test passes in the simulator or with stand-ins, and a selected set of programs runs correctly on real machines, but most
@@ -243,7 +243,14 @@ the failed check's position (an object has no trace table) and ends the process 
   --entry NAME` for linux-x64 and linux-arm64 machine code (ELF executables and objects), no system call in the
   output, calls that need the OS refused (OS2241); run in our AArch64 simulator and from a C++ program, not yet on real
   hardware ([Compiler Commands and Options](Compiler-Commands-and-Options#no-operating-system---freestanding)).
-- **WebAssembly:** not planned until asked.
+- **WebAssembly (`wasm32`): Experimental** (2026-12-12, `docs/design/okayscript_wasm.md`). `okayscript build
+  --target wasm32 prog.okay` writes `prog.wasm` and `prog.js`, the loader a page imports (`runOkayScript`,
+  `loadOkayScript`). The standard library's system calls are answered by the loader: output, exit and panics, memory,
+  clocks, arguments and environment work; files, processes, sockets and threads do not (an IoError, ENOSYS). The
+  program's `export "C"` functions can be called from JavaScript and its `extern "C"` functions are JavaScript functions
+  the page gives, one number, bool, char or pointer per parameter (OS2264 refuses the rest). Not yet: threads, SIMD
+  vectors, a stack trace of OkayScript frames on a panic, strings and structs across the JavaScript boundary, the DOM.
+  `when os == web` and `when arch == wasm32` select code for it.
 - **Engine game scripts compiled natively** (`GameScripts.dll`): **Planned**, stage 15. Games use the script VM today.
 
 ## Known differences between targets

@@ -232,6 +232,37 @@ std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string,
     return names;
 }
 
+// wasm32 (docs/design/okayscript_wasm.md, "JavaScript interop"): the program's `export "C"` functions are the module's
+// exports and its `extern "C"` functions JavaScript functions it imports, each with the JavaScript-facing kind of every
+// parameter and of the result (WasmOptions::Boundary). The checker allowed only one-value types there (OS2264).
+using WasmBoundary = okaycodegen::wasm::WasmOptions::Boundary;
+char WasmKind(const Type* t) {
+    switch (t->kind) {
+    case Type::Kind::Void: return 'v';
+    case Type::Kind::Float: return t->size == 4 ? 'f' : 'd';
+    case Type::Kind::Int: case Type::Kind::Enum:
+        if (t->size == 8) return 'I';
+        return t->isSigned ? 'i' : 'u';
+    default: return 'u';  // bool, char, ptr<T>, a C function's address
+    }
+}
+std::vector<WasmBoundary> WasmBoundaries(const Program& p, bool imports) {
+    std::vector<WasmBoundary> out;
+    for (const FuncInfo& fi : p.funcs) {
+        if (!fi.cAbi || fi.kernel32 || fi.isExtern != imports) continue;
+        if (!imports && !OwnModule(p, fi)) continue;
+        WasmBoundary b;
+        b.symbol = fi.symbol;
+        b.name = fi.symbol;
+        for (const Type* t : fi.params) b.params.push_back(WasmKind(t));
+        b.result = WasmKind(fi.result);
+        out.push_back(b);
+    }
+    return out;
+}
+std::vector<WasmBoundary> WasmExports(const Program& p) { return WasmBoundaries(p, false); }
+std::vector<WasmBoundary> WasmImports(const Program& p) { return WasmBoundaries(p, true); }
+
 // --windows-stand-ins for a program that imports more than the compiler's own layer without threads does: the stand-ins of those
 // kernel32 functions are OkayScript (okayscript/native/src/kernel32_standins.okay, built into the compiler), compiled
 // here for linux-x64 as an object (its `export "C"` functions are `__okay_standin_<Name>`, which OkayCodegen's stand-in
@@ -376,7 +407,12 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         }
         entrySymbol = entry;
         if (o.command == "check") return 0;
-    } else if (!o.emitObj) PruneExecutable(m);
+    } else if (!o.emitObj) {
+        std::set<std::string> roots;  // wasm32: the program's `export "C"` functions are the module's exports
+        if (o.target == Target::Wasm32)
+            for (const WasmBoundary& b : WasmExports(*p)) roots.insert(b.symbol);
+        PruneExecutable(m, roots);
+    }
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); -O and
     // --release also inline small calls and move loop-invariant code, and an inlined call has no frame of its own
     // (section 25). -O keeps the overflow checks; --release also turns them off (design note 115).
@@ -445,6 +481,8 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     } else if (o.target == Target::Wasm32) {
         // a WebAssembly module for a browser (docs/design/okayscript_wasm.md); the loader is written beside it
         okaycodegen::wasm::WasmOptions wo;
+        wo.exports = WasmExports(*p);
+        wo.imports = WasmImports(*p);
         exe = okaycodegen::wasm::wasmModule(m, error, wo);
     } else {
         xo.entry = entrySymbol;

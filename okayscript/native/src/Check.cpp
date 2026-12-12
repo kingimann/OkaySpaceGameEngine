@@ -2869,7 +2869,8 @@ private:
             // (the panic hook, design note 58) come from the C or C++ program the object is linked into, not kernel32.
             const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && IsLibraryModule(ms.name) &&
                                   fd.name.compare(0, 11, "okayscript_") != 0;
-            if (fd.cExtern && !CObject() && !kernel32)
+            // wasm32: an `extern "C"` function is a JavaScript function the page gives the loader (options.imports)
+            if (fd.cExtern && !CObject() && !kernel32 && target != Target::Wasm32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
             // windows-x64 and linux-arm64: objects only (sections 33 and 37: the Microsoft x64 convention, or AAPCS64's
@@ -2955,10 +2956,22 @@ private:
             fi.symbol = ms.name + "." + fd.name;
             return;
         }
-        if (!kernel32 && target != Target::LinuxX64 && !CObject())
+        // wasm32: the program's `export "C"` functions are the module's exports for JavaScript, its `extern "C"` ones
+        // JavaScript functions it imports (docs/design/okayscript_wasm.md, "JavaScript interop")
+        if (!kernel32 && target != Target::LinuxX64 && target != Target::Wasm32 && !CObject())
             Fail("OS2040", fd.line, fd.col,
-                 "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
-                 "(`--emit obj`) (sections 21, 33 and 37)");
+                 "`export \"C\"` and `extern \"C\"` are for linux-x64 and wasm32, and for linux-arm64 and windows-x64 "
+                 "objects (`--emit obj`) (sections 21, 33 and 37)");
+        if (target == Target::Wasm32) {
+            const std::size_t count = fd.params.size();
+            if (fd.variadic)
+                Fail("OS2264", fd.line, fd.col,
+                     "a JavaScript function on wasm32 takes a fixed list of values: no C `...` at the JavaScript boundary");
+            if (count > 6)
+                Fail("OS2264", fd.line, fd.col,
+                     "a function at the JavaScript boundary on wasm32 takes at most 6 parameters (it has " +
+                         std::to_string(count) + "); pass a pointer to a struct of them");
+        }
         auto prev = cSymbols.find(fd.name);
         if (prev != cSymbols.end())
             Fail("OS2042", fd.line, fd.col, "the C name `" + fd.name + "` is already used (" + prev->second + ")");
@@ -4634,6 +4647,11 @@ private:
         }
     }
     void NeedCType(const Type* t, int line, int col) {
+        // wasm32: what crosses to JavaScript is one number each (the loader's wrapper gives it a JavaScript type)
+        if (target == Target::Wasm32 && (t->IsAggregate() || t->kind == Type::Kind::Str || t->isClass))
+            Fail("OS2264", line, col,
+                 "on wasm32 only numbers, bool, char, plain enums and pointers cross to JavaScript, one value each (" +
+                     t->name + " does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)");
         bool ok = CLayout(t, false);
         if (t->isClass)
             Fail("OS2041", line, col,

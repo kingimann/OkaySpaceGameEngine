@@ -45,7 +45,8 @@ void PruneRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::
 
 // An executable, before optimizing: drop the functions main cannot reach (most of the standard library in a small
 // program), so they are not optimized and written for nothing (design note 115).
-void PruneExecutable(okaycodegen::Module& m);
+// `roots`: more functions to keep with what they reach (a wasm32 module's exports for JavaScript).
+void PruneExecutable(okaycodegen::Module& m, const std::set<std::string>& roots = {});
 
 // --freestanding (design note 123), before optimizing: keep only what `entry` (none for an object), the global
 // initializers and finalizers and the `export "C"` functions reach, and the data they name.

@@ -120,8 +120,8 @@ other files are found through `import` ("one source file at a time" is a usage e
 
 | Option | Meaning | Default |
 |---|---|---|
-| `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64; `.o` for `--emit obj` |
-| `--target <t>` | `linux-x64`, `linux-arm64` or `windows-x64` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
+| `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64, `.wasm` for wasm32 (its loader `.js` beside it); `.o` for `--emit obj` |
+| `--target <t>` | `linux-x64`, `linux-arm64`, `windows-x64` or `wasm32` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
 | `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines and moves loop-invariant code | off (a debug build) |
 | `-O` (also `--optimize`) | the full optimizer (inlining, loop-invariant code motion), as `--release`, but integer overflow still panics: a debug build's checks with release speed elsewhere | off |
 | `--no-opt` | skip the optimizer (every pass); wins over `-O` and `--release`'s optimizing | off |
@@ -140,6 +140,7 @@ Options can come before or after the file name. The output name rules, exactly a
 |---|---|---|
 | `game.okay` | linux-x64 or linux-arm64 | `game` |
 | `game.okay` | windows-x64 | `game.exe` |
+| `game.okay` | wasm32 | `game.wasm` and `game.js` (the loader) |
 | `game.okay --emit obj` | any | `game.o` (also for a windows-x64 COFF object) |
 | `game.txt` (no `.okay`) | linux | `game.txt.out` |
 
@@ -231,14 +232,16 @@ word of the language, gives `program`). The program's `main` is always the symbo
 ## Targets: --target
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
-simulator and with stand-ins; a selection also runs on real machines in CI). Details per target:
-[Platform Compatibility](Platform-Compatibility).
+simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
+540 of the 612 test programs run in headless Chromium with the native output; no threads, SIMD or files yet). Details
+per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |
 |---|---|---|
 | `linux-x64` | static x86-64 ELF executable | the `syscall` instruction |
 | `linux-arm64` | static AArch64 ELF executable | `svc #0` with the arm64 numbers |
 | `windows-x64` | PE32+ console `.exe`, imports only `kernel32.dll` | kernel32 functions through small adapters |
+| `wasm32` | WebAssembly module `.wasm` and its JavaScript loader `.js` | the loader's `syscall` function (output, exit, memory, clocks; ENOSYS for files, processes and sockets) |
 
 The standard library calls the operating system through one interface; on linux-arm64 and windows-x64 the compiler
 turns each call into the target's own. A raw system call that the target does not have is refused while compiling
@@ -257,9 +260,56 @@ function main() {
 
 The same program checks cleanly for linux-x64.
 
-`--target` also sets the build constants `os` (`linux` or `windows`) and `arch` (`x64` or `arm64`) that `when` blocks
-test, so a program can choose code per target without any option of its own
+`--target` also sets the build constants `os` (`linux`, `windows` or `web`) and `arch` (`x64`, `arm64` or `wasm32`) that
+`when` blocks test, so a program can choose code per target without any option of its own
 ([when](Functions-and-Control-Flow#when-choices-made-while-compiling)).
+
+### WebAssembly: --target wasm32
+
+**Status: Experimental** (2026-12-12). `okayscript build --target wasm32 game.okay` writes `game.wasm` and `game.js`.
+A page imports the loader as an ES module and runs the program; what it prints goes to the browser's console unless
+the page gives its own `stdout` and `stderr` functions:
+
+```text
+<script type="module">
+  import { runOkayScript } from "./game.js";
+  const code = await runOkayScript("game.wasm", { stdout: (line) => console.log(line) });
+</script>
+```
+
+The program's `export "C"` functions are the module's exports, which JavaScript calls; its `extern "C"` functions are
+JavaScript functions the page gives in `imports`. Each parameter and the result is one value: whole numbers of 32 bits
+or fewer, `bool`, `char`, plain enums and pointers are JavaScript numbers, `long` and `unsigned long` are BigInts,
+`float` and `double` are numbers. Anything else is refused with OS2264. Calling an `extern "C"` function needs an
+`unsafe` block, as on every target:
+
+```okayscript check target=wasm32
+module page
+
+extern "C" function show_score(int score)
+
+export "C" function AddPoints(int score, int points) -> int {
+    int total = score + points
+    unsafe {
+        show_score(total)
+    }
+    return total
+}
+
+function main() {
+    print(AddPoints(0, 10))
+}
+```
+
+```text
+const game = await loadOkayScript("page.wasm", { imports: { show_score: (n) => console.log("score", n) } });
+game.run();                          // main: prints 10 (and calls show_score)
+game.exports.AddPoints(10, 5);       // 15
+```
+
+Not yet on wasm32: threads, SIMD vectors, files and processes (the browser has none: an IoError), strings and structs
+across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's
+position are printed). Design and status: `docs/design/okayscript_wasm.md`.
 
 ## Debug and release builds: --release, -O, --no-opt
 

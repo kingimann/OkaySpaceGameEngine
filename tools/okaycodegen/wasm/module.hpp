@@ -35,11 +35,23 @@ struct WasmOptions {
     std::string entry = "main";
     // Bytes of linear memory for the stack of Local slots (rounded up to 16).
     std::uint32_t stackBytes = 8u << 20;
-    // Functions exported under a name of their own for JavaScript to call: (IR function, export name).
-    std::vector<std::pair<std::string, std::string>> exports;
-    // Functions the module calls but does not define that JavaScript provides: (IR function, import name), imported
-    // from the module "env" with the IR call's argument counts as their type (all i64, one i64 result).
-    std::vector<std::pair<std::string, std::string>> imports;
+    // A function at the JavaScript boundary (OkayScript's `export "C"` and `extern "C"` on wasm32): its IR name, the
+    // name JavaScript knows it by, and the kind of each parameter and of the result: 'i' a signed number of 32 bits or
+    // fewer (wasm i32), 'u' an unsigned one, a bool, a char or an address (i32), 'I' a 64-bit number (i64, a BigInt in
+    // JavaScript), 'f' float (f32), 'd' double (f64); the result may also be 'v', none. In the IR the parameters are
+    // where the front end placed them for a C call (System V AMD64 3.2.3: integer-class ones in order, float ones in
+    // order), all six or fewer of each class.
+    struct Boundary {
+        std::string symbol;
+        std::string name;
+        std::string params;
+        char result = 'v';
+    };
+    // Functions exported for JavaScript to call (a wrapper of the JavaScript-facing type calls each).
+    std::vector<Boundary> exports;
+    // Functions the module calls but does not define that JavaScript provides, imported from the module "env" with
+    // their JavaScript-facing type (an adapter of the IR's form calls each). One no call reaches is left out.
+    std::vector<Boundary> imports;
 };
 
 // The module's bytes, or empty with `error` set (a function uses something the target does not have yet).

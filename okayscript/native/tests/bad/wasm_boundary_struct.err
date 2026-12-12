@@ -1,0 +1,1 @@
+bad/wasm_boundary_struct.okay:7:28: error OS2264: on wasm32 only numbers, bool, char, plain enums and pointers cross to JavaScript, one value each (Point does not); pass a ptr<T> and read the memory (docs/design/okayscript_wasm.md)

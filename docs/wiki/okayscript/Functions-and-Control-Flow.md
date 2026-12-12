@@ -1371,7 +1371,8 @@ a program picks code per operating system, CPU or build kind; there is no text p
 when CONDITION { items or statements } [else when CONDITION { ... }] [else { ... }]
 ```
 
-- **The build constants.** `os` is `linux` or `windows`, and `arch` is `x64` or `arm64`; both come from
+- **The build constants.** `os` is `linux`, `windows` or `web` (wasm32, since 2026-12-12), and `arch` is `x64`,
+  `arm64` or `wasm32`; both come from
   `okayscript build --target`. `release` is true with `--release`, `debug` is true without it. `panic_hook` is true
   with `--panic-hook`, and `object` is true in an object for a C or C++ program (`--emit obj`, `--emit runtime`), whose
   C library owns the threads (okay.thread uses it, design note 96). `freestanding` is true in a `--freestanding`
@@ -1380,7 +1381,7 @@ when CONDITION { items or statements } [else when CONDITION { ... }] [else { ...
   flag a condition may test (`when LOGGING`); `okayscript build -D LOGGING=true` (or `-D LOGGING`) sets it for one
   build, and `-D NAME=VALUE` sets any top-level constant of the program file (a number, text). A `-D` with no such
   constant is OS2099, a value that does not suit its type OS2002.
-- **`os` and `arch` are values too** (2026-12-10, design note 157): `print(os)` writes `linux` or `windows`, and
+- **`os` and `arch` are values too** (2026-12-10, design note 157): `print(os)` writes `linux`, `windows` or `web`, and
   `if (os == "windows")` is an ordinary test (a name the program declares itself comes first).
 - **The script VM** (`okayscript script`, 2026-12-10) reads `when` too, with what it runs on (`os`, `arch`; `debug` is
   true, `release`, `panic_hook`, `object` and `freestanding` false) and the file's `const bool` flags; it skips the

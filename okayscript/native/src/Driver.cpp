@@ -40,6 +40,7 @@
 #include "Test.hpp"
 #include "WindowsOs.hpp"
 #include "okayscript/Migrate.hpp"
+#include "okayscript/CoreBuiltins.hpp"  // detail::JsonEscape (--report json)
 #include "okayscript/Parser.hpp"
 
 #include "arm64/linux_elf.hpp"
@@ -163,28 +164,12 @@ int Help(bool asked) {
 // Step 13 (2026-12-12): `--report json` prints each mistake and warning as one line of JSON on standard error instead,
 // for editors and tools: {"file":..,"line":..,"column":..,"severity":"error"|"warning","code":..,"message":..} and,
 // when there is one, "note" (the "did you mean" line) and "replace"/"with" (the quick fix: the word on that line and
-// what replaces it). Written from RFC 8259 (JSON text, string escapes).
+// what replaces it).
 bool gJsonReport = false;
-std::string JsonText(const std::string& s) {
-    std::string out = "\"";
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') {
-            out += '\\';
-            out += static_cast<char>(c);
-        } else if (c == '\n') {
-            out += "\\n";
-        } else if (c == '\t') {
-            out += "\\t";
-        } else if (c < 0x20) {
-            static const char* hex = "0123456789abcdef";
-            out += "\\u00";
-            out += hex[c >> 4];
-            out += hex[c & 15];
-        } else {
-            out += static_cast<char>(c);
-        }
-    }
-    return out + "\"";
+std::string JsonText(const std::string& s) {  // one JSON string: the VM's escaper (CoreBuiltins.hpp), shared with lsp
+    std::string out;
+    okayscript::detail::JsonEscape(s, out);
+    return out;
 }
 void Report(const std::string& path, const std::string& source, const CompileError& e, const char* word = "error") {
     if (gJsonReport) {

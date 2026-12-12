@@ -80,15 +80,30 @@ public struct Routes {
     }
 }
 
+// The routes Start was given, kept for the page's life (a class, so the module variable can hold it).
+class Table {
+    public Routes routes
+}
+Table? started
+bool listening = false
+
 // `routes` as the page's: the view for the page's path (web.Path) is shown now, and again each time the path changes
-// without a page load (Go, Back and Forward, a click on a data-okay-link link). Call it once.
+// without a page load (Go, Back and Forward, a click on a data-okay-link link). A second Start replaces the routes.
 public function Start(own Routes routes) {
-    string now = web.Path()
-    routes.Show(now.AsStr())
-    web.OnNavigate(own () => {
+    started = Table { routes = routes }
+    ShowPath()
+    if (!listening) {
+        listening = true
+        web.OnNavigate(own () => { ShowPath() })
+    }
+}
+
+// The view for the page's path, by the routes Start was given.
+function ShowPath() {
+    if (started is Has(t)) {
         string path = web.Path()
-        routes.Show(path.AsStr())
-    })
+        t.routes.Show(path.AsStr())
+    }
 }
 
 // A move to `path` inside the page: a new history entry with that address, then the view for it (okay.web's Go).

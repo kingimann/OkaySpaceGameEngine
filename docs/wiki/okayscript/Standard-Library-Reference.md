@@ -20,6 +20,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.mem (prelude)](#okaymem-prelude)
 - [okay.dylib](#okaydylib)
 - [okay.collections (prelude)](#okaycollections-prelude)
+- [okay.cache](#okaycache)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.hash](#okayhash)
 - [okay.checksum](#okaychecksum)
@@ -3102,6 +3103,52 @@ latency_seconds_count 2
 {"status":"fail","checks":{"database":{"status":"fail","message":"no connection"}}}
 ```
 
+## okay.cache
+
+File: `okayscript/okay/cache.okay`; `import okay.cache`. Status: **Implemented**, tested on all three targets
+(`run/cache_lru`). `Cache<K, V>`: an in-memory cache of at most a given number of entries; when full, a new key drops
+the entry used longest ago (least recently used); an entry may also expire a time after it was put. Built on okay.collections'
+`Map` (key to slot) and one `List` of slots linked in the order of use, so get, put and eviction take constant time
+apart from hashing. Expired entries are dropped when looked at, or by `PurgeExpired`. Times are nanoseconds on one clock:
+the plain calls read `os.MonotonicNs()`, the `...At` calls take the time from the caller. K needs `Hash`, `==` and
+`Copy()`; V needs `Copy()` (`Get` gives a copy). One thread's value: share it inside a `sync.Mutex`.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Cache<K, V>` | `constructor(unsigned long maxEntries, long ttlNs = 0)` | at most `maxEntries` entries, each living `ttlNs` nanoseconds after it is put (0: until dropped) | panic for 0 entries |
+| `Get`, `GetAt` | `function Get(ref this, K key) -> V?` | a copy of the value, now the most recently used; `None` when missing or expired (a miss) | |
+| `Put`, `PutFor`, `PutAt` | `function Put(ref this, K key, own V value) -> bool` | puts or replaces the value (with the cache's time to live, `PutFor`'s own, or `PutAt(key, value, nowNs, ttlNs)`); it becomes the most recent; `true` when the least recently used entry was dropped for it | |
+| `Contains`, `ContainsAt` | `function Contains(ref this, K key) -> bool` | there and not expired; not counted, order kept | |
+| `Remove`, `Clear` | `function Remove(ref this, K key) -> bool` | removes one entry (`false` when missing); removes all (the counts stay) | |
+| `PurgeExpired` | `function PurgeExpired(ref this, long nowNs) -> unsigned long` | drops every expired entry; how many | |
+| `Keys` | `function Keys(this) -> List<K>` | the keys, most recently used first | |
+| `Length`, `Capacity` | `function Length(this) -> unsigned long` | entries now; the bound | |
+| `Hits`, `Misses`, `Evictions`, `Expirations` | `function Hits(this) -> unsigned long` | gets that found a live entry; gets that did not; entries dropped for room; entries dropped because they expired | |
+
+```okayscript run
+import okay.cache
+
+var c = cache.Cache<long, string>(2)
+c.Put(1, string("one"))
+c.Put(2, string("two"))
+print(c.Get(1) ?? string("missing"))
+c.Put(3, string("three"))
+print(c.Get(2) ?? string("missing"))
+var t = cache.Cache<long, long>(8, 100)
+t.PutAt(7, 49, 0, 100)
+print(t.GetAt(7, 99) ?? -1)
+print(t.GetAt(7, 100) ?? -1)
+print($"{c.Hits()} {c.Misses()} {c.Evictions()}")
+```
+
+```output
+one
+missing
+49
+-1
+1 1 1
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3146,6 +3193,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 - `okayscript/okay/log.okay` fields (2026-12-12): RFC 8259 section 7 (string escaping, through okay.json's
   `AppendQuoted`); the plain `key=value` form is our own design.
+- `okayscript/okay/cache.okay` (okay.cache): our own design (an LRU list over okay.collections' Map, with expiry).
 - `okayscript/okay/metrics.okay` (okay.metrics): the Prometheus text exposition format 0.0.4 (its public description:
   HELP and TYPE lines, sample lines, label value and help text escaping, histogram buckets, +Inf, NaN); the health
   registry is our own design.

@@ -438,7 +438,9 @@ classes, and the built-in constraints (`Ordered`; `math.Number`, `math.Integer`,
 works out the type each type parameter stands for (written, or from the arguments: the first that is not a bare
 literal decides, else the first literal), checks the arguments against it and converts them, and gives `T x = v`,
 `T()`, `v as T` and a `-> T` result that type. `Box<long> { v = 5 }`, `Box<long>()` and `Cell<double>(2)` give the
-fields and constructor parameters written as a type parameter their type. Its checks happen when the call runs, not
+fields and constructor parameters written as a type parameter their type, and since 2026-12-12 (design note 213) the
+object keeps its type arguments, so its methods' `T x` parameters and `-> T` results take them too (`Box<double>`'s
+`Set(2)` keeps 2.0, as natively). Its checks happen when the call runs, not
 before (a call that never runs is never checked), and an operation the body does on `T` is checked as the script VM
 checks any operation, not per type list. Not in the VM yet: type arguments worked out from where the result goes, a
 generic as a function value, `const` type parameters (refused with their line), methods with their own type arguments

@@ -10,7 +10,8 @@
 # the environment, files and folders made in the current folder (no OKAY_TEST_DIR there) and removed, the program
 # starting itself with arguments that need quoting; okay.io's buffered files, File.Seek/ReadAt/WriteAt, SetEnv and a
 # started program's working folder; fs.Copy, temporary files and folders, the path helpers and Walk), and the thread
-# programs (with Channel's try and timed calls). Their expected files are the exit test's own (run/, panic/).
+# programs (with Channel's try and timed calls), and okay.window's Windows back end. Their expected files are the exit
+# test's own (run/, panic/), or NAME.real.out where the stand-ins cannot print what a real machine does.
 set -euo pipefail
 OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 mkdir -p "$2"
@@ -27,6 +28,9 @@ for f in run/thread_*.okay; do PROGRAMS+=("${f%.okay}"); done
 PROGRAMS+=(panic/thread_panic)
 # okay.dylib in a Windows program (design note 60): kernel32.dll loaded and called through pointers (Windows only, .targets).
 PROGRAMS+=(run/dylib_windows)
+# okay.window's Windows back end (user32, gdi32): a window shown, read back, sized and closed. The stand-ins have no
+# user32, so its .out is the stand-ins' (an error at Open); NAME.real.out, when there, is what a real machine prints.
+PROGRAMS+=(run/window_windows)
 for t in windows-x64 linux-arm64; do
   mkdir -p "$OUT/$t"
   : > "$OUT/$t/expect.txt"
@@ -41,7 +45,8 @@ for t in windows-x64 linux-arm64; do
     code=0
     [[ "$base" == panic/* ]] && code=70
     [[ -f "$base.code" ]] && code="$(tr -d '[:space:]' < "$base.code")"
-    if [[ -f "$base.out" ]]; then cp "$base.out" "$OUT/$t/$name.out"; else : > "$OUT/$t/$name.out"; fi
+    if [[ -f "$base.real.out" ]]; then cp "$base.real.out" "$OUT/$t/$name.out"
+    elif [[ -f "$base.out" ]]; then cp "$base.out" "$OUT/$t/$name.out"; else : > "$OUT/$t/$name.out"; fi
     if [[ -f "$base.err" ]]; then cp "$base.err" "$OUT/$t/$name.err"; else : > "$OUT/$t/$name.err"; fi
     echo "$name $code" >> "$OUT/$t/expect.txt"
   done

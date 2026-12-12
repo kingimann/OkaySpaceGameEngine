@@ -1,0 +1,11 @@
+module controls_list_state_without_ref
+import okay.window
+import okay.window.controls
+
+// okay.window.controls: a list keeps its selection in the program's ListState, so it is passed with `ref`
+function Draw(ref controls.Form f, List<string> items, ref controls.ListState s) {
+    controls.ListAction a = f.ListBox("files", items, s)
+}
+
+function main() {
+}

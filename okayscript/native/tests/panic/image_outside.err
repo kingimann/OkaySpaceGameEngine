@@ -1,0 +1,3 @@
+panic: image.Get: the pixel is outside the image
+  at okay.image.Image.Get (okay/image.okay:74:30)
+  at main (panic/image_outside.okay:8:15)

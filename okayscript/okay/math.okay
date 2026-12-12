@@ -1833,7 +1833,18 @@ public function Log1p<T: Floating>(T x) -> T {
 // as e^(|x| - ln 2) so it overflows only where sinh does (|x| > 710.4758...).
 public function Sinh<T: Floating>(T x) -> T {
     when T == float {
-        return Sinh(x as double) as float
+        // float: the same formula in plain double (29 more bits than a float needs, so no hi + lo); the double
+        // Expm1 is within 1 ulp of a double, far inside half an ulp of a float but for rare double roundings
+        double a = AbsNumber(x as double)
+        if (a < 0.000244140625 || x != x) {
+            return x  // below 2^-12, x + x^3/6 rounds to x
+        }
+        double r = INF
+        if (a < 100.0) {
+            double em = Expm1(a)
+            r = 0.5 * (em + em / (em + 1.0))
+        }
+        return (if (x < 0.0) -r else r) as float
     } else {
         double a = AbsNumber(x)
         if (a < TWO_M28 || x != x) {
@@ -1864,7 +1875,16 @@ function HalfExp(double a) -> double {
 // cosh x = (A + 1/A)/2 with A = e^|x| as hi + lo (both terms positive: nothing cancels); e^|x|/2 from 20 on.
 public function Cosh<T: Floating>(T x) -> T {
     when T == float {
-        return Cosh(x as double) as float
+        // float: (A + 1/A)/2 in plain double (see Sinh)
+        double a = AbsNumber(x as double)
+        if (x != x) {
+            return x
+        }
+        if (a >= 100.0) {
+            return INF as float
+        }
+        double e = Exp(a)
+        return (0.5 * (e + 1.0 / e)) as float
     } else {
         double a = AbsNumber(x)
         if (x != x) {
@@ -1891,7 +1911,18 @@ public function Cosh<T: Floating>(T x) -> T {
 // tanh x = E/(E + 2) with E = e^(2|x|) - 1 as hi + lo; +-1 from 22 on (1 - tanh x < 2e^-44, below half an ulp of 1).
 public function Tanh<T: Floating>(T x) -> T {
     when T == float {
-        return Tanh(x as double) as float
+        // float: E/(E + 2) with E = e^(2|x|) - 1 in plain double (see Sinh); 1 from 20 on (from about 9.01 a float
+        // tanh already rounds to 1)
+        double a = AbsNumber(x as double)
+        if (a < 0.000244140625 || x != x) {
+            return x  // below 2^-12, x - x^3/3 rounds to x
+        }
+        double r = 1.0
+        if (a < 20.0) {
+            double em = Expm1(2.0 * a)
+            r = em / (em + 2.0)
+        }
+        return (if (x < 0.0) -r else r) as float
     } else {
         double a = AbsNumber(x)
         if (a < TWO_M28 || x != x) {
@@ -1914,7 +1945,15 @@ public function Tanh<T: Floating>(T x) -> T {
 // ln|x| + ln 2 from 2^28 on, where the 1 under the root is below the rounding.
 public function Asinh<T: Floating>(T x) -> T {
     when T == float {
-        return Asinh(x as double) as float
+        // float: ln(a + sqrt(a^2 + 1)) in plain double with Log2FloatCore (Log's float logarithm): a^2 is exact for a
+        // float a and cannot overflow a double; the sum is near 1 only for a small a, where its rounding (2^-53) is
+        // still below 2^-40 of the result (a >= 2^-12)
+        double a = AbsNumber(x as double)
+        if (a < 0.000244140625 || x != x || a == INF) {
+            return x  // below 2^-12, x - x^3/6 rounds to x
+        }
+        double r = Log2FloatCore(a + Sqrt(a * a + 1.0)) * LN2_FULL_HI
+        return (if (x < 0.0) -r else r) as float
     } else {
         double a = AbsNumber(x)
         if (a < TWO_M28 || x != x || a == INF) {
@@ -1940,7 +1979,16 @@ public function Asinh<T: Floating>(T x) -> T {
 // acosh x = ln(x + sqrt(x^2 - 1)) for x >= 1 (NaN below), with x^2 - 1 and the sum as hi + lo; ln x + ln 2 from 2^28.
 public function Acosh<T: Floating>(T x) -> T {
     when T == float {
-        return Acosh(x as double) as float
+        // float: ln(x + sqrt(x^2 - 1)) in plain double with Log2FloatCore (see Asinh): x^2 - 1 is exact for a float x,
+        // and the result is at least 2^-11.5, so the sum's rounding stays below 2^-40 of it
+        if (x != x || x == INF) {
+            return x
+        }
+        if (x <= 1.0) {
+            return (if (x == 1.0) 0.0 else NAN) as float
+        }
+        double d = x as double
+        return (Log2FloatCore(d + Sqrt(d * d - 1.0)) * LN2_FULL_HI) as float
     } else {
         if (x != x || x == INF) {
             return x
@@ -1966,7 +2014,18 @@ public function Acosh<T: Floating>(T x) -> T {
 // atanh x = ln((1 + x)/(1 - x))/2 for |x| < 1, the quotient as hi + lo; +-inf at +-1, NaN beyond.
 public function Atanh<T: Floating>(T x) -> T {
     when T == float {
-        return Atanh(x as double) as float
+        // float: ln((1 + a)/(1 - a))/2 in plain double for |x| < 1 with Log2FloatCore (1 + a and 1 - a are exact; the
+        // quotient's rounding is below 2^-41 of the result for a >= 2^-12); the double path for
+        // the edges (+-inf at +-1, NaN beyond)
+        double a = AbsNumber(x as double)
+        if (a < 0.000244140625 || x != x) {
+            return x  // below 2^-12, x + x^3/3 rounds to x
+        }
+        if (a >= 1.0) {
+            return Atanh(x as double) as float
+        }
+        double r = 0.5 * LN2_FULL_HI * Log2FloatCore((1.0 + a) / (1.0 - a))
+        return (if (x < 0.0) -r else r) as float
     } else {
         double a = AbsNumber(x)
         if (a < TWO_M28 || x != x) {

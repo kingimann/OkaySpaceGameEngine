@@ -1,0 +1,3 @@
+streams: 3 plain, 3 compressed
+streams that decode to the plain ones: 3
+xref

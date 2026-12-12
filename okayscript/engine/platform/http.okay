@@ -1,5 +1,5 @@
 module engine.platform.http
-import engine.core.inflate as inflate
+import okay.compress
 import engine.core.text_util as tu
 import engine.okayinput.text_bytes as tb
 
@@ -7,7 +7,7 @@ import engine.okayinput.text_bytes as tb
 // windowing"; design note 109 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
 // engine/include/okay/Platform/OwnHttp.hpp (okay::ownhttp): URL parsing, dot segments, Location resolving, header
 // lines, the request builder, the response reader (status line, headers, Content-Length, chunked and close-delimited
-// bodies, gzip and deflate bodies through engine.core.inflate, the limits that keep a hostile server from taking memory
+// bodies, gzip and deflate bodies through okay.compress, the limits that keep a hostile server from taking memory
 // or time), the per-call cookie jar, Content-Range and Range parsing, the sensitive header names and the keep-alive
 // test. It reads from a list of chunks as the C++ reads from its Stream (the sockets, the proxy tunnel and TLS stay
 // C++, OwnHttpNet.hpp), so both see the same bytes cut in the same places. A clock is not read here: the cookie jar
@@ -716,13 +716,18 @@ function FinishBody(ref BodyState st, Limits lim, ref Sink sink, ref unsigned lo
     if (st.coding == 0) { return true }
     unsigned long maxOut = Min64(lim.maxBodyBytes, 9223372036854775807)   // SIZE_MAX / 2
     string out = string()
-    int r = 0
-    string_view ev = st.encoded
-    int kind = if (st.coding == 1) 2 else 1   // gzip, else zlib ("deflate")
-    unsafe { r = inflate.DecodeTo(kind, ev.Data()[0..ev.length], maxOut, ref out) }
-    if (r != 0) {
-        string_view why = inflate.Message(r)
-        SetErr(ref e, ref m, if (tb.FindText(why, "larger than the limit", 0) >= 0) ERR_TOO_LARGE else ERR_BAD_RESPONSE, why)
+    try {
+        // gzip (one member, nothing after it), else zlib ("deflate"), with okay::inflate's strict options
+        if (st.coding == 1) {
+            out = try compress.DecompressGzip(st.encoded, maxOut, true)
+        } else {
+            out = try compress.DecompressZlib(st.encoded, maxOut)
+        }
+    } catch (compress.DecompressError err) {
+        match (err) {
+            Damaged(why) => SetErr(ref e, ref m, ERR_BAD_RESPONSE, why)
+            OverLimit(limit) => SetErr(ref e, ref m, ERR_TOO_LARGE, "decoded body larger than the limit")
+        }
         return false
     }
     st.encoded = string()

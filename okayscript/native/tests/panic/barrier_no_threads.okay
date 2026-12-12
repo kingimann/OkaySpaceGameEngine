@@ -1,0 +1,9 @@
+module barrier_no_threads
+import okay.sync
+
+// A Barrier for 0 threads could never let anyone pass: making one is a panic (okay.sync, 2026-12-12).
+function main() {
+    print("before")
+    sync.Barrier b = sync.Barrier(0)
+    print(b.Size())
+}

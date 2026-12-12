@@ -1,7 +1,8 @@
 module wav_c
-import wav
+import okay.audio as wav
 
-// The C interface of wav.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
+// The C interface of the engine's WAV reader, which is the standard library's okay.audio (moved there from
+// engine/audio/wav.okay: one copy) (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
 // own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Limits is okay::wav::Limits, passed by value;
 // each slice is a pointer and a count.
 //   int32_t okay_wav_decode(const uint8_t* data, uint64_t n, Limits limits, float* out, uint64_t room,
@@ -24,7 +25,7 @@ public struct WavInfo {
 }
 
 function Decode(unsigned char[] data, wav.Limits limits, float[] out, int[] warnings, ref WavInfo info) -> int {
-    wav.WavAudio a = wav.NewAudio()
+    wav.WavAudio a = wav.EmptyWavAudio()
     int r = wav.DecodeWav(data, limits, ref a)
     info.sampleRate = a.sampleRate
     info.channels = a.channels

@@ -1,0 +1,3 @@
+panic: Barrier: a barrier needs at least 1 thread
+  at okay.sync.Barrier.constructor (okay/sync.okay:547:13)
+  at main (panic/barrier_no_threads.okay:7:27)

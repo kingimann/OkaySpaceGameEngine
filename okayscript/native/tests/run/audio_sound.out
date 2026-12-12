@@ -1,0 +1,41 @@
+file: 52 bytes
+pcm16: 1 ch 8000 Hz 4 frames: 0.000000 0.500000 -1.000000 0.999969
+seconds 0.0005
+written again: 52 bytes, same bytes: true
+pcm8 48 bytes, data 128 192 0 255
+pcm8: 1 ch 8000 Hz 4 frames: 0.000000 0.500000 -1.000000 0.992188
+pcm24 56 bytes
+pcm24: 1 ch 8000 Hz 4 frames: 0.000000 0.500000 -1.000000 0.999969
+pcm32 60 bytes
+pcm32: 1 ch 8000 Hz 4 frames: 0.000000 0.500000 -1.000000 0.999969
+float32 74 bytes, tag 3, fact fact
+float32: 1 ch 8000 Hz 4 frames: 0.000000 0.500000 -1.000000 0.999969
+extensible: 2 ch 48000 Hz 1 frames: 0.500000 -0.500000
+empty: not a RIFF/WAVE file (code 1)
+cut: fmt chunk too short (code 4)
+not riff: not a RIFF/WAVE file (code 1)
+format 0x55: unsupported WAV format tag (code 22)
+no data: missing data chunk (code 9)
+mono 1 ch 100 Hz 2 frames: 0.500000 0.000000
+stereo of mono 2 ch 100 Hz 2 frames: 0.500000 0.500000 0.000000 0.000000
+stereo of stereo 2 ch 100 Hz 2 frames: 1.000000 0.000000 0.500000 -0.500000
+peak 0.5000
+normalize gain 2.0000: 1 ch 100 Hz 2 frames: 0.500000 -1.000000
+gain 0.5: 1 ch 100 Hz 2 frames: 0.250000 -0.500000
+normalize silence gain 1.0000
+fade in 4: 1 ch 100 Hz 6 frames: 0.000000 0.250000 0.500000 0.750000 1.000000 1.000000
+fade out 4: 1 ch 100 Hz 6 frames: 1.000000 1.000000 0.750000 0.500000 0.250000 0.000000
+frames for 0.25 s at 100 Hz: 25
+mix: true 1 ch 100 Hz 3 frames: 1.000000 0.250000 0.250000
+mix with gain 0.5 on the first: true 1 ch 100 Hz 3 frames: 1.000000 0.000000 0.250000
+mix 100 Hz into 200 Hz: false
+mix at frame 2: true 1 ch 100 Hz 4 frames: 0.000000 0.000000 1.000000 1.000000
+clip changed 2: 1 ch 100 Hz 3 frames: 1.000000 -1.000000 0.500000
+constant up linear 2 ch 12000 Hz 7 frames: 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000
+constant up cubic 2 ch 12000 Hz 7 frames: 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000 0.300000
+ramp x2 linear 1 ch 2000 Hz 8 frames: 0.000000 0.500000 1.000000 1.500000 2.000000 2.500000 3.000000 3.000000
+ramp x2 cubic 1 ch 2000 Hz 8 frames: 0.000000 0.437500 1.000000 1.500000 2.000000 2.562500 3.000000 3.062500
+ramp /2 linear 1 ch 500 Hz 2 frames: 0.000000 2.000000
+seconds 0.0040 -> 0.0040
+from s16 1 ch 22050 Hz 3 frames: -1.000000 0.000000 0.500000
+to s16 -32768 0 16384

@@ -4,15 +4,17 @@ import okay.os.layer as layer
 import okay.os as os
 import okay.async as async
 
-// Programs that run beside this one (design note 73.7): Start one without waiting for it, write to its standard input,
-// read its standard output and error as they come, wait for it (with a time limit, or from async code with
-// `await p.WaitAsync()`), or end it with Kill. okay.os.Run and RunCapture (and RunIn, RunCaptureIn) are the simple
+// Programs that run beside this one (design note 73.7): Start one without waiting for it (StartWith: in a folder of
+// its own, with changes to its environment), write to its standard input, read its standard output and error as they
+// come, wait for it (with a time limit, or from async code with `await p.WaitAsync()`), ask it to stop (Stop) or end
+// it at once (Kill). okay.os.Run and RunCapture (and RunIn, RunCaptureIn) are the simple
 // "run and wait" forms; this is the one for programs that keep running.
 // The same on linux-x64, linux-arm64 and windows-x64; the work is done by okay.os.layer (Spawn, ChildTryEnd,
 // ChildWaitEnd, ChildKill, ChildRelease in okay/os/linux.okay and okay/os/windows.okay).
-// Linux: clone and execve with pipes on the program's descriptors 0 to 2; a pidfd (Linux 5.3 and later) to wait with a
-// time limit and to send the kill (it cannot reach another process). Windows: CreateProcessW with anonymous pipes,
-// WaitForSingleObject, TerminateProcess.
+// Linux: clone and execve with pipes on the program's descriptors 0 to 2 (chdir in the copy for its folder, execve's
+// envp for its environment); a pidfd (Linux 5.3 and later) to wait with a time limit and to send SIGTERM or SIGKILL
+// (it cannot reach another process). Windows: CreateProcessW with anonymous pipes (lpCurrentDirectory, and a UTF-16
+// environment block sorted by name), WaitForSingleObject, TerminateProcess.
 // The async calls (ReadAsync, ReadErrorAsync, WriteAsync, WaitAsync) run the blocking call on okay.async's blocking
 // pool (async.Offload): a task that waits holds a pool thread, not a worker, on every system (pipes and process
 // handles are not sockets, so the net reactor cannot watch them on Windows; one way on both systems keeps them alike).
@@ -105,20 +107,14 @@ public struct Process {
     // End it now (Linux SIGKILL; Windows TerminateProcess): its exit code is then 137 on every system. A program that
     // has ended already is not an error.
     public function Kill(this) throws os.IoError {
-        if (state == 0) {
-            throw os.IoError.NotOpen
-        }
-        long r = 0
-        unsafe {
-            async.LockWord(state as ptr<unsigned int>)
-            if (sys.AtomicLoad((state + 4) as ptr<unsigned int>) == 0) {
-                r = layer.ChildKill(Word(state, 24), Word(state, 32))
-            }
-            async.UnlockWord(state as ptr<unsigned int>)
-        }
-        if (r < 0 && try os.Checked(TryEnd(state)) == 0) {
-            try os.Checked(r)
-        }
+        try Signal(state, false)
+    }
+    // Ask it to stop. Linux: SIGTERM, which a program may catch to clean up before it ends (or to go on); one that does
+    // not catch it ends with exit code 143 (128 + 15). Windows has no such request for a console program: it is ended
+    // at once as Kill does, with exit code 143, so the code is the same on every system (it cannot clean up). Wait for
+    // it after, as after Kill. A program that has ended already is not an error.
+    public function Stop(this) throws os.IoError {
+        try Signal(state, true)
     }
 
     // A task giving its exit code once it has ended: `try await p.WaitAsync()`.
@@ -146,14 +142,103 @@ public struct Process {
     }
 }
 
+// How StartWith starts a program: its current folder and the changes to its environment. Made empty (this program's
+// folder and environment); each call adds to it.
+public struct StartSettings {
+    internal string folder
+    internal bool clear
+    internal List<string> names     // the variables changed, in the order the calls were made
+    internal List<string> values
+    internal List<bool> removed     // true: names[i] is removed; false: set to values[i]
+
+    public constructor() {
+        folder = string("")
+        clear = false
+        names = List<string>()
+        values = List<string>()
+        removed = List<bool>()
+    }
+    // The program starts in `path` (a relative path is from this program's current folder). A relative program name
+    // with a separator in it is then from `path` on Linux; Windows looks for it as it documents (give a full path).
+    public function InFolder(ref this, string_view path) {
+        folder = string(path)
+    }
+    // The program gets variable `name` set to `value` (made when missing). A name that cannot be one (empty, with '='
+    // or a 0 byte in it) makes StartWith throw InvalidArgument.
+    public function SetVar(ref this, string_view name, string_view value) {
+        names.Push(string(name))
+        values.Push(string(value))
+        removed.Push(false)
+    }
+    // The program does not get variable `name` (nothing happens when it is not set).
+    public function RemoveVar(ref this, string_view name) {
+        names.Push(string(name))
+        values.Push(string(""))
+        removed.Push(true)
+    }
+    // The program starts from an empty environment instead of a copy of this program's (SetVar calls still add to it).
+    // A program may need some variables to run at all (Windows programs often need SystemRoot): set those.
+    public function EmptyEnvironment(ref this) {
+        clear = true
+    }
+    // The environment the program would get with these settings: "NAME=value" texts, this program's environment (or
+    // none, after EmptyEnvironment) with the changes made in order. Names are compared as the system does (Linux
+    // exactly; Windows without regard to the case of ASCII letters). InvalidArgument for a name that cannot be one.
+    public function Environment(this) -> List<string> throws os.IoError {
+        List<string> env = if (clear) List<string>() else layer.Environment()
+        for i in 0..names.Length() {
+            string_view name = names.Get(i).AsStr()
+            if (!layer.ValidVar(name, values.Get(i).AsStr())) {
+                throw os.IoError.InvalidArgument
+            }
+            long at = layer.FindVar(env, name)
+            if (removed.Get(i)) {
+                if (at >= 0) {
+                    env.RemoveAt(at as unsigned long)
+                }
+            } else {
+                string one = string(name)
+                one.PushByte(61)
+                one.Append(values.Get(i).AsStr())
+                if (at >= 0) {
+                    env[at as unsigned long] = one
+                } else {
+                    env.Push(one)
+                }
+            }
+        }
+        return env
+    }
+}
+
 // Start `program` with `args` and do not wait for it. `pipes`: kInput, kOutput and kError joined with `|` (0: the
 // program shares this one's standard handles). The program is found as okay.os.Run finds it; NotFound when there is
-// none.
+// none. It gets this program's current folder and environment (with the changes SetEnv and UnsetEnv made).
 public function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError {
+    List<string> none = List<string>()
+    return try Launch(program, args, pipes, "", false, none)
+}
+
+// Start as Start does, in the folder and with the environment `settings` give. NotFound when the folder is missing,
+// NotAFolder when it is a file (asked before the program starts, as okay.os.RunIn does), InvalidArgument for a
+// variable name that cannot be one.
+public function StartWith(string_view program, List<string> args, long pipes, StartSettings settings) -> Process throws os.IoError {
+    if (settings.folder.Length() > 0) {
+        try os.CheckFolder(settings.folder.AsStr())
+    }
+    bool changed = settings.clear || settings.names.Length() > 0
+    List<string> env = List<string>()
+    if (changed) {
+        env = try settings.Environment()
+    }
+    return try Launch(program, args, pipes, settings.folder.AsStr(), changed, env)
+}
+
+function Launch(string_view program, List<string> args, long pipes, string_view folder, bool ownEnv, List<string> env) -> Process throws os.IoError {
     long[5] ids
     long r = 0
     unsafe {
-        r = layer.Spawn(program, args, pipes, &ids[0])
+        r = layer.Spawn(program, args, pipes, folder, ownEnv, env, &ids[0])
     }
     try os.Checked(r)
     Process p = Process()
@@ -207,6 +292,25 @@ function Release(unsigned long st) {
         }
         layer.ChildRelease(Word(st, 32))
         Free(st as ptr<unsigned char>, kStateSize)
+    }
+}
+
+// Send it SIGTERM (`stop`) or SIGKILL (Windows: TerminateProcess with 143 or 137) under the lock, unless it has been
+// reaped (so the signal never reaches a process number given back); one that ended meanwhile is not an error.
+function Signal(unsigned long st, bool stop) throws os.IoError {
+    if (st == 0) {
+        throw os.IoError.NotOpen
+    }
+    long r = 0
+    unsafe {
+        async.LockWord(st as ptr<unsigned int>)
+        if (sys.AtomicLoad((st + 4) as ptr<unsigned int>) == 0) {
+            r = if (stop) layer.ChildStop(Word(st, 24), Word(st, 32)) else layer.ChildKill(Word(st, 24), Word(st, 32))
+        }
+        async.UnlockWord(st as ptr<unsigned int>)
+    }
+    if (r < 0 && try os.Checked(TryEnd(st)) == 0) {
+        try os.Checked(r)
     }
 }
 

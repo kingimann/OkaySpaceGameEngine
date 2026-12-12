@@ -1,0 +1,427 @@
+module okay.smtp
+import okay.base64
+import okay.http
+import okay.mime
+import okay.net
+
+// okay.smtp: sending mail over SMTP (design note 120's section 10 list), a client on okay.net's TCP.
+//
+//   smtp.Client c = smtp.Client()
+//   try c.Open("mail.example.com", 25, "my.host.example", 30000)    greeting and EHLO
+//   try c.SendMessage(message)                                        an okay.mime Message: MAIL FROM, RCPT TO, DATA
+//   try c.Quit()
+//
+// What it does (RFC 5321): the greeting, EHLO (HELO when the server does not know EHLO) and the extensions the server
+// lists; MAIL FROM, RCPT TO for each recipient (the transaction goes on when at least one is accepted; the refused
+// ones are listed in `refused`), DATA with the lines' ends turned into CRLF and every line that starts with '.' given
+// one more '.' (4.5.2), the closing "."; RSET and QUIT; replies of one or many lines ("250-..." then "250 ...") with
+// their code checked; a timeout on every read and write; BODY=8BITMIME when the message has bytes above 127 and the
+// server offers 8BITMIME (RFC 6152). AUTH (RFC 4954) with PLAIN (RFC 4616) or LOGIN (draft-murchison-sasl-login).
+//
+// Encryption: there is no TLS in okay.net yet (it is another session's work), so this client cannot encrypt. It sees
+// STARTTLS in the EHLO reply (OffersStartTls) but cannot start it, and Login refuses to send a password over the plain
+// connection (NeedsEncryption) unless the program sets `allowPlainAuth` (for a server on this machine or a test).
+// STARTTLS (RFC 3207) and SMTPS (port 465) wait on the TLS module. Not there: pipelining, SIZE checks, SMTPUTF8,
+// DSN, CHUNKING; POP3 and IMAP (reading mail) are not in the library.
+//
+// Our own code, written from RFC 5321 (sections 2.3.8, 3.1 to 3.3, 4.1.1, 4.2, 4.5.2, 4.5.3), RFC 4954 (sections 4 and
+// 6), RFC 4616 section 2, RFC 6152, RFC 3207 (only to recognise the STARTTLS keyword) and the LOGIN mechanism's
+// internet draft (draft-murchison-sasl-login-00). No other project's code was read or followed.
+
+// What went wrong.
+public enum SmtpError {
+    Net(net.NetError e)   // the connection failed, closed or timed out
+    BadReply              // what the server sent is not an SMTP reply (or a line over 4096 bytes)
+    Rejected(int code)    // the server answered with this code (4xx: try later, 5xx: refused); its text in lastText
+    NeedsEncryption       // Login on an unencrypted connection without allowPlainAuth
+    NoMechanism           // the server offers neither AUTH PLAIN nor AUTH LOGIN
+    BadAddress            // an address with a CR, LF, '<' or '>' (it could add a command of its own)
+    NotOpen               // no connection (Open first)
+}
+
+public function ErrorText(SmtpError e) -> string {
+    string o = string("")
+    match (e) {
+        Net(n) => {
+            o.Append("network: ")
+            o.Append(net.ErrorText(n))
+        }
+        BadReply => o.Append("the server's reply is not SMTP")
+        Rejected(code) => o.Append($"the server answered {code}")
+        NeedsEncryption => o.Append("a password would be sent unencrypted (no TLS yet; set allowPlainAuth for a local server)")
+        NoMechanism => o.Append("the server offers no AUTH mechanism this client has (PLAIN, LOGIN)")
+        BadAddress => o.Append("an address with CR, LF, '<' or '>'")
+        NotOpen => o.Append("not connected")
+    }
+    return o
+}
+
+const unsigned long MAX_LINE = 4096
+const unsigned long MAX_LINES = 100
+
+// An SMTP connection. After each command, lastCode and lastText hold the server's reply (the text of every line,
+// joined with "\n").
+public struct Client {
+    net.TcpStream stream
+    string pending  // bytes read but not used yet
+    long timeoutMs = 60000
+    public int lastCode = 0
+    public string lastText
+    public List<string> extensions  // the EHLO reply's lines after the first ("8BITMIME", "AUTH PLAIN LOGIN", ...)
+    public List<string> refused     // the recipients the last Send's RCPT TO refused
+    public bool allowPlainAuth = false
+    bool extended = false  // the server answered EHLO
+
+    public constructor() {
+        stream = net.TcpStream()
+        pending = string("")
+        lastText = string("")
+        extensions = List<string>()
+        refused = List<string>()
+    }
+
+    // Connect to `host` on `port` (25, or 587 for submission), read the greeting and say EHLO `helloName` (this
+    // machine's name, or an address literal such as "[127.0.0.1]"); HELO when the server does not know EHLO. `ms` is
+    // the timeout of the connection and of every reply after it.
+    public function Open(ref this, string_view host, unsigned short port, string_view helloName, long ms) throws SmtpError {
+        net.TcpStream s = net.TcpStream()
+        try {
+            s = try net.ConnectHost(host, port, ms)
+        } catch (net.NetError e) {
+            throw SmtpError.Net(e)
+        }
+        try Start(s, helloName, ms)
+    }
+    // The same on a TCP connection made by the caller (it moves into the client).
+    public function Start(ref this, own net.TcpStream s, string_view helloName, long ms) throws SmtpError {
+        stream = s
+        timeoutMs = ms
+        stream.SetTimeout(ms)
+        pending = string("")
+        extensions = List<string>()
+        try Expect(220)
+        try Command($"EHLO {helloName}")
+        if (lastCode == 250) {
+            extended = true
+            string all = lastText.Copy()
+            unsigned long n = 0
+            foreach (line in Lines(all.AsStr())) {
+                if (n > 0) {
+                    extensions.Push(string(line))
+                }
+                n++
+            }
+            return
+        }
+        if (lastCode < 500) {
+            throw SmtpError.Rejected(lastCode)
+        }
+        try Command($"HELO {helloName}")
+        if (lastCode != 250) {
+            throw SmtpError.Rejected(lastCode)
+        }
+    }
+
+    public function IsOpen(this) -> bool {
+        return stream.IsOpen()
+    }
+    // Does the EHLO reply list the extension `keyword` (compared without case: "8BITMIME", "AUTH", "STARTTLS")?
+    public function HasExtension(this, string_view keyword) -> bool {
+        foreach (line in extensions) {
+            string_view l = line.AsStr()
+            long space = l.Find(" ")
+            string_view word = if (space >= 0) l[0..(space as unsigned long)] else l
+            if (http.SameNoCase(word, keyword)) {
+                return true
+            }
+        }
+        return false
+    }
+    // Does the server offer STARTTLS (RFC 3207)? This client cannot start it yet (no TLS module).
+    public function OffersStartTls(this) -> bool {
+        return HasExtension("STARTTLS")
+    }
+    // Does the AUTH extension list `mechanism`?
+    public function OffersAuth(this, string_view mechanism) -> bool {
+        foreach (line in extensions) {
+            string_view l = line.AsStr()
+            if (l.length < 5 || !http.SameNoCase(l[0..4], "AUTH") || (l[4] != 32 && l[4] != 61)) {
+                continue
+            }
+            foreach (word in Split(l[5..l.length], " ")) {
+                if (http.SameNoCase(word, mechanism)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Log in (RFC 4954) with PLAIN when the server offers it, else LOGIN. Refused with NeedsEncryption unless
+    // `allowPlainAuth` is set: the connection is not encrypted, so the password would cross the network as it is.
+    public function Login(ref this, string_view user, string_view password) throws SmtpError {
+        if (!stream.IsOpen()) {
+            throw SmtpError.NotOpen
+        }
+        if (!allowPlainAuth) {
+            throw SmtpError.NeedsEncryption
+        }
+        if (OffersAuth("PLAIN")) {
+            string token = string("")
+            token.PushByte(0)
+            token.Append(user)
+            token.PushByte(0)
+            token.Append(password)
+            try Command($"AUTH PLAIN {base64.EncodeText(token.AsStr()).AsStr()}")
+            if (lastCode != 235) {
+                throw SmtpError.Rejected(lastCode)
+            }
+            return
+        }
+        if (OffersAuth("LOGIN")) {
+            try Command("AUTH LOGIN")
+            if (lastCode != 334) {
+                throw SmtpError.Rejected(lastCode)
+            }
+            try Command(base64.EncodeText(user).AsStr())
+            if (lastCode != 334) {
+                throw SmtpError.Rejected(lastCode)
+            }
+            try Command(base64.EncodeText(password).AsStr())
+            if (lastCode != 235) {
+                throw SmtpError.Rejected(lastCode)
+            }
+            return
+        }
+        throw SmtpError.NoMechanism
+    }
+
+    // Send `data` (a whole message, RFC 5322 text) from `from` to each of `to` (bare addresses, "" for the null
+    // reverse-path). Recipients the server refuses are listed in `refused`; when it refuses all of them the
+    // transaction is reset and Rejected thrown with the last code. Returns how many recipients were accepted.
+    public function Send(ref this, string_view from, List<string> to, string_view data) -> unsigned long throws SmtpError {
+        if (!stream.IsOpen()) {
+            throw SmtpError.NotOpen
+        }
+        if (!GoodAddress(from)) {
+            throw SmtpError.BadAddress
+        }
+        foreach (r in to) {
+            if (!GoodAddress(r.AsStr()) || r.Length() == 0) {
+                throw SmtpError.BadAddress
+            }
+        }
+        refused = List<string>()
+        bool eight = false
+        for (unsigned long i = 0; i < data.length; i++) {
+            if (data[i] >= 128) {
+                eight = true
+                break
+            }
+        }
+        string mail = string($"MAIL FROM:<{from}>")
+        if (eight && HasExtension("8BITMIME")) {
+            mail.Append(" BODY=8BITMIME")
+        }
+        try Command(mail.AsStr())
+        if (lastCode != 250) {
+            throw SmtpError.Rejected(lastCode)
+        }
+        unsigned long accepted = 0
+        int lastRefusal = 0
+        foreach (r in to) {
+            try Command($"RCPT TO:<{r.AsStr()}>")
+            if (lastCode == 250 || lastCode == 251) {
+                accepted++
+            } else {
+                refused.Push(r.Copy())
+                lastRefusal = lastCode
+            }
+        }
+        if (accepted == 0) {
+            int code = lastRefusal
+            string text = lastText.Copy()
+            try Command("RSET")
+            lastCode = code
+            lastText = text
+            throw SmtpError.Rejected(code)
+        }
+        try Command("DATA")
+        if (lastCode != 354) {
+            throw SmtpError.Rejected(lastCode)
+        }
+        try Write(Stuffed(data).AsStr())
+        try Expect(250)
+        return accepted
+    }
+
+    // Send an okay.mime Message: Build() to every address of Recipients(), from the address of its From.
+    public function SendMessage(ref this, mime.Message m) -> unsigned long throws SmtpError {
+        string wire = m.Build()
+        string from = mime.AddressOf(m.from.AsStr())
+        return try Send(from.AsStr(), m.Recipients(), wire.AsStr())
+    }
+
+    // RSET: drop the transaction in progress.
+    public function Reset(ref this) throws SmtpError {
+        try Command("RSET")
+        if (lastCode != 250) {
+            throw SmtpError.Rejected(lastCode)
+        }
+    }
+    // QUIT, and close the connection (closed even when the server's answer is not 221).
+    public function Quit(ref this) throws SmtpError {
+        if (!stream.IsOpen()) {
+            return
+        }
+        try {
+            try Command("QUIT")
+        } catch (SmtpError e) {
+            Close()
+            throw e
+        }
+        Close()
+        if (lastCode != 221) {
+            throw SmtpError.Rejected(lastCode)
+        }
+    }
+    // Close the connection without QUIT.
+    public function Close(ref this) {
+        try {
+            try stream.Close()
+        } catch (net.NetError e) {
+            // closing anyway: nothing more to do
+        }
+    }
+
+    // A command line (CRLF added) and the reply to it.
+    public function Command(ref this, string_view line) throws SmtpError {
+        string o = string(line)
+        o.Append("\r\n")
+        try Write(o.AsStr())
+        try ReadReply()
+    }
+
+    function Write(ref this, string_view bytes) throws SmtpError {
+        if (!stream.IsOpen()) {
+            throw SmtpError.NotOpen
+        }
+        try {
+            try stream.Write(bytes)
+        } catch (net.NetError e) {
+            throw SmtpError.Net(e)
+        }
+    }
+
+    // A reply with code `code`, or Rejected with the code that came.
+    function Expect(ref this, int code) throws SmtpError {
+        try ReadReply()
+        if (lastCode != code) {
+            throw SmtpError.Rejected(lastCode)
+        }
+    }
+
+    // One reply (RFC 5321 4.2): lines "ddd-text" and a last line "ddd text" or "ddd", the same three digits on each,
+    // the first digit 2 to 5. Into lastCode and lastText.
+    public function ReadReply(ref this) throws SmtpError {
+        string text = string("")
+        int code = -1
+        for (unsigned long n = 0; n < MAX_LINES; n++) {
+            string line = try ReadLine()
+            string_view l = line.AsStr()
+            if (l.length < 3 || l[0] < 50 || l[0] > 53 || l[1] < 48 || l[1] > 57 || l[2] < 48 || l[2] > 57) {
+                throw SmtpError.BadReply
+            }
+            int c = ((l[0] - 48) as int) * 100 + ((l[1] - 48) as int) * 10 + ((l[2] - 48) as int)
+            if (code >= 0 && c != code) {
+                throw SmtpError.BadReply
+            }
+            code = c
+            bool more = l.length > 3 && l[3] == 45  // '-'
+            if (l.length > 3 && l[3] != 45 && l[3] != 32) {
+                throw SmtpError.BadReply
+            }
+            if (n > 0) {
+                text.Append("\n")
+            }
+            if (l.length > 4) {
+                text.Append(l[4..l.length])
+            }
+            if (!more) {
+                lastCode = code
+                lastText = text
+                return
+            }
+        }
+        throw SmtpError.BadReply
+    }
+
+    // One line from the server, without its CRLF (a lone LF is taken as the end too).
+    function ReadLine(ref this) -> string throws SmtpError {
+        if (!stream.IsOpen()) {
+            throw SmtpError.NotOpen
+        }
+        while (true) {
+            long at = pending.AsStr().Find("\n")
+            if (at >= 0) {
+                unsigned long end = at as unsigned long
+                unsigned long stop = if (end > 0 && pending.AsStr()[end - 1] == 13) end - 1 else end
+                string line = string(pending.AsStr()[0..stop])
+                pending = string(pending.AsStr()[end + 1..pending.Length()])
+                return line
+            }
+            if (pending.Length() > MAX_LINE) {
+                throw SmtpError.BadReply
+            }
+            unsigned long got = 0
+            try {
+                got = try stream.Read(ref pending, 1024)
+            } catch (net.NetError e) {
+                throw SmtpError.Net(e)
+            }
+            if (got == 0) {
+                throw SmtpError.Net(net.NetError.Reset)
+            }
+        }
+        throw SmtpError.BadReply
+    }
+}
+
+// The DATA bytes (RFC 5321 4.5.2 and 4.1.1.4): line ends as CRLF, a '.' added before each line that starts with
+// '.', the last line ended, then ".\r\n".
+public function Stuffed(string_view data) -> string {
+    string o = string("")
+    bool lineStart = true
+    for (unsigned long i = 0; i < data.length; i++) {
+        unsigned char c = data[i]
+        if (lineStart && c == 46) {
+            o.PushByte(46)
+        }
+        if (c == 10 && (i == 0 || data[i - 1] != 13)) {
+            o.PushByte(13)
+        }
+        if (c == 13 && (i + 1 >= data.length || data[i + 1] != 10)) {
+            o.Append("\r\n")  // a lone CR is a line end too
+            lineStart = true
+            continue
+        }
+        o.PushByte(c)
+        lineStart = c == 10
+    }
+    if (!lineStart) {
+        o.Append("\r\n")
+    }
+    o.Append(".\r\n")
+    return o
+}
+
+// No byte that could end the command or the path early.
+function GoodAddress(string_view a) -> bool {
+    for (unsigned long i = 0; i < a.length; i++) {
+        unsigned char c = a[i]
+        if (c == 13 || c == 10 || c == 60 || c == 62 || c == 0) {
+            return false
+        }
+    }
+    return true
+}

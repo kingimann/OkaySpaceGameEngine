@@ -1,0 +1,155 @@
+module config_layers
+import okay.config
+import okay.fs
+import okay.os
+
+// okay.config: defaults, then a TOML file, an INI text, a JSON text, environment variables (set here with os.SetEnv)
+// and the command line, each later layer overriding the earlier ones; typed getters with defaults; Require... errors
+// that name the key and where it was looked for. Every expected value follows from the layer order by hand.
+
+function Show(ref config.Config c, string_view key) {
+    print($"{key} = [{c.Get(key, "-").AsStr()}] from [{c.Source(key)}]")
+}
+
+function main() {
+    var c = config.Config()
+    c.SetDefault("server.port", FromLong(80))
+    c.SetDefault("server.host", FromText("localhost"))
+    c.SetDefault("debug", FromBool(false))
+    c.SetDefault("ratio", FromDouble(0.25))
+
+    string dir = string()
+    os.Env("OKAY_TEST_DIR", ref dir)
+    string_view path = "app.toml"
+    try {
+        try os.SetCurrentDir(dir.AsStr())  // the files are named relative to the test's own folder
+        try fs.WriteAll(path, "title = \"Okay\"\n[server]\nport = 8080\ntags = [\"a\", \"b\", 3]\n[server.limits]\nusers = 5\n")
+    } catch (os.IoError e) {
+        print($"unexpected: {os.ErrorText(e)}")
+    }
+    try {
+        try c.AddFile(path)
+        try c.AddFile("local.toml", true)
+        try c.AddIni("top = yes\n[server]\nhost = example.org\n[log]\nlevel = warn\n", "site.ini")
+        try c.AddJson("{\"ratio\": 1.5, \"names\": \"x, y ,z\", \"empty\": {}}", "extra.json")
+    } catch (config.ConfigError e) {
+        print($"unexpected: {config.Describe(e).AsStr()}")
+    }
+
+    try {
+        try os.SetEnv("CFGTEST_SERVER_PORT", "9090")
+        try os.SetEnv("CFGTEST_LOG__FILE", "/tmp/a.log")
+        try os.SetEnv("CFGTEST_DEBUG", "On")
+        try os.SetEnv("CFGTEST_", "ignored")
+        try os.SetEnv("CFGTEST_A__", "kept as a_")
+        try os.SetEnv("CFGTEST_BAD_", "skipped")
+        try os.SetEnv("cfgtest_server_host", "skipped: the prefix's case differs")
+    } catch (os.IoError e) {
+        print($"unexpected: {os.ErrorText(e)}")
+    }
+    c.AddEnvironment("CFGTEST_")
+
+    List<string> args = List<string>()
+    args.Push(string("--server.host=cli.example"))
+    args.Push(string("--verbose"))
+    args.Push(string("input.txt"))
+    args.Push(string("--=x"))
+    args.Push(string("--"))
+    args.Push(string("--server.port=1"))
+    List<string> rest = c.AddArguments(args)
+    print($"rest: {rest.Join(" | ")}")
+
+    print($"keys: {c.Keys().Join(" ")}")
+    Show(ref c, "server.port")
+    Show(ref c, "server.host")
+    Show(ref c, "debug")
+    Show(ref c, "ratio")
+    Show(ref c, "title")
+    Show(ref c, "server.limits.users")
+    Show(ref c, "server.tags")
+    Show(ref c, "top")
+    Show(ref c, "log.level")
+    Show(ref c, "log_file")
+    Show(ref c, "log.file")
+    Show(ref c, "a_")
+    Show(ref c, "empty")
+    Show(ref c, "nothing")
+
+    print($"port {c.GetLong("server.port", -1)} users {c.GetLong("server.limits.users")} ratio {c.GetDouble("ratio")} debug {c.GetBool("debug")} top {c.GetBool("top")}")
+    print($"wrong kinds give the default: {c.GetLong("server.host", -1)} {c.GetDouble("server.host", -2.5)} {c.GetBool("title", true)} {c.GetLong("missing", 7)}")
+    print($"port as double {c.GetDouble("server.port")}, ratio as long {c.GetLong("ratio", -1)}, users as text {c.Get("server.limits.users").AsStr()}")
+    print($"tags: {c.GetList("server.tags").Join("/")} ({c.GetList("server.tags").Length()}), names: {c.GetList("names").Join("/")}, host as list: {c.GetList("server.host").Join("/")}, missing: {c.GetList("missing").Length()}")
+
+    try {
+        print($"require port {try c.RequireLong("server.port")}")
+        print($"require ratio {try c.RequireDouble("ratio")}")
+        print($"require debug {try c.RequireBool("debug")}")
+        print($"require host {(try c.Require("server.host")).AsStr()}")
+        print($"require tags {(try c.RequireList("server.tags")).Join(",")}")
+    } catch (config.ConfigError e) {
+        print($"unexpected: {config.Describe(e).AsStr()}")
+    }
+    try {
+        long n = try c.RequireLong("server.timeout")
+        print(n)
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        long n = try c.RequireLong("server.host")
+        print(n)
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        bool b = try c.RequireBool("title")
+        print(b)
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        string t = try c.Require("empty")
+        print(t)
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+
+    var bad = config.Config()
+    try {
+        try bad.AddToml("a = 1\na = 2\n", "bad.toml")
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        try bad.AddIni("[broken\n", "bad.ini")
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        try bad.AddJson("[1, 2]", "list.json")
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        try bad.AddJson("{\"a\": }", "broken.json")
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        try bad.AddFile("settings.yaml")
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        try bad.AddFile("gone.ini")
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    var empty = config.Config()
+    try {
+        string t = try empty.Require("x")
+        print(t)
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+}

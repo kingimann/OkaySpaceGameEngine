@@ -1,13 +1,13 @@
-// The engine's audio maths, written in OkayScript: ports of the C++ WAV decoder (okay::wav::DecodeWav, ToS16), the
-// spatial effects (RoomReverb, DopplerRatio, DistanceLowPassHz, OcclusionAttenuation) and the mixer's arithmetic
-// (distance fade, pan, voice mixing at another rate, low-pass). The ports are okayscript/engine/audio/wav.okay,
-// spatial_fx.okay and mixer_math.okay in the source tree; the release puts copies beside this file
-// (scripts/build-windows-dist.sh).
+// The engine's audio maths, written in OkayScript: the WAV decoder (okay::wav::DecodeWav, ToS16), which is the
+// standard library's okay.audio (moved there from the engine port), and ports of the spatial effects (RoomReverb,
+// DopplerRatio, DistanceLowPassHz, OcclusionAttenuation) and the mixer's arithmetic (distance fade, pan, voice mixing at
+// another rate, low-pass): okayscript/engine/audio/spatial_fx.okay and mixer_math.okay in the source tree; the release
+// puts copies of those two beside this file (scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay   (it prints audio_demo.out)
 // The engine itself still uses its C++ copies; tests/okayscript_compare/interop/wav_compare.cpp,
 // spatial_fx_compare.cpp and mixer_math_compare.cpp check that both give the same answers on many thousands of cases.
 // Our own code.
-import wav
+import okay.audio as wav
 import spatial_fx as fx
 import mixer_math as mm
 
@@ -43,7 +43,7 @@ for k in 0..8 { Put16(ref file, (wave[k] & 65535) as unsigned int) }
 
 unsigned char[60] bytes
 for (unsigned long i = 0; i < 60; i++) { bytes[i] = file[i] }
-var sound = wav.NewAudio()
+var sound = wav.EmptyWavAudio()
 int code = wav.DecodeWav(bytes, wav.DefaultLimits(), ref sound)
 print($"WAV: result {code} (0 is success), {sound.channels} channel, {sound.sampleRate} Hz, {sound.bitsPerSample} bit, {sound.samples.Length()} samples")
 float[8] decoded

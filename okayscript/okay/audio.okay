@@ -1,21 +1,25 @@
-module wav
+module okay.audio
 import okay.math
+import okay.binary
 
-// The engine's WAV decoder (engine/src/Audio/WavDecoder.cpp, engine/include/okay/Audio/WavDecoder.hpp: DecodeWav with its
-// chunk walk, format checks and per-encoding decode, ToS16, and the IMA tables) in OkayScript, a comparative port
-// (docs/scripting/okayscript_systems_design.md, "Audio port"; docs/status/okayscript_migration.md, "Audio"). The C++ stays
-// the engine's code; nothing in the engine calls this yet. WavStream (the same decode fed from a byte source a window
-// at a time) is not ported.
+// okay.audio: sounds in memory (a Sound: rate, channels, interleaved float samples), WAV files read and written, and the
+// everyday changes (sample formats, mono and stereo, mixing with gain and clipping, resampling, gain, fades,
+// normalising). Our own code.
 //
-// Written from our own C++ (the same steps, the same integer and float arithmetic, the same messages) and the public
-// format documents it was written from: the RIFF/WAVE container and the "fmt " layouts (WAVEFORMAT, WAVEFORMATEX,
-// WAVEFORMATEXTENSIBLE and its sub-format GUID), ITU-T G.711 (A-law and mu-law), and the Microsoft ADPCM and IMA/DVI
-// ADPCM block layouts with the IMA step table. No other decoder was read. Our own code.
+// The WAV reader is the engine's (engine/src/Audio/WavDecoder.cpp: DecodeWav with its chunk walk, format checks and
+// per-encoding decode, ToS16, the IMA tables), moved here from the engine port okayscript/engine/audio/wav.okay so the
+// library and the engine have one copy; the engine keeps only its C interface (okayscript/engine/audio/wav_c.okay),
+// and tests/okayscript_compare/interop/wav_compare.cpp still checks it against the C++ on made-up files of every
+// encoding, damaged and cut ones too. It was written from our own C++ and the public format documents that was
+// written from: the RIFF/WAVE container and the "fmt " layouts (WAVEFORMAT, WAVEFORMATEX, WAVEFORMATEXTENSIBLE and its
+// sub-format GUID) of Microsoft's multimedia programming documents, ITU-T G.711 (A-law and mu-law), and the Microsoft
+// ADPCM and IMA/DVI ADPCM block layouts with the IMA step table. It reads PCM 1 to 32 bit (also in
+// WAVE_FORMAT_EXTENSIBLE), IEEE float 32 and 64 bit, A-law, mu-law, Microsoft ADPCM and IMA ADPCM, up to
+// Limits.maxChannels channels. Its errors and warnings are numbers; Message gives each one's text (the C++'s text).
 //
-// Reads PCM 1 to 32 bit (also in WAVE_FORMAT_EXTENSIBLE), IEEE float 32 and 64 bit, A-law, mu-law, Microsoft ADPCM and
-// IMA ADPCM, up to Limits.maxChannels channels. Errors and warnings are numbers here (the C++ keeps strings); Message
-// gives each one's text, the same text as the C++. tests/okayscript_compare/interop/wav_compare.cpp checks it against
-// the C++ on made-up files of every encoding, damaged and cut ones too. Its C interface is wav_c.okay beside it.
+// The rest (Sound and what works on it, the WAV writer) is written from the same RIFF/WAVE layout and plain
+// arithmetic: linear interpolation, and cubic convolution with a = -1/2 (R. G. Keys, "Cubic convolution interpolation
+// for digital image processing", IEEE Trans. ASSP 29(6), 1981), which keeps constants and straight lines exact.
 
 // ---- encodings (okay::wav::Encoding)
 public const int PCM = 0
@@ -118,7 +122,7 @@ public struct WavAudio {
     public List<int> warnings  // W_ codes, in the order the C++ adds its strings
 }
 
-public function NewAudio() -> WavAudio {
+public function EmptyWavAudio() -> WavAudio {
     return WavAudio { sampleRate = 0, channels = 0, encoding = PCM, bitsPerSample = 0, samples = List<float>(),
                       warnings = List<int>() }
 }
@@ -217,7 +221,7 @@ struct Layout {
     internal unsigned long frames        // frames in the whole data chunk
 }
 
-function NewLayout() -> Layout {
+function EmptyLayout() -> Layout {
     int[256] zeros
     for (int i = 0; i < 256; i++) { zeros[i] = 0 }
     Fmt f = Fmt { tag = 0, channels = 0, rate = 0, blockAlign = 0, bits = 0, haveCoef = false, numCoef = 0,
@@ -516,26 +520,33 @@ function DecodeAdpcmBlock(Layout lay, unsigned char[] d, unsigned long at, unsig
 // Decodes a whole in-memory WAV file into `out` (reset first). OK, or the error code; never reads outside `d`, never
 // allocates more than the limits allow.
 public function DecodeWav(unsigned char[] d, Limits L, ref WavAudio out) -> int {
-    out = NewAudio()
+    out = EmptyWavAudio()
+    return DecodeParts(d, L, ref out.sampleRate, ref out.channels, ref out.encoding, ref out.bitsPerSample,
+                       ref out.samples, ref out.warnings)
+}
+
+// DecodeWav's work, each result in its own place (ReadWav decodes straight into a Sound's samples this way).
+function DecodeParts(unsigned char[] d, Limits L, ref int sampleRate, ref int channels, ref int encoding,
+                     ref int bitsPerSample, ref List<float> samples, ref List<int> warnings) -> int {
     unsigned long size = d.length
     if (size < 12) { return E_NOT_WAVE }
     if (size > L.maxInputBytes) { return E_TOO_BIG }
-    Layout lay = NewLayout()
-    int r = ReadLayout(d, L, ref lay, ref out.warnings)
+    Layout lay = EmptyLayout()
+    int r = ReadLayout(d, L, ref lay, ref warnings)
     if (r != OK) { return r }
-    r = CheckFormat(ref lay, L, ref out.warnings)
+    r = CheckFormat(ref lay, L, ref warnings)
     if (r != OK) { return r }
-    out.sampleRate = lay.f.rate as int
-    out.channels = lay.f.channels
-    out.encoding = lay.enc
-    out.bitsPerSample = lay.bits
+    sampleRate = lay.f.rate as int
+    channels = lay.f.channels
+    encoding = lay.enc
+    bitsPerSample = lay.bits
     // The output size checked against the budget BEFORE allocating.
     if (lay.frames > L.maxOutputSamples / lay.ch) { return E_OUTPUT_BUDGET }
     unsigned long total = lay.frames * lay.ch
-    out.samples.Reserve(total)
-    for (unsigned long i = 0; i < total; i++) { out.samples.Push(0.0) }
+    samples.Reserve(total)
+    for (unsigned long i = 0; i < total; i++) { samples.Push(0.0) }
     if (!Adpcm(lay)) {
-        DecodeFlatFrames(lay, d, lay.dataOff, lay.frames, ref out.samples)
+        DecodeFlatFrames(lay, d, lay.dataOff, lay.frames, ref samples)
         return OK
     }
     unsigned long outFrame = 0
@@ -544,21 +555,12 @@ public function DecodeWav(unsigned char[] d, Limits L, ref WavAudio out) -> int 
         unsigned long got = 0
         int clamped = 0
         r = DecodeAdpcmBlock(lay, d, lay.dataOff + blk * (lay.f.blockAlign as unsigned long), BlockLen(lay, blk),
-                             ref out.samples, outFrame * lay.ch, ref got, ref clamped)
+                             ref samples, outFrame * lay.ch, ref got, ref clamped)
         if (r != OK) { return r }
-        for (int i = 0; i < clamped; i++) { out.warnings.Push(W_IMA_CLAMP) }
+        for (int i = 0; i < clamped; i++) { warnings.Push(W_IMA_CLAMP) }
         outFrame += got
     }
     return OK
-}
-
-// std::nearbyint in the default rounding mode: the nearest whole number, halves to the even one.
-function RoundHalfEven(float v) -> float {
-    float f = math.Floor(v)
-    float rest = v - f   // exact: f and v are within one unit of each other
-    if (rest > 0.5) { return f + 1.0 }
-    if (rest == 0.5 && math.Fmod(f, 2.0) != 0.0) { return f + 1.0 }
-    return f
 }
 
 // Interleaved signed 16-bit samples (the launcher's playback format): rounds to the nearest (halves to even) and
@@ -567,7 +569,370 @@ function RoundHalfEven(float v) -> float {
 public function ToS16(float[] samples, short[] out) {
     for (unsigned long i = 0; i < samples.length && i < out.length; i++) {
         float v = samples[i] * 32768.0
-        float r = RoundHalfEven(v)
+        float r = math.RoundEven(v)   // std::nearbyint in the default rounding mode: halves to the even one
         out[i] = if (r <= -32768.0) -32768 as short else if (r >= 32767.0) 32767 as short else r as short
     }
+}
+
+// ======== Sound: the library's sample buffer
+
+// A sound in memory: `channels` samples a frame, interleaved (frame 0's channels, then frame 1's...), each in -1 .. 1
+// for full scale (a float can go past that; WriteWav and Clip clamp). The channel order is the file's (WAVE: front
+// left, front right, then the rest).
+public struct Sound {
+    public int sampleRate
+    public int channels
+    public List<float> samples
+
+    // Frames (samples per channel).
+    public function Frames(this) -> unsigned long {
+        if (channels < 1) { return 0 }
+        return samples.Length() / (channels as unsigned long)
+    }
+    // Length in seconds.
+    public function Seconds(this) -> double {
+        if (sampleRate < 1) { return 0.0 }
+        return (Frames() as double) / (sampleRate as double)
+    }
+    // A copy with its own samples.
+    public function Copy(this) -> Sound {
+        return Sound { sampleRate = sampleRate, channels = channels, samples = samples.Copy() }
+    }
+    // Sample of channel `c` in frame `f`.
+    public function At(this, unsigned long f, int c) -> float {
+        return samples.Get(f * (channels as unsigned long) + (c as unsigned long))
+    }
+}
+
+// `frames` frames of silence.
+public function Silence(int sampleRate, int channels, unsigned long frames) -> Sound {
+    if (channels < 1) { panic("audio.Silence: channels must be at least 1") }
+    return Sound { sampleRate = sampleRate, channels = channels,
+                   samples = ListOf(frames * (channels as unsigned long), 0.0 as float) }
+}
+
+// What ReadWav throws: the reader's error code (one of the E_ constants) and its text.
+public enum AudioError {
+    Invalid(int code, string_view reason)
+}
+
+// "reason (code N)".
+public function Describe(AudioError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(code, reason) => out.Append($"{reason} (code {code})")
+    }
+    return out
+}
+
+// A WAV file's bytes to a Sound, with the default limits. Warnings (a data chunk cut short, half a frame at the end)
+// are not errors: what could be read is kept.
+public function ReadWav(string_view bytes) -> Sound throws AudioError {
+    Sound s = Silence(1, 1, 0)
+    int encoding = 0
+    int bits = 0
+    List<int> warnings = List<int>()
+    int r = OK
+    unsafe {
+        r = DecodeParts(bytes.Data()[0..bytes.length], DefaultLimits(), ref s.sampleRate, ref s.channels,
+                        ref encoding, ref bits, ref s.samples, ref warnings)  // only read
+    }
+    if (r != OK) { throw AudioError.Invalid(r, Message(r)) }
+    return s
+}
+
+// The sample formats WriteWav writes: unsigned 8-bit, signed 16, 24 and 32-bit PCM, and IEEE float 32.
+public enum SampleFormat { Pcm8, Pcm16, Pcm24, Pcm32, Float32 }
+
+public function FormatBits(SampleFormat f) -> int {
+    switch (f) {
+        case SampleFormat.Pcm8: return 8
+        case SampleFormat.Pcm16: return 16
+        case SampleFormat.Pcm24: return 24
+        case SampleFormat.Pcm32: return 32
+        case SampleFormat.Float32: return 32
+    }
+    return 16
+}
+
+// A sample in -1 .. 1 as a signed whole number of `bits` bits: clamped, times 2^(bits-1), rounded to the nearest
+// (halves to even), at most 2^(bits-1) - 1. The inverse of the reader's scaling, so a read file writes back the same.
+public function ToInteger(float v, int bits) -> long {
+    double scale = ((1 as long) << (bits - 1)) as double
+    double x = (v as double) * scale
+    if (!(x > -scale)) { return -((1 as long) << (bits - 1)) }   // NaN too
+    if (x >= scale - 1.0) { return ((1 as long) << (bits - 1)) - 1 }
+    return math.RoundEven(x) as long
+}
+
+function PutTag(ref string out, string_view t) { out.Append(t) }
+
+// The sound as a WAV file: RIFF, a "fmt " chunk (WAVEFORMAT for PCM, 16 bytes; WAVEFORMATEX with cbSize 0 for float,
+// 18 bytes, and a "fact" chunk with the frame count, as the multimedia documents ask of every non-PCM file) and the
+// data chunk. PCM samples are clamped to -1 .. 1 and rounded (ToInteger; 8-bit is unsigned, 128 the middle); float
+// samples are written as they are. Not WAVE_FORMAT_EXTENSIBLE (so no channel mask is stated).
+public function WriteWav(Sound s, SampleFormat format = SampleFormat.Pcm16) -> string {
+    if (s.channels < 1 || s.channels > 65535) { panic("audio.WriteWav: channels must be 1 to 65535") }
+    int bits = FormatBits(format)
+    bool isFloat = format == SampleFormat.Float32
+    unsigned long bytesPer = (bits / 8) as unsigned long
+    unsigned long frames = s.Frames()
+    unsigned long n = frames * (s.channels as unsigned long)
+    unsigned long dataLen = n * bytesPer
+    unsigned long fmtLen = if (isFloat) 18 else 16
+    unsigned long riffLen = 4 + 8 + fmtLen + (if (isFloat) 12 else 0) + 8 + dataLen + (dataLen & 1)
+    if (riffLen > 0xFFFFFFFF) { panic("audio.WriteWav: the sound is too long for a WAV file (4 GB)") }
+    string out = string("")
+    out.Reserve(riffLen + 8)
+    PutTag(ref out, "RIFF")
+    binary.PutLittle(ref out, riffLen, 4)
+    PutTag(ref out, "WAVE")
+    PutTag(ref out, "fmt ")
+    binary.PutLittle(ref out, fmtLen, 4)
+    binary.PutLittle(ref out, if (isFloat) 3 else 1, 2)
+    binary.PutLittle(ref out, s.channels as unsigned long, 2)
+    binary.PutLittle(ref out, s.sampleRate as unsigned long, 4)
+    binary.PutLittle(ref out, (s.sampleRate as unsigned long) * bytesPer * (s.channels as unsigned long), 4)
+    binary.PutLittle(ref out, bytesPer * (s.channels as unsigned long), 2)
+    binary.PutLittle(ref out, bits as unsigned long, 2)
+    if (isFloat) {
+        binary.PutLittle(ref out, 0, 2)
+        PutTag(ref out, "fact")
+        binary.PutLittle(ref out, 4, 4)
+        binary.PutLittle(ref out, frames, 4)
+    }
+    PutTag(ref out, "data")
+    binary.PutLittle(ref out, dataLen, 4)
+    for (unsigned long i = 0; i < n; i++) {
+        float v = s.samples.Get(i)
+        if (isFloat) {
+            binary.PutLittle(ref out, math.Bits(v) as unsigned long, 4)
+        } else if (bits == 8) {
+            out.PushByte((ToInteger(v, 8) + 128) as unsigned char)
+        } else {
+            binary.PutLittle(ref out, ToInteger(v, bits) as unsigned long, bytesPer)
+        }
+    }
+    if ((dataLen & 1) != 0) { out.PushByte(0) }   // chunks are padded to an even length
+    return out
+}
+
+// Signed 16-bit samples (interleaved) as a Sound: each divided by 32768.
+public function FromS16(short[] samples, int sampleRate, int channels) -> Sound {
+    Sound s = Silence(sampleRate, channels, 0)
+    s.samples.Reserve(samples.length)
+    foreach (v in samples) { s.samples.Push((v as float) / 32768.0) }
+    return s
+}
+
+// The sound as signed 16-bit samples (ToS16's rounding and clamping).
+public function ToS16List(Sound s) -> List<short> {
+    List<short> out = ListOf(s.samples.Length(), 0 as short)
+    ToS16(s.samples.Items(), out.Items())
+    return out
+}
+
+// ---- channels
+
+// One channel: each frame's channels averaged.
+public function ToMono(Sound s) -> Sound {
+    unsigned long ch = s.channels as unsigned long
+    unsigned long frames = s.Frames()
+    Sound out = Silence(s.sampleRate, 1, frames)
+    for (unsigned long f = 0; f < frames; f++) {
+        float sum = 0.0
+        for (unsigned long c = 0; c < ch; c++) { sum += s.samples.Get(f * ch + c) }
+        out.samples[f] = sum / (ch as float)
+    }
+    return out
+}
+
+// Two channels: a mono sound's one channel on both sides; a stereo sound as it is; from more channels the first two
+// (front left and front right in the WAVE order) are kept.
+public function ToStereo(Sound s) -> Sound {
+    unsigned long ch = s.channels as unsigned long
+    unsigned long frames = s.Frames()
+    Sound out = Silence(s.sampleRate, 2, frames)
+    for (unsigned long f = 0; f < frames; f++) {
+        float l = s.samples.Get(f * ch)
+        float r = if (ch >= 2) s.samples.Get(f * ch + 1) else l
+        out.samples[2 * f] = l
+        out.samples[2 * f + 1] = r
+    }
+    return out
+}
+
+// ---- level
+
+// Every sample times `gain`.
+public function Gain(ref Sound s, float gain) {
+    for (unsigned long i = 0; i < s.samples.Length(); i++) { s.samples[i] = s.samples[i] * gain }
+}
+
+// Every sample clamped to -1 .. 1 (NaN becomes 0). Returns how many samples were changed.
+public function Clip(ref Sound s) -> unsigned long {
+    unsigned long changed = 0
+    for (unsigned long i = 0; i < s.samples.Length(); i++) {
+        float v = s.samples[i]
+        if (v > 1.0) {
+            s.samples[i] = 1.0
+            changed++
+        } else if (v < -1.0) {
+            s.samples[i] = -1.0
+            changed++
+        } else if (!(v == v)) {
+            s.samples[i] = 0.0
+            changed++
+        }
+    }
+    return changed
+}
+
+// The largest |sample| (0 for silence).
+public function Peak(Sound s) -> float {
+    float p = 0.0
+    foreach (v in s.samples.Items()) {
+        float a = math.Abs(v)
+        if (a > p) { p = a }
+    }
+    return p
+}
+
+// Scales the sound so its peak is `target` (1 by default). Silence is left as it is. Returns the gain used.
+public function Normalize(ref Sound s, float target = 1.0) -> float {
+    float p = Peak(s)
+    if (!(p > 0.0)) { return 1.0 }
+    float g = target / p
+    Gain(ref s, g)
+    return g
+}
+
+// A straight fade from silence over the first `frames` frames: frame f is scaled by f / frames.
+public function FadeIn(ref Sound s, unsigned long frames) {
+    unsigned long ch = s.channels as unsigned long
+    unsigned long n = math.Min(frames, s.Frames())
+    for (unsigned long f = 0; f < n; f++) {
+        float g = ((f as double) / (frames as double)) as float
+        for (unsigned long c = 0; c < ch; c++) { s.samples[f * ch + c] = s.samples[f * ch + c] * g }
+    }
+}
+
+// A straight fade to silence over the last `frames` frames: the k-th last frame (k from 1) is scaled by
+// (k - 1) / frames, so the last frame is silent.
+public function FadeOut(ref Sound s, unsigned long frames) {
+    unsigned long ch = s.channels as unsigned long
+    unsigned long total = s.Frames()
+    unsigned long n = math.Min(frames, total)
+    for (unsigned long k = 1; k <= n; k++) {
+        unsigned long f = total - k
+        float g = (((k - 1) as double) / (frames as double)) as float
+        for (unsigned long c = 0; c < ch; c++) { s.samples[f * ch + c] = s.samples[f * ch + c] * g }
+    }
+}
+
+// Frames for a length in seconds at this sound's rate (rounded down).
+public function FramesFor(Sound s, double seconds) -> unsigned long {
+    if (!(seconds > 0.0)) { return 0 }
+    return (seconds * (s.sampleRate as double)) as unsigned long
+}
+
+// ---- mixing
+
+// Adds `src` times `gain` into `dst` from frame `at`, making `dst` longer when `src` goes past its end. False (and
+// nothing changed) when the two differ in rate or channels. No clipping: call Clip after the last one.
+public function MixInto(ref Sound dst, Sound src, float gain = 1.0, unsigned long at = 0) -> bool {
+    if (dst.sampleRate != src.sampleRate || dst.channels != src.channels) { return false }
+    unsigned long ch = dst.channels as unsigned long
+    unsigned long first = at * ch
+    unsigned long need = first + src.samples.Length()
+    if (need > dst.samples.Length()) { dst.samples.Resize(need, 0.0 as float) }
+    for (unsigned long i = 0; i < src.samples.Length(); i++) {
+        dst.samples[first + i] = dst.samples[first + i] + src.samples.Get(i) * gain
+    }
+    return true
+}
+
+// The sounds added together, each times its gain (`gains` may be shorter: the rest are 1), as long as the longest,
+// then clipped to -1 .. 1. False when they differ in rate or channels (or there are none).
+public function Mix(List<Sound> sounds, float[] gains, ref Sound out) -> bool {
+    if (sounds.Length() == 0) { return false }
+    int rate = sounds.Get(0).sampleRate
+    int channels = sounds.Get(0).channels
+    out = Silence(rate, channels, 0)
+    for (unsigned long k = 0; k < sounds.Length(); k++) {
+        float g = if (k < gains.length) gains[k] else 1.0
+        if (!MixInto(ref out, sounds.Get(k), g, 0)) {
+            out = Silence(rate, channels, 0)
+            return false
+        }
+    }
+    Clip(ref out)
+    return true
+}
+
+// ---- resampling
+
+// The sample of channel `c` at a fractional frame position `pos`, linearly interpolated between the two frames
+// around it, from interleaved samples with `channels` a frame and `frames` frames (at least 1). Past the last frame the
+// last frame's value. The engine's mixer (okayscript/engine/audio/mixer_math.okay, FrameAt) uses this one.
+public function SampleAt(float[] s, int channels, unsigned long frames, double pos, int c) -> float {
+    unsigned long ch = channels as unsigned long
+    unsigned long cc = c as unsigned long
+    unsigned long i = pos as unsigned long
+    unsigned long ia = if (i < frames) i else frames - 1
+    unsigned long ib = if (i + 1 < frames) i + 1 else ia
+    float t = if (i + 1 >= frames) 0.0 else (pos - (i as double)) as float
+    return s[ch * ia + cc] + (s[ch * ib + cc] - s[ch * ia + cc]) * t
+}
+
+// The cubic convolution weight of Keys (1981) with a = -1/2 at distance x.
+function CubicWeight(double x) -> double {
+    double ax = if (x < 0.0) -x else x
+    if (ax < 1.0) { return (1.5 * ax - 2.5) * ax * ax + 1.0 }
+    if (ax < 2.0) { return ((-0.5 * ax + 2.5) * ax - 4.0) * ax + 2.0 }
+    return 0.0
+}
+
+// How Resample works out the samples between the input's.
+public enum Interpolation { Linear, Cubic }
+
+// The sound at another sample rate. Output frame k is at input position k * from / to; there are
+// frames * to / from of them (rounded down, at least 1 when the input has any). Linear: SampleAt. Cubic: Keys's cubic
+// convolution over four frames (the edge frames repeated past the ends). Both keep a constant constant; linear keeps a
+// straight line straight between the first and last frame, cubic everywhere inside. Neither filters out what is above
+// the new rate's half: lowering the rate a lot can alias (a low-pass first avoids that).
+public function Resample(Sound s, int rate, Interpolation how = Interpolation.Linear) -> Sound {
+    if (rate < 1 || s.sampleRate < 1) { panic("audio.Resample: rates must be at least 1") }
+    unsigned long frames = s.Frames()
+    unsigned long ch = s.channels as unsigned long
+    Sound out = Silence(rate, s.channels, 0)
+    if (frames == 0) { return out }
+    unsigned long outFrames = frames * (rate as unsigned long) / (s.sampleRate as unsigned long)
+    if (outFrames == 0) { outFrames = 1 }
+    out.samples.Resize(outFrames * ch, 0.0 as float)
+    float[] src = s.samples.Items()
+    double step = (s.sampleRate as double) / (rate as double)
+    for (unsigned long k = 0; k < outFrames; k++) {
+        double pos = (k as double) * step
+        if (how == Interpolation.Linear) {
+            for (unsigned long c = 0; c < ch; c++) {
+                out.samples[k * ch + c] = SampleAt(src, s.channels, frames, pos, c as int)
+            }
+        } else {
+            double base = math.Floor(pos)
+            double t = pos - base
+            long i0 = base as long
+            for (unsigned long c = 0; c < ch; c++) {
+                double acc = 0.0
+                for (long j = -1; j <= 2; j++) {
+                    long idx = i0 + j
+                    if (idx < 0) { idx = 0 }
+                    if (idx >= (frames as long)) { idx = (frames as long) - 1 }
+                    acc += (src[(idx as unsigned long) * ch + c] as double) * CubicWeight(t - (j as double))
+                }
+                out.samples[k * ch + c] = acc as float
+            }
+        }
+    }
+    return out
 }

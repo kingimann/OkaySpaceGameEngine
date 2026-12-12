@@ -1,0 +1,127 @@
+module image_png
+import okay.image
+import okay.compress
+import okay.checksum
+import okay.random
+
+// PNG files in okay.image (ISO/IEC 15948 / W3C PNG second edition): files built here chunk by chunk from the
+// specification's layout (length, type, data, CRC-32 of type and data; IHDR's 13 bytes; the filtered rows in zlib),
+// read back; the expected pixels are worked out by hand. Adam7 on a 2x2 image (section 8.2): pass 1 holds (0,0), pass 6
+// (1,0), pass 7 the row y = 1; passes 2 to 5 are empty. A 2-bit palette row 00 01 10 11 then 00 = indexes 0 1 2 3 0.
+// Round trips of every channel count; damaged files refused.
+
+function Hex(string_view h) -> string {
+    string out = string()
+    if (!HexDecode(h, ref out)) { panic("bad hex in the test") }
+    return out
+}
+
+function Chunk(ref string out, string_view type, string_view dataHex) {
+    string data = Hex(dataHex)
+    unsigned long n = data.Length()
+    out.PushByte(((n >> 24) & 255) as unsigned char)
+    out.PushByte(((n >> 16) & 255) as unsigned char)
+    out.PushByte(((n >> 8) & 255) as unsigned char)
+    out.PushByte((n & 255) as unsigned char)
+    string body = string(type)
+    body.Append(data.AsStr())
+    out.Append(body.AsStr())
+    unsigned int crc = checksum.Crc32Str(body.AsStr())
+    out.PushByte(((crc >> 24) & 255) as unsigned char)
+    out.PushByte(((crc >> 16) & 255) as unsigned char)
+    out.PushByte(((crc >> 8) & 255) as unsigned char)
+    out.PushByte((crc & 255) as unsigned char)
+}
+
+// A PNG of IHDR (`ihdrHex`), the optional chunks, IDAT with `rawHex` stored in zlib, and IEND.
+function Png(string_view ihdrHex, string_view extra, string_view rawHex) -> string {
+    string out = Hex("89504e470d0a1a0a")
+    Chunk(ref out, "IHDR", ihdrHex)
+    if (extra.length > 0) {
+        // "TYPE:hex;TYPE:hex"
+        foreach (part in extra.Split(";")) {
+            Chunk(ref out, part[0..4], part[5..])
+        }
+    }
+    string z = compress.CompressZlib(Hex(rawHex).AsStr(), compress.STORED)
+    Chunk(ref out, "IDAT", HexEncode(z.AsStr()).AsStr())
+    Chunk(ref out, "IEND", "")
+    return out
+}
+
+function Show(string_view label, string_view png) {
+    try {
+        var img = try image.ReadPng(png)
+        string px = string()
+        for y in 0..img.height {
+            for x in 0..img.width {
+                image.Color c = img.Get(x, y)
+                px.Append($" {c.r},{c.g},{c.b},{c.a}")
+            }
+        }
+        print($"{label}: {img.width}x{img.height} ch {img.channels}:{px}")
+    } catch (image.ImageError e) {
+        print($"{label}: {image.Describe(e)}")
+    }
+}
+
+function main() {
+    // 2x1 grey 8-bit, filter 0: pixels 0 and 255
+    Show("grey8", Png("00000002000000010800000000", "", "0000ff").AsStr())
+    // 2x1 grey 8-bit, Sub filter: 10 then +20 = 30
+    Show("sub", Png("00000002000000010800000000", "", "010a14").AsStr())
+    // 5x1 palette 2-bit with tRNS for the first two colours
+    Show("palette", Png("00000005000000010203000000", "PLTE:ff000000ff000000ff808080;tRNS:0080", "001b00").AsStr())
+    // 2x1 RGB 16-bit with a tRNS key equal to the first pixel
+    Show("rgb16", Png("00000002000000011002000000", "tRNS:123400000000", "00123400000000ffff80000000").AsStr())
+    // 3x1 grey 4-bit: 0, 15, 5 -> 0, 255, 85
+    Show("grey4", Png("00000003000000010400000000", "", "000f50").AsStr())
+    // 2x2 grey+alpha 8-bit, Up filter on the second row
+    Show("up", Png("00000002000000020804000000", "", "000a140b150201010101").AsStr())
+    // Adam7, 2x2 grey 8-bit: pass 1 (0,0)=10, pass 6 (1,0)=20, pass 7 row 1 = 30 40
+    Show("adam7", Png("00000002000000020800000001", "", "000a0014001e28").AsStr())
+    // a chunk this reader does not know, ancillary (lower-case first letter): passed over
+    Show("ancillary", Png("00000001000000010800000000", "tEXt:6100", "0042").AsStr())
+    // refused
+    Show("signature", "\u{89}PNG\r\n\u{1a}x")
+    string bad = Png("00000001000000010800000000", "", "0042")
+    string crc = string()
+    string cut = string()
+    for i in 0..bad.Length() {
+        unsigned char b = bad.AsStr()[i]
+        crc.PushByte(if (i == 20) 99 else b)   // byte 20 is inside IHDR's data: its CRC no longer matches
+        if (i < 40) { cut.PushByte(b) }
+    }
+    Show("crc", crc.AsStr())
+    Show("cut", cut.AsStr())
+    Show("critical", Png("00000001000000010800000000", "ABCD:00", "0042").AsStr())
+    Show("long data", Png("00000001000000010800000000", "", "004243").AsStr())
+    Show("short data", Png("00000002000000010800000000", "", "0042").AsStr())
+    Show("filter 5", Png("00000001000000010800000000", "", "0542").AsStr())
+    Show("index", Png("00000001000000010803000000", "PLTE:000000", "0001").AsStr())
+    Show("no palette", Png("00000001000000010803000000", "", "0000").AsStr())
+    Show("depth", Png("00000001000000010402000000", "", "0000").AsStr())
+    Show("size 0", Png("00000000000000010800000000", "", "00").AsStr())
+    Show("interlace 2", Png("00000001000000010800000002", "", "0000").AsStr())
+    Show("trns", Png("00000001000000010806000000", "tRNS:00", "0000000000").AsStr())
+    // round trips: every channel count, an odd size, random pixels; the file read back gives the same bytes
+    var rng = random.Rng(7)
+    int same = 0
+    for ch in 1..5 {
+        var img = image.Blank(37, 23, ch)
+        unsigned char[] px = img.pixels.Items()
+        for i in 0..px.length {
+            px[i] = if (i % 7 < 3) (i % 256) as unsigned char else rng.Below(256) as unsigned char
+        }
+        string png = image.WritePng(img)
+        try {
+            var back = try image.Read(png.AsStr())
+            if (back.channels == img.channels && back.width == 37 && back.height == 23 && back.pixels.Equals(img.pixels)) {
+                same++
+            }
+        } catch (image.ImageError e) {
+            print(image.Describe(e))
+        }
+    }
+    print($"round trips equal: {same} of 4")
+}

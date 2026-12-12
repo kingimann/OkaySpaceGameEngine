@@ -1,0 +1,883 @@
+module okay.zone
+import okay.time
+import okay.fs
+import okay.os
+import okay.arch.linux_x64 as sys
+
+// Time zones and local time (design note 120), read from the operating system's own zone files at run time: nothing
+// of a time-zone database is bundled with OkayScript (CLAUDE.md rule 19a), so the answers are those of the files the
+// machine has. A separate module from okay.time so that programs which only need UTC carry no file reading.
+//
+//   Load("Europe/Berlin")   the TZif file (RFC 8536, versions 1, 2 and 3) at <TZDIR or /usr/share/zoneinfo>/<name>
+//   Local()                 the zone of the TZ environment variable, else /etc/localtime (see Local)
+//   FromRule("EST5EDT,M3.2.0,M11.1.0")  a POSIX TZ rule (POSIX XBD 8.3, with RFC 8536 3.3.1's wider hours)
+//   FromBytes(name, bytes)  a TZif file already in memory
+//   Utc()                   UTC itself
+//
+// A Zone answers UTC -> local (ToLocal, OffsetAt: the offset, its abbreviation, whether it is daylight saving time)
+// and local -> UTC (ToUtc, Resolve: a clock time can fall in a gap when clocks jump forward, or twice when they go
+// back). Times after a file's last transition follow the POSIX rule in its footer. Windows keeps its zones in the
+// registry and has no TZif files: Load and a TZ of ":name" give NotSupported there, and only a TZ variable holding a
+// POSIX rule works (no Windows zone support, listed as missing). Leap-second files (the "right/" zones) are refused:
+// their times count leap seconds, which Unix time does not.
+//
+// Our own code, from RFC 8536 (the TZif format; its section 3.3 for the footer) and POSIX's description of the TZ
+// environment variable (XBD 8.3).
+
+// What goes wrong in loading or reading a zone.
+public enum ZoneError {
+    NotFound,                    // no zone file by that name
+    BadName,                     // not a zone name: empty, absolute, "..", or a character a zone name does not have
+    Damaged(string_view reason), // the bytes are not a valid TZif file
+    BadRule(string_view reason), // the text is not a POSIX TZ rule
+    NotSupported(string_view reason),  // Windows (no zone files), or a leap-second file
+    Unreadable(os.IoError error)       // the file is there but reading it failed
+}
+
+// A ZoneError in words.
+public function Describe(ZoneError e) -> string {
+    string out = string()
+    match (e) {
+        NotFound => out.Append("no such time zone")
+        BadName => out.Append("not a time zone name")
+        Damaged(reason) => out.Append($"damaged zone file: {reason}")
+        BadRule(reason) => out.Append($"bad TZ rule: {reason}")
+        NotSupported(reason) => out.Append($"not supported: {reason}")
+        Unreadable(error) => out.Append($"zone file not read: {os.ErrorText(error)}")
+    }
+    return out
+}
+
+// What a zone's clocks say at one moment: `seconds` east of UTC (Berlin in summer 7200, New York in winter -18000),
+// whether it is daylight saving (summer) time, and the abbreviation the zone uses ("CEST", "EST", "+03").
+public struct Offset : Equality, Copying {
+    public int seconds
+    public bool daylight
+    public string abbreviation
+
+    public constructor() {
+        seconds = 0
+        daylight = false
+        abbreviation = string("UTC")
+    }
+}
+
+// A moment as a zone's clock shows it: `clock` (the wall-clock fields; its Iso() would wrongly end in "Z") and the
+// `offset` in force.
+public struct LocalTime : Equality, Copying {
+    public time.DateTime clock
+    public Offset offset
+
+    public constructor() {
+        clock = time.DateTime()
+        offset = Offset()
+    }
+    // RFC 3339 text with the offset: "2024-07-01T14:00:00+02:00" (time.DateTime.IsoOffset's rules).
+    public function Iso(this) -> string {
+        return Utc().IsoOffset(offset.seconds)
+    }
+    // The same moment in UTC.
+    public function Utc(this) -> time.DateTime {
+        return clock.AddSeconds(0 - (offset.seconds as long))
+    }
+    // The clock by a time.DateTime.Format pattern, with two more marks: %z the offset "+0200" / "-0500" (with seconds
+    // "+005328") and %Z the abbreviation ("CEST").
+    public function Format(this, string_view pattern) -> string {
+        string p = string()
+        unsigned long i = 0
+        while (i < pattern.length) {
+            unsigned char c = pattern[i]
+            if (c == 37 && i + 1 < pattern.length) {
+                unsigned char f = pattern[i + 1]
+                i = i + 2
+                if (f == 122) {  // z
+                    time.AppendOffset(ref p, offset.seconds as long, false)
+                } else if (f == 90) {  // Z: the abbreviation, its '%' (none in a valid file) doubled
+                    string_view a = offset.abbreviation.AsStr()
+                    for (unsigned long k = 0; k < a.length; k++) {
+                        p.PushByte(a[k])
+                        if (a[k] == 37) {
+                            p.PushByte(37)
+                        }
+                    }
+                } else {
+                    p.PushByte(37)
+                    p.PushByte(f)
+                }
+                continue
+            }
+            p.PushByte(c)
+            i++
+        }
+        return clock.Format(p.AsStr())
+    }
+}
+
+// ---- POSIX TZ rules (XBD 8.3)
+
+// The day a rule's change falls on: Jn (kind 0: day 1 to 365, 29 February never counted), n (kind 1: day 0 to 365,
+// counted), or Mm.w.d (kind 2: weekday d, 0 Sunday, of week w, 1 to 5 where 5 is the last, of month m); and the
+// local time of day of the change in seconds (POSIX: 02:00:00 when not given; RFC 8536 3.3.1: -167 to 167 hours).
+struct RuleDay : Equality, Copying {
+    internal int kind = 2
+    internal int n = 0
+    internal int month = 1
+    internal int week = 1
+    internal int weekday = 0
+    internal long at = 7200
+
+    // Days from 1970-01-01 to this rule's day in `year`.
+    internal function Days(this, long year) -> long {
+        long jan1 = time.DaysFromCivil(year, 1, 1)
+        if (kind == 0) {
+            return jan1 + (n as long) - 1 + (if (time.IsLeapYear(year) && n >= 60) 1 else 0)
+        }
+        if (kind == 1) {
+            return jan1 + (n as long)
+        }
+        long first = time.DaysFromCivil(year, month, 1)
+        long firstWeekday = (time.FromDays(first).Weekday() % 7) as long  // ISO 1 Monday .. 7 Sunday to 0 Sunday
+        long day = first + ((weekday as long) - firstWeekday + 7) % 7 + ((week - 1) as long) * 7
+        if (day >= first + (time.DaysInMonth(year, month) as long)) {  // week 5 in a month with 4 of that weekday
+            day = day - 7
+        }
+        return day
+    }
+}
+
+// A whole POSIX TZ rule: standard time, and daylight saving time with the days it starts and ends (when `dst`).
+struct Rule : Equality, Copying {
+    internal Offset standard
+    internal Offset summer
+    internal bool dst
+    internal RuleDay start
+    internal RuleDay end
+
+    internal constructor() {
+        standard = Offset()
+        summer = Offset()
+        dst = false
+        start = RuleDay()
+        end = RuleDay()
+    }
+
+    // The moments (UTC seconds) daylight saving time starts and ends in `year`: the start is a time of the standard
+    // clock, the end one of the daylight clock.
+    internal function StartAt(this, long year) -> long {
+        return start.Days(year) * time.SECONDS_PER_DAY + start.at - (standard.seconds as long)
+    }
+    internal function EndAt(this, long year) -> long {
+        return end.Days(year) * time.SECONDS_PER_DAY + end.at - (summer.seconds as long)
+    }
+    // Is it daylight saving time at `u`? The latest start or end at or before `u` in the years around it decides;
+    // a start and an end at the same moment (daylight time all year, RFC 8536 3.3.1) leave it daylight time.
+    internal function DaylightAt(this, long u) -> bool {
+        long year = time.FromUnix(u + (standard.seconds as long)).year
+        bool found = false
+        long best = 0
+        bool daylight = false
+        for (long y = year - 1; y <= year + 1; y++) {
+            long s = StartAt(y)
+            long e = EndAt(y)
+            if (e <= u && (!found || e > best)) {
+                found = true
+                best = e
+                daylight = false
+            }
+            if (s <= u && (!found || s >= best)) {
+                found = true
+                best = s
+                daylight = true
+            }
+        }
+        return daylight
+    }
+    internal function At(this, long u) -> Offset {
+        if (dst && DaylightAt(u)) {
+            return summer.Copy()
+        }
+        return standard.Copy()
+    }
+}
+
+// An abbreviation at s[i]: three or more letters, or "<...>" with three or more letters, digits, '+' and '-'.
+function RuleName(string_view s, ref unsigned long i, ref string out) -> bool {
+    unsigned long from = i
+    if (i < s.length && s[i] == 60) {  // '<'
+        i++
+        from = i
+        while (i < s.length && (Letter(s[i]) || Digit(s[i]) || s[i] == 43 || s[i] == 45)) {
+            i++
+        }
+        if (i - from < 3 || i >= s.length || s[i] != 62) {  // '>'
+            return false
+        }
+        out = string(ByteRange(s, from, i))
+        i++
+        return true
+    }
+    while (i < s.length && Letter(s[i])) {
+        i++
+    }
+    if (i - from < 3) {
+        return false
+    }
+    out = string(ByteRange(s, from, i))
+    return true
+}
+
+// okay.text's ASCII classes for a byte.
+function Letter(unsigned char c) -> bool {
+    return IsLetter(c as char)
+}
+function Digit(unsigned char c) -> bool {
+    return IsDigit(c as char)
+}
+
+// A number of 1 to `most` digits at s[i] (i moves past them); -1 when there is none.
+function Number(string_view s, ref unsigned long i, unsigned long most) -> long {
+    unsigned long from = i
+    long v = 0
+    while (i < s.length && Digit(s[i]) && i - from < most) {
+        v = v * 10 + ((s[i] - 48) as long)
+        i++
+    }
+    return if (i == from) -1 else v
+}
+
+// [+-]hh[:mm[:ss]] at s[i] in seconds, hours at most `maxHours`; false when it is not one.
+function RuleClock(string_view s, ref unsigned long i, long maxHours, ref long out) -> bool {
+    long sign = 1
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+        sign = if (s[i] == 45) -1 else 1
+        i++
+    }
+    long h = Number(s, ref i, 3)
+    if (h < 0 || h > maxHours) {
+        return false
+    }
+    long m = 0
+    long sec = 0
+    if (i < s.length && s[i] == 58) {
+        i++
+        m = Number(s, ref i, 2)
+        if (m < 0 || m > 59) {
+            return false
+        }
+        if (i < s.length && s[i] == 58) {
+            i++
+            sec = Number(s, ref i, 2)
+            if (sec < 0 || sec > 59) {
+                return false
+            }
+        }
+    }
+    out = sign * (h * 3600 + m * 60 + sec)
+    return true
+}
+
+// A rule day ("J60", "59", "M3.2.0") and its optional "/time" at s[i].
+function RuleDate(string_view s, ref unsigned long i, ref RuleDay out) -> bool {
+    RuleDay d = RuleDay()
+    if (i < s.length && s[i] == 74) {  // 'J'
+        i++
+        d.kind = 0
+        long n = Number(s, ref i, 3)
+        if (n < 1 || n > 365) {
+            return false
+        }
+        d.n = n as int
+    } else if (i < s.length && s[i] == 77) {  // 'M'
+        i++
+        long m = Number(s, ref i, 2)
+        if (m < 1 || m > 12 || i >= s.length || s[i] != 46) {
+            return false
+        }
+        i++
+        long w = Number(s, ref i, 1)
+        if (w < 1 || w > 5 || i >= s.length || s[i] != 46) {
+            return false
+        }
+        i++
+        long wd = Number(s, ref i, 1)
+        if (wd < 0 || wd > 6) {
+            return false
+        }
+        d.kind = 2
+        d.month = m as int
+        d.week = w as int
+        d.weekday = wd as int
+    } else {
+        long n = Number(s, ref i, 3)
+        if (n < 0 || n > 365) {
+            return false
+        }
+        d.kind = 1
+        d.n = n as int
+    }
+    if (i < s.length && s[i] == 47) {  // '/'
+        i++
+        if (!RuleClock(s, ref i, 167, ref d.at)) {
+            return false
+        }
+    }
+    out = d
+    return true
+}
+
+// Read POSIX TZ rule `s` into `r`; "" when it is one, else what is wrong.
+function ParseRule(string_view s, ref Rule r) -> string_view {
+    Rule t = Rule()
+    unsigned long i = 0
+    if (!RuleName(s, ref i, ref t.standard.abbreviation)) {
+        return "no standard time name (3 or more letters, or <...>)"
+    }
+    long west = 0  // POSIX offsets count hours west of Greenwich: "EST5" is 5 hours behind UTC
+    if (!RuleClock(s, ref i, 24, ref west)) {
+        return "no standard time offset"
+    }
+    t.standard.seconds = (0 - west) as int
+    t.standard.daylight = false
+    if (i == s.length) {
+        r = t
+        return ""
+    }
+    if (!RuleName(s, ref i, ref t.summer.abbreviation)) {
+        return "no daylight saving time name"
+    }
+    t.summer.daylight = true
+    t.summer.seconds = t.standard.seconds + 3600  // one hour ahead of standard time when not given
+    if (i < s.length && s[i] != 44) {
+        if (!RuleClock(s, ref i, 24, ref west)) {
+            return "bad daylight saving time offset"
+        }
+        t.summer.seconds = (0 - west) as int
+    }
+    if (i == s.length) {
+        return "daylight saving time without the days it starts and ends"
+    }
+    if (s[i] != 44) {
+        return "expected ',' before the start day"
+    }
+    i++
+    if (!RuleDate(s, ref i, ref t.start)) {
+        return "bad start day"
+    }
+    if (i >= s.length || s[i] != 44) {
+        return "expected ',' before the end day"
+    }
+    i++
+    if (!RuleDate(s, ref i, ref t.end)) {
+        return "bad end day"
+    }
+    if (i != s.length) {
+        return "text after the rule"
+    }
+    t.dst = true
+    r = t
+    return ""
+}
+
+// ---- a zone
+
+// A time zone: a TZif file's transitions and local time types, and the POSIX rule for the times after its last
+// transition; or a rule alone (FromRule, Utc).
+public struct Zone {
+    internal string name
+    internal List<long> times    // transition moments, UTC seconds, increasing
+    internal List<int> kinds     // the type in force from each transition on
+    internal List<Offset> types
+    internal bool hasRule
+    internal Rule rule
+
+    public constructor() {
+        name = string("UTC")
+        times = List<long>()
+        kinds = List<int>()
+        types = List<Offset>()
+        hasRule = false
+        rule = Rule()
+    }
+
+    // The name it was loaded by ("Europe/Berlin", the rule text for FromRule, "UTC").
+    public function Name(this) -> string {
+        return name.Copy()
+    }
+
+    // The offset in force at `unixSeconds` (seconds since 1970-01-01T00:00:00Z). Before a file's first transition its
+    // first type holds (RFC 8536 3.2); after the last, its footer rule, or the last transition's type when the file
+    // has no footer.
+    public function OffsetAt(this, long unixSeconds) -> Offset {
+        unsigned long n = times.Length()
+        if (n == 0 || unixSeconds < times.Get(0)) {
+            if (n == 0 && hasRule) {
+                return rule.At(unixSeconds)
+            }
+            return if (types.Length() == 0) Offset() else types.Get(0).Copy()
+        }
+        if (unixSeconds >= times.Get(n - 1) && hasRule) {
+            return rule.At(unixSeconds)
+        }
+        unsigned long lo = 0       // times[lo] <= unixSeconds < times[hi]
+        unsigned long hi = n
+        while (hi - lo > 1) {
+            unsigned long mid = lo + (hi - lo) / 2
+            if (times.Get(mid) <= unixSeconds) {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return types.Get(kinds.Get(lo) as unsigned long).Copy()
+    }
+
+    // UTC moment `utc` as this zone's clock shows it.
+    public function ToLocal(this, time.DateTime utc) -> LocalTime {
+        Offset o = OffsetAt(utc.UnixSeconds())
+        LocalTime l = LocalTime()
+        l.clock = utc.AddSeconds(o.seconds as long)
+        l.offset = o
+        return l
+    }
+
+    // The next moment after `after` (UTC seconds) at which the offset, its abbreviation or the daylight flag changes,
+    // into `at`; false when there is none (a fixed offset, or daylight time all year after the last transition).
+    public function NextChange(this, long after, ref long at) -> bool {
+        unsigned long n = times.Length()
+        unsigned long lo = 0       // the first transition after `after`: times[lo - 1] <= after < times[hi]
+        unsigned long hi = n
+        while (lo < hi) {
+            unsigned long mid = lo + (hi - lo) / 2
+            if (times.Get(mid) <= after) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        for (unsigned long k = lo; k < n; k++) {
+            long t = times.Get(k)
+            if (t > after && OffsetAt(t) != OffsetAt(t - 1)) {
+                at = t
+                return true
+            }
+        }
+        if (!hasRule || !rule.dst) {
+            return false
+        }
+        long from = if (n > 0 && times.Get(n - 1) > after) times.Get(n - 1) else after
+        long year = time.FromUnix(from).year
+        for (long y = year - 1; y <= year + 2; y++) {
+            long s = rule.StartAt(y)
+            long e = rule.EndAt(y)
+            long first = if (s < e) s else e
+            long second = if (s < e) e else s
+            if (first > from && OffsetAt(first) != OffsetAt(first - 1)) {
+                at = first
+                return true
+            }
+            if (second > from && OffsetAt(second) != OffsetAt(second - 1)) {
+                at = second
+                return true
+            }
+        }
+        return false
+    }
+
+    // Every offset this zone has, once each.
+    function AllOffsets(this) -> List<int> {
+        List<int> out = List<int>()
+        for (unsigned long k = 0; k < types.Length(); k++) {
+            AddOnce(ref out, types.Get(k).seconds)
+        }
+        if (hasRule) {
+            AddOnce(ref out, rule.standard.seconds)
+            if (rule.dst) {
+                AddOnce(ref out, rule.summer.seconds)
+            }
+        }
+        if (out.Length() == 0) {
+            out.Push(0)
+        }
+        return out
+    }
+
+    // The UTC moments at which this zone's clock shows `local` (its fields read as a wall-clock time): 1 for most
+    // times (`earlier` and `later` both that moment); 2 when the clock shows it twice because clocks went back
+    // (`earlier` with the offset before the change, `later` with the one after; a zone that went back twice within
+    // a day can give 3 or more, `earlier` the first and `later` the last); 0 when the clock skipped it because clocks
+    // went forward: then `earlier` reads it with the offset after the change (a moment before the jump) and `later`
+    // with the offset before it (a moment after the jump).
+    public function Resolve(this, time.DateTime local, ref time.DateTime earlier, ref time.DateTime later) -> int {
+        long l = local.UnixSeconds()
+        long ns = local.nanosecond as long
+        List<int> offsets = AllOffsets()
+        int count = 0
+        long first = 0
+        long last = 0
+        for (unsigned long k = 0; k < offsets.Length(); k++) {
+            long u = l - (offsets.Get(k) as long)
+            if ((OffsetAt(u).seconds as long) == l - u) {
+                if (count == 0 || u < first) {
+                    first = u
+                }
+                if (count == 0 || u > last) {
+                    last = u
+                }
+                count++
+            }
+        }
+        if (count > 0) {
+            earlier = time.FromUnix(first, ns)
+            later = time.FromUnix(last, ns)
+            return count
+        }
+        // a gap: find the change T with T + before <= l < T + after
+        long widest = 0
+        for (unsigned long k = 0; k < offsets.Length(); k++) {
+            long a = offsets.Get(k) as long
+            a = if (a < 0) 0 - a else a
+            widest = if (a > widest) a else widest
+        }
+        long t = l - widest - 1
+        long change = 0
+        while (NextChange(t, ref change) && change <= l + widest) {
+            long before = OffsetAt(change - 1).seconds as long
+            long after = OffsetAt(change).seconds as long
+            if (change + before <= l && l < change + after) {
+                earlier = time.FromUnix(l - after, ns)
+                later = time.FromUnix(l - before, ns)
+                return 0
+            }
+            t = change
+        }
+        long o = OffsetAt(l).seconds as long  // not reached for a consistent zone
+        earlier = time.FromUnix(l - o, ns)
+        later = time.FromUnix(l - o, ns)
+        return 0
+    }
+
+    // The UTC moment of wall-clock time `local`, with the offset in force just before the change when there is a
+    // choice: a time the clock showed twice (clocks went back) is the first of the two; a time the clock skipped
+    // (clocks went forward) is read with the old offset, so it lands as far after the jump as it was into the gap
+    // (02:30 on the morning New York's clocks jump from 02:00 to 03:00 is 03:30 daylight time). Resolve gives both
+    // answers.
+    public function ToUtc(this, time.DateTime local) -> time.DateTime {
+        time.DateTime earlier = time.DateTime()
+        time.DateTime later = time.DateTime()
+        int count = Resolve(local, ref earlier, ref later)
+        return if (count == 0) later else earlier
+    }
+}
+
+function AddOnce(ref List<int> list, int v) {
+    for (unsigned long k = 0; k < list.Length(); k++) {
+        if (list.Get(k) == v) {
+            return
+        }
+    }
+    list.Push(v)
+}
+
+// UTC: offset 0, "UTC", no daylight time.
+public function Utc() -> Zone {
+    Zone z = Zone()
+    z.types.Push(Offset())
+    return z
+}
+
+// The zone of POSIX TZ rule `rule`: "EST5EDT,M3.2.0,M11.1.0" (5 hours behind UTC; daylight time, one hour ahead,
+// from the second Sunday of March at 02:00 to the first Sunday of November at 02:00), "<+03>-3", "UTC0". As POSIX
+// XBD 8.3 describes it, with RFC 8536 3.3.1's wider times of day (-167 to 167 hours). A daylight time name without
+// the start and end days is refused (POSIX leaves its days to each system), as is anything else that is not a rule.
+public function FromRule(string_view rule) -> Zone throws ZoneError {
+    Zone z = Zone()
+    string_view wrong = ParseRule(rule, ref z.rule)
+    if (wrong.length != 0) {
+        throw ZoneError.BadRule(wrong)
+    }
+    z.hasRule = true
+    z.name = string(rule)
+    return z
+}
+
+// ---- TZif (RFC 8536)
+
+// `n` bytes at b[at] as a big-endian number.
+function Big(string_view b, unsigned long at, unsigned long n) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long k = 0; k < n; k++) {
+        v = (v << 8) | (b[at + k] as unsigned long)
+    }
+    return v
+}
+
+// A signed big-endian number of 4 or 8 bytes.
+function Signed(string_view b, unsigned long at, unsigned long n) -> long {
+    unsigned long v = Big(b, at, n)
+    if (n == 4) {
+        return if (v >= 2147483648) (v as long) - 4294967296 else v as long
+    }
+    return v as long
+}
+
+// A TZif header at b[at]: its version byte and its six counts (isutcnt, isstdcnt, leapcnt, timecnt, typecnt,
+// charcnt) into `c`.
+function Header(string_view b, unsigned long at, ref unsigned char version, ref unsigned long[6] c) throws ZoneError {
+    if (b.length < 44 || at > b.length - 44) {
+        throw ZoneError.Damaged("too short for a header")
+    }
+    if (ByteRange(b, at, at + 4) != "TZif") {
+        throw ZoneError.Damaged("no \"TZif\" at the start")
+    }
+    version = b[at + 4]
+    if (version != 0 && version != 50 && version != 51) {  // 0, '2', '3'
+        throw ZoneError.Damaged("unknown version")
+    }
+    for (unsigned long k = 0; k < 6; k++) {
+        c[k] = Big(b, at + 20 + k * 4, 4)
+    }
+}
+
+// The size of the data block after a header with counts `c`, times of `size` bytes (4 in version 1, 8 after).
+function BlockSize(unsigned long[6] c, unsigned long size) -> unsigned long {
+    return c[3] * size + c[3] + c[4] * 6 + c[5] + c[2] * (size + 4) + c[1] + c[0]
+}
+
+// The data block at b[at] (counts `c`, times of `size` bytes) into `z`, checked by RFC 8536 3.2's rules.
+function Block(string_view b, unsigned long at, unsigned long[6] c, unsigned long size, ref Zone z) throws ZoneError {
+    unsigned long isut = c[0]
+    unsigned long isstd = c[1]
+    unsigned long leaps = c[2]
+    unsigned long count = c[3]
+    unsigned long typecnt = c[4]
+    unsigned long charcnt = c[5]
+    if (typecnt == 0 || typecnt > 256) {
+        throw ZoneError.Damaged("typecnt is not 1 to 256")
+    }
+    if (charcnt == 0) {
+        throw ZoneError.Damaged("charcnt is 0")
+    }
+    if ((isut != 0 && isut != typecnt) || (isstd != 0 && isstd != typecnt)) {
+        throw ZoneError.Damaged("isutcnt or isstdcnt is neither 0 nor typecnt")
+    }
+    if (leaps != 0) {
+        throw ZoneError.NotSupported("leap seconds (a right/ zone): Unix time does not count them")
+    }
+    if (count > b.length || BlockSize(c, size) > b.length - at) {
+        throw ZoneError.Damaged("the data is cut short")
+    }
+    unsigned long kindsAt = at + count * size
+    unsigned long typesAt = kindsAt + count
+    unsigned long charsAt = typesAt + typecnt * 6
+    string_view chars = ByteRange(b, charsAt, charsAt + charcnt)
+    List<Offset> types = List<Offset>()
+    for (unsigned long k = 0; k < typecnt; k++) {
+        unsigned long p = typesAt + k * 6
+        long utoff = Signed(b, p, 4)
+        unsigned char dst = b[p + 4]
+        unsigned long index = b[p + 5] as unsigned long
+        if (utoff == -2147483648) {
+            throw ZoneError.Damaged("an offset of -2^31")
+        }
+        if (dst > 1) {
+            throw ZoneError.Damaged("isdst is not 0 or 1")
+        }
+        unsigned long end = index
+        while (end < charcnt && chars[end] != 0) {
+            end++
+        }
+        if (index >= charcnt || end >= charcnt) {
+            throw ZoneError.Damaged("an abbreviation outside the names, or without its 0 byte")
+        }
+        Offset o = Offset()
+        o.seconds = utoff as int
+        o.daylight = dst == 1
+        o.abbreviation = string(ByteRange(chars, index, end))
+        types.Push(o)
+    }
+    List<long> times = List<long>()
+    List<int> kinds = List<int>()
+    for (unsigned long k = 0; k < count; k++) {
+        long t = Signed(b, at + k * size, size)
+        if (k > 0 && t <= times.Get(k - 1)) {
+            throw ZoneError.Damaged("transition times not in increasing order")
+        }
+        unsigned char kind = b[kindsAt + k]
+        if ((kind as unsigned long) >= typecnt) {
+            throw ZoneError.Damaged("a transition to a type that is not there")
+        }
+        times.Push(t)
+        kinds.Push(kind as int)
+    }
+    unsigned long flags = charsAt + charcnt + leaps * (size + 4)
+    for (unsigned long k = 0; k < isstd + isut; k++) {
+        if (b[flags + k] > 1) {
+            throw ZoneError.Damaged("a standard/wall or UT/local indicator is not 0 or 1")
+        }
+    }
+    z.times = times
+    z.kinds = kinds
+    z.types = types
+}
+
+// The zone of TZif file `bytes` (RFC 8536: versions 1, 2 and 3), named `name`. Version 1 files are read from their
+// 32-bit data; later ones from their 64-bit data and their footer, the POSIX TZ rule for times after the last
+// transition (RFC 8536 3.3; an empty footer means the last transition's type stays). Damaged when any of RFC 8536's
+// rules is broken (lengths, counts, increasing times, type indexes, abbreviations and their 0 bytes, a footer between
+// two newlines with nothing after it); NotSupported for a file with leap seconds. Not checked: that the footer agrees
+// with the last transition (RFC 8536 says writers make it so).
+public function FromBytes(string_view name, string_view bytes) -> Zone throws ZoneError {
+    unsigned char version = 0
+    unsigned long[6] c = [0, 0, 0, 0, 0, 0]
+    try Header(bytes, 0, ref version, ref c)
+    Zone z = Zone()
+    z.name = string(name)
+    if (version == 0) {
+        try Block(bytes, 44, c, 4, ref z)
+        if (BlockSize(c, 4) != bytes.length - 44) {
+            throw ZoneError.Damaged("bytes after the data")
+        }
+        return z
+    }
+    if (c[3] > bytes.length || c[4] > bytes.length || c[2] > bytes.length || BlockSize(c, 4) > bytes.length - 44) {
+        throw ZoneError.Damaged("the version 1 data is cut short")
+    }
+    unsigned long second = 44 + BlockSize(c, 4)
+    unsigned char version2 = 0
+    try Header(bytes, second, ref version2, ref c)
+    if (version2 != version) {
+        throw ZoneError.Damaged("the two headers give different versions")
+    }
+    try Block(bytes, second + 44, c, 8, ref z)
+    unsigned long footer = second + 44 + BlockSize(c, 8)
+    if (footer >= bytes.length || bytes[footer] != 10) {
+        throw ZoneError.Damaged("no footer")
+    }
+    unsigned long end = footer + 1
+    while (end < bytes.length && bytes[end] != 10) {
+        end++
+    }
+    if (end >= bytes.length) {
+        throw ZoneError.Damaged("the footer has no closing newline")
+    }
+    if (end + 1 != bytes.length) {
+        throw ZoneError.Damaged("bytes after the footer")
+    }
+    if (end > footer + 1) {
+        string_view wrong = ParseRule(ByteRange(bytes, footer + 1, end), ref z.rule)
+        if (wrong.length != 0) {
+            throw ZoneError.Damaged("the footer is not a POSIX TZ rule")
+        }
+        z.hasRule = true
+    }
+    return z
+}
+
+// ---- loading from the operating system
+
+function OnWindows() -> bool {
+    unsafe {
+        return sys.OnWindows()
+    }
+}
+
+// Is `name` a zone name: "Europe/Berlin", "UTC", "Etc/GMT+5"? Letters, digits, '_', '-', '+', '.' and '/' between
+// parts, no part "." or "..", not starting with '/', at most 255 bytes.
+function GoodName(string_view name) -> bool {
+    if (name.length == 0 || name.length > 255 || name[0] == 47 || name[name.length - 1] == 47) {
+        return false
+    }
+    unsigned long partStart = 0
+    for (unsigned long i = 0; i <= name.length; i++) {
+        if (i == name.length || name[i] == 47) {
+            string_view part = ByteRange(name, partStart, i)
+            if (part.length == 0 || part == "." || part == "..") {
+                return false
+            }
+            partStart = i + 1
+            continue
+        }
+        unsigned char c = name[i]
+        if (!(Letter(c) || Digit(c) || c == 95 || c == 45 || c == 43 || c == 46)) {
+            return false
+        }
+    }
+    return true
+}
+
+// The zone file at `path`, named `name`.
+function ReadFile(string_view path, string_view name) -> Zone throws ZoneError {
+    string bytes = string()
+    try {
+        bytes = try fs.ReadAll(path)
+    } catch (os.IoError e) {
+        match (e) {
+            NotFound => throw ZoneError.NotFound
+            IsAFolder => throw ZoneError.NotFound
+            NotAFolder => throw ZoneError.NotFound
+            _ => throw ZoneError.Unreadable(e)
+        }
+    }
+    return try FromBytes(name, bytes.AsStr())
+}
+
+// The zone named `name` ("Europe/Berlin", "America/New_York", "UTC") from the system's TZif file in the folder named
+// by the TZDIR environment variable, or /usr/share/zoneinfo when it is not set. NotFound when there is no such file,
+// BadName for a name that is not one (an absolute path, ".." or other characters), Damaged for a file that is not a
+// valid TZif file, NotSupported on Windows (it has no zone files).
+public function Load(string_view name) -> Zone throws ZoneError {
+    if (OnWindows()) {
+        throw ZoneError.NotSupported("Windows has no TZif zone files")
+    }
+    if (!GoodName(name)) {
+        throw ZoneError.BadName
+    }
+    string folder = string()
+    if (!os.Env("TZDIR", ref folder) || folder.Length() == 0) {
+        folder = string("/usr/share/zoneinfo")
+    }
+    string path = fs.Join(folder.AsStr(), name)
+    return try ReadFile(path.AsStr(), name)
+}
+
+// The local zone, the way POSIX systems pick it: the TZ environment variable when it is set: empty is UTC; ":name"
+// is Load(name), or the file itself when the name starts with '/'; anything else is read as a POSIX rule
+// (FromRule), and when it is not one, loaded as a zone name ("Europe/Berlin"). When TZ is not set: the file
+// /etc/localtime (UTC when it is missing, as POSIX systems do). On Windows only a TZ holding a POSIX rule (or empty)
+// works; otherwise NotSupported (Windows keeps its zone in the registry, which this does not read).
+public function Local() -> Zone throws ZoneError {
+    string tz = string()
+    if (!os.Env("TZ", ref tz)) {
+        if (OnWindows()) {
+            throw ZoneError.NotSupported("the Windows zone (set TZ to a POSIX rule)")
+        }
+        if (!fs.Exists("/etc/localtime")) {
+            return Utc()
+        }
+        return try ReadFile("/etc/localtime", "localtime")
+    }
+    string_view v = tz.AsStr()
+    if (v.length == 0) {
+        return Utc()
+    }
+    if (v[0] == 58) {  // ':'
+        string_view rest = ByteRange(v, 1, v.length)
+        if (OnWindows()) {
+            throw ZoneError.NotSupported("Windows has no TZif zone files")
+        }
+        if (rest.length > 0 && rest[0] == 47) {
+            return try ReadFile(rest, rest)
+        }
+        return try Load(rest)
+    }
+    Zone z = Zone()
+    if (ParseRule(v, ref z.rule).length == 0) {
+        z.hasRule = true
+        z.name = string(v)
+        return z
+    }
+    if (GoodName(v) && !OnWindows()) {
+        return try Load(v)
+    }
+    return try FromRule(v)  // not a rule: its BadRule
+}

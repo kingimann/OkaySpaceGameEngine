@@ -1,0 +1,609 @@
+module okay.geo
+import okay.math
+import okay.text
+
+// Positions on the Earth (tracker: the standard library's geography part). Latitude and longitude are in degrees
+// (north and east positive); distances in metres; bearings in degrees clockwise from north, 0 to below 360.
+//
+// On a sphere (the "great circle" formulas of spherical trigonometry): Distance (the haversine formula), InitialBearing,
+// FinalBearing, Destination and Midpoint. The radius is the caller's; EARTH_RADIUS is the mean radius of the Earth,
+// R1 = (2a + b) / 3 of the WGS 84 ellipsoid, 6371008.8 m (the IUGG's mean radius). A sphere is wrong by up to about 0.5%
+// on the Earth.
+//
+// On the WGS 84 ellipsoid (a = 6378137 m, f = 1 / 298.257223563, the two defining constants of the published World
+// Geodetic System 1984; any other ellipsoid can be given): VincentyInverse (distance and bearings between two points)
+// and VincentyDirect (the point reached), the iterative formulae of T. Vincenty, "Direct and inverse solutions of
+// geodesics on the ellipsoid with application of nested equations", Survey Review XXIII (176), 1975. They are accurate
+// to well under a millimetre, but the inverse does not converge for points that are nearly antipodal (on almost
+// opposite sides of the Earth): it then returns false rather than a wrong answer.
+//
+// Also: degrees and radians, longitudes brought into -180 (included) to 180 (left out), degrees-minutes-seconds text
+// both ways (`51°28′40″N`), a box around a point (bounding coordinates, so a search can first compare numbers), a
+// point-in-polygon test (PLANAR: latitude and longitude used as y and x, see InPolygon), geohash text both ways (the
+// public-domain geohash algorithm: interleaved longitude and latitude bits, base 32 alphabet
+// `0123456789bcdefghjkmnpqrstuvwxyz`) and Web Mercator (EPSG:3857) metres both ways. Our own code, written from the
+// formulas in those publications.
+
+public const double EARTH_RADIUS = 6371008.8
+public const double WGS84_A = 6378137.0
+public const double WGS84_F = 1.0 / 298.257223563
+
+// The most rounds Vincenty's iterations take before giving up.
+public const long VINCENTY_ROUNDS = 200
+
+// A position: latitude -90 to 90, longitude (any value; NormalizeLongitude brings it into -180 to 180).
+public struct LatLon {
+    public double lat = 0.0
+    public double lon = 0.0
+}
+
+// What VincentyInverse finds: the length of the shortest path on the ellipsoid and the bearing at each end (the
+// bearing you set off on, and the bearing you arrive on at the second point).
+public struct Geodesic {
+    public double distance = 0.0
+    public double initialBearing = 0.0
+    public double finalBearing = 0.0
+}
+
+// A box of latitudes and longitudes: from `south` to `north` and from `west` to `east`. When `west` is larger than
+// `east` the box crosses the 180th meridian (it holds the longitudes from `west` up to 180 and from -180 up to `east`).
+public struct Box {
+    public double south = 0.0
+    public double west = 0.0
+    public double north = 0.0
+    public double east = 0.0
+
+    // Whether `p` is inside the box (the edges count as inside).
+    public function Contains(this, LatLon p) -> bool {
+        if (p.lat < south || p.lat > north) {
+            return false
+        }
+        double lon = NormalizeLongitude(p.lon)
+        if (west <= east) {
+            return lon >= west && lon <= east
+        }
+        return lon >= west || lon <= east
+    }
+
+    // The middle of the box (of a box that crosses the 180th meridian, the middle of the part that crosses it).
+    public function Center(this) -> LatLon {
+        double e = if (east < west) east + 360.0 else east
+        return LatLon { lat = (south + north) / 2.0, lon = NormalizeLongitude((west + e) / 2.0) }
+    }
+}
+
+// ---- angles
+
+public function Radians(double degrees) -> double { return degrees * (math.PI / 180.0) }
+public function Degrees(double radians) -> double { return radians * (180.0 / math.PI) }
+
+// `lon` brought into -180 (included) to 180 (left out): 190 is -170, 180 is -180, -190 is 170.
+public function NormalizeLongitude(double lon) -> double {
+    double s = lon + 180.0
+    double x = s - 360.0 * math.Floor(s / 360.0) - 180.0
+    if (x >= 180.0) { x = x - 360.0 }  // a rounding at the top edge
+    return x
+}
+
+// A bearing brought into 0 (included) to 360 (left out).
+public function NormalizeBearing(double degrees) -> double {
+    double r = degrees - 360.0 * math.Floor(degrees / 360.0)
+    if (r >= 360.0) { r = r - 360.0 }
+    return r
+}
+
+// ---- on a sphere
+
+// The great-circle distance from `a` to `b` on a sphere of `radius` (the haversine formula:
+// hav(c) = hav(Δφ) + cos φ1 cos φ2 hav(Δλ), which stays exact for short distances).
+public function Distance(LatLon a, LatLon b, double radius = EARTH_RADIUS) -> double {
+    double p1 = Radians(a.lat)
+    double p2 = Radians(b.lat)
+    double sdp = math.Sin((p2 - p1) / 2.0)
+    double sdl = math.Sin(Radians(b.lon - a.lon) / 2.0)
+    double h = sdp * sdp + math.Cos(p1) * math.Cos(p2) * sdl * sdl
+    if (h > 1.0) { h = 1.0 }
+    return radius * 2.0 * math.Atan2(math.Sqrt(h), math.Sqrt(1.0 - h))
+}
+
+// The bearing to set off on from `a` to go to `b` along a great circle (0 for the same point).
+public function InitialBearing(LatLon a, LatLon b) -> double {
+    double p1 = Radians(a.lat)
+    double p2 = Radians(b.lat)
+    double dl = Radians(b.lon - a.lon)
+    double y = math.Sin(dl) * math.Cos(p2)
+    double x = math.Cos(p1) * math.Sin(p2) - math.Sin(p1) * math.Cos(p2) * math.Cos(dl)
+    return NormalizeBearing(Degrees(math.Atan2(y, x)))
+}
+
+// The bearing on arrival at `b` coming from `a` along a great circle (the bearing from `b` to `a`, turned around).
+public function FinalBearing(LatLon a, LatLon b) -> double {
+    return NormalizeBearing(InitialBearing(b, a) + 180.0)
+}
+
+// The point reached from `start` going `distance` along a great circle that sets off on `bearing`.
+public function Destination(LatLon start, double bearing, double distance, double radius = EARTH_RADIUS) -> LatLon {
+    double d = distance / radius
+    double t = Radians(bearing)
+    double p1 = Radians(start.lat)
+    double sp2 = math.Sin(p1) * math.Cos(d) + math.Cos(p1) * math.Sin(d) * math.Cos(t)
+    if (sp2 > 1.0) { sp2 = 1.0 }
+    if (sp2 < -1.0) { sp2 = -1.0 }
+    double p2 = math.Asin(sp2)
+    double dl = math.Atan2(math.Sin(t) * math.Sin(d) * math.Cos(p1), math.Cos(d) - math.Sin(p1) * sp2)
+    return LatLon { lat = Degrees(p2), lon = NormalizeLongitude(start.lon + Degrees(dl)) }
+}
+
+// The point halfway from `a` to `b` along the great circle.
+public function Midpoint(LatLon a, LatLon b) -> LatLon {
+    double p1 = Radians(a.lat)
+    double p2 = Radians(b.lat)
+    double dl = Radians(b.lon - a.lon)
+    double bx = math.Cos(p2) * math.Cos(dl)
+    double by = math.Cos(p2) * math.Sin(dl)
+    double cx = math.Cos(p1) + bx
+    double pm = math.Atan2(math.Sin(p1) + math.Sin(p2), math.Sqrt(cx * cx + by * by))
+    double lm = Radians(a.lon) + math.Atan2(by, cx)
+    return LatLon { lat = Degrees(pm), lon = NormalizeLongitude(Degrees(lm)) }
+}
+
+// ---- on an ellipsoid (Vincenty, 1975)
+
+// The A and B series of Vincenty's paper for u² = cos²α (a² - b²) / b².
+function SeriesA(double u2) -> double {
+    return 1.0 + u2 / 16384.0 * (4096.0 + u2 * (-768.0 + u2 * (320.0 - 175.0 * u2)))
+}
+function SeriesB(double u2) -> double {
+    return u2 / 1024.0 * (256.0 + u2 * (-128.0 + u2 * (74.0 - 47.0 * u2)))
+}
+// Δσ of the paper.
+function DeltaSigma(double bb, double sinS, double cosS, double cos2m) -> double {
+    double c2 = cos2m * cos2m
+    return bb * sinS * (cos2m + bb / 4.0 * (cosS * (-1.0 + 2.0 * c2) - bb / 6.0 * cos2m * (-3.0 + 4.0 * sinS * sinS) *
+        (-3.0 + 4.0 * c2)))
+}
+
+// The shortest path from `a` to `b` on the ellipsoid of semi-major axis `major` (metres) and flattening `flattening`
+// (WGS 84 when left out): its length and the bearing at each end, into `out`. False when the iteration does not settle
+// within VINCENTY_ROUNDS rounds, which happens for nearly antipodal points (`out` is then left as it was); the same
+// point gives distance 0 and bearings 0.
+public function VincentyInverse(LatLon a, LatLon b, ref Geodesic out, double major = WGS84_A, double flattening = WGS84_F) -> bool {
+    double f = flattening
+    double minor = major * (1.0 - f)
+    double ll = Radians(b.lon - a.lon)
+    double u1 = math.Atan((1.0 - f) * math.Tan(Radians(a.lat)))
+    double u2 = math.Atan((1.0 - f) * math.Tan(Radians(b.lat)))
+    double sinU1 = math.Sin(u1)
+    double cosU1 = math.Cos(u1)
+    double sinU2 = math.Sin(u2)
+    double cosU2 = math.Cos(u2)
+    double lam = ll
+    double sinS = 0.0
+    double cosS = 0.0
+    double sigma = 0.0
+    double cos2a = 0.0
+    double cos2m = 0.0
+    double sinL = 0.0
+    double cosL = 0.0
+    bool settled = false
+    for (long round = 0; round < VINCENTY_ROUNDS; round++) {
+        sinL = math.Sin(lam)
+        cosL = math.Cos(lam)
+        double t1 = cosU2 * sinL
+        double t2 = cosU1 * sinU2 - sinU1 * cosU2 * cosL
+        sinS = math.Sqrt(t1 * t1 + t2 * t2)
+        if (sinS == 0.0) {
+            out = Geodesic { distance = 0.0, initialBearing = 0.0, finalBearing = 0.0 }
+            return true
+        }
+        cosS = sinU1 * sinU2 + cosU1 * cosU2 * cosL
+        sigma = math.Atan2(sinS, cosS)
+        double sinA = cosU1 * cosU2 * sinL / sinS
+        cos2a = 1.0 - sinA * sinA
+        cos2m = if (cos2a != 0.0) cosS - 2.0 * sinU1 * sinU2 / cos2a else 0.0  // 0 on the equator
+        double c = f / 16.0 * cos2a * (4.0 + f * (4.0 - 3.0 * cos2a))
+        double before = lam
+        lam = ll + (1.0 - c) * f * sinA * (sigma + c * sinS * (cos2m + c * cosS * (-1.0 + 2.0 * cos2m * cos2m)))
+        if (math.Abs(lam) > math.PI + math.PI) {
+            return false  // running away: nearly antipodal
+        }
+        if (math.Abs(lam - before) < 1e-12) {
+            settled = true
+            break
+        }
+    }
+    if (!settled) {
+        return false
+    }
+    sinL = math.Sin(lam)
+    cosL = math.Cos(lam)
+    double uu = cos2a * (major * major - minor * minor) / (minor * minor)
+    double bb = SeriesB(uu)
+    double s = minor * SeriesA(uu) * (sigma - DeltaSigma(bb, sinS, cosS, cos2m))
+    double a1 = math.Atan2(cosU2 * sinL, cosU1 * sinU2 - sinU1 * cosU2 * cosL)
+    double a2 = math.Atan2(cosU1 * sinL, -sinU1 * cosU2 + cosU1 * sinU2 * cosL)
+    out = Geodesic { distance = s, initialBearing = NormalizeBearing(Degrees(a1)), finalBearing = NormalizeBearing(Degrees(a2)) }
+    return true
+}
+
+// The point reached from `start` going `distance` metres on the ellipsoid, setting off on `bearing`, into `reached`,
+// and the bearing on arrival into `finalBearing`. False only when the iteration does not settle (it settles for every
+// distance up to half way round the Earth).
+public function VincentyDirect(LatLon start, double bearing, double distance, ref LatLon reached, ref double finalBearing, double major = WGS84_A, double flattening = WGS84_F) -> bool {
+    double f = flattening
+    double minor = major * (1.0 - f)
+    double a1 = Radians(bearing)
+    double sinA1 = math.Sin(a1)
+    double cosA1 = math.Cos(a1)
+    double tanU1 = (1.0 - f) * math.Tan(Radians(start.lat))
+    double cosU1 = 1.0 / math.Sqrt(1.0 + tanU1 * tanU1)
+    double sinU1 = tanU1 * cosU1
+    double sigma1 = math.Atan2(tanU1, cosA1)
+    double sinA = cosU1 * sinA1
+    double cos2a = 1.0 - sinA * sinA
+    double uu = cos2a * (major * major - minor * minor) / (minor * minor)
+    double aa = SeriesA(uu)
+    double bb = SeriesB(uu)
+    double first = distance / (minor * aa)
+    double sigma = first
+    double sinS = 0.0
+    double cosS = 0.0
+    double cos2m = 0.0
+    bool settled = false
+    for (long round = 0; round < VINCENTY_ROUNDS; round++) {
+        cos2m = math.Cos(2.0 * sigma1 + sigma)
+        sinS = math.Sin(sigma)
+        cosS = math.Cos(sigma)
+        double before = sigma
+        sigma = first + DeltaSigma(bb, sinS, cosS, cos2m)
+        if (math.Abs(sigma - before) < 1e-12) {
+            settled = true
+            break
+        }
+    }
+    if (!settled) {
+        return false
+    }
+    cos2m = math.Cos(2.0 * sigma1 + sigma)
+    sinS = math.Sin(sigma)
+    cosS = math.Cos(sigma)
+    double t = sinU1 * sinS - cosU1 * cosS * cosA1
+    double lat2 = math.Atan2(sinU1 * cosS + cosU1 * sinS * cosA1, (1.0 - f) * math.Sqrt(sinA * sinA + t * t))
+    double lam = math.Atan2(sinS * sinA1, cosU1 * cosS - sinU1 * sinS * cosA1)
+    double c = f / 16.0 * cos2a * (4.0 + f * (4.0 - 3.0 * cos2a))
+    double l = lam - (1.0 - c) * f * sinA * (sigma + c * sinS * (cos2m + c * cosS * (-1.0 + 2.0 * cos2m * cos2m)))
+    double a2 = math.Atan2(sinA, -t)
+    reached = LatLon { lat = Degrees(lat2), lon = NormalizeLongitude(start.lon + Degrees(l)) }
+    finalBearing = NormalizeBearing(Degrees(a2))
+    return true
+}
+
+// ---- degrees, minutes and seconds as text
+
+// `degrees` as text like `51°28′40″N` (U+00B0, U+2032, U+2033): a latitude gets N or S, a longitude E or W (0 counts as
+// N or E); minutes and seconds have two digits, the seconds `decimals` digits after the point (rounded to the nearest,
+// a half away from zero; at most 9).
+public function FormatDms(double degrees, bool latitude, unsigned long decimals = 0) -> string {
+    unsigned long d = if (decimals > 9) 9 else decimals
+    long scale = 1
+    for k in 0..d {
+        scale = scale * 10
+    }
+    bool south = degrees < 0.0
+    long total = math.Round(math.Abs(degrees) * 3600.0 * (scale as double)) as long
+    long perDegree = 3600 * scale
+    long deg = total / perDegree
+    long rest = total % perDegree
+    long minutes = rest / (60 * scale)
+    long secs = rest % (60 * scale)
+    string out = string()
+    out.AppendI64(deg)
+    out.Append("°")
+    if (minutes < 10) { out.PushByte(48) }
+    out.AppendI64(minutes)
+    out.Append("′")
+    long whole = secs / scale
+    if (whole < 10) { out.PushByte(48) }
+    out.AppendI64(whole)
+    if (d > 0) {
+        out.PushByte(46)
+        string frac = string()
+        frac.AppendI64(secs % scale)
+        for k in frac.Length()..d {
+            out.PushByte(48)
+        }
+        out.Append(frac.AsStr())
+    }
+    out.Append("″")
+    if (total == 0) { south = false }
+    if (latitude) {
+        out.Append(if (south) "S" else "N")
+    } else {
+        out.Append(if (south) "W" else "E")
+    }
+    return out
+}
+
+function IsSpaceByte(unsigned char c) -> bool { return c == 32 || c == 9 }
+
+// The hemisphere letter at `i` (N, S, E or W, either case): 1 north or east, -1 south or west, 0 none; `axis` gets 1
+// for N/S and 2 for E/W.
+function Hemisphere(unsigned char c, ref int axis) -> int {
+    if (c == 'N' || c == 'n') {
+        axis = 1
+        return 1
+    }
+    if (c == 'S' || c == 's') {
+        axis = 1
+        return -1
+    }
+    if (c == 'E' || c == 'e') {
+        axis = 2
+        return 1
+    }
+    if (c == 'W' || c == 'w') {
+        axis = 2
+        return -1
+    }
+    return 0
+}
+
+// How many bytes of the unit for part `k` (0 degrees, 1 minutes, 2 seconds) start at `i`; 0 when none does.
+function UnitAt(string_view s, unsigned long i, long k) -> unsigned long {
+    unsigned long n = s.length
+    if (k == 0) {
+        if (i + 1 < n && s[i] == 194 && s[i + 1] == 176) { return 2 }  // ° U+00B0
+        return 0
+    }
+    if (k == 1) {
+        if (i + 2 < n && s[i] == 226 && s[i + 1] == 128 && s[i + 2] == 178) { return 3 }  // ′ U+2032
+        if (i < n && s[i] == 39) { return 1 }  // '
+        return 0
+    }
+    if (i + 2 < n && s[i] == 226 && s[i + 1] == 128 && s[i + 2] == 179) { return 3 }  // ″ U+2033
+    if (i + 1 < n && s[i] == 39 && s[i + 1] == 39) { return 2 }  // ''
+    if (i < n && s[i] == 34) { return 1 }  // "
+    return 0
+}
+
+// Read an angle written in degrees, minutes and seconds into `degrees` (south and west negative). Accepted: degrees,
+// then optional minutes, then optional seconds, each a number with its own mark or none (`51°28′40″`, `51°28'40"`,
+// `51 28 40`, `51°28.5′`, `51.4778°`); only the last number may have a fraction; minutes and seconds must be below 60;
+// a hemisphere letter N, S, E or W before or after, or a sign before, not both; spaces between parts. A latitude
+// (N or S) may be at most 90, anything else at most 180. False for any other text (`degrees` is then unchanged).
+public function ParseDms(string_view s, ref double degrees) -> bool {
+    unsigned long n = s.length
+    unsigned long i = 0
+    while (i < n && IsSpaceByte(s[i])) { i++ }
+    int axis = 0
+    int sign = 0
+    if (i < n) {
+        sign = Hemisphere(s[i], ref axis)
+        if (sign != 0) {
+            i++
+        } else if (s[i] == '-' || s[i] == '+') {
+            sign = if (s[i] == '-') -1 else 1
+            i++
+        }
+    }
+    double[3] parts
+    long count = 0
+    bool sawFraction = false
+    while (count < 3) {
+        while (i < n && IsSpaceByte(s[i])) { i++ }
+        if (i >= n || s[i] < '0' || s[i] > '9') {
+            break
+        }
+        if (sawFraction) {
+            return false  // a fraction only on the last number
+        }
+        unsigned long start = i
+        while (i < n && s[i] >= '0' && s[i] <= '9') { i++ }
+        if (i < n && s[i] == '.') {
+            i++
+            if (i >= n || s[i] < '0' || s[i] > '9') { return false }
+            while (i < n && s[i] >= '0' && s[i] <= '9') { i++ }
+            sawFraction = true
+        }
+        double v = 0.0
+        if (!text.ParseF64(s[start..i], ref v)) {
+            return false
+        }
+        parts[count as unsigned long] = v
+        while (i < n && IsSpaceByte(s[i])) { i++ }
+        unsigned long u = UnitAt(s, i, count)
+        i += u
+        count++
+    }
+    if (count == 0) {
+        return false
+    }
+    while (i < n && IsSpaceByte(s[i])) { i++ }
+    if (i < n) {
+        int endAxis = 0
+        int h = Hemisphere(s[i], ref endAxis)
+        if (h == 0 || sign != 0) {
+            return false
+        }
+        sign = h
+        axis = endAxis
+        i++
+        while (i < n && IsSpaceByte(s[i])) { i++ }
+    }
+    if (i != n) {
+        return false
+    }
+    if ((count > 1 && parts[1] >= 60.0) || (count > 2 && parts[2] >= 60.0)) {
+        return false
+    }
+    double v = parts[0]
+    if (count > 1) { v = v + parts[1] / 60.0 }
+    if (count > 2) { v = v + parts[2] / 3600.0 }
+    double limit = if (axis == 1) 90.0 else 180.0
+    if (v > limit) {
+        return false
+    }
+    degrees = if (sign < 0) 0.0 - v else v
+    return true
+}
+
+// ---- a box around a point
+
+// The box that holds every point within `distance` of `center` on a sphere of `radius` (the bounding coordinates of a
+// spherical cap: latitudes ± distance / radius; longitudes ± asin(sin(distance / radius) / cos(latitude)). When the
+// cap reaches a pole the box takes every longitude (-180 to 180) up to that pole. Its `west` is larger than its `east`
+// when it crosses the 180th meridian. The box is larger than the circle: compare with Distance afterwards.
+public function BoxAround(LatLon center, double distance, double radius = EARTH_RADIUS) -> Box {
+    double r = distance / radius
+    double lat = Radians(center.lat)
+    double lo = lat - r
+    double hi = lat + r
+    double half = math.PI / 2.0
+    if (lo > -half && hi < half) {
+        double dl = math.Asin(math.Sin(r) / math.Cos(lat))
+        return Box { south = Degrees(lo), north = Degrees(hi), west = NormalizeLongitude(center.lon - Degrees(dl)),
+            east = NormalizeLongitude(center.lon + Degrees(dl)) }
+    }
+    return Box { south = Degrees(math.Max(lo, -half)), north = Degrees(math.Min(hi, half)), west = -180.0, east = 180.0 }
+}
+
+// ---- point in polygon
+
+// Whether `p` is inside the polygon whose corners are `corners` in order (the last joins the first), by counting how
+// many edges a line from `p` towards the east crosses (the even-odd rule). PLANAR: latitude and longitude are treated
+// as y and x on a flat map, so the edges are straight lines on that map, not great circles, and a polygon must not
+// cross the 180th meridian or hold a pole. Good for small areas (a town, a park); a point exactly on an edge may be
+// counted either way.
+public function InPolygon(LatLon p, List<LatLon> corners) -> bool {
+    unsigned long n = corners.Length()
+    if (n < 3) {
+        return false
+    }
+    bool inside = false
+    unsigned long j = n - 1
+    for i in 0..n {
+        double yi = corners.Get(i).lat
+        double xi = corners.Get(i).lon
+        double yj = corners.Get(j).lat
+        double xj = corners.Get(j).lon
+        if ((yi > p.lat) != (yj > p.lat)) {
+            double x = xi + (p.lat - yi) / (yj - yi) * (xj - xi)
+            if (p.lon < x) {
+                inside = !inside
+            }
+        }
+        j = i
+    }
+    return inside
+}
+
+// ---- geohash
+
+// The 32 characters of geohash text, in value order (no a, i, l or o).
+public function GeohashAlphabet() -> string_view { return "0123456789bcdefghjkmnpqrstuvwxyz" }
+
+// The value 0..31 of a geohash character (upper case letters too), or -1.
+function GeohashValue(unsigned char c) -> int {
+    unsigned char l = if (c >= 'A' && c <= 'Z') c + 32 else c
+    string_view k = GeohashAlphabet()
+    for i in 0..k.length {
+        if (k[i] == l) {
+            return i as int
+        }
+    }
+    return -1
+}
+
+// The geohash of `p` with `length` characters (1 to 22; more is cut to 22, 0 gives ""). Each character is 5 bits; the
+// bits halve the longitude range (-180 to 180) and the latitude range (-90 to 90) in turn, longitude first: a 1 bit
+// keeps the upper half (a value equal to the middle goes up).
+public function GeohashEncode(LatLon p, unsigned long length) -> string {
+    unsigned long count = if (length > 22) 22 else length
+    double latLo = -90.0
+    double latHi = 90.0
+    double lonLo = -180.0
+    double lonHi = 180.0
+    double lat = math.Clamp(p.lat, -90.0, 90.0)
+    double lon = NormalizeLongitude(p.lon)
+    string out = string()
+    bool even = true
+    string_view k = GeohashAlphabet()
+    for c in 0..count {
+        unsigned long v = 0
+        for b in 0..5 {
+            v = v << 1
+            if (even) {
+                double mid = (lonLo + lonHi) / 2.0
+                if (lon >= mid) {
+                    v = v | 1
+                    lonLo = mid
+                } else {
+                    lonHi = mid
+                }
+            } else {
+                double mid = (latLo + latHi) / 2.0
+                if (lat >= mid) {
+                    v = v | 1
+                    latLo = mid
+                } else {
+                    latHi = mid
+                }
+            }
+            even = !even
+        }
+        out.PushByte(k[v])
+    }
+    return out
+}
+
+// The cell a geohash stands for, into `cell` (its Center() is the point usually meant). False for "", more than 22
+// characters, or a character outside the alphabet (a, i, l, o are not in it).
+public function GeohashDecode(string_view hash, ref Box cell) -> bool {
+    if (hash.length == 0 || hash.length > 22) {
+        return false
+    }
+    double latLo = -90.0
+    double latHi = 90.0
+    double lonLo = -180.0
+    double lonHi = 180.0
+    bool even = true
+    for c in 0..hash.length {
+        int v = GeohashValue(hash[c])
+        if (v < 0) {
+            return false
+        }
+        for b in 0..5 {
+            bool one = ((v >> (4 - b) as int) & 1) == 1
+            if (even) {
+                double mid = (lonLo + lonHi) / 2.0
+                if (one) { lonLo = mid } else { lonHi = mid }
+            } else {
+                double mid = (latLo + latHi) / 2.0
+                if (one) { latLo = mid } else { latHi = mid }
+            }
+            even = !even
+        }
+    }
+    cell = Box { south = latLo, north = latHi, west = lonLo, east = lonHi }
+    return true
+}
+
+// ---- Web Mercator (EPSG:3857)
+
+// The largest latitude Web Mercator shows: the one whose y equals the x of longitude 180, which makes the map square
+// (atan(sinh(pi)) in degrees).
+public const double MERCATOR_MAX_LAT = 85.0511287798066
+
+// `p` in Web Mercator metres: x = a λ, y = a ln(tan(π/4 + φ/2)) with a = 6378137 (the sphere of EPSG:3857 has the
+// WGS 84 semi-major axis as its radius). The latitude is first held inside ±MERCATOR_MAX_LAT.
+public function ToMercator(LatLon p, ref double x, ref double y) {
+    double lat = math.Clamp(p.lat, -MERCATOR_MAX_LAT, MERCATOR_MAX_LAT)
+    x = WGS84_A * Radians(p.lon)
+    y = WGS84_A * math.Log(math.Tan(math.PI / 4.0 + Radians(lat) / 2.0))
+}
+
+// Web Mercator metres back to a position: φ = 2 atan(e^(y / a)) - π/2, λ = x / a.
+public function FromMercator(double x, double y) -> LatLon {
+    double lat = 2.0 * math.Atan(math.Exp(y / WGS84_A)) - math.PI / 2.0
+    return LatLon { lat = Degrees(lat), lon = Degrees(x / WGS84_A) }
+}

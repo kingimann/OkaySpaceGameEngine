@@ -1,0 +1,9 @@
+module image_outside
+import okay.image
+
+// okay.image: a pixel outside the image is a mistake in the program, not a quiet wrong value.
+function main() {
+    var img = image.Blank(2, 2)
+    print(img.Get(1, 1).a)
+    print(img.Get(2, 0).a)
+}

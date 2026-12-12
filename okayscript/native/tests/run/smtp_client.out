@@ -1,0 +1,61 @@
+greeting 250; extensions 8BITMIME, STARTTLS, AUTH LOGIN PLAIN, SIZE 1000
+8bitmime true starttls true plain true cram false size true
+login without permission: a password would be sent unencrypted (no TLS yet; set allowPlainAuth for a local server)
+login 235 2.7.0 ok
+accepted 2, refused nobody@fake.test, 250 queued as 7
+quit 221, open false
+session sent:
+EHLO [127.0.0.1]|
+AUTH PLAIN AGFubgBzZWNyZXQ=|
+MAIL FROM:<ann@fake.test>|
+RCPT TO:<bob@fake.test>|
+RCPT TO:<nobody@fake.test>|
+RCPT TO:<carol@other.test>|
+DATA|
+Date: Tue, 14 Nov 2023 22:13:20 +0000|
+From: Ann <ann@fake.test>|
+To: bob@fake.test, nobody@fake.test|
+Subject: Dots|
+Message-ID: <1@fake.test>|
+MIME-Version: 1.0|
+Content-Type: text/plain; charset=utf-8|
+Content-Transfer-Encoding: 7bit|
+|
+..starts with a dot|
+...two|
+end|
+.|
+QUIT|
+
+helo 250, extensions 0, login offered false
+login: the server offers no AUTH mechanism this client has (PLAIN, LOGIN)
+error: the server answered 550 [no]
+error: an address with CR, LF, '<' or '>' [no]
+sent with the null reverse-path: 250 done
+helo session sent:
+EHLO client.test|
+HELO client.test|
+MAIL FROM:<a@b>|
+RCPT TO:<x@y>|
+RSET|
+MAIL FROM:<>|
+RCPT TO:<x@y>|
+DATA|
+café|
+.|
+QUIT|
+
+login offered true, plain offered false
+error: the server answered 535 [5.7.8 bad credentials]
+login session sent:
+EHLO c.test|
+AUTH LOGIN|
+YW5u|
+c2VjcmV0|
+QUIT|
+
+error: the server answered 554 [go away]
+error: the server's reply is not SMTP []
+error: the server's reply is not SMTP []
+error: network: timed out []
+error: not connected []

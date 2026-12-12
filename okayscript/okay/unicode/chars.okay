@@ -1,0 +1,445 @@
+module okay.unicode.chars
+import okay.unicode.chartables as t
+
+// Unicode characters: the general category of each code point and plain questions built on it (is it a letter, a
+// digit, white space...), and case: upper, lower and title case of whole texts with the full mappings, simple
+// per-character mappings, and case folding for comparing texts without regard to case.
+// Written from the Unicode Standard 18.0: UAX #44 (the Unicode Character Database: General_Category and its values,
+// White_Space, Uppercase, Lowercase, Cased, Case_Ignorable, Soft_Dotted), chapter 3.13 (Default Case Algorithms:
+// toUppercase, toLowercase, toTitlecase, toCasefold, the conditions of Table 3-17 such as Final_Sigma, and default
+// caseless matching D144) and the file formats of SpecialCasing.txt and CaseFolding.txt. The data are the UCD's, made
+// into tables by scripts/gen_unicode_tables.py (okay.unicode.chartables, Unicode License v3); the code is our own.
+// okay.text's IsLetter, IsDigit, ToUpper... stay ASCII only (fast, always loaded); these are the Unicode ones.
+// Text is UTF-8; a broken UTF-8 piece reads as U+FFFD (as `foreach` over a string_view reads it).
+
+// The version of the Unicode Character Database the tables were made from.
+public const string_view UNICODE_VERSION = t.VERSION
+
+// The general category of a code point (UAX #44, section 5.7.1), in the standard's order.
+public enum Category {
+    UppercaseLetter,       // Lu
+    LowercaseLetter,       // Ll
+    TitlecaseLetter,       // Lt
+    ModifierLetter,        // Lm
+    OtherLetter,           // Lo
+    NonspacingMark,        // Mn
+    SpacingMark,           // Mc
+    EnclosingMark,         // Me
+    DecimalNumber,         // Nd
+    LetterNumber,          // Nl
+    OtherNumber,           // No
+    ConnectorPunctuation,  // Pc
+    DashPunctuation,       // Pd
+    OpenPunctuation,       // Ps
+    ClosePunctuation,      // Pe
+    InitialPunctuation,    // Pi
+    FinalPunctuation,      // Pf
+    OtherPunctuation,      // Po
+    MathSymbol,            // Sm
+    CurrencySymbol,        // Sc
+    ModifierSymbol,        // Sk
+    OtherSymbol,           // So
+    SpaceSeparator,        // Zs
+    LineSeparator,         // Zl
+    ParagraphSeparator,    // Zp
+    Control,               // Cc
+    Format,                // Cf
+    Surrogate,             // Cs
+    PrivateUse,            // Co
+    Unassigned             // Cn
+}
+
+const string_view[30] kCodes = ["Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No", "Pc", "Pd", "Ps",
+                                "Pe", "Pi", "Pf", "Po", "Sm", "Sc", "Sk", "So", "Zs", "Zl", "Zp", "Cc", "Cf", "Cs",
+                                "Co", "Cn"]
+
+// The tables (okay.unicode.chartables) give each code point a property record (t.PropsOf: category in bits 0-4,
+// combining class in 5-12, t.WHITE_SPACE, t.CASED... flags) and a case record (t.CaseRecordOf).
+function CategoryNumber(unsigned int cp) -> unsigned int { return t.PropsOf(cp) & 31 }
+
+function Shift(unsigned int cp, int delta) -> unsigned int { return ((cp as int) + delta) as unsigned int }
+
+// ---- categories and properties
+
+// The general category of `c`.
+public function CategoryOf(char c) -> Category { return CategoryOfCode(c as unsigned int) }
+
+// The general category of a code point given as a number (a surrogate, U+D800 to U+DFFF, is Surrogate; above U+10FFFF
+// is Unassigned).
+public function CategoryOfCode(unsigned int cp) -> Category {
+    match (CategoryNumber(cp)) {
+        0 => return Category.UppercaseLetter
+        1 => return Category.LowercaseLetter
+        2 => return Category.TitlecaseLetter
+        3 => return Category.ModifierLetter
+        4 => return Category.OtherLetter
+        5 => return Category.NonspacingMark
+        6 => return Category.SpacingMark
+        7 => return Category.EnclosingMark
+        8 => return Category.DecimalNumber
+        9 => return Category.LetterNumber
+        10 => return Category.OtherNumber
+        11 => return Category.ConnectorPunctuation
+        12 => return Category.DashPunctuation
+        13 => return Category.OpenPunctuation
+        14 => return Category.ClosePunctuation
+        15 => return Category.InitialPunctuation
+        16 => return Category.FinalPunctuation
+        17 => return Category.OtherPunctuation
+        18 => return Category.MathSymbol
+        19 => return Category.CurrencySymbol
+        20 => return Category.ModifierSymbol
+        21 => return Category.OtherSymbol
+        22 => return Category.SpaceSeparator
+        23 => return Category.LineSeparator
+        24 => return Category.ParagraphSeparator
+        25 => return Category.Control
+        26 => return Category.Format
+        27 => return Category.Surrogate
+        28 => return Category.PrivateUse
+        _ => return Category.Unassigned
+    }
+}
+
+// The two-letter short name of a category, as the Unicode Character Database writes it ("Lu", "Nd", "Zs"...).
+public function CategoryCode(Category c) -> string_view { return kCodes[c as unsigned long] }
+
+// A letter: category Lu, Ll, Lt, Lm or Lo.
+public function IsLetter(char c) -> bool { return CategoryNumber(c as unsigned int) <= 4 }
+
+// The Uppercase property (Lu and the other upper-case characters, such as the circled capital letters).
+public function IsUpperCase(char c) -> bool { return (t.PropsOf(c as unsigned int) & t.UPPERCASE) != 0 }
+
+// The Lowercase property (Ll and the other lower-case characters, such as the modifier letters ª and º).
+public function IsLowerCase(char c) -> bool { return (t.PropsOf(c as unsigned int) & t.LOWERCASE) != 0 }
+
+// A title-case letter (category Lt, such as ǅ).
+public function IsTitleCase(char c) -> bool { return CategoryNumber(c as unsigned int) == 2 }
+
+// The Cased property: upper case, lower case or title case.
+public function IsCased(char c) -> bool { return (t.PropsOf(c as unsigned int) & t.CASED) != 0 }
+
+// A decimal digit of any script (category Nd: 0-9, ٣, ३, ...).
+public function IsDigit(char c) -> bool { return CategoryNumber(c as unsigned int) == 8 }
+
+// A number of any kind: Nd, Nl (Roman numerals) or No (fractions, superscripts...).
+public function IsNumber(char c) -> bool {
+    unsigned int n = CategoryNumber(c as unsigned int)
+    return n >= 8 && n <= 10
+}
+
+// A letter or a number.
+public function IsLetterOrNumber(char c) -> bool { return CategoryNumber(c as unsigned int) <= 10 && !IsMark(c) }
+
+// A combining or enclosing mark: Mn, Mc or Me.
+public function IsMark(char c) -> bool {
+    unsigned int n = CategoryNumber(c as unsigned int)
+    return n >= 5 && n <= 7
+}
+
+// Punctuation: Pc, Pd, Ps, Pe, Pi, Pf or Po.
+public function IsPunctuation(char c) -> bool {
+    unsigned int n = CategoryNumber(c as unsigned int)
+    return n >= 11 && n <= 17
+}
+
+// A symbol: Sm, Sc, Sk or So.
+public function IsSymbol(char c) -> bool {
+    unsigned int n = CategoryNumber(c as unsigned int)
+    return n >= 18 && n <= 21
+}
+
+// A separator: Zs (spaces), Zl or Zp.
+public function IsSeparator(char c) -> bool {
+    unsigned int n = CategoryNumber(c as unsigned int)
+    return n >= 22 && n <= 24
+}
+
+// The White_Space property: the 25 space and line-break characters (tab, line feed, space, no-break space, the
+// ideographic space, U+2028...). Not the same as IsSeparator: tab and line feed are White_Space but Cc.
+public function IsWhitespace(char c) -> bool { return (t.PropsOf(c as unsigned int) & t.WHITE_SPACE) != 0 }
+
+// A control character (Cc: U+0000 to U+001F and U+007F to U+009F).
+public function IsControl(char c) -> bool { return CategoryNumber(c as unsigned int) == 25 }
+
+// Assigned to a character (any category but Cn) in this version of Unicode. Noncharacters such as U+FFFF are not.
+public function IsAssigned(char c) -> bool { return CategoryNumber(c as unsigned int) != 29 }
+
+// The canonical combining class (0 to 254): 0 for base characters, a number for combining marks that says where the
+// mark sits (230 above, 220 below...), which normalization uses to put marks in order.
+public function CombiningClass(char c) -> int { return t.ClassOf(c as unsigned int) as int }
+
+// ---- simple, one-character case mappings (UnicodeData.txt fields 12 to 14, CaseFolding.txt C and S)
+
+// The upper-case character of `c` when it maps to exactly one ('a' to 'A', 'ß' stays 'ß'); others as they are.
+public function UpperOf(char c) -> char {
+    unsigned int cp = c as unsigned int
+    return Shift(cp, t.CASE_UPPER[t.CaseRecordOf(cp)] as int) as char
+}
+
+// The lower-case character of `c` ('Σ' to 'σ').
+public function LowerOf(char c) -> char {
+    unsigned int cp = c as unsigned int
+    return Shift(cp, t.CASE_LOWER[t.CaseRecordOf(cp)] as int) as char
+}
+
+// The title-case character of `c` ('ǆ' to 'ǅ'; for most letters the same as UpperOf).
+public function TitleOf(char c) -> char {
+    unsigned int cp = c as unsigned int
+    return Shift(cp, t.CASE_TITLE[t.CaseRecordOf(cp)] as int) as char
+}
+
+// The simple case folding of `c`: one character standing for all its case forms ('A', 'a' to 'a'; 'ς', 'Σ' to 'σ').
+public function FoldOf(char c) -> char {
+    unsigned int cp = c as unsigned int
+    return Shift(cp, t.CASE_FOLD[t.CaseRecordOf(cp)] as int) as char
+}
+
+// ---- whole texts (Unicode Standard 3.13)
+
+// Where `cp` is in a sorted table, or -1.
+function FindSpecial(unsigned int cp) -> long {
+    long lo = 0
+    long hi = (t.SPECIAL_KEYS.length as long) - 1
+    while (lo <= hi) {
+        long m = (lo + hi) / 2
+        unsigned int k = t.SPECIAL_KEYS[m as unsigned long] as unsigned int
+        if (k == cp) { return m }
+        if (k < cp) { lo = m + 1 } else { hi = m - 1 }
+    }
+    return -1
+}
+
+function FindFold(unsigned int cp) -> long {
+    long lo = 0
+    long hi = (t.FOLD_KEYS.length as long) - 1
+    while (lo <= hi) {
+        long m = (lo + hi) / 2
+        unsigned int k = t.FOLD_KEYS[m as unsigned long] as unsigned int
+        if (k == cp) { return m }
+        if (k < cp) { lo = m + 1 } else { hi = m - 1 }
+    }
+    return -1
+}
+
+// The text as code points (a broken UTF-8 piece is U+FFFD).
+function CodesOf(string_view s) -> List<unsigned int> {
+    List<unsigned int> out = List<unsigned int>()
+    out.Reserve(s.length)
+    foreach (c in s) {
+        out.Push(c as unsigned int)
+    }
+    return out
+}
+
+// The case languages with rules of their own in SpecialCasing.txt.
+const int kNone = 0
+const int kTurkic = 1      // tr (Turkish) and az (Azeri)
+const int kLithuanian = 2  // lt
+
+// "tr", "az", "lt" (also with a region, "tr-TR", "lt_LT"); anything else uses the rules for every language.
+function LanguageRules(string_view language) -> int {
+    if (language.length < 2 || (language.length > 2 && language[2] != 45 && language[2] != 95)) { return kNone }
+    unsigned int a = (language[0] as unsigned int) | 32
+    unsigned int b = (language[1] as unsigned int) | 32
+    if ((a == 116 && b == 114) || (a == 97 && b == 122)) { return kTurkic }  // tr, az
+    if (a == 108 && b == 116) { return kLithuanian }                         // lt
+    return kNone
+}
+
+// Table 3-17's Final_Sigma: before `i` there is a cased character and then only case-ignorable ones, and after it
+// there are not case-ignorable ones and then a cased one.
+function IsFinalSigma(List<unsigned int> cps, unsigned long i) -> bool {
+    unsigned long j = i
+    bool before = false
+    while (j > 0) {
+        j -= 1
+        unsigned int p = t.PropsOf(cps[j])
+        if ((p & t.CASE_IGNORABLE) != 0) { continue }
+        before = (p & t.CASED) != 0
+        break
+    }
+    if (!before) { return false }
+    for (unsigned long k = i + 1; k < cps.Length(); k++) {
+        unsigned int p = t.PropsOf(cps[k])
+        if ((p & t.CASE_IGNORABLE) != 0) { continue }
+        return (p & t.CASED) == 0
+    }
+    return true
+}
+
+// Table 3-17's After_Soft_Dotted (`soft` true) or After_I (`soft` false): before `i` is a Soft_Dotted character (or
+// a capital I) with no character of combining class 0 or 230 between them.
+function IsAfter(List<unsigned int> cps, unsigned long i, bool soft) -> bool {
+    unsigned long j = i
+    while (j > 0) {
+        j -= 1
+        unsigned int cp = cps[j]
+        if (soft && (t.PropsOf(cp) & t.SOFT_DOTTED) != 0) { return true }
+        if (!soft && cp == 0x49) { return true }
+        unsigned int cc = t.ClassOf(cp)
+        if (cc == 0 || cc == 230) { return false }
+    }
+    return false
+}
+
+// Table 3-17's More_Above (`dot` false: a character of combining class 230 follows) or Before_Dot (`dot` true:
+// U+0307 follows), with no character of class 0 or 230 between.
+function IsBefore(List<unsigned int> cps, unsigned long i, bool dot) -> bool {
+    for (unsigned long k = i + 1; k < cps.Length(); k++) {
+        unsigned int cp = cps[k]
+        if (dot && cp == 0x307) { return true }
+        unsigned int cc = t.ClassOf(cp)
+        if (cc == 230) { return !dot }
+        if (cc == 0) { return false }
+    }
+    return false
+}
+
+const int kLower = 0
+const int kTitle = 1
+const int kUpper = 2
+
+// One code point of `cps` in the case asked for, pushed onto `out` (3.13's toUppercase, toLowercase and
+// toTitlecase of one character): the conditional mappings of SpecialCasing.txt first (the language's, then
+// Final_Sigma), then its unconditional ones, then the simple mapping.
+function MapOne(ref string out, List<unsigned int> cps, unsigned long i, int which, int language) {
+    unsigned int cp = cps[i]
+    if (language == kTurkic) {
+        if (which == kLower) {
+            if (cp == 0x130) { out.Push('i'); return }                                      // İ -> i
+            if (cp == 0x307 && IsAfter(cps, i, false)) { return }                           // I + dot above -> i
+            if (cp == 0x49 && !IsBefore(cps, i, true)) { out.Push('\u{131}'); return }     // I -> ı
+        } else if (cp == 0x69) {
+            out.Push('\u{130}')                                                             // i -> İ
+            return
+        }
+    } else if (language == kLithuanian) {
+        if (which == kLower) {
+            if ((cp == 0x49 || cp == 0x4A || cp == 0x12E) && IsBefore(cps, i, false)) {    // keep the dot over i, j, į
+                out.Push(LowerOf(cp as char))
+                out.Push('\u{307}')
+                return
+            }
+            if (cp == 0xCC || cp == 0xCD || cp == 0x128) {                                  // Ì Í Ĩ
+                out.Push('i')
+                out.Push('\u{307}')
+                out.Push(if (cp == 0xCC) '\u{300}' else if (cp == 0xCD) '\u{301}' else '\u{303}')
+                return
+            }
+        } else if (cp == 0x307 && IsAfter(cps, i, true)) {
+            return                                                                          // the dot goes
+        }
+    }
+    if (cp == 0x3A3 && which == kLower) {
+        out.Push(if (IsFinalSigma(cps, i)) '\u{3C2}' else '\u{3C3}')                        // Σ -> ς at a word's end
+        return
+    }
+    unsigned int p = t.PropsOf(cp)
+    if ((p & t.SPECIAL) != 0) {
+        long k = FindSpecial(cp)
+        if (k >= 0) {
+            unsigned long at = k as unsigned long
+            out.Append(if (which == kLower) t.SPECIAL_LOWER[at] else if (which == kTitle) t.SPECIAL_TITLE[at] else
+                           t.SPECIAL_UPPER[at])
+            return
+        }
+    }
+    unsigned long r = t.CaseRecordOf(cp)
+    int delta = if (which == kLower) t.CASE_LOWER[r] as int else if (which == kTitle) t.CASE_TITLE[r] as int else
+        t.CASE_UPPER[r] as int
+    out.Push(Shift(cp, delta) as char)
+}
+
+function MapText(string_view s, int which, string_view language) -> string {
+    List<unsigned int> cps = CodesOf(s)
+    int rules = LanguageRules(language)
+    string out = string()
+    out.Reserve(s.length + s.length / 2)
+    for (unsigned long i = 0; i < cps.Length(); i++) {
+        MapOne(ref out, cps, i, which, rules)
+    }
+    return out
+}
+
+// The text in upper case with the full mappings ("straße" to "STRASSE", "ŉ" to "ʼN", "ﬁ" to "FI"). `language` "tr" or
+// "az" makes i İ; "lt" drops a dot above after i and j. Other languages need nothing of their own.
+public function ToUpper(string_view s, string_view language = "") -> string { return MapText(s, kUpper, language) }
+
+// The text in lower case with the full mappings; a capital sigma at the end of a word becomes ς ("ΌΣΟΣ" to "όσος").
+// `language` "tr" or "az" makes I ı and İ i; "lt" keeps the dot over i and j when an accent is added above.
+public function ToLower(string_view s, string_view language = "") -> string { return MapText(s, kLower, language) }
+
+// Words with their first cased character in title case and the rest in lower case ("hello wORLD" to "Hello World",
+// "ǆemal" to "ǅemal", "ﬂour" to "Flour"). A word here is a run of letters, marks, numbers, connector punctuation and
+// case-ignorable characters (so "don't" is one word); this is a simple rule, not UAX #29's word boundaries.
+public function ToTitle(string_view s, string_view language = "") -> string {
+    List<unsigned int> cps = CodesOf(s)
+    int rules = LanguageRules(language)
+    string out = string()
+    out.Reserve(s.length + s.length / 2)
+    bool inWord = false
+    bool titled = false
+    for (unsigned long i = 0; i < cps.Length(); i++) {
+        unsigned int cp = cps[i]
+        unsigned int p = t.PropsOf(cp)
+        unsigned int n = p & 31
+        bool wordChar = n <= 11 || (p & t.CASE_IGNORABLE) != 0
+        if (!wordChar) {
+            inWord = false
+            out.Push(cp as char)
+            continue
+        }
+        if (!inWord) {
+            inWord = true
+            titled = false
+        }
+        if (!titled && (p & t.CASED) != 0) {
+            titled = true
+            MapOne(ref out, cps, i, kTitle, rules)
+        } else if (titled) {
+            MapOne(ref out, cps, i, kLower, rules)
+        } else {
+            out.Push(cp as char)
+        }
+    }
+    return out
+}
+
+// The full case folding of the text (CaseFolding.txt, statuses C and F): every case form of a text folds to the same
+// text ("Straße", "STRASSE" and "strasse" all to "strasse"). For comparing and searching without regard to case, not
+// for showing. `language` "tr" or "az" folds I to ı and İ to i (status T).
+public function FoldCase(string_view s, string_view language = "") -> string {
+    bool turkic = LanguageRules(language) == kTurkic
+    string out = string()
+    out.Reserve(s.length + s.length / 4)
+    foreach (c in s) {
+        unsigned int cp = c as unsigned int
+        if (turkic && cp == 0x49) {
+            out.Push('\u{131}')
+            continue
+        }
+        if (turkic && cp == 0x130) {
+            out.Push('i')
+            continue
+        }
+        if ((t.PropsOf(cp) & t.FOLD_FULL) != 0) {
+            long k = FindFold(cp)
+            if (k >= 0) {
+                out.Append(t.FOLD_TEXT[k as unsigned long])
+                continue
+            }
+        }
+        out.Push(Shift(cp, t.CASE_FOLD[t.CaseRecordOf(cp)] as int) as char)
+    }
+    return out
+}
+
+// Whether two texts are equal when case is ignored: their full case foldings are the same (the standard's default
+// caseless match, D144). "Straße" equals "STRASSE"; "ǅ" equals "Ǆ". Canonically equivalent texts in different forms
+// (é as one character or as e and a mark) are not equal here: okay.unicode.normal's EqualsIgnoringCaseCanonical is.
+public function EqualsIgnoringCase(string_view a, string_view b, string_view language = "") -> bool {
+    string fa = FoldCase(a, language)
+    string fb = FoldCase(b, language)
+    return fa == fb
+}

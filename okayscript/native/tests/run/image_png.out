@@ -1,0 +1,22 @@
+grey8: 2x1 ch 1: 0,0,0,255 255,255,255,255
+sub: 2x1 ch 1: 10,10,10,255 30,30,30,255
+palette: 5x1 ch 4: 255,0,0,0 0,255,0,128 0,0,255,255 128,128,128,255 255,0,0,0
+rgb16: 2x1 ch 4: 18,0,0,0 255,128,0,255
+grey4: 3x1 ch 1: 0,0,0,255 255,255,255,255 85,85,85,255
+up: 2x2 ch 2: 10,10,10,20 11,11,11,21 11,11,11,21 12,12,12,22
+adam7: 2x2 ch 1: 10,10,10,255 20,20,20,255 30,30,30,255 40,40,40,255
+ancillary: 1x1 ch 1: 66,66,66,255
+signature: not a PNG file
+crc: PNG: a chunk's CRC-32 does not match
+cut: PNG: the file ends inside a chunk
+critical: PNG: an unknown critical chunk
+long data: PNG: the image data is damaged or too long
+short data: PNG: the image data is shorter than the image
+filter 5: PNG: an unknown row filter
+index: PNG: a palette index past the palette
+no palette: PNG: a palette image without a palette
+depth: PNG: a colour type and bit depth that do not go together
+size 0: the width and height must be at least 1
+interlace 2: PNG: an unknown compression, filter or interlace method
+trns: PNG: a tRNS chunk that does not fit the colour type
+round trips equal: 4 of 4

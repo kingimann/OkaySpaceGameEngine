@@ -1,0 +1,485 @@
+module okay.zip
+import okay.archive
+import okay.binary
+import okay.checksum
+import okay.compress
+import okay.fs
+import okay.time
+
+// ZIP archives, read and written in memory, written from PKWARE's APPNOTE.TXT (".ZIP File Format Specification",
+// version 6.3.x): section 4.3.7 the local file header, 4.3.12 the central directory header, 4.3.16 the end of central
+// directory record, 4.3.14 and 4.3.15 the ZIP64 end record and its locator, 4.5.3 the ZIP64 extra field (0x0001),
+// 4.4.4 the flags (bit 0 encrypted, bit 3 data descriptor, bit 11 UTF-8 names), 4.4.5 the methods (0 stored,
+// 8 deflated), 4.4.6 the MS-DOS date and time, 4.4.17 the names ('/' between names, no drive, no leading '/').
+//
+// Reading takes the central directory as the truth (the local headers are checked against it), checks every offset and
+// length against the bytes, refuses split (multi-disk) archives and encrypted entries (encryption is cryptography, not
+// done here), and checks each entry's CRC-32 and size when it is extracted. Entry sizes are what the directory says, and
+// Extract refuses an entry bigger than the caller's limit before decoding anything. Writing makes stored or deflated
+// entries with their sizes in the local headers (no data descriptors), and ZIP64 records where a count or size needs
+// them. Names are bytes: UTF-8 when flag bit 11 is set; older archives use IBM code page 437, which is not converted
+// (that would need the code page's table; listed under "Not in the library"). Our own code.
+
+public const int STORED = 0     // APPNOTE 4.4.5: the bytes as they are
+public const int DEFLATED = 8   // APPNOTE 4.4.5: raw DEFLATE (RFC 1951)
+
+const unsigned long LOCAL_SIG = 0x04034b50
+const unsigned long CENTRAL_SIG = 0x02014b50
+const unsigned long END_SIG = 0x06054b50
+const unsigned long END64_SIG = 0x06064b50
+const unsigned long LOCATOR64_SIG = 0x07064b50
+const unsigned long MAX16 = 0xFFFF
+const unsigned long MAX32 = 0xFFFFFFFF
+
+// One entry of the central directory.
+public struct Entry {
+    public string name                // as stored: '/' between names; a folder's ends with '/'
+    public string comment
+    public unsigned long size = 0     // the bytes once extracted
+    public unsigned long packedSize = 0
+    public int method = 0             // STORED, DEFLATED or another APPNOTE method number
+    public unsigned int crc = 0       // CRC-32 of the extracted bytes
+    public time.DateTime modified     // the MS-DOS date and time (2-second steps; the zone is not recorded)
+    public bool folder = false        // the name ends with '/'
+    public bool utf8 = false          // flag bit 11: the name and comment are UTF-8
+    public bool encrypted = false     // flag bit 0 (Extract refuses it)
+    public unsigned int unixMode = 0  // the Unix file mode when the archive was made on Unix (0 when not known)
+    internal unsigned long headerAt = 0
+    internal unsigned int flags = 0
+}
+
+// ---- little-endian numbers in the bytes
+
+// `n` bytes at `at`, the lowest first (the caller has checked they are there).
+function Le(string_view s, unsigned long at, unsigned long n) -> unsigned long {
+    unsigned long v = 0
+    for i in 0..n {
+        v = v | ((s[at + i] as unsigned long) << (8 * i))
+    }
+    return v
+}
+
+// Are `n` bytes there from `at`?
+function Has(string_view s, unsigned long at, unsigned long n) -> bool {
+    return at <= s.length && n <= s.length - at
+}
+
+// ---- MS-DOS date and time (APPNOTE 4.4.6): bits of the date: day 0-4, month 5-8, year since 1980 9-15; of the time:
+// seconds / 2 0-4, minute 5-10, hour 11-15.
+
+// The DateTime of a DOS date and time; a value that is no real date (a month or day of 0) gives 1980-01-01 00:00:00.
+public function FromDos(unsigned int date, unsigned int dosTime) -> time.DateTime {
+    var t = time.DateTime { year = 1980 + ((date >> 9) & 127) as long, month = ((date >> 5) & 15) as int, day = (date & 31) as int,
+                            hour = ((dosTime >> 11) & 31) as int, minute = ((dosTime >> 5) & 63) as int, second = ((dosTime & 31) * 2) as int }
+    if (!t.Valid()) {
+        return time.DateTime { year = 1980 }
+    }
+    return t
+}
+
+// The DOS date (high 16 bits) and time (low 16 bits) of `t`: seconds rounded down to even; a year before 1980 gives
+// 1980-01-01 00:00:00 and one after 2107 gives 2107-12-31 23:59:58, the range DOS dates have.
+public function ToDos(time.DateTime t) -> unsigned int {
+    if (!t.Valid() || t.year < 1980) {
+        return (1 << 5 | 1) << 16
+    }
+    if (t.year > 2107) {
+        return ((127 << 9 | 12 << 5 | 31) << 16) | (23 << 11 | 59 << 5 | 29)
+    }
+    unsigned int date = (((t.year - 1980) as unsigned int) << 9) | ((t.month as unsigned int) << 5) | (t.day as unsigned int)
+    unsigned int clock = ((t.hour as unsigned int) << 11) | ((t.minute as unsigned int) << 5) | ((t.second / 2) as unsigned int)
+    return (date << 16) | clock
+}
+
+// ---- reading
+
+// The entries of the archive `bytes`, in the central directory's order.
+public function Read(string_view bytes) -> List<Entry> throws archive.ArchiveError {
+    // The end record: 22 bytes and a comment of up to 65,535 bytes, the last thing in the bytes. The comment may hold
+    // the signature too, so the record is the last signature whose comment length reaches exactly the end.
+    unsigned long n = bytes.length
+    if (n < 22) {
+        throw archive.ArchiveError.Damaged("too short for an end of central directory record")
+    }
+    unsigned long endAt = n
+    unsigned long at = n - 22
+    unsigned long lowest = if (n - 22 > MAX16) n - 22 - MAX16 else 0
+    while (true) {
+        if (Le(bytes, at, 4) == END_SIG && at + 22 + Le(bytes, at + 20, 2) == n) {
+            endAt = at
+            break
+        }
+        if (at == lowest) {
+            break
+        }
+        at--
+    }
+    if (endAt == n) {
+        throw archive.ArchiveError.Damaged("no end of central directory record")
+    }
+    unsigned long disk = Le(bytes, endAt + 4, 2)
+    unsigned long cdDisk = Le(bytes, endAt + 6, 2)
+    unsigned long countHere = Le(bytes, endAt + 8, 2)
+    unsigned long count = Le(bytes, endAt + 10, 2)
+    unsigned long cdSize = Le(bytes, endAt + 12, 4)
+    unsigned long cdAt = Le(bytes, endAt + 16, 4)
+    unsigned long cdEnd = endAt   // where the central directory must end
+    if (count == MAX16 || countHere == MAX16 || cdSize == MAX32 || cdAt == MAX32 || disk == MAX16 || cdDisk == MAX16) {
+        // ZIP64 (APPNOTE 4.3.14, 4.3.15): the locator is the 20 bytes just before the end record
+        if (endAt < 20 || Le(bytes, endAt - 20, 4) != LOCATOR64_SIG) {
+            throw archive.ArchiveError.Damaged("ZIP64 values without a ZIP64 end of central directory locator")
+        }
+        unsigned long rec = Le(bytes, endAt - 20 + 8, 8)
+        if (Le(bytes, endAt - 20 + 4, 4) != 0 || Le(bytes, endAt - 20 + 16, 4) > 1) {
+            throw archive.ArchiveError.Unsupported(string("an archive split over several disks"))
+        }
+        if (!Has(bytes, rec, 56) || rec + 56 > endAt - 20 || Le(bytes, rec, 4) != END64_SIG) {
+            throw archive.ArchiveError.Damaged("bad ZIP64 end of central directory record")
+        }
+        disk = Le(bytes, rec + 16, 4)
+        cdDisk = Le(bytes, rec + 20, 4)
+        countHere = Le(bytes, rec + 24, 8)
+        count = Le(bytes, rec + 32, 8)
+        cdSize = Le(bytes, rec + 40, 8)
+        cdAt = Le(bytes, rec + 48, 8)
+        cdEnd = rec
+    }
+    if (disk != 0 || cdDisk != 0 || countHere != count) {
+        throw archive.ArchiveError.Unsupported(string("an archive split over several disks"))
+    }
+    if (cdAt > cdEnd || cdSize != cdEnd - cdAt) {
+        throw archive.ArchiveError.Damaged("the central directory is not where the end record says")
+    }
+    if (count > cdSize / 46) {
+        throw archive.ArchiveError.Damaged("more entries than the central directory can hold")
+    }
+    List<Entry> entries = List<Entry>()
+    unsigned long p = cdAt
+    for k in 0..count {
+        if (!Has(bytes, p, 46) || p + 46 > cdEnd || Le(bytes, p, 4) != CENTRAL_SIG) {
+            throw archive.ArchiveError.Damaged("bad central directory header")
+        }
+        unsigned long madeBy = Le(bytes, p + 4, 2)
+        unsigned long nameLen = Le(bytes, p + 28, 2)
+        unsigned long extraLen = Le(bytes, p + 30, 2)
+        unsigned long commentLen = Le(bytes, p + 32, 2)
+        unsigned long next = p + 46 + nameLen + extraLen + commentLen
+        if (next > cdEnd) {
+            throw archive.ArchiveError.Damaged("a central directory header runs past the directory")
+        }
+        var e = Entry()
+        e.flags = Le(bytes, p + 8, 2) as unsigned int
+        e.method = Le(bytes, p + 10, 2) as int
+        e.modified = FromDos(Le(bytes, p + 14, 2) as unsigned int, Le(bytes, p + 12, 2) as unsigned int)
+        e.crc = Le(bytes, p + 16, 4) as unsigned int
+        e.packedSize = Le(bytes, p + 20, 4)
+        e.size = Le(bytes, p + 24, 4)
+        unsigned long startDisk = Le(bytes, p + 34, 2)
+        unsigned long external = Le(bytes, p + 38, 4)
+        e.headerAt = Le(bytes, p + 42, 4)
+        e.name.Append(bytes.ByteRange(p + 46, p + 46 + nameLen))
+        e.comment.Append(bytes.ByteRange(p + 46 + nameLen + extraLen, next))
+        e.encrypted = (e.flags & 1) != 0
+        e.utf8 = (e.flags & 0x800) != 0
+        e.folder = nameLen > 0 && bytes[p + 46 + nameLen - 1] == 47
+        if ((madeBy >> 8) == 3) {   // made on Unix (APPNOTE 4.4.2): the mode is the external attributes' high half
+            e.unixMode = (external >> 16) as unsigned int
+        }
+        // The ZIP64 extra field: an 8-byte value for each field above that holds all ones, in this order.
+        if (e.size == MAX32 || e.packedSize == MAX32 || e.headerAt == MAX32 || startDisk == MAX16) {
+            try ReadZip64(bytes.ByteRange(p + 46 + nameLen, p + 46 + nameLen + extraLen), ref e, startDisk == MAX16)
+        } else if (startDisk != 0) {
+            throw archive.ArchiveError.Unsupported(string("an archive split over several disks"))
+        }
+        entries.Push(e)
+        p = next
+    }
+    return entries
+}
+
+// The ZIP64 extra field (header ID 0x0001) of a central directory header: the values of the fields that hold all
+// ones, each 8 bytes, in the order size, packed size, header offset, disk.
+function ReadZip64(string_view extra, ref Entry e, bool diskToo) throws archive.ArchiveError {
+    unsigned long at = 0
+    while (Has(extra, at, 4)) {
+        unsigned long id = Le(extra, at, 2)
+        unsigned long len = Le(extra, at + 2, 2)
+        if (!Has(extra, at + 4, len)) {
+            break
+        }
+        if (id == 1) {
+            unsigned long q = at + 4
+            unsigned long stop = at + 4 + len
+            if (e.size == MAX32) {
+                if (q + 8 > stop) { throw archive.ArchiveError.Damaged("short ZIP64 extra field") }
+                e.size = Le(extra, q, 8)
+                q += 8
+            }
+            if (e.packedSize == MAX32) {
+                if (q + 8 > stop) { throw archive.ArchiveError.Damaged("short ZIP64 extra field") }
+                e.packedSize = Le(extra, q, 8)
+                q += 8
+            }
+            if (e.headerAt == MAX32) {
+                if (q + 8 > stop) { throw archive.ArchiveError.Damaged("short ZIP64 extra field") }
+                e.headerAt = Le(extra, q, 8)
+                q += 8
+            }
+            if (diskToo) {
+                if (q + 4 > stop) { throw archive.ArchiveError.Damaged("short ZIP64 extra field") }
+                if (Le(extra, q, 4) != 0) {
+                    throw archive.ArchiveError.Unsupported(string("an archive split over several disks"))
+                }
+            }
+            return
+        }
+        at += 4 + len
+    }
+    throw archive.ArchiveError.Damaged("ZIP64 values without a ZIP64 extra field")
+}
+
+// The index of the entry called `name` in `entries` (the last one, when a name is there twice), or -1.
+public function Find(List<Entry> entries, string_view name) -> long {
+    long found = -1
+    for i in 0..entries.Length() {
+        if (entries.Get(i).name.AsStr() == name) {
+            found = i as long
+        }
+    }
+    return found
+}
+
+// The bytes of `entry` (one of Read(bytes)'s): its local header checked against the directory, the data decoded,
+// the size and CRC-32 checked. An entry larger than `limit` is refused before anything is decoded.
+public function Extract(string_view bytes, Entry entry, unsigned long limit) -> string throws archive.ArchiveError {
+    if (entry.encrypted || (entry.flags & 0x40) != 0) {
+        throw archive.ArchiveError.Unsupported(string("an encrypted entry"))
+    }
+    if (entry.method != STORED && entry.method != DEFLATED) {
+        throw archive.ArchiveError.Unsupported($"compression method {entry.method}")
+    }
+    if (entry.size > limit) {
+        throw archive.ArchiveError.OverLimit(limit)
+    }
+    unsigned long h = entry.headerAt
+    if (!Has(bytes, h, 30) || Le(bytes, h, 4) != LOCAL_SIG) {
+        throw archive.ArchiveError.Damaged("bad local file header")
+    }
+    unsigned long nameLen = Le(bytes, h + 26, 2)
+    unsigned long extraLen = Le(bytes, h + 28, 2)
+    unsigned long dataAt = h + 30 + nameLen + extraLen
+    if (!Has(bytes, h + 30, nameLen + extraLen) || bytes.ByteRange(h + 30, h + 30 + nameLen) != entry.name.AsStr()) {
+        throw archive.ArchiveError.Damaged("the local header's name differs from the directory's")
+    }
+    if (Le(bytes, h + 8, 2) as int != entry.method) {
+        throw archive.ArchiveError.Damaged("the local header's method differs from the directory's")
+    }
+    if (!Has(bytes, dataAt, entry.packedSize)) {
+        throw archive.ArchiveError.Damaged("an entry's data runs past the end")
+    }
+    string_view packed = bytes.ByteRange(dataAt, dataAt + entry.packedSize)
+    string out = string("")
+    if (entry.method == STORED) {
+        if (entry.packedSize != entry.size) {
+            throw archive.ArchiveError.Damaged("a stored entry's two sizes differ")
+        }
+        out.Append(packed)
+    } else {
+        try {
+            out = try compress.DecompressRaw(packed, entry.size)
+        } catch (compress.DecompressError err) {
+            match (err) {
+                Damaged(reason) => throw archive.ArchiveError.Damaged(reason)
+                OverLimit(l) => throw archive.ArchiveError.Damaged("an entry decodes to more than its recorded size")
+            }
+        }
+        if (out.Length() != entry.size) {
+            throw archive.ArchiveError.Damaged("an entry decodes to less than its recorded size")
+        }
+    }
+    if (checksum.Crc32Str(out) != entry.crc) {
+        throw archive.ArchiveError.Damaged("CRC-32 mismatch")
+    }
+    return out
+}
+
+// Every entry of the archive `bytes` written under `folder` (made when missing): folders made, files written, entries whose Unix
+// mode says symbolic link left out (their data is only the link's text). All names are checked with fs.JoinInside
+// before anything is written, and the entries together may hold at most `limit` bytes. Returns the files written.
+public function ExtractAll(string_view bytes, string_view folder, unsigned long limit) -> unsigned long throws archive.ArchiveError {
+    List<Entry> entries = try Read(bytes)
+    unsigned long total = 0
+    foreach (e in entries) {
+        string checked = try archive.PathInside(folder, e.name.AsStr())
+        if (e.size > limit - total) {
+            throw archive.ArchiveError.OverLimit(limit)
+        }
+        total += e.size
+    }
+    unsigned long written = 0
+    foreach (e in entries) {
+        if ((e.unixMode & 0xF000) == 0xA000) {
+            continue
+        }
+        string content = string("")
+        if (!e.folder) {
+            content = try Extract(bytes, e, e.size)
+            written++
+        }
+        try archive.Save(folder, e.name.AsStr(), e.folder, content)
+    }
+    return written
+}
+
+// ---- writing
+
+// An archive being made: Add and AddFolder put entries in, Finish gives the archive's bytes.
+public struct Writer {
+    internal string data          // the local headers and data so far
+    internal string central       // the central directory so far
+    internal unsigned long count = 0
+
+    // A file entry called `name` (relative, '/' between names) holding `content`. DEFLATED stores the entry instead
+    // when deflating would not make it smaller. A name that could reach outside a folder (fs.JoinInside), that ends
+    // with '/', or that is longer than 65,535 bytes is refused (UnsafeName).
+    public function Add(ref this, string_view name, string_view content, int method = DEFLATED, time.DateTime modified = time.DateTime { year = 1980 }) throws archive.ArchiveError {
+        try CheckName(name, false)
+        unsigned int crc = checksum.Crc32Str(content)
+        if (method == DEFLATED) {
+            string packed = compress.CompressRaw(content)
+            if (packed.Length() < content.length) {
+                Put(name, packed, content.length, crc, DEFLATED, modified, 0x81A4)   // a regular file, rw-r--r--
+                return
+            }
+        } else if (method != STORED) {
+            throw archive.ArchiveError.Unsupported($"compression method {method}")
+        }
+        Put(name, content, content.length, crc, STORED, modified, 0x81A4)
+    }
+
+    // A folder entry: `name` with a '/' added when it has none.
+    public function AddFolder(ref this, string_view name, time.DateTime modified = time.DateTime { year = 1980 }) throws archive.ArchiveError {
+        string n = string(name)
+        if (name.length == 0 || name[name.length - 1] != 47) {
+            n.PushByte(47)
+        }
+        try CheckName(n.AsStr(), true)
+        Put(n.AsStr(), "", 0, 0, STORED, modified, 0x41ED)   // a folder, rwxr-xr-x
+    }
+
+    function CheckName(this, string_view name, bool folder) throws archive.ArchiveError {
+        string ignored = string("")
+        if (name.length > MAX16 || !fs.JoinInside("", name, ref ignored) || (!folder && name[name.length - 1] == 47)) {
+            throw archive.ArchiveError.UnsafeName(string(name))
+        }
+    }
+
+    // The local header and data, and the central directory header, of one entry. Sizes and the header's offset that
+    // do not fit 32 bits go into ZIP64 extra fields (APPNOTE 4.5.3: the local header has both sizes when either is
+    // too large; the central header has each large value).
+    function Put(ref this, string_view name, string_view packed, unsigned long size, unsigned int crc, int method, time.DateTime modified, unsigned long mode) {
+        unsigned long at = data.Length()
+        bool big = size >= MAX32 || packed.length >= MAX32
+        bool farAt = at >= MAX32
+        unsigned long needed = if (big || farAt) 45 else if (method == DEFLATED || mode == 0x41ED) 20 else 10
+        unsigned long flags = 0
+        for i in 0..name.length {
+            if (name[i] >= 128) {
+                flags = 0x800   // the name is UTF-8 (APPNOTE 4.4.4 bit 11)
+            }
+        }
+        unsigned long dos = ToDos(modified) as unsigned long
+        // local file header
+        binary.PutLittle(ref data, LOCAL_SIG, 4)
+        binary.PutLittle(ref data, needed, 2)
+        binary.PutLittle(ref data, flags, 2)
+        binary.PutLittle(ref data, method as unsigned long, 2)
+        binary.PutLittle(ref data, dos & MAX16, 2)
+        binary.PutLittle(ref data, dos >> 16, 2)
+        binary.PutLittle(ref data, crc as unsigned long, 4)
+        binary.PutLittle(ref data, if (big) MAX32 else packed.length, 4)
+        binary.PutLittle(ref data, if (big) MAX32 else size, 4)
+        binary.PutLittle(ref data, name.length, 2)
+        binary.PutLittle(ref data, if (big) 20 else 0, 2)
+        data.Append(name)
+        if (big) {
+            binary.PutLittle(ref data, 1, 2)
+            binary.PutLittle(ref data, 16, 2)
+            binary.PutLittle(ref data, size, 8)
+            binary.PutLittle(ref data, packed.length, 8)
+        }
+        data.Append(packed)
+        // central directory header
+        unsigned long extra = (if (size >= MAX32) 8 else 0) + (if (packed.length >= MAX32) 8 else 0) + (if (farAt) 8 else 0)
+        binary.PutLittle(ref central, CENTRAL_SIG, 4)
+        binary.PutLittle(ref central, (3 << 8) | 63, 2)   // made on Unix (3), by APPNOTE 6.3
+        binary.PutLittle(ref central, needed, 2)
+        binary.PutLittle(ref central, flags, 2)
+        binary.PutLittle(ref central, method as unsigned long, 2)
+        binary.PutLittle(ref central, dos & MAX16, 2)
+        binary.PutLittle(ref central, dos >> 16, 2)
+        binary.PutLittle(ref central, crc as unsigned long, 4)
+        binary.PutLittle(ref central, if (packed.length >= MAX32) MAX32 else packed.length, 4)
+        binary.PutLittle(ref central, if (size >= MAX32) MAX32 else size, 4)
+        binary.PutLittle(ref central, name.length, 2)
+        binary.PutLittle(ref central, if (extra > 0) extra + 4 else 0, 2)
+        binary.PutLittle(ref central, 0, 2)   // comment length
+        binary.PutLittle(ref central, 0, 2)   // disk number start
+        binary.PutLittle(ref central, 0, 2)   // internal attributes
+        binary.PutLittle(ref central, (mode << 16) | (if (mode == 0x41ED) 0x10 else 0), 4)   // Unix mode; MS-DOS folder bit
+        binary.PutLittle(ref central, if (farAt) MAX32 else at, 4)
+        central.Append(name)
+        if (extra > 0) {
+            binary.PutLittle(ref central, 1, 2)
+            binary.PutLittle(ref central, extra, 2)
+            if (size >= MAX32) { binary.PutLittle(ref central, size, 8) }
+            if (packed.length >= MAX32) { binary.PutLittle(ref central, packed.length, 8) }
+            if (farAt) { binary.PutLittle(ref central, at, 8) }
+        }
+        count++
+    }
+
+    // The archive's bytes: the entries, the central directory and the end record (with `comment`, at most 65,535
+    // bytes, cut there), and ZIP64's end record and locator first when there are more than 65,534 entries or the
+    // directory's size or place does not fit 32 bits. The Writer is left empty.
+    public function Finish(ref this, string_view comment = "") -> string {
+        string out = string("")
+        out.Reserve(data.Length() + central.Length() + 100 + comment.length)
+        out.Append(data)
+        unsigned long cdAt = data.Length()
+        unsigned long cdSize = central.Length()
+        out.Append(central)
+        bool zip64 = count >= MAX16 || cdAt >= MAX32 || cdSize >= MAX32
+        if (zip64) {
+            unsigned long recAt = out.Length()
+            binary.PutLittle(ref out, END64_SIG, 4)
+            binary.PutLittle(ref out, 44, 8)            // the record's size after this field
+            binary.PutLittle(ref out, (3 << 8) | 63, 2)
+            binary.PutLittle(ref out, 45, 2)
+            binary.PutLittle(ref out, 0, 4)             // this disk
+            binary.PutLittle(ref out, 0, 4)             // the directory's disk
+            binary.PutLittle(ref out, count, 8)
+            binary.PutLittle(ref out, count, 8)
+            binary.PutLittle(ref out, cdSize, 8)
+            binary.PutLittle(ref out, cdAt, 8)
+            binary.PutLittle(ref out, LOCATOR64_SIG, 4)
+            binary.PutLittle(ref out, 0, 4)
+            binary.PutLittle(ref out, recAt, 8)
+            binary.PutLittle(ref out, 1, 4)             // disks in all
+        }
+        string_view c = if (comment.length > MAX16) comment.ByteRange(0, MAX16) else comment
+        binary.PutLittle(ref out, END_SIG, 4)
+        binary.PutLittle(ref out, 0, 2)
+        binary.PutLittle(ref out, 0, 2)
+        binary.PutLittle(ref out, if (zip64) MAX16 else count, 2)
+        binary.PutLittle(ref out, if (zip64) MAX16 else count, 2)
+        binary.PutLittle(ref out, if (zip64) MAX32 else cdSize, 4)
+        binary.PutLittle(ref out, if (zip64) MAX32 else cdAt, 4)
+        binary.PutLittle(ref out, c.length, 2)
+        out.Append(c)
+        data = string("")
+        central = string("")
+        count = 0
+        return out
+    }
+}

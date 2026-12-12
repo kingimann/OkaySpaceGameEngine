@@ -1,0 +1,159 @@
+module unicode_case
+import okay.unicode.chars
+
+// okay.unicode.chars: general categories, properties and case. Expected values are worked out by hand from the UCD
+// 18.0.0 files (UnicodeData.txt fields 2, 12-14; PropList.txt; DerivedCoreProperties.txt; SpecialCasing.txt;
+// CaseFolding.txt) and the Unicode Standard 3.13 (Table 3-17's conditions), never from this program's output. Then
+// invariants over every code point, from CaseFolding.txt's header ("If all characters are mapped according to the full
+// mapping below, then case differences (according to UnicodeData.txt and SpecialCasing.txt) are eliminated") and the
+// stability of case folding (folding a folded text changes nothing). The one exception to the first is U+0131 (ı):
+// its upper case is I, which folds to i, not ı; only the Turkic folding (status T, I to ı) removes that difference, and
+// the default folding leaves T out. It is checked on its own below.
+
+function Cat(char c) -> string_view { return chars.CategoryCode(chars.CategoryOf(c)) }
+
+function Hex(string_view s) -> string {
+    string out = string()
+    foreach (c in s) {
+        if (out.Length() > 0) { out.Push(' ') }
+        out.Append($"{c as unsigned int:X4}")
+    }
+    return out
+}
+
+// When the AArch64 simulator runs this, only every 64th block of code points is checked (it runs one instruction at a
+// time); natively every block is.
+when arch == arm64 {
+    const unsigned long STRIDE = 64
+} else {
+    const unsigned long STRIDE = 1
+}
+
+int failures = 0
+
+function Fail(string_view what, unsigned int cp) {
+    failures += 1
+    if (failures <= 10) {
+        print($"FAIL {what} in the block from U+{cp:X4}")
+    }
+}
+
+// A block of code points, each followed by a space (which is not cased, not case-ignorable and not part of a word), so
+// every code point is mapped on its own, as if it were alone.
+function CheckBlock(string_view block, unsigned int first) {
+    string folded = chars.FoldCase(block)
+    if (chars.FoldCase(folded) != folded) { Fail("FoldCase twice", first) }
+    if (chars.FoldCase(chars.ToUpper(block)) != folded) { Fail("FoldCase(ToUpper)", first) }
+    if (chars.FoldCase(chars.ToLower(block)) != folded) { Fail("FoldCase(ToLower)", first) }
+    if (chars.FoldCase(chars.ToTitle(block)) != folded) { Fail("FoldCase(ToTitle)", first) }
+}
+
+function main() {
+    print(chars.UNICODE_VERSION)
+
+    // categories: one character of each of the 30 (UnicodeData.txt field 2)
+    print($"{Cat('A')} {Cat('a')} {Cat('\u{1C5}')} {Cat('\u{2B0}')} {Cat('\u{4E2D}')}")   // Lu Ll Lt Lm Lo: A a ǅ ʰ 中
+    print($"{Cat('\u{301}')} {Cat('\u{903}')} {Cat('\u{20DD}')}")                          // Mn Mc Me
+    print($"{Cat('\u{663}')} {Cat('\u{216B}')} {Cat('\u{BD}')}")                           // Nd Nl No: ٣ Ⅻ ½
+    print($"{Cat('_')} {Cat('-')} {Cat('(')} {Cat(')')} {Cat('\u{AB}')} {Cat('\u{BB}')} {Cat('!')}")  // Pc..Po
+    print($"{Cat('+')} {Cat('\u{20AC}')} {Cat('^')} {Cat('\u{A9}')}")                      // Sm Sc Sk So: + € ^ ©
+    print($"{Cat(' ')} {Cat('\u{2028}')} {Cat('\u{2029}')}")                                // Zs Zl Zp
+    print($"{Cat('\u{7}')} {Cat('\u{200B}')} {Cat('\u{E000}')} {Cat('\u{378}')} {Cat('\u{FFFF}')}")  // Cc Cf Co Cn Cn
+    print(chars.CategoryCode(chars.CategoryOfCode(0xD800)))   // Cs (a surrogate can only be asked as a number)
+    print(chars.CategoryCode(chars.CategoryOfCode(0x110000)))  // Cn: not a code point
+    print(chars.CategoryOf('\u{30000}') == chars.Category.OtherLetter)  // CJK Extension G (a range in UnicodeData.txt)
+
+    // predicates
+    print(chars.IsLetter('\u{436}') && chars.IsLetter('\u{4E2D}') && !chars.IsLetter('1') && !chars.IsLetter('\u{24B6}'))
+    print(chars.IsUpperCase('\u{24B6}') && !chars.IsUpperCase('a'))  // Ⓐ is Uppercase (Other_Uppercase) but So
+    print(chars.IsLowerCase('\u{AA}') && chars.IsLowerCase('\u{3C2}'))  // ª (Other_Lowercase), ς
+    print(chars.IsTitleCase('\u{1C5}') && !chars.IsTitleCase('A') && chars.IsCased('\u{1C5}') && !chars.IsCased('1'))
+    print(chars.IsDigit('\u{663}') && chars.IsDigit('7') && !chars.IsDigit('\u{BD}') && chars.IsNumber('\u{BD}'))
+    print(chars.IsNumber('\u{216B}') && !chars.IsNumber('x') && chars.IsLetterOrNumber('\u{663}') &&
+          !chars.IsLetterOrNumber('\u{301}'))
+    print(chars.IsWhitespace('\u{3000}') && chars.IsWhitespace('\t') && chars.IsWhitespace('\u{85}') &&
+          !chars.IsWhitespace('\u{200B}'))  // ZERO WIDTH SPACE is Cf, not White_Space
+    print(chars.IsPunctuation('\u{BF}') && !chars.IsPunctuation('+') && chars.IsSymbol('+') && chars.IsMark('\u{301}'))
+    print(chars.IsSeparator('\u{A0}') && !chars.IsSeparator('\t') && chars.IsControl('\t') && !chars.IsControl('\u{200B}'))
+    print(chars.IsAssigned('a') && !chars.IsAssigned('\u{378}') && !chars.IsAssigned('\u{FFFF}'))
+    print($"{chars.CombiningClass('\u{301}')} {chars.CombiningClass('\u{323}')} {chars.CombiningClass('a')} {chars.CombiningClass('\u{5B0}')}")
+
+    // simple, one-character mappings (UnicodeData.txt fields 12-14, CaseFolding.txt C and S)
+    print(Hex($"{chars.UpperOf('a')}{chars.UpperOf('\u{DF}')}{chars.LowerOf('\u{3A3}')}{chars.TitleOf('\u{1C6}')}"))
+    print(Hex($"{chars.UpperOf('\u{1C6}')}{chars.LowerOf('\u{1C5}')}{chars.FoldOf('\u{3C2}')}{chars.FoldOf('\u{212A}')}"))
+    print(Hex($"{chars.FoldOf('\u{1E9E}')}{chars.UpperOf('\u{3C2}')}{chars.LowerOf('\u{130}')}"))
+
+    // full mappings (SpecialCasing.txt's unconditional lines)
+    print(chars.ToUpper("straße"))             // ß -> SS
+    print(Hex(chars.ToUpper("\u{149}")))        // ŉ -> ʼN: 02BC 004E
+    print(chars.ToUpper("\u{FB01}x"))           // ﬁ -> FI
+    print(Hex(chars.ToLower("\u{130}")))        // İ -> i + combining dot above (every language but tr, az)
+    print(Hex(chars.ToUpper("\u{1F80}")))       // ᾀ -> ἈΙ: 1F08 0399
+    print(Hex(chars.ToTitle("\u{1F80}")))       // ᾀ -> ᾈ: 1F88
+
+    // Final_Sigma (Table 3-17)
+    print(chars.ToLower("ΌΣΟΣ"))                // όσος: the last Σ ends a word, the first does not
+    print(Hex(chars.ToLower("\u{3A3}")))        // alone: σ 03C3 (no cased letter before it)
+    print(chars.ToLower("ΑΣ. ΑΣΑ ΑΣ'"))         // ας. ασα ας' (' is case-ignorable, then nothing cased)
+    print(chars.ToLower("Α.Σ"))                 // α.ς: '.' is case-ignorable, so Α counts as before Σ
+    print(chars.ToUpper("όσος"))                // ΌΣΟΣ
+
+    // title case of words
+    print(chars.ToTitle("hello wORLD, don't stop"))
+    print(chars.ToTitle("\u{1C6}emal \u{FB02}our 3rd"))  // ǅemal Flour 3Rd: a word's first cased character is title cased
+    print(chars.ToTitle("ΣΑΣ"))                          // Σας
+
+    // languages with rules of their own
+    print(chars.ToUpper("istanbul", "tr"))       // İSTANBUL
+    print(chars.ToLower("DİYARBAKIR", "tr"))      // diyarbakır
+    print(Hex(chars.ToLower("I\u{307}", "az")))   // i: the dot above an I goes (After_I), and I is not before a dot
+    print(chars.ToUpper("istanbul"))              // ISTANBUL: without the language, i is I
+    print(Hex(chars.ToLower("\u{CC}", "lt-LT")))  // Ì -> i, dot above, grave: 0069 0307 0300
+    print(Hex(chars.ToLower("I\u{301}", "lt")))   // More_Above: 0069 0307 0301
+    print(Hex(chars.ToLower("I\u{323}", "lt")))   // a mark below is not above: 0069 0323
+    print(Hex(chars.ToUpper("i\u{307}", "lt")))   // After_Soft_Dotted: the dot goes: 0049
+    print(Hex(chars.ToUpper("i\u{307}")))         // other languages keep it: 0049 0307
+
+    // case folding and comparing
+    print(chars.FoldCase("Straße FUSS \u{1E9E}"))      // strasse fuss ss
+    print(Hex(chars.FoldCase("\u{130}")))               // 0069 0307 (F)
+    print(Hex(chars.FoldCase("\u{130}I", "tr")))        // 0069 0131 (T)
+    print(chars.EqualsIgnoringCase("Straße", "STRASSE") && chars.EqualsIgnoringCase("\u{1C5}", "\u{1C6}") &&
+          chars.EqualsIgnoringCase("ὈΔΥΣΣΕΎΣ", "ὀδυσσεύς") && chars.EqualsIgnoringCase("", ""))
+    print(chars.EqualsIgnoringCase("a", "b") || chars.EqualsIgnoringCase("ab", "a") ||
+          chars.EqualsIgnoringCase("\u{E9}", "e\u{301}"))  // false: é and e + accent differ until normalized
+    print(chars.EqualsIgnoringCase("KIRK", "kırk", "tr") && !chars.EqualsIgnoringCase("KIRK", "kırk"))
+
+    // broken UTF-8 reads as U+FFFD and comes out as it (no crash, nothing dropped)
+    print(Hex(chars.ToUpper("a\xFFb")))   // 0041 FFFD 0042
+    print(Hex(chars.FoldCase("\xC3")))     // FFFD
+    print(chars.ToUpper("") == "" && chars.ToTitle("") == "" && chars.FoldCase("") == "")
+
+    // every code point, 256 at a time
+    string block = string()
+    unsigned int first = 0
+    unsigned int inBlock = 0
+    unsigned long blockNumber = 0
+    unsigned long count = 0
+    for (unsigned int cp = 0; cp <= 0x110000; cp++) {
+        if (inBlock == 256 || (cp == 0x110000 && inBlock > 0)) {
+            if (blockNumber % STRIDE == 0) { CheckBlock(block, first) }
+            blockNumber += 1
+            block.Clear()
+            inBlock = 0
+        }
+        if (cp == 0x110000) { break }
+        if (cp >= 0xD800 && cp <= 0xDFFF) { continue }
+        count += 1
+        if (cp == 0x131) { continue }
+        if (inBlock == 0) { first = cp }
+        if (blockNumber % STRIDE == 0) {
+            block.Push(cp as char)
+            block.Push(' ')
+        }
+        inBlock += 1
+    }
+    print($"code points: {count}, failures: {failures}")
+    print(chars.FoldCase(chars.ToUpper("\u{131}")))  // i: the exception
+    print(chars.FoldCase(chars.ToUpper("\u{131}", "tr"), "tr") == chars.FoldCase("\u{131}", "tr"))  // true
+}

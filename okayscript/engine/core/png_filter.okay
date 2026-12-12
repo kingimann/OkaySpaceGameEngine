@@ -1,134 +1,18 @@
 module engine.core.png_filter
+import okay.image
 
-// PNG row filtering in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 59) of
-// okay::png (engine/include/okay/Core/PngFilter.hpp), both directions: the writer's filter choice (okay_png_filter: each
-// row gets whichever of the five filters of the PNG specification, section 9: None, Sub, Up, Average, Paeth, gives the
-// smallest sum of its bytes read as signed numbers and made positive, the first one on a tie) and the reader's
-// unfiltering (okay_png_unfilter). The same bytes as the C++; tests/okayscript_compare/interop/png_filter_compare.cpp
-// checks that. Written from the PNG specification (ISO/IEC 15948,
-// W3C PNG second edition, section 9) and our own C++. Our own code.
-//
-// The C++ keeps the five filtered copies of a row and then picks one; this sums the five in one pass and writes the
-// chosen filter in a second, so it needs no memory of its own. Unfiltering adds 8 bytes at a time for Up (each byte's
-// own sum, no carry between them); the other filters depend on the byte before and go one byte at a time.
-
-// |v| of a filtered byte read as a signed 8-bit number.
-function Weight(unsigned long r) -> unsigned long {
-    if (r < 128) {
-        return r
-    }
-    return 256 - r
-}
-
-// The Paeth predictor (PNG specification section 9.4): of left a, up b and up-left c, the one nearest a + b - c, a
-// first, then b, on ties.
-function Paeth(unsigned long a, unsigned long b, unsigned long c) -> unsigned long {
-    long p = (a as long) + (b as long) - (c as long)
-    long pa = p - (a as long)
-    long pb = p - (b as long)
-    long pc = p - (c as long)
-    if (pa < 0) {
-        pa = -pa
-    }
-    if (pb < 0) {
-        pb = -pb
-    }
-    if (pc < 0) {
-        pc = -pc
-    }
-    if (pa <= pb && pa <= pc) {
-        return a
-    }
-    if (pb <= pc) {
-        return b
-    }
-    return c
-}
-
-// The filtered byte of `cur` at i with filter f, given its left (a), up (b) and up-left (c) neighbours.
-function Filtered(unsigned long f, unsigned long x, unsigned long a, unsigned long b, unsigned long c) -> unsigned long {
-    if (f == 0) {
-        return x
-    }
-    if (f == 1) {
-        return (x + 256 - a) & 255
-    }
-    if (f == 2) {
-        return (x + 256 - b) & 255
-    }
-    if (f == 3) {
-        return (x + 256 - ((a + b) >> 1)) & 255
-    }
-    return (x + 256 - Paeth(a, b, c)) & 255
-}
+// The C interface of PNG row filtering (docs/scripting/okayscript_systems_design.md section 59) for okay::png
+// (engine/include/okay/Core/PngFilter.hpp), both directions: the writer's filter choice (okay_png_filter) and the
+// reader's unfiltering (okay_png_unfilter). The filters themselves are the standard library's okay.image
+// (PngFilterRows, PngUnfilterRow: moved there from this file, one copy), written from the PNG specification (ISO/IEC
+// 15948, W3C PNG second edition, section 9) and our own C++. tests/okayscript_compare/interop/png_filter_compare.cpp
+// checks that they give the same bytes as the C++. Our own code.
 
 // `h` rows of `stride` bytes (bpp bytes a pixel) at `pixels` into `raw`: each row as its filter's number and then its
 // stride filtered bytes, h * (stride + 1) bytes in all.
 export "C" function okay_png_filter(ptr<unsigned char> pixels, unsigned long stride, unsigned long h, unsigned long bpp, ptr<unsigned char> raw) {
     unsafe {
-        for y in 0..h {
-            ptr<unsigned char> cur = pixels + y * stride
-            ptr<unsigned char> up = cur - stride   // read only when y > 0
-            unsigned long s0 = 0
-            unsigned long s1 = 0
-            unsigned long s2 = 0
-            unsigned long s3 = 0
-            unsigned long s4 = 0
-            for i in 0..stride {
-                unsigned long x = cur[i] as unsigned long
-                unsigned long a = 0
-                unsigned long b = 0
-                unsigned long c = 0
-                if (i >= bpp) {
-                    a = cur[i - bpp] as unsigned long
-                }
-                if (y > 0) {
-                    b = up[i] as unsigned long
-                    if (i >= bpp) {
-                        c = up[i - bpp] as unsigned long
-                    }
-                }
-                s0 += Weight(x)
-                s1 += Weight((x + 256 - a) & 255)
-                s2 += Weight((x + 256 - b) & 255)
-                s3 += Weight((x + 256 - ((a + b) >> 1)) & 255)
-                s4 += Weight((x + 256 - Paeth(a, b, c)) & 255)
-            }
-            unsigned long best = 0
-            unsigned long bestScore = s0
-            if (s1 < bestScore) {
-                best = 1
-                bestScore = s1
-            }
-            if (s2 < bestScore) {
-                best = 2
-                bestScore = s2
-            }
-            if (s3 < bestScore) {
-                best = 3
-                bestScore = s3
-            }
-            if (s4 < bestScore) {
-                best = 4
-            }
-            ptr<unsigned char> dst = raw + y * (stride + 1)
-            dst[0] = best as unsigned char
-            for i in 0..stride {
-                unsigned long a = 0
-                unsigned long b = 0
-                unsigned long c = 0
-                if (i >= bpp) {
-                    a = cur[i - bpp] as unsigned long
-                }
-                if (y > 0) {
-                    b = up[i] as unsigned long
-                    if (i >= bpp) {
-                        c = up[i - bpp] as unsigned long
-                    }
-                }
-                dst[i + 1] = Filtered(best, cur[i] as unsigned long, a, b, c) as unsigned char
-            }
-        }
+        image.PngFilterRows(pixels[0..stride * h], stride, h, bpp, raw[0..h * (stride + 1)])
     }
 }
 
@@ -136,58 +20,6 @@ export "C" function okay_png_filter(ptr<unsigned char> pixels, unsigned long str
 // undone at `prev` (zeros for the first row). False for a filter number above 4 (the row is left as it was).
 export "C" function okay_png_unfilter(int ft, ptr<unsigned char> cur, ptr<unsigned char> prev, unsigned long stride, unsigned long bpp) -> bool {
     unsafe {
-        if (ft == 0) {
-            return true
-        }
-        if (ft == 1) {
-            for (unsigned long i = bpp; i < stride; i++) {
-                cur[i] = ((cur[i] as unsigned long + cur[i - bpp] as unsigned long) & 255) as unsigned char
-            }
-            return true
-        }
-        if (ft == 2) {
-            unsigned long i = 0
-            while (i + 8 <= stride) {   // 8 lanes at once: each byte's own sum, no carry between them
-                unsigned long x = ((cur + i) as ptr<unsigned long>)[0]
-                unsigned long y = ((prev + i) as ptr<unsigned long>)[0]
-                unsigned long low = (x & 0x7F7F7F7F7F7F7F7F) + (y & 0x7F7F7F7F7F7F7F7F)
-                ((cur + i) as ptr<unsigned long>)[0] = low ^ ((x ^ y) & 0x8080808080808080)
-                i += 8
-            }
-            while (i < stride) {
-                cur[i] = ((cur[i] as unsigned long + prev[i] as unsigned long) & 255) as unsigned char
-                i++
-            }
-            return true
-        }
-        if (ft == 3) {
-            unsigned long n = bpp
-            if (n > stride) {
-                n = stride
-            }
-            for i in 0..n {
-                cur[i] = ((cur[i] as unsigned long + (prev[i] as unsigned long >> 1)) & 255) as unsigned char
-            }
-            for (unsigned long i = n; i < stride; i++) {
-                unsigned long a = cur[i - bpp] as unsigned long
-                cur[i] = ((cur[i] as unsigned long + ((a + prev[i] as unsigned long) >> 1)) & 255) as unsigned char
-            }
-            return true
-        }
-        if (ft == 4) {
-            unsigned long n = bpp
-            if (n > stride) {
-                n = stride
-            }
-            for (unsigned long i = 0; i < n; i++) {   // no left pixel: a = c = 0, so Paeth picks b
-                cur[i] = ((cur[i] as unsigned long + prev[i] as unsigned long) & 255) as unsigned char
-            }
-            for (unsigned long i = n; i < stride; i++) {
-                unsigned long p = Paeth(cur[i - bpp] as unsigned long, prev[i] as unsigned long, prev[i - bpp] as unsigned long)
-                cur[i] = ((cur[i] as unsigned long + p) & 255) as unsigned char
-            }
-            return true
-        }
-        return false
+        return image.PngUnfilterRow(ft, cur[0..stride], prev[0..stride], bpp)
     }
 }

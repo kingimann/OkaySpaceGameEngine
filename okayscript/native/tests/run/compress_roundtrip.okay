@@ -1,0 +1,179 @@
+module compress_roundtrip
+import okay.compress
+import okay.checksum
+import okay.random
+import okay.text
+
+// okay.compress: round trips through raw DEFLATE, zlib and gzip (NORMAL and STORED) on empty, one-byte, repetitive,
+// random and large inputs; exact bytes the RFCs fix (a stored block's LEN/NLEN, the zlib and gzip headers, the
+// trailers with CRC-32("123456789") = cbf43926 and Adler-32("Wikipedia") = 11e60398); a fixed-Huffman stream worked out
+// by hand from RFC 1951 section 3.2.6; gzip header fields and several members; and damaged streams, each refused with
+// its reason, and a "bomb" over the limit refused with OverLimit.
+
+function Hex(string_view s) -> string {
+    return text.HexEncode(s)
+}
+
+// The bytes of a hex text (the test's own fixed inputs).
+function Bytes(string_view hex) -> string {
+    string out = string("")
+    if (!text.HexDecode(hex, ref out)) {
+        panic("bad hex in the test")
+    }
+    return out
+}
+
+function RawBack(string_view packed, unsigned long limit) -> string {
+    try {
+        return try compress.DecompressRaw(packed, limit)
+    } catch (compress.DecompressError e) {
+        string m = string("error: ")
+        m.Append(compress.Describe(e))
+        return m
+    }
+}
+
+function Refused(string_view what, int kind, string_view data, unsigned long limit) {
+    string got = string("")
+    try {
+        if (kind == 0) {
+            got = try compress.DecompressRaw(data, limit)
+        } else if (kind == 1) {
+            got = try compress.DecompressZlib(data, limit)
+        } else if (kind == 2) {
+            got = try compress.DecompressGzip(data, limit)
+        } else {
+            got = try compress.DecompressGzip(data, limit, true)
+        }
+        print($"{what}: accepted ({got.Length()} bytes)")
+    } catch (compress.DecompressError e) {
+        print($"{what}: {compress.Describe(e)}")
+    }
+}
+
+// Every kind and setting back to `data`; prints the sizes.
+function RoundTrip(string_view name, string_view data) {
+    string line = string(name)
+    line.Append(":")
+    bool same = true
+    foreach (how in [compress.NORMAL, compress.STORED]) {
+        string raw = compress.CompressRaw(data, how)
+        string z = compress.CompressZlib(data, how)
+        string g = compress.CompressGzip(data, how)
+        try {
+            string a = try compress.DecompressRaw(raw, data.length)
+            string b = try compress.DecompressZlib(z, data.length)
+            string c = try compress.DecompressGzip(g, data.length)
+            same = same && a.AsStr() == data && b.AsStr() == data && c.AsStr() == data
+        } catch (compress.DecompressError e) {
+            print($"{name}: {compress.Describe(e)}")
+            same = false
+        }
+        if (how == compress.STORED) {
+            // stored blocks: the bytes and 5 more per block of up to 65,535 (one block for none)
+            unsigned long blocks = (data.length + 65534) / 65535
+            if (blocks == 0) {
+                blocks = 1
+            }
+            line.Append(if (raw.Length() == data.length + 5 * blocks) " stored size right" else " stored size WRONG")
+        } else if (data.length > 1000) {
+            // never much larger than the input: a block that would grow is stored instead
+            line.Append(if (raw.Length() <= data.length + data.length / 1000 + 5) " normal size ok" else " normal size TOO LARGE")
+        }
+        if (z.Length() != raw.Length() + 6 || g.Length() != raw.Length() + 18) {
+            line.Append(" (wrapper size wrong)")
+        }
+    }
+    line.Append(if (same) " same" else " DIFFERENT")
+    print(line)
+}
+
+function main() {
+    // ---- exact bytes
+    print(Hex(compress.CompressRaw("", compress.STORED)))       // final stored block, LEN 0, NLEN FFFF
+    print(Hex(compress.CompressRaw("", compress.NORMAL)))       // the encoder writes the same for no bytes
+    print(Hex(compress.CompressRaw("abc", compress.STORED)))    // 01, LEN 0003, NLEN FFFC, the bytes
+    print(Hex(compress.CompressZlib("", compress.STORED)))      // 78 01, the block, Adler-32 of nothing = 1
+    print(Hex(compress.CompressGzip("", compress.STORED)))      // 1f 8b 08, FLG 0, MTIME 0, XFL 0, OS ff, block, CRC 0, size 0
+    string g = compress.CompressGzip("123456789", compress.STORED)
+    print(Hex(g.AsStr().ByteRange(g.Length() - 8, g.Length())))  // CRC-32 cbf43926 and size 9, least significant first
+    string z = compress.CompressZlib("Wikipedia")
+    print(Hex(z.AsStr().ByteRange(0, 2)))                        // 78 9c
+    print(Hex(z.AsStr().ByteRange(z.Length() - 4, z.Length())))  // Adler-32 11e60398, most significant first
+    print(RawBack(Bytes("4b0400"), 10))                          // fixed Huffman: 'a' (code 0x91, 8 bits) then 256 (7 zeros)
+    // a stored block of 70,000 bytes is two blocks: 65,535 and 4,465, 5 header bytes each
+    print(compress.CompressRaw(text.Repeat("x", 70000), compress.STORED).Length())
+
+    // ---- round trips
+    RoundTrip("empty", "")
+    RoundTrip("one byte", "A")
+    RoundTrip("repetitive", text.Repeat("abcabcabd", 20000))
+    print(compress.CompressRaw(text.Repeat("abcabcabd", 20000)).Length() < 1000)
+    var rng = random.Rng(42)
+    string noise = string("")
+    for i in 0..70000 {
+        noise.PushByte((rng.NextUInt32() & 255) as unsigned char)
+    }
+    RoundTrip("random 70000", noise)
+    string mixed = string("")
+    for i in 0..30000 {
+        mixed.Append($"line {i % 977}: {rng.NextUInt32() % 7}\n")
+    }
+    print(mixed.Length() > 65536)
+    RoundTrip("text over 64 KiB", mixed)
+
+    // ---- gzip header fields and members
+    var h = compress.GzipHeader()
+    h.name.Append("notes.txt")
+    h.comment.Append("made by the test")
+    h.modified = 1700000000
+    h.os = 3
+    h.text = true
+    string named = compress.CompressGzip("some text\n", compress.NORMAL, h)
+    print(Hex(named.AsStr().ByteRange(0, 10)))                   // FLG 08|10|01 = 19, MTIME 6553f100 little-endian, OS 3
+    try {
+        var back = try compress.ReadGzipHeader(named)
+        print($"{back.name} / {back.comment} / {back.modified} / {back.os} / {back.text}")
+        string two = string(named)
+        two.Append(compress.CompressGzip("more\n"))
+        string both = try compress.DecompressGzip(two, 100)
+        print(both)
+        Refused("two members, one wanted", 3, two, 100)
+    } catch (compress.DecompressError e) {
+        print(compress.Describe(e))
+    }
+
+    // ---- damaged streams
+    Refused("stored LEN/NLEN mismatch", 0, Bytes("0103000000616263"), 100)
+    Refused("reserved block type", 0, Bytes("07"), 100)
+    Refused("cut short", 0, Bytes("4b04"), 100)
+    Refused("nothing", 0, "", 100)
+    Refused("bytes after the stream", 0, Bytes("4b040000"), 100)
+    Refused("zlib header check", 1, Bytes("7800010000ffff00000001"), 100)
+    Refused("preset dictionary", 1, Bytes("78bb010000ffff00000001"), 100)
+    string zb = compress.CompressZlib("hello")
+    string zbad = string(zb.AsStr().ByteRange(0, zb.Length() - 1))
+    zbad.PushByte(0)
+    Refused("zlib Adler-32 wrong", 1, zbad, 100)
+    string gb = compress.CompressGzip("123456789")
+    string gcrc = string(gb.AsStr().ByteRange(0, gb.Length() - 8))
+    gcrc.Append(Bytes("2739f4cb09000000"))
+    Refused("gzip CRC-32 wrong", 2, gcrc, 100)
+    string gsize = string(gb.AsStr().ByteRange(0, gb.Length() - 8))
+    gsize.Append(Bytes("2639f4cb0a000000"))
+    Refused("gzip size wrong", 2, gsize, 100)
+    Refused("gzip cut short", 2, gb.AsStr().ByteRange(0, gb.Length() - 1), 100)
+    Refused("not gzip", 2, Bytes("1f8c08000000000000ff0300000000000000000000"), 100)
+    Refused("gzip reserved flag", 2, Bytes("1f8b08200000000000ff0300000000000000000000"), 100)
+    Refused("gzip name never ends", 2, Bytes("1f8b08080000000000ff6162636465666768696a6b6c"), 100)
+    string zeros = string("")
+    for i in 0..1000000 {
+        zeros.PushByte(0)
+    }
+    string bomb = compress.CompressZlib(zeros)
+    print(bomb.Length() < 2000)
+    Refused("bomb", 1, bomb, 65536)
+    Refused("exactly at the limit", 1, compress.CompressZlib(text.Repeat("z", 1000)), 1000)
+    Refused("one over the limit", 1, compress.CompressZlib(text.Repeat("z", 1001)), 1000)
+    print(checksum.Crc32Str("123456789") == 0xcbf43926)
+}

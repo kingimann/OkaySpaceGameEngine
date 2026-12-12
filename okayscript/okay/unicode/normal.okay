@@ -1,0 +1,232 @@
+module okay.unicode.normal
+import okay.unicode.chars
+import okay.unicode.chartables as ct
+import okay.unicode.normaltables as t
+
+// Unicode normalization (UAX #15): the four normalization forms NFD, NFC, NFKD and NFKC, a check whether a text is
+// already in a form, and comparing texts by canonical equivalence ("é" written as one character equals "e" followed
+// by the combining acute accent).
+// Written from UAX #15 (Unicode Normalization Forms) and the Unicode Standard 18.0 chapter 3.11 (Normalization Forms:
+// full decomposition D68 and D65, the Canonical Ordering Algorithm D108-D109 by Canonical_Combining_Class, the
+// Canonical Composition Algorithm D117 with primary composites D114 and blocking D115) and 3.12 (Hangul syllables,
+// decomposed and composed by arithmetic, not by table). The decomposition mappings, combining classes and the
+// Full_Composition_Exclusion property are the UCD's, made into tables by scripts/gen_unicode_tables.py
+// (okay.unicode.normaltables and okay.unicode.chartables, Unicode License v3); the code is our own. Checked against the
+// official NormalizationTest.txt (tests/run/unicode_normalization). Text is UTF-8; a broken UTF-8 piece reads as
+// U+FFFD.
+
+// A normalization form (UAX #15, section 1.2).
+public enum Form {
+    Nfd,   // canonical decomposition
+    Nfc,   // canonical decomposition, then canonical composition: the usual form for storing and comparing text
+    Nfkd,  // compatibility decomposition (ﬁ to f i, ² to 2, full-width Ａ to A...)
+    Nfkc   // compatibility decomposition, then canonical composition: for identifiers and search
+}
+
+// Hangul syllables (3.12): S = SBase + (L * VCount + V) * TCount + T.
+const unsigned int SBASE = 0xAC00
+const unsigned int LBASE = 0x1100
+const unsigned int VBASE = 0x1161
+const unsigned int TBASE = 0x11A7
+const unsigned int LCOUNT = 19
+const unsigned int VCOUNT = 21
+const unsigned int TCOUNT = 28
+const unsigned int NCOUNT = 588     // VCOUNT * TCOUNT
+const unsigned int SCOUNT = 11172   // LCOUNT * NCOUNT
+
+// Where `cp` is in DECOMP_KEYS, or -1.
+function FindDecomposition(unsigned int cp) -> long {
+    long lo = 0
+    long hi = (t.DECOMP_KEYS.length as long) - 1
+    while (lo <= hi) {
+        long m = (lo + hi) / 2
+        unsigned int k = t.DECOMP_KEYS[m as unsigned long] as unsigned int
+        if (k == cp) { return m }
+        if (k < cp) { lo = m + 1 } else { hi = m - 1 }
+    }
+    return -1
+}
+
+// The full decomposition of `cp` (D68, canonical only unless `compat`) pushed onto `out`, each code point put in
+// canonical order as it is added (D109: a mark moves back past the marks of a higher class).
+function Decompose(unsigned int cp, bool compat, ref List<unsigned int> out) {
+    if (cp >= SBASE && cp < SBASE + SCOUNT) {
+        unsigned int s = cp - SBASE
+        Add(LBASE + s / NCOUNT, ref out)
+        Add(VBASE + (s % NCOUNT) / TCOUNT, ref out)
+        if (s % TCOUNT != 0) { Add(TBASE + s % TCOUNT, ref out) }
+        return
+    }
+    unsigned int p = ct.PropsOf(cp)
+    if ((p & ct.DECOMP) != 0 && (compat || (p & ct.COMPAT) == 0)) {
+        long k = FindDecomposition(cp)
+        if (k >= 0) {
+            unsigned long from = t.DECOMP_START[k as unsigned long] as unsigned long
+            unsigned long to = t.DECOMP_START[(k + 1) as unsigned long] as unsigned long
+            for (unsigned long i = from; i < to; i++) {
+                Decompose(t.DECOMP_CODES[i] as unsigned int, compat, ref out)  // the mappings are applied again (D68)
+            }
+            return
+        }
+    }
+    Add(cp, ref out)
+}
+
+// `cp` pushed onto `out`, moved back past the code points before it whose combining class is higher than its own
+// (never past a class-0 one): the Canonical Ordering Algorithm done as the text is built.
+function Add(unsigned int cp, ref List<unsigned int> out) {
+    unsigned int cc = ct.ClassOf(cp)
+    out.Push(cp)
+    if (cc == 0) { return }
+    unsigned long i = out.Length() - 1
+    while (i > 0) {
+        unsigned int before = ct.ClassOf(out[i - 1])
+        if (before <= cc) { break }  // a starter (0) or a class not above: stop (the sort is stable)
+        out.Swap(i - 1, i)
+        i -= 1
+    }
+}
+
+// The primary composite of `a` and `b` (D114), or 0 when there is none.
+function Compose(unsigned int a, unsigned int b) -> unsigned int {
+    if (a >= LBASE && a < LBASE + LCOUNT && b >= VBASE && b < VBASE + VCOUNT) {
+        return SBASE + ((a - LBASE) * VCOUNT + (b - VBASE)) * TCOUNT  // L + V
+    }
+    if (a >= SBASE && a < SBASE + SCOUNT && (a - SBASE) % TCOUNT == 0 && b > TBASE && b < TBASE + TCOUNT) {
+        return a + (b - TBASE)  // LV + T
+    }
+    if ((ct.PropsOf(a) & ct.COMPOSE_FIRST) == 0 || (ct.PropsOf(b) & ct.COMPOSE_SECOND) == 0) { return 0 }
+    unsigned long key = ((a as unsigned long) << 21) | (b as unsigned long)
+    long lo = 0
+    long hi = (t.COMPOSE_KEYS.length as long) - 1
+    while (lo <= hi) {
+        long m = (lo + hi) / 2
+        unsigned long k = t.COMPOSE_KEYS[m as unsigned long]
+        if (k == key) { return t.COMPOSE_INTO[m as unsigned long] as unsigned int }
+        if (k < key) { lo = m + 1 } else { hi = m - 1 }
+    }
+    return 0
+}
+
+// The Canonical Composition Algorithm (D117) on a decomposed, canonically ordered text, in place: each code point is
+// joined to the last starter before it when nothing between them blocks it (D115: a code point of class 0 or of a
+// class not below its own) and the two have a primary composite.
+function ComposeAll(ref List<unsigned int> cps) {
+    unsigned long n = cps.Length()
+    if (n == 0) { return }
+    unsigned long w = 0          // the composed text is cps[0 .. w]
+    long starter = -1            // where the last starter is in the composed text
+    unsigned int lastClass = 0   // the class of the last code point kept after that starter (0: none kept)
+    for (unsigned long i = 0; i < n; i++) {
+        unsigned int cp = cps[i]
+        unsigned int cc = ct.ClassOf(cp)
+        if (starter >= 0) {
+            bool adjacent = (starter as unsigned long) + 1 == w
+            if (adjacent || (lastClass != 0 && lastClass < cc)) {
+                unsigned int joined = Compose(cps[starter as unsigned long], cp)
+                if (joined != 0) {
+                    cps.At(starter as unsigned long) = joined
+                    continue
+                }
+            }
+        }
+        if (cc == 0) {
+            starter = w as long
+            lastClass = 0
+        } else {
+            lastClass = cc
+        }
+        cps.At(w) = cp
+        w += 1
+    }
+    while (cps.Length() > w) {
+        cps.Pop()
+    }
+}
+
+// True when the text is surely already in the form, found by one pass over it (our own short cut, in the spirit of
+// UAX #15's quick check, section 9): every character is a starter (class 0), has no decomposition the form applies,
+// and, for the composing forms, can never be the second of a pair (so nothing joins it to the character before), and
+// for the decomposing forms is not a Hangul syllable. Broken UTF-8 is never "surely" (its form has U+FFFD in it).
+// False only means "do the full work".
+function SurelyNormalized(string_view s, Form form) -> bool {
+    bool compat = form == Form.Nfkd || form == Form.Nfkc
+    bool composing = form == Form.Nfc || form == Form.Nfkc
+    unsigned long i = 0
+    while (i < s.length) {
+        if (s[i] < 128) {  // ASCII: the same in every form, and never the second of a pair
+            i += 1
+            continue
+        }
+        unsigned int cp = 0
+        unsigned long n = 0
+        unsafe {
+            n = Utf8DecodeAt(s.Data()[0..s.length], i, ref cp)
+        }
+        if (cp == 0xFFFD && !(n == 3 && s[i] == 0xEF && s[i + 1] == 0xBF && s[i + 2] == 0xBD)) { return false }
+        i += n
+        unsigned int p = ct.PropsOf(cp)
+        if (((p >> 5) & 255) != 0) { return false }
+        if ((p & ct.DECOMP) != 0 && (compat || (p & ct.COMPAT) == 0)) { return false }
+        if (composing && (p & ct.COMPOSE_SECOND) != 0) { return false }
+        if (composing && cp >= VBASE && cp < TBASE + TCOUNT) { return false }  // a vowel or final jamo joins
+        if (!composing && cp >= SBASE && cp < SBASE + SCOUNT) { return false }
+    }
+    return true
+}
+
+// The text in normalization form `form`.
+public function Normalize(string_view s, Form form) -> string {
+    if (SurelyNormalized(s, form)) { return string(s) }
+    bool compat = form == Form.Nfkd || form == Form.Nfkc
+    List<unsigned int> cps = List<unsigned int>()
+    cps.Reserve(s.length)
+    foreach (c in s) {
+        Decompose(c as unsigned int, compat, ref cps)
+    }
+    if (form == Form.Nfc || form == Form.Nfkc) {
+        ComposeAll(ref cps)
+    }
+    string out = string()
+    out.Reserve(s.length + s.length / 2)
+    for (unsigned long i = 0; i < cps.Length(); i++) {
+        out.Push(cps[i] as char)
+    }
+    return out
+}
+
+// NFC: canonical composition ("e" + U+0301 to "é").
+public function Nfc(string_view s) -> string { return Normalize(s, Form.Nfc) }
+
+// NFD: canonical decomposition ("é" to "e" + U+0301; "가" to its three jamo).
+public function Nfd(string_view s) -> string { return Normalize(s, Form.Nfd) }
+
+// NFKC: compatibility decomposition, then canonical composition ("ﬁ" to "fi", "①" to "1").
+public function Nfkc(string_view s) -> string { return Normalize(s, Form.Nfkc) }
+
+// NFKD: compatibility decomposition.
+public function Nfkd(string_view s) -> string { return Normalize(s, Form.Nfkd) }
+
+// Whether the text is already in form `form` (it equals its normalized form). A text with a broken UTF-8 piece is
+// not: its normalized form has U+FFFD there.
+public function IsNormalized(string_view s, Form form) -> bool {
+    if (SurelyNormalized(s, form)) { return true }
+    string n = Normalize(s, form)
+    return n.AsStr() == s
+}
+
+// Whether two texts are canonically equivalent (D70): the same characters, however they are composed. "é" (U+00E9)
+// equals "e" + U+0301; "ﬁ" does not equal "fi" (that is a compatibility difference: compare their Nfkc).
+public function EqualsCanonical(string_view a, string_view b) -> bool {
+    string na = Nfd(a)
+    string nb = Nfd(b)
+    return na == nb
+}
+
+// The standard's canonical caseless match (D145): equal when case and composition are both ignored, so "É" written
+// as one character equals "e" + U+0301 and "Straße" equals "STRASSE". NFD(fold(NFD(x))) of both are compared.
+public function EqualsIgnoringCaseCanonical(string_view a, string_view b) -> bool {
+    string fa = Nfd(chars.FoldCase(Nfd(a)))
+    string fb = Nfd(chars.FoldCase(Nfd(b)))
+    return fa == fb
+}

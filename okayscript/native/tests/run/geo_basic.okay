@@ -1,0 +1,176 @@
+module geo_basic
+import okay.geo
+import okay.math
+
+// okay.geo. Expected values, worked out by hand:
+// - Paris (48.8566, 2.3522) to London (51.5074, -0.1278) on a sphere of 6371008.8 m: the haversine formula, worked with
+//   a calculator: h = sin²(Δφ/2) + cos φ1 cos φ2 sin²(Δλ/2), d = 2R atan2(√h, √(1-h)) = 343556.535 m; the initial
+//   bearing atan2(sin Δλ cos φ2, cos φ1 sin φ2 - sin φ1 cos φ2 cos Δλ) = 330.021093°; the final bearing (the bearing
+//   London to Paris, plus 180) = 328.115617°; the midpoint 50.188595, 1.146618; going 343556.535 m on 330.021093° from
+//   Paris lands on London again.
+// - (0, 0), bearing 90, a quarter of the circumference (π R / 2 = 10007557.221 m): (0, 90).
+// - Vincenty's test lines from his 1975 paper (Survey Review XXIII, 176, the table of test lines): line (a) on the
+//   Bessel ellipsoid (a = 6377397.155, 1/f = 299.1528128), lines (b) to (e) on the International ellipsoid (a = 6378388,
+//   1/f = 297), λ1 = 0. The paper's values: (a) s 14110526.170, α1 96°36′08.79960″, α2 137°52′22.01454″;
+//   (b) 4085966.703, 95°27′59.63089″, 118°05′58.96161″; (c) 8084823.839, 15°44′23.74850″, 144°55′39.92147″;
+//   (e) 19780006.558, 4°59′59.99995″, 174°59′59.88481″. The program prints the difference from the paper in
+//   millimetres and in 0.00001″ units (rounded; 0 or 1 is the paper's own rounding). Line (d) (nearly antipodal) is used
+//   for the direct formula: from (1°, 0) on 89° for 19960000 m to -0°59′53.83076″, 179°17′48.02997″, α2 91°00′06.11733″.
+// - (0, 0) to (0.5, 179.7) is nearly antipodal: the inverse does not settle and says false.
+// - Geohash "ezs42" by hand: e=01101 z=11111 s=11000 4=00100 2=00010; the even bits (longitude) 0111110000000 = 3968 of
+//   8192 cells of 360/8192 = 0.0439453125°: west -180 + 3968 × 0.0439453125 = -5.625; the odd bits (latitude)
+//   101111001001 = 3017 of 4096 cells of 0.0439453125°: south -90 + 3017 × 0.0439453125 = 42.5830078125. So the cell is
+//   42.5830078125..42.626953125, -5.625..-5.5810546875, and (42.6, -5.6) encodes to "ezs42".
+// - Web Mercator: (45, 0) gives y = 6378137 ln(tan(67.5°)) = 5621521.486; longitude 180 gives x = 6378137 π =
+//   20037508.343; MERCATOR_MAX_LAT = atan(sinh π) = 85.0511287798.
+// - The box 100 km around London: latitudes 51.5074 ± 100000 / 6371008.8 rad = 50.608080..52.406720; longitudes
+//   -0.1278 ± asin(sin(d/R) / cos 51.5074°) = -1.572786..1.317186.
+
+function F(double v, unsigned long d) -> string {
+    string s = string()
+    s.AppendFixed(v, d)
+    return s
+}
+
+function Dms(long d, long m, double s) -> double { return (d as double) + (m as double) / 60.0 + s / 3600.0 }
+
+// The difference from the paper: s in mm, the bearings in 0.00001″.
+function Line(string_view name, geo.LatLon a, geo.LatLon b, double major, double inv, double s, double a1, double a2) {
+    geo.Geodesic g = geo.Geodesic()
+    bool ok = geo.VincentyInverse(a, b, ref g, major, 1.0 / inv)
+    double ds = (g.distance - s) * 1000.0
+    double d1 = (g.initialBearing - a1) * 360000000.0
+    double d2 = (g.finalBearing - a2) * 360000000.0
+    print($"line {name}: {ok} {F(g.distance, 3)} m, off by {math.Round(ds) as long} mm, {math.Round(d1) as long} and {math.Round(d2) as long} x 0.00001\"")
+}
+
+function Parse(string_view s) {
+    double v = 99.0
+    if (geo.ParseDms(s, ref v)) {
+        print($"[{s}] -> {F(v, 8)}")
+    } else {
+        print($"[{s}] -> refused")
+    }
+}
+
+function main() {
+    var paris = geo.LatLon { lat = 48.8566, lon = 2.3522 }
+    var london = geo.LatLon { lat = 51.5074, lon = -0.1278 }
+    print($"distance {F(geo.Distance(paris, london), 3)}")
+    print($"bearings {F(geo.InitialBearing(paris, london), 6)} {F(geo.FinalBearing(paris, london), 6)}")
+    var mid = geo.Midpoint(paris, london)
+    print($"midpoint {F(mid.lat, 6)} {F(mid.lon, 6)}")
+    var back = geo.Destination(paris, geo.InitialBearing(paris, london), geo.Distance(paris, london))
+    print($"destination {F(back.lat, 6)} {F(back.lon, 6)}")
+    var east = geo.Destination(geo.LatLon(), 90.0, 10007557.221)
+    print($"quarter {F(east.lat, 6)} {F(east.lon, 6)}")
+    print($"same point {F(geo.Distance(paris, paris), 3)} {F(geo.InitialBearing(paris, paris), 3)}")
+    print($"radians {F(geo.Radians(180.0), 9)} degrees {F(geo.Degrees(1.0), 9)}")
+    print($"longitudes {F(geo.NormalizeLongitude(190.0), 1)} {F(geo.NormalizeLongitude(180.0), 1)} {F(geo.NormalizeLongitude(-190.0), 1)} {F(geo.NormalizeLongitude(-180.0), 1)} {F(geo.NormalizeLongitude(725.0), 1)}")
+
+    var o = geo.LatLon()
+    Line("a", geo.LatLon { lat = Dms(55, 45, 0.0) }, geo.LatLon { lat = -Dms(33, 26, 0.0), lon = Dms(108, 13, 0.0) },
+        6377397.155, 299.1528128, 14110526.170, Dms(96, 36, 8.79960), Dms(137, 52, 22.01454))
+    Line("b", geo.LatLon { lat = Dms(37, 19, 54.95367) }, geo.LatLon { lat = Dms(26, 7, 42.83946), lon = Dms(41, 28, 35.50729) },
+        6378388.0, 297.0, 4085966.703, Dms(95, 27, 59.63089), Dms(118, 5, 58.96161))
+    Line("c", geo.LatLon { lat = Dms(35, 16, 11.24862) }, geo.LatLon { lat = Dms(67, 22, 14.77638), lon = Dms(137, 47, 28.31435) },
+        6378388.0, 297.0, 8084823.839, Dms(15, 44, 23.74850), Dms(144, 55, 39.92147))
+    Line("e", geo.LatLon { lat = 1.0 }, geo.LatLon { lat = Dms(1, 1, 15.18952), lon = Dms(179, 46, 17.84244) },
+        6378388.0, 297.0, 19780006.558, Dms(4, 59, 59.99995), Dms(174, 59, 59.88481))
+    geo.Geodesic g = geo.Geodesic { distance = -1.0 }
+    print($"antipodal: {geo.VincentyInverse(o, geo.LatLon { lat = 0.5, lon = 179.7 }, ref g)} {F(g.distance, 1)}")
+    print($"same point: {geo.VincentyInverse(paris, paris, ref g)} {F(g.distance, 1)}")
+    // WGS 84 (the default): along the equator the distance is a × Δλ in radians: 6378137 × π / 180 = 111319.491 m.
+    bool okEq = geo.VincentyInverse(o, geo.LatLon { lat = 0.0, lon = 1.0 }, ref g)
+    print($"equator: {okEq} {F(g.distance, 3)} {F(g.initialBearing, 6)} {F(g.finalBearing, 6)}")
+
+    geo.LatLon reached = geo.LatLon()
+    double fb = 0.0
+    bool ok = geo.VincentyDirect(geo.LatLon { lat = 1.0 }, 89.0, 19960000.0, ref reached, ref fb, 6378388.0, 1.0 / 297.0)
+    print($"direct d: {ok} {geo.FormatDms(reached.lat, true, 5)} {geo.FormatDms(reached.lon, false, 5)} {geo.FormatDms(fb, false, 5)}")
+    ok = geo.VincentyDirect(geo.LatLon { lat = Dms(37, 19, 54.95367) }, Dms(95, 27, 59.63089), 4085966.703, ref reached, ref fb, 6378388.0, 1.0 / 297.0)
+    print($"direct b: {ok} {geo.FormatDms(reached.lat, true, 5)} {geo.FormatDms(reached.lon, false, 5)} {geo.FormatDms(fb, false, 5)}")
+
+    print(geo.FormatDms(51.477777777777778, true))
+    print(geo.FormatDms(-0.0843055555555, false, 1))
+    print(geo.FormatDms(-33.5, true))
+    print(geo.FormatDms(10.999999, false))
+    print(geo.FormatDms(0.0, false))
+    Parse("51°28′40″N")
+    Parse("51°28'40\"N")
+    Parse("51 28 40 N")
+    Parse("N 51 28 40")
+    Parse("0°05′03.5″W")
+    Parse("-33.5")
+    Parse("33°30.5′ S")
+    Parse("179°59′59.999″ E")
+    Parse("12°34''")
+    Parse("12°34′56''")
+    Parse("12d34")
+    Parse("51°60′00″N")
+    Parse("51°28′60″N")
+    Parse("91°N")
+    Parse("181")
+    Parse("51.5°28′")
+    Parse("-51°N")
+    Parse("51°28′40″X")
+    Parse("N")
+    Parse("")
+    Parse("51°28′40″N N")
+    Parse("5.")
+
+    geo.Box cell = geo.Box()
+    print($"ezs42: {geo.GeohashDecode("ezs42", ref cell)} {F(cell.south, 10)} {F(cell.north, 9)} {F(cell.west, 3)} {F(cell.east, 10)}")
+    geo.LatLon c = cell.Center()
+    print($"center {F(c.lat, 11)} {F(c.lon, 11)}")
+    print($"encode {geo.GeohashEncode(geo.LatLon { lat = 42.6, lon = -5.6 }, 5)} {geo.GeohashEncode(geo.LatLon { lat = 42.6, lon = -5.6 }, 1)} [{geo.GeohashEncode(o, 0)}]")
+    print($"EZS42: {geo.GeohashDecode("EZS42", ref cell)} bad: {geo.GeohashDecode("ezs4a", ref cell)} {geo.GeohashDecode("", ref cell)} {geo.GeohashDecode("0123456789012345678901x", ref cell)}")
+    // the whole first character: "s" (24 = 11000) is lon 0..45, lat 0..45
+    bool okS = geo.GeohashDecode("s", ref cell)
+    print($"s: {okS} {F(cell.south, 1)} {F(cell.north, 1)} {F(cell.west, 1)} {F(cell.east, 1)}")
+    // Sydney: the first character by hand, lon ≥ 0 (1), lat < 0 (0), lon ≥ 90 (1), lat ≥ -45 (1), lon ≥ 135 (1):
+    // 10111 = 23 = 'r'
+    string sydney = geo.GeohashEncode(geo.LatLon { lat = -33.8688, lon = 151.2093 }, 12)
+    print($"sydney {sydney.Length()} {sydney.AsStr()[0..1]} {geo.GeohashEncode(geo.LatLon { lat = -33.8688, lon = 151.2093 }, 40).Length()}")
+    geo.GeohashDecode(geo.GeohashEncode(geo.LatLon { lat = -33.8688, lon = 151.2093 }, 12).AsStr(), ref cell)
+    print($"holds it {cell.Contains(geo.LatLon { lat = -33.8688, lon = 151.2093 })}")
+
+    double x = 0.0
+    double y = 0.0
+    geo.ToMercator(geo.LatLon { lat = 45.0, lon = 180.0 }, ref x, ref y)
+    print($"mercator {F(x, 3)} {F(y, 3)}")
+    geo.ToMercator(geo.LatLon { lat = 89.0, lon = -180.0 }, ref x, ref y)
+    print($"clamped {F(x, 3)} {F(y, 3)} max {F(geo.MERCATOR_MAX_LAT, 10)}")
+    var m = geo.FromMercator(1000000.0, 5621521.486192066)
+    print($"back {F(m.lat, 9)} {F(m.lon, 9)}")
+
+    var box = geo.BoxAround(london, 100000.0)
+    print($"box {F(box.south, 6)} {F(box.north, 6)} {F(box.west, 6)} {F(box.east, 6)}")
+    print($"in box {box.Contains(paris)} {box.Contains(geo.LatLon { lat = 51.0, lon = 0.5 })}")
+    var polar = geo.BoxAround(geo.LatLon { lat = 89.5, lon = 10.0 }, 200000.0)
+    print($"polar {F(polar.south, 6)} {F(polar.north, 6)} {F(polar.west, 1)} {F(polar.east, 1)}")
+    var wrap = geo.BoxAround(geo.LatLon { lat = 0.0, lon = 179.9 }, 50000.0)
+    print($"wraps {wrap.west > wrap.east} {wrap.Contains(geo.LatLon { lat = 0.0, lon = -179.9 })} {wrap.Contains(geo.LatLon { lat = 0.0, lon = 179.0 })} center {F(wrap.Center().lon, 6)}")
+
+    List<geo.LatLon> square = List<geo.LatLon>()
+    square.Push(geo.LatLon { lat = 0.0, lon = 0.0 })
+    square.Push(geo.LatLon { lat = 0.0, lon = 10.0 })
+    square.Push(geo.LatLon { lat = 10.0, lon = 10.0 })
+    square.Push(geo.LatLon { lat = 10.0, lon = 0.0 })
+    print($"square {geo.InPolygon(geo.LatLon { lat = 5.0, lon = 5.0 }, square)} {geo.InPolygon(geo.LatLon { lat = 5.0, lon = 15.0 }, square)} {geo.InPolygon(geo.LatLon { lat = -1.0, lon = 5.0 }, square)}")
+    // a U shape: the notch (lat 5..10, lon 4..6) is outside
+    List<geo.LatLon> u = List<geo.LatLon>()
+    u.Push(geo.LatLon { lat = 0.0, lon = 0.0 })
+    u.Push(geo.LatLon { lat = 0.0, lon = 10.0 })
+    u.Push(geo.LatLon { lat = 10.0, lon = 10.0 })
+    u.Push(geo.LatLon { lat = 10.0, lon = 6.0 })
+    u.Push(geo.LatLon { lat = 5.0, lon = 6.0 })
+    u.Push(geo.LatLon { lat = 5.0, lon = 4.0 })
+    u.Push(geo.LatLon { lat = 10.0, lon = 4.0 })
+    u.Push(geo.LatLon { lat = 10.0, lon = 0.0 })
+    print($"u {geo.InPolygon(geo.LatLon { lat = 8.0, lon = 5.0 }, u)} {geo.InPolygon(geo.LatLon { lat = 8.0, lon = 2.0 }, u)} {geo.InPolygon(geo.LatLon { lat = 2.0, lon = 5.0 }, u)}")
+    List<geo.LatLon> two = List<geo.LatLon>()
+    two.Push(o)
+    two.Push(london)
+    print($"two corners {geo.InPolygon(o, two)}")
+}

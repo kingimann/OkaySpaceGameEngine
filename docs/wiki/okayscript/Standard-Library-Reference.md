@@ -57,6 +57,9 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.os.layer (internal)](#okayoslayer-internal)
 - [okay.net.layer (internal)](#okaynetlayer-internal)
 - [okay.arch.linux_x64 (low level)](#okayarchlinux_x64-low-level)
+- [okay.geo](#okaygeo)
+- [okay.locale](#okaylocale)
+- [okay.config](#okayconfig)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
 - [Sources](#sources)
@@ -3108,6 +3111,196 @@ try {
 not connected
 ```
 
+## okay.geo
+
+File: `okayscript/okay/geo.okay`; `import okay.geo`. **Implemented** on all three targets. Positions on the Earth:
+latitude and longitude in degrees (north and east positive), distances in metres, bearings in degrees clockwise from
+north (0 up to 360). On a sphere: the haversine distance, bearings, the point reached and the midpoint (the radius is
+the caller's; `EARTH_RADIUS` is the mean radius, 6371008.8 m). On an ellipsoid (WGS 84 when none is given: a = 6378137
+m, f = 1/298.257223563, the standard's two defining constants): T. Vincenty's inverse and direct formulae (Survey
+Review, 1975), checked against the test lines of his paper to 1 mm and 0.00001″; for nearly antipodal points the
+inverse does not settle and returns false. Also degrees-minutes-seconds text, a box around a point, a PLANAR
+point-in-polygon test, geohash text and Web Mercator (EPSG:3857). UTM is not here.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `LatLon` | `struct LatLon { double lat; double lon }` | a position | |
+| `EARTH_RADIUS`, `WGS84_A`, `WGS84_F`, `VINCENTY_ROUNDS` | constants | 6371008.8 m; 6378137 m; 1/298.257223563; 200 rounds | |
+| `Radians`, `Degrees` | `function Radians(double degrees) -> double` | angle units | |
+| `NormalizeLongitude`, `NormalizeBearing` | `function NormalizeLongitude(double lon) -> double` | into -180 (in) to 180 (out); into 0 (in) to 360 (out) | |
+| `Distance` | `function Distance(LatLon a, LatLon b, double radius = EARTH_RADIUS) -> double` | great-circle distance (haversine) | |
+| `InitialBearing`, `FinalBearing` | `function InitialBearing(LatLon a, LatLon b) -> double` | the bearing to set off on; the bearing on arrival | |
+| `Destination` | `function Destination(LatLon start, double bearing, double distance, double radius = EARTH_RADIUS) -> LatLon` | the point reached along a great circle | |
+| `Midpoint` | `function Midpoint(LatLon a, LatLon b) -> LatLon` | halfway along the great circle | |
+| `Geodesic` | `struct Geodesic { double distance; double initialBearing; double finalBearing }` | what VincentyInverse finds | |
+| `VincentyInverse` | `function VincentyInverse(LatLon a, LatLon b, ref Geodesic out, double major = WGS84_A, double flattening = WGS84_F) -> bool` | distance and bearings on the ellipsoid | false: nearly antipodal (no convergence) |
+| `VincentyDirect` | `function VincentyDirect(LatLon start, double bearing, double distance, ref LatLon reached, ref double finalBearing, double major = WGS84_A, double flattening = WGS84_F) -> bool` | the point reached on the ellipsoid | false: no convergence |
+| `FormatDms` | `function FormatDms(double degrees, bool latitude, unsigned long decimals = 0) -> string` | `51°28′40″N` (seconds with `decimals` digits) | |
+| `ParseDms` | `function ParseDms(string_view s, ref double degrees) -> bool` | `51°28′40″N`, `51°28'40"N`, `51 28 40 N`, `N 51 28 40`, `-33.5`, `33°30.5′ S`; south and west negative | false: minutes or seconds of 60 or more, a fraction before the last number, a sign and a letter, a latitude over 90, anything else over 180, other text |
+| `Box` | `struct Box { double south; double west; double north; double east }`, `Contains(p) -> bool`, `Center() -> LatLon` | a latitude/longitude box; `west > east` when it crosses the 180th meridian | |
+| `BoxAround` | `function BoxAround(LatLon center, double distance, double radius = EARTH_RADIUS) -> Box` | the box around a circle (bounding coordinates); every longitude when it reaches a pole | |
+| `InPolygon` | `function InPolygon(LatLon p, List<LatLon> corners) -> bool` | even-odd test with latitude and longitude as flat y and x: for small areas, not across the 180th meridian or a pole | false for fewer than 3 corners |
+| `GeohashAlphabet`, `GeohashEncode`, `GeohashDecode` | `function GeohashEncode(LatLon p, unsigned long length) -> string`, `function GeohashDecode(string_view hash, ref Box cell) -> bool` | geohash text (1 to 22 characters) and the cell it stands for | false: empty, too long, a character not in `0123456789bcdefghjkmnpqrstuvwxyz` |
+| `ToMercator`, `FromMercator`, `MERCATOR_MAX_LAT` | `function ToMercator(LatLon p, ref double x, ref double y)`, `function FromMercator(double x, double y) -> LatLon` | Web Mercator metres; latitudes held inside ±85.0511287798 | |
+
+```okayscript run
+import okay.geo
+
+function main() {
+    var paris = geo.LatLon { lat = 48.8566, lon = 2.3522 }
+    var london = geo.LatLon { lat = 51.5074, lon = -0.1278 }
+    string d = string()
+    d.AppendFixed(geo.Distance(paris, london) / 1000.0, 1)
+    print($"{d.AsStr()} km")
+    geo.Geodesic g = geo.Geodesic()
+    if (geo.VincentyInverse(geo.LatLon(), geo.LatLon { lat = 0.0, lon = 1.0 }, ref g)) {
+        string e = string()
+        e.AppendFixed(g.distance, 3)
+        print($"one degree of the equator: {e.AsStr()} m")
+    }
+    print(geo.FormatDms(51.477777777777778, true))
+    double lat = 0.0
+    print($"{geo.ParseDms("33°30′S", ref lat)} {lat} {geo.ParseDms("33°75′S", ref lat)}")
+    print(geo.GeohashEncode(geo.LatLon { lat = 42.6, lon = -5.6 }, 5))
+}
+```
+
+```output
+343.6 km
+one degree of the equator: 111319.491 m
+51°28′40″N
+true -33.5 false
+ezs42
+```
+
+## okay.locale
+
+File: `okayscript/okay/locale.okay`; `import okay.locale`. **Implemented** on all three targets. Translations without
+third-party locale data (no CLDR, CLAUDE.md rule 19a). Catalogs are GNU gettext **PO** files (the gettext manual's
+format): chosen because the file carries its own plural rule, `Plural-Forms: nplurals=2; plural=(n != 1);`, a small C
+expression of `n` that this module evaluates, so no table of languages' plural rules is bundled. Read: `#` comments
+(`#, fuzzy` marks a message as not to be used), `msgctxt`, `msgid`, `msgid_plural`, `msgstr`, `msgstr[N]`, joined
+string lines, C escapes; the header's `Language:` (`de_AT` read as the tag `de-AT`) and `Plural-Forms:` (gettext's
+default `nplurals=2; plural=(n != 1);` without it); a charset other than UTF-8 is refused. Empty and fuzzy translations
+count as missing. Language tags follow BCP 47 (RFC 5646's syntax, written in its recommended case), and the fallback
+chain is RFC 4647's lookup: `de-AT`, `de`, then the last language, then the program's own text.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ReadPo` | `function ReadPo(string_view source) -> Catalog throws ReadError` | a PO catalog | `ReadError` |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, string reason) }` | "line L: reason" | |
+| `Catalog` | `struct Catalog`: `Language() -> string_view`, `Count() -> unsigned long`, `Text(id, ref string out, context = "") -> bool`, `PluralText(id, unsigned long n, ref string out, context = "") -> bool`, `PluralForm(n) -> long`, `PluralCount() -> long` | one language's messages | false: no usable translation |
+| `PluralRule`, `ParsePluralForms`, `DefaultPluralRule` | `function ParsePluralForms(string_view s) -> PluralRule throws PluralError`; `Count() -> long`, `Select(unsigned long n) -> long` | `nplurals=N; plural=EXPR;` (N 1 to 100; `n`, numbers, `( ) ! * / % + - < > <= >= == != && || ?:`); Select is -1 for a division by zero or a form not below N | `PluralError` (column and reason) |
+| `PluralError`, `DescribePluralError` | `enum PluralError { Invalid(long column, string_view reason) }` | "column C: reason" | |
+| `Translations` | `Translations(string_view lastLanguage = "en")`; `Add(own Catalog c, string_view tag = "") -> bool`, `Languages() -> List<string>`, `Text(tag, id, context = "") -> string`, `TextFrom(tag, id, ref string language, context = "") -> string`, `Plural(tag, id, idPlural, unsigned long n, context = "") -> string` | catalogs by tag, looked up along the fallback chain; with no translation the text itself (`id`, or `idPlural` when n is not 1) | Add: false without a valid tag |
+| `Tag`, `ParseTag` | `struct Tag { string language; List<string> extlangs; string script; string region; List<string> variants; List<string> extensions; string privateUse }`, `Text() -> string`; `function ParseTag(string_view s, ref Tag out) -> bool` | a BCP 47 tag in its parts, in the recommended case (`zh-hant-tw` is `zh-Hant-TW`) | false: bad syntax, `_`, a repeated variant or extension, grandfathered tags |
+| `FallbackChain` | `function FallbackChain(string_view tag, string_view last = "") -> List<string>` | `de-AT`, `de`, then `last`'s chain | empty for a bad tag |
+| `Fill` | `function Fill(string_view pattern, Map<string, string> values, ref string out) -> bool` | `{name}` replaced at run time, `{{` and `}}` are braces | false: unknown or empty name, unclosed `{`, lone `}` |
+| `FormatNumber` | `function FormatNumber(double v, unsigned long decimals, char decimalMark = '.', char groupMark = ',') -> string` | `1.234.567,89` with the caller's marks (okay.text's GroupDigits) | |
+
+```okayscript run
+import okay.locale
+
+function main() {
+    try {
+        var de = try locale.ReadPo("msgid \"\"\nmsgstr \"Language: de\\nPlural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"Hello\"\nmsgstr \"Hallo\"\n\nmsgid \"{count} file\"\nmsgid_plural \"{count} files\"\nmsgstr[0] \"{count} Datei\"\nmsgstr[1] \"{count} Dateien\"\n")
+        var tr = locale.Translations("en")
+        tr.Add(de)
+        print(tr.Text("de-AT", "Hello"))
+        print(tr.Text("fr", "Hello"))
+        Map<string, string> values = Map<string, string>()
+        values.Set(string("count"), string("3"))
+        string shown = string()
+        locale.Fill(tr.Plural("de-AT", "{count} file", "{count} files", 3).AsStr(), values, ref shown)
+        print(shown)
+        print(locale.FallbackChain("zh-hant-tw", "en").Join(" "))
+        print(locale.FormatNumber(1234567.891, 2, ',', '.'))
+    } catch (locale.ReadError e) {
+        print(locale.Describe(e))
+    }
+    try {
+        var bad = try locale.ParsePluralForms("nplurals=2; plural=(n != 1;")
+        print(bad.Count())
+    } catch (locale.PluralError e) {
+        print(locale.DescribePluralError(e))
+    }
+}
+```
+
+```output
+Hallo
+Hello
+3 Dateien
+zh-Hant-TW zh-Hant zh en
+1.234.567,89
+column 27: a '(' without its ')'
+```
+
+## okay.config
+
+File: `okayscript/okay/config.okay`; `import okay.config`. **Implemented** on all three targets. A program's settings
+from layers, each later one overriding the earlier: defaults, files (TOML, INI or JSON, read by
+[okay.toml](#okaytoml), [okay.ini](#okayini) and [okay.dynamic](#okaydynamic)'s ParseJson: no parser of its own),
+environment variables with a prefix, the command line. Keys are dotted paths: TOML's `[server]` `port = 8080`, INI's
+section `server` key `port` and JSON's `{"server": {"port": 8080}}` are all `server.port`. `APP_SERVER_PORT` with the
+prefix `APP_` is `server.port` (lower case, `_` a dot, `__` a `_`); the command line's `--server.port=8080` too (other
+arguments are given back; okay.os.cmdline wants its options declared first, which a free set of keys is not). The
+`Get...` getters give their default for a missing key or a value of another kind; the `Require...` getters throw a
+`ConfigError` that names the key and every place it was looked for, or the layer a wrong value came from.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Config` | `Config()` | no layers yet | |
+| `Set`, `SetDefault` | `function Set(ref this, string_view key, own dynamic value, string_view layer = "set")`, `SetDefault(key, value)` (layer "defaults") | one key | |
+| `AddTree` | `function AddTree(ref this, dynamic tree, string_view layer)` | a map of maps, flattened into dotted keys | |
+| `AddToml`, `AddIni`, `AddJson` | `function AddToml(ref this, string_view source, string_view layer) throws ConfigError` | a text in that format as a layer | `ReadFailed` (the reader's error, or JSON that is not an object) |
+| `AddFile` | `function AddFile(ref this, string_view path, bool optional = false) throws ConfigError` | by extension: `.toml`, `.ini`/`.cfg`, `.json`; a missing optional file is skipped | `ReadFailed` |
+| `AddEnvironment` | `function AddEnvironment(ref this, string_view prefix)` | each variable starting with `prefix` (case counts) | |
+| `AddArguments` | `function AddArguments(ref this, List<string> args) -> List<string>` | each `--key=value`; the rest given back (all after `--`) | |
+| `Has`, `Source`, `Keys` | `Has(key) -> bool`, `Source(key) -> string_view`, `Keys() -> List<string>` | is it set; the layer it came from ("defaults", a path, "environment variable APP_X", "command line --x"); every key | |
+| `Get`, `GetLong`, `GetDouble`, `GetBool`, `GetList` | `function GetLong(this, string_view key, long def = 0) -> long` ... | text; a whole number (also from text "8080"); a double; a bool (true/false, yes/no, on/off, 1/0); a list of texts (a list, or text split at commas) | the default |
+| `Require`, `RequireLong`, `RequireDouble`, `RequireBool`, `RequireList` | `function RequireLong(this, string_view key) -> long throws ConfigError` ... | the same without a default | `Missing`, `WrongKind` |
+| `ConfigError`, `Describe` | `enum ConfigError { Missing(string key, string lookedIn), WrongKind(string key, string layer, string_view wanted), ReadFailed(string source, string reason) }` | the error in words | |
+
+```okayscript run
+import okay.config
+import okay.os
+
+function main() {
+    var c = config.Config()
+    c.SetDefault("server.port", FromLong(80))
+    c.SetDefault("server.host", FromText("localhost"))
+    try {
+        try c.AddToml("[server]\nport = 8080\n", "app.toml")
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+    try {
+        try os.SetEnv("DEMO_SERVER_HOST", "example.org")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+    c.AddEnvironment("DEMO_")
+    List<string> args = List<string>()
+    args.Push(string("--server.port=9000"))
+    args.Push(string("--verbose"))
+    List<string> rest = c.AddArguments(args)
+    print($"{c.Get("server.host").AsStr()} from {c.Source("server.host")}")
+    print($"{c.GetLong("server.port")} from {c.Source("server.port")}; left: {rest.Join(" ")}")
+    try {
+        print(try c.RequireLong("server.timeout"))
+    } catch (config.ConfigError e) {
+        print(config.Describe(e))
+    }
+}
+```
+
+```output
+example.org from environment variable DEMO_SERVER_HOST
+9000 from command line --server.port; left: --verbose
+server.timeout is not set (looked in: defaults, app.toml, environment variable DEMO_SERVER_TIMEOUT, command line --server.timeout=...)
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -3122,7 +3315,13 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - A DTD in an XML document, XML namespaces, and other encodings than UTF-8 (okay.xml reads and writes UTF-8 documents
   without a DTD; okay.csv, okay.ini and okay.toml read and write).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
-  worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
+  worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)), or named placeholders
+  filled at run time with [okay.locale](#okaylocale)'s `Fill` (`"{count} items"`).
+- Locale data from CLDR (month and day names, each language's usual decimal and group marks, sorting by language,
+  plural rules for a language whose catalog gives none) and RFC 5646's grandfathered tags (from the IANA registry):
+  **waiting on an owner decision** (rule 19a: no third-party data tables). okay.locale takes the marks from the caller
+  and the plural rule from the catalog.
+- UTM coordinates in okay.geo (the Krüger series): not written yet.
 - Unicode tables (upper and lower case, character classes, normalization): not in the library (the project adds no
   third-party data tables such as Unicode's, CLAUDE.md rule 19a; waiting on the owner). Encodings are in okay.unicode.
 
@@ -3154,7 +3353,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
   `math.okay`, `bigint.okay`, `meta.okay`, `time.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
-  `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
+  `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `config.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
   `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `okay.arch.linux_x64`;

@@ -214,6 +214,36 @@ public function ValidVar(string_view name, string_view value) -> bool {
     return true
 }
 
+// Where "NAME=..." for `name` is in `list`, or -1. Windows compares names without regard to case; here ASCII letters
+// are compared without case and every other character exactly (Windows also folds the case of other letters).
+public function FindVar(List<string> list, string_view name) -> long {
+    for i in 0..list.Length() {
+        string_view e = list.Get(i).AsStr()
+        if (e.length > name.length && e[name.length] == 61 && SameNoCase(e[0..name.length], name)) {
+            return i as long
+        }
+    }
+    return -1
+}
+
+// ASCII a to z as A to Z.
+function Upper(unsigned int c) -> unsigned int {
+    return if (c >= 97 && c <= 122) c - 32 else c
+}
+
+// Are `a` and `b` the same text with ASCII letters compared without case?
+function SameNoCase(string_view a, string_view b) -> bool {
+    if (a.length != b.length) {
+        return false
+    }
+    for (unsigned long i = 0; i < a.length; i++) {
+        if (Upper(a[i] as unsigned int) != Upper(b[i] as unsigned int)) {
+            return false
+        }
+    }
+    return true
+}
+
 // SetEnvironmentVariableW(name, value): Windows keeps the process's environment, so Env, Environment and a program
 // started with Run (CreateProcessW with no environment of its own: a copy of ours) see the change. 0 or the error.
 public function SetEnv(string_view name, string_view value) -> long {
@@ -701,14 +731,26 @@ public function LastErrorCode() -> unsigned int {
 
 // Start `program` with `args` (CreateProcessW, as Run) and do not wait. `pipes`: 1 standard input, 2 output, 4 error
 // through anonymous pipes (CreatePipe with an inheritable SECURITY_ATTRIBUTES; this program's ends are made not
-// inheritable), the others this program's own handles. 0 or the error.
-public unsafe function Spawn(string_view program, List<string> args, long pipes, ptr<long> ids) -> long {
+// inheritable), the others this program's own handles. `folder`: its current folder (lpCurrentDirectory; "": this
+// program's). `ownEnv`: its environment is exactly `env` ("NAME=value" texts), handed to CreateProcessW as a UTF-16
+// block (CREATE_UNICODE_ENVIRONMENT) sorted by name as Windows requires (EnvironmentBlock); else a copy of this
+// program's. 0 or the error.
+public unsafe function Spawn(string_view program, List<string> args, long pipes, string_view folder, bool ownEnv,
+                             List<string> env, ptr<long> ids) -> long {
     for (unsigned long k = 0; k < 5; k++) {
         ids[k] = -1
     }
     string line = cmdline.Join(program, args)
     List<unsigned short> w = List<unsigned short>()
     if (!Wide(line.AsStr(), ref w)) {
+        return -22
+    }
+    List<unsigned short> dir = List<unsigned short>()
+    if (folder.length > 0 && !Wide(folder, ref dir)) {
+        return -22
+    }
+    List<unsigned short> block = List<unsigned short>()
+    if (ownEnv && !EnvironmentBlock(env, ref block)) {
         return -22
     }
     unsigned long[3] security                  // SECURITY_ATTRIBUTES: nLength 24, no descriptor, bInheritHandle TRUE
@@ -747,7 +789,10 @@ public unsafe function Spawn(string_view program, List<string> args, long pipes,
         SetHandleInformation(mine[k], 1, 0)
         startup[10 + k] = theirs[k]
     }
-    int ok = CreateProcessW(0 as ptr<unsigned short>, Units(ref w), 0, 0, 1, 0, 0, 0, &startup[0] as ptr<unsigned char>, &info[0] as ptr<unsigned char>)
+    unsigned long where = if (folder.length > 0) Units(ref dir) as unsigned long else 0
+    unsigned long envAt = if (ownEnv) Units(ref block) as unsigned long else 0
+    unsigned int flags = if (ownEnv) 1024 else 0  // CREATE_UNICODE_ENVIRONMENT (0x400): the block is UTF-16
+    int ok = CreateProcessW(0 as ptr<unsigned short>, Units(ref w), 0, 0, 1, flags, envAt, where, &startup[0] as ptr<unsigned char>, &info[0] as ptr<unsigned char>)
     long e = 0
     if (ok == 0) {
         e = Errno()
@@ -769,6 +814,49 @@ public unsafe function Spawn(string_view program, List<string> args, long pipes,
         ids[2 + k] = if (mine[k] != 0) mine[k] as long else -1
     }
     return 0
+}
+
+// `env` ("NAME=value" texts) as CreateProcessW's environment block: each text in UTF-16 ended by a 0 unit, one more 0
+// unit after the last (two 0 units for no variables), sorted by name as Microsoft's "Changing Environment Variables"
+// page requires (by name, without regard to case, in Unicode order: here by UTF-16 unit with ASCII letters as capitals).
+// False when a text is not UTF-8 or holds a 0.
+function EnvironmentBlock(List<string> env, ref List<unsigned short> block) -> bool {
+    List<List<unsigned short>> texts = List<List<unsigned short>>()
+    for i in 0..env.Length() {
+        List<unsigned short> one = List<unsigned short>()
+        if (!Wide(env.Get(i).AsStr(), ref one)) {
+            return false
+        }
+        texts.Push(one)  // with its 0 unit
+    }
+    texts.SortBy((a, b) => NameBefore(a, b))
+    for i in 0..texts.Length() {
+        foreach (u in texts.Get(i)) {
+            block.Push(u)
+        }
+    }
+    if (texts.Length() == 0) {
+        block.Push(0 as unsigned short)
+    }
+    block.Push(0 as unsigned short)
+    return true
+}
+
+// Does the name of "NAME=value" `a` (UTF-16, 0-ended) sort before the name of `b`? The name ends at its '=' (61) or 0.
+function NameBefore(List<unsigned short> a, List<unsigned short> b) -> bool {
+    unsigned long i = 0
+    while (true) {
+        unsigned int x = if (i < a.Length() && a.Get(i) != 61) Upper(a.Get(i) as unsigned int) else 0
+        unsigned int y = if (i < b.Length() && b.Get(i) != 61) Upper(b.Get(i) as unsigned int) else 0
+        if (x != y) {
+            return x < y
+        }
+        if (x == 0) {
+            return false
+        }
+        i++
+    }
+    return false
 }
 
 unsafe function CloseBoth(ptr<unsigned long> mine, ptr<unsigned long> theirs) {
@@ -819,6 +907,19 @@ public function ChildWaitEnd(long waitable, long ms, long slept) -> long {  // a
 public function ChildKill(long pid, long waitable) -> long {  // allow(OS3002): the shape is fixed
     unsafe {
         if (TerminateProcess(waitable as unsigned long, 137) == 0) {
+            return Errno()
+        }
+    }
+    return 0
+}
+
+// Ask the program to stop. Windows has no SIGTERM for a console program (a Ctrl+Break event reaches only a program
+// started in a process group of its own, and a program with no console gets none), so this ends it at once, as
+// ChildKill does, with exit code 143: the code a program that does not catch SIGTERM ends with on Linux, so a program
+// reads the same code on every system. The program cannot clean up first. 0 or the error.
+public function ChildStop(long pid, long waitable) -> long {  // allow(OS3002): the shape is fixed
+    unsafe {
+        if (TerminateProcess(waitable as unsigned long, 143) == 0) {
             return Errno()
         }
     }

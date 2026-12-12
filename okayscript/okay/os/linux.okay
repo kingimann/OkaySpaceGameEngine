@@ -173,8 +173,9 @@ unsafe function UnlockEnv() {
     sys.AtomicStoreRelease(&envLock, 0)
 }
 
-// Where "NAME=..." for `name` is in `list` (names compared exactly, as Linux does), or -1.
-function FindVar(List<string> list, string_view name) -> long {
+// Where "NAME=..." for `name` is in `list` (names compared exactly, as Linux does), or -1. Public for okay.process,
+// which makes a started program's environment with it (the Windows file compares names without case).
+public function FindVar(List<string> list, string_view name) -> long {
     for i in 0..list.Length() {
         string_view e = list.Get(i).AsStr()
         if (e.length > name.length && e[name.length] == 61 && e[0..name.length] == name) {
@@ -746,11 +747,19 @@ function RunWith(string_view path, unsigned long argv, unsigned long envBlock, s
 // ppoll(2), wait4(2) and kill(2).
 
 // Start `program` with `args` and do not wait for it. `pipes`: 1 its standard input, 2 its output, 4 its error come
-// through pipes to this program (the others are this program's own). 0 or the error (-2: no such program). How: as Run
-// (clone with SIGCHLD, execve, an error pipe), with dup3 putting each pipe end on the program's 0, 1 or 2.
-public unsafe function Spawn(string_view program, List<string> args, long pipes, ptr<long> ids) -> long {
+// through pipes to this program (the others are this program's own). `folder`: the program's current folder ("": this
+// program's). `ownEnv`: the program gets exactly `env` ("NAME=value" texts) as its environment; else this program's
+// (its own copy once SetEnv or UnsetEnv changed it). 0 or the error (-2: no such program; -22: a folder with a 0
+// byte). How: as Run (clone with SIGCHLD, execve, an error pipe), with dup3 putting each pipe end on the program's 0,
+// 1 or 2, and chdir to the folder in the copy before execve (its error comes back as execve's does).
+public unsafe function Spawn(string_view program, List<string> args, long pipes, string_view folder, bool ownEnv,
+                             List<string> env, ptr<long> ids) -> long {
     for (unsigned long k = 0; k < 5; k++) {
         ids[k] = -1
+    }
+    string dir = string("")
+    if (folder.length > 0 && !CPath(folder, ref dir)) {
+        return -22
     }
     string path = string("")
     FindProgram(program, ref path)
@@ -770,12 +779,34 @@ public unsafe function Spawn(string_view program, List<string> args, long pipes,
         argv[i] = texts.Get(i).AsStr().Data() as unsigned long
     }
     argv[texts.Length()] = 0
-    long r = SpawnWith(path.AsStr(), argv as unsigned long, pipes, ids)
+    // envp: `env`, or the program's own copy once it changed its environment, else the start environment (0)
+    List<string> vars = List<string>()
+    bool given = ownEnv || sys.AtomicLoad(&envTable) != 0
+    if (ownEnv) {
+        for i in 0..env.Length() {
+            vars.Push(string(env.Get(i).AsStr()))
+        }
+    } else if (given) {
+        vars = Environment()
+    }
+    for i in 0..vars.Length() {
+        vars[i].PushByte(0)
+    }
+    unsigned long envWords = vars.Length() + 1
+    ptr<unsigned long> envp = Alloc(envWords * 8) as ptr<unsigned long>
+    for i in 0..vars.Length() {
+        envp[i] = vars.Get(i).AsStr().Data() as unsigned long
+    }
+    envp[vars.Length()] = 0
+    long r = SpawnWith(path.AsStr(), argv as unsigned long, if (given) envp as unsigned long else 0, dir.AsStr(), pipes, ids)
     Free(argv as ptr<unsigned char>, words * 8)
+    Free(envp as ptr<unsigned char>, envWords * 8)
     return r
 }
 
-unsafe function SpawnWith(string_view path, unsigned long argv, long pipes, ptr<long> ids) -> long {
+// `envBlock` is execve's envp, or 0 for the start environment; `dir` the folder with its 0 byte, or "".
+unsafe function SpawnWith(string_view path, unsigned long argv, unsigned long envBlock, string_view dir, long pipes,
+                          ptr<long> ids) -> long {
     unsigned long empty = 0
     int[6] ends   // stdin's read and write ends, stdout's, stderr's
     int[2] fail
@@ -783,6 +814,9 @@ unsafe function SpawnWith(string_view path, unsigned long argv, long pipes, ptr<
         ends[k] = -1
     }
     ptr<unsigned long> env = Envp()
+    if (envBlock != 0) {
+        env = envBlock as ptr<unsigned long>
+    }
     if ((env as unsigned long) == 0) {
         env = &empty
     }
@@ -801,7 +835,7 @@ unsafe function SpawnWith(string_view path, unsigned long argv, long pipes, ptr<
     }
     long pid = sys.Syscall5(sys.CLONE, 17, 0, 0, 0, 0)  // SIGCHLD
     if (pid == 0) {
-        // the copy: the child's ends on 0, 1 and 2 (dup3 with no flags: kept across execve), then the program
+        // the copy: the child's ends on 0, 1 and 2 (dup3 with no flags: kept across execve), its folder, the program
         if (ends[0] >= 0) {
             sys.Syscall3(sys.DUP3, ends[0] as long, 0, 0)
         }
@@ -811,7 +845,13 @@ unsafe function SpawnWith(string_view path, unsigned long argv, long pipes, ptr<
         if (ends[5] >= 0) {
             sys.Syscall3(sys.DUP3, ends[5] as long, 2, 0)
         }
-        long e = sys.Syscall3(sys.EXECVE, path.Data() as long, argv as long, env as long)
+        long e = 0
+        if (dir.length > 0) {
+            e = sys.Syscall1(sys.CHDIR, dir.Data() as long)
+        }
+        if (e == 0) {
+            e = sys.Syscall3(sys.EXECVE, path.Data() as long, argv as long, env as long)
+        }
         long why = -e
         sys.Syscall3(sys.WRITE, fail[1] as long, &why as long, 8)
         sys.Syscall1(sys.EXIT_GROUP, 127)
@@ -915,14 +955,25 @@ public function ChildWaitEnd(long waitable, long ms, long slept) -> long {
 // End the program now (SIGKILL 9: its exit code is then 137). With a pidfd, pidfd_send_signal (it cannot reach another
 // process); else kill. Under okay.process's lock, and only while it has not been reaped. 0 or the error.
 public function ChildKill(long pid, long waitable) -> long {
+    return SignalChild(pid, waitable, 9)
+}
+
+// Ask the program to stop (SIGTERM 15): it may clean up and end, or catch it and go on; one that does not catch it
+// ends with exit code 143 (128 + 15). As ChildKill otherwise. 0 or the error.
+public function ChildStop(long pid, long waitable) -> long {
+    return SignalChild(pid, waitable, 15)
+}
+
+// Send `signal` to the program: with a pidfd, pidfd_send_signal (it cannot reach another process); else kill.
+function SignalChild(long pid, long waitable, long signal) -> long {
     unsafe {
         if (waitable >= 0) {
-            long r = sys.Syscall4(sys.PIDFD_SEND_SIGNAL, waitable, 9, 0, 0)
+            long r = sys.Syscall4(sys.PIDFD_SEND_SIGNAL, waitable, signal, 0, 0)
             if (r != -38) {  // ENOSYS: the kernel has pidfd_open but not this (it came in the same 5.3 / 5.1 era)
                 return r
             }
         }
-        return sys.Syscall2(sys.KILL, pid, 9)
+        return sys.Syscall2(sys.KILL, pid, signal)
     }
 }
 

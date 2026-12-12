@@ -1,0 +1,12 @@
+module barrier_copy_field
+import okay.sync
+
+// Design note 22.1: a Barrier cannot be copied out of a field (the copy would count its own threads).
+struct Meeting {
+    public sync.Barrier point
+}
+
+function main() {
+    Meeting m = Meeting { point = sync.Barrier(3) }
+    var p = m.point
+}

@@ -13,6 +13,8 @@ namespace okayscript {
 namespace detail {
 template <class V> V Arith(Tok op, const V& a, const V& b);   // Eval.ipp
 template <class V> bool SameListener(const V& a, const V& b);   // below (events)
+template <class M> std::int64_t EventAdd(M& m, const typename M::mapped_type& fn);   // below (events)
+template <class M> bool EventUnsubscribe(M& m, const typename M::mapped_type& fn);
 // The error names the function only when it is raised: building that text on every call cost a heap allocation.
 /// The memory meter went over the run's limit (RunBudgets).
 [[noreturn]] inline void MemoryOver(const RunBudgets& b) {
@@ -1050,18 +1052,8 @@ template <class V> V BasicRuntime<V>::BinarySlow(Tok op, const V& a, const V& b)
         if (auto m = a.AsMap()) {
             auto subs = m->find("__subs");
             if (subs != m->end() && m->count("__event")) {
-                auto list = subs->second.AsArray();
-                if (list) {
-                    if (op == Tok::Plus) list->push_back(b);
-                    else for (std::size_t i = list->size(); i-- > 0;)   // the most recent one that is the same
-                        if (detail::SameListener((*list)[i], b)) {
-                            // while an emit runs over the list its indexes stay: the handler is blanked out, and the
-                            // outermost emit erases it (design note 73)
-                            if (m->count("__emitting")) (*list)[i] = V{};
-                            else list->erase(list->begin() + (std::ptrdiff_t)i);
-                            break;
-                        }
-                }
+                if (op == Tok::Plus) detail::EventAdd(*m, b);
+                else detail::EventUnsubscribe(*m, b);
                 return a;
             }
         }
@@ -1277,6 +1269,51 @@ template <class V> V BasicRuntime<V>::CallSuper(const std::string& name, std::ve
 
 // ---- Events ------------------------------------------------------------------------------------------------------
 namespace detail {
+// An event's handlers (design notes 73 and 232): "__subs" the handlers in the order they were added, "__ids" their
+// numbers (0: removed while an emit runs), "__last" the last number given, "__emitting" the emits running over it.
+// While one runs a removed handler is blanked out, so the indexes stay; the outermost emit erases it.
+template <class M> std::int64_t EventAdd(M& m, const typename M::mapped_type& fn) {
+    using V = typename M::mapped_type;
+    V& subs = m["__subs"];
+    if (!subs.AsArray()) subs = V::MakeArray();
+    V& ids = m["__ids"];
+    if (!ids.AsArray()) {
+        ids = V::MakeArray();
+        for (std::size_t i = 0; i < subs.AsArray()->size(); ++i) ids.AsArray()->push_back(MakeInt<V>((std::int64_t)i + 1));
+    }
+    V& last = m["__last"];
+    std::int64_t id = (std::int64_t)NumOf(last);
+    if (id < (std::int64_t)ids.AsArray()->size()) id = (std::int64_t)ids.AsArray()->size();
+    ++id;
+    last = MakeInt<V>(id);
+    subs.AsArray()->push_back(fn);
+    ids.AsArray()->push_back(MakeInt<V>(id));
+    return id;
+}
+template <class M> void EventDrop(M& m, std::size_t i) {
+    using V = typename M::mapped_type;
+    auto subs = m["__subs"].AsArray();
+    auto ids = m["__ids"].AsArray();
+    if (m.count("__emitting")) {
+        (*subs)[i] = V{};
+        if (ids && i < ids->size()) (*ids)[i] = MakeInt<V>(0);
+        return;
+    }
+    subs->erase(subs->begin() + (std::ptrdiff_t)i);
+    if (ids && i < ids->size()) ids->erase(ids->begin() + (std::ptrdiff_t)i);
+}
+template <class V> bool SameListener(const V& a, const V& b);
+/// `-= f` and Unsubscribe(f): the most recently added handler that is the same function value; false when none is.
+template <class M> bool EventUnsubscribe(M& m, const typename M::mapped_type& fn) {
+    auto subs = m["__subs"].AsArray();
+    if (!subs) return false;
+    for (std::size_t i = subs->size(); i-- > 0;)
+        if (IsCallableValue((*subs)[i]) && SameListener((*subs)[i], fn)) {
+            EventDrop(m, i);
+            return true;
+        }
+    return false;
+}
 template <class V> bool SameListener(const V& a, const V& b) {
     auto ma = a.AsMap(), mb = b.AsMap();
     if (!ma || !mb) return false;
@@ -1653,6 +1690,7 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
                 return out;   // ClassName.Method(args)
             if (!ok) obj = GetDotted(base, ok);
             if (ok && QueryMethod(obj, method, args, out)) return out;   // a query step (design note 231)
+            if (ok && EventMethod(obj, method, args, out)) return out;   // an event's Count, Subscribe .. (design note 232)
             if (ok && detail::IsClassInstance(obj)) return CallMethod(obj, method, args, true);
             if (ok && hooks && hooks->CallMember(*this, obj, method, args, out)) return out;
             if (ok && GeneratorMethod(obj, method, args, out)) return out;

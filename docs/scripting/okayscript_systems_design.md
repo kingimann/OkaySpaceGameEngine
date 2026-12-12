@@ -13960,3 +13960,32 @@ array, a call's result) is refused only when it is used. `Unique` compares item 
 
 **Written from, and IP.** The native compiler's query rules (native/src/Check.cpp, round E6). **Possible IP
 conflicts:** none found.
+
+## 232. Events in scripts, the native form (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-65 (work order step 9). Natively an event is okay.core's `Event<F>`: `event Died(string_view
+who, int hit)`, `+=`, `-=`, `emit`, `Count()`, `Clear()`, `Subscribe(f)` (a number), `Cancel(n)`, `Unsubscribe(f)`, and
+handlers are functions or `own` lambdas. `okayscript script` read only `event Died` with no parameters ("write
+`function Died(...) -> event`" for the native form), had none of the methods, kept a top-level event's handlers in the
+runtime's own list, and read `own (n) => ..` as a parse error.
+
+**What changed.** The reader takes `event Name(T a, U b)` at the top level and in structs and classes, with OS2222 (a
+`ref` or `own` parameter) and OS2223 (a result) as natively. In the typed number model every event is one value that
+keeps its handlers and their numbers ("__subs", "__ids", "__last"; detail/Runtime.ipp's EventAdd, EventDrop,
+EventUnsubscribe), a top-level one too; `emit` with another count of arguments is OS2221. Count, Clear, Subscribe,
+Cancel and Unsubscribe are BasicRuntime::EventMethod, with okay.core's rules: numbers count from 1 per event, Cancel
+and Unsubscribe say whether one was there, `-=` and Unsubscribe take the most recently added equal handler, a handler
+removed while an emit runs is blanked and erased when the outermost emit ends. `own (..) => ..` makes a lambda whose
+closure boxes are copied when it is made (BasicRuntime::OwnedEnv), so a later change to a name it uses is not seen
+and its own changes stay in it, as natively.
+
+**Not done.** A handler's type checked against the event's (OS2002), the borrowing rule (OS2064), OS2224, and OS2112
+(a top-level variable used in a function, missing in scripts for every variable); `own` does not copy the top level's
+globals (the VM keeps them by name) and does not move a List (natively OS2059 after it).
+
+**Tests.** `both/agree/events_methods`, `events_own_handlers`; `both/refuse/event_emit_count`, `event_result`,
+`event_ref_param`, `event_emit_not_event`, `event_emit_no_call`. `run/events_basic` and `run/events_order` now give the
+native output under `okayscript script` too (checked by hand, not in a harness).
+
+**Written from, and IP.** Our own okay/core.okay Event and the native checker's event rules. **Possible IP
+conflicts:** none found.

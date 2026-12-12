@@ -444,7 +444,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         bp[sp++] = std::move(v);
                         break;
                     }
-                    case Op::MakeLambda: bp[sp] = MakeLambda(c.lambdas[(std::size_t)in.k]); ++sp; break;
+                    case Op::MakeLambda: bp[sp] = MakeLambda(c.lambdas[(std::size_t)in.k], in.a != 0); ++sp; break;
                     case Op::New: {
                         std::vector<V> vals;
                         vals.reserve((std::size_t)in.a);

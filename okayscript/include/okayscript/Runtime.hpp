@@ -611,6 +611,8 @@ public:
     /// `emit ev(args)` and `ev(args)`: the handlers in the order they were added. One removed during the emit is not
     /// called if it has not run yet; one added during it is not called by it.
     void EmitEvent(const V& ev, std::vector<V>& args, int line);
+    /// An event's Count(), Clear(), Subscribe(f), Cancel(id), Unsubscribe(f) (design note 232); false for another name.
+    bool EventMethod(const V& ev, const std::string& name, std::vector<V>& args, V& out);
     int fireDepth = 0;   ///< FireSubs runs going on: RemoveSub marks instead of erasing until the outermost ends
 
     // ---- Modules (import "file.okay") ----
@@ -646,7 +648,8 @@ public:
     V ReadMember(const V& v, const std::string& name, int line);
     void WriteMember(const V& target, const std::string& name, int line, const V& v);
     static V CastValue(const std::string& type, const V& v);
-    V MakeLambda(const std::shared_ptr<const LambdaProto>& proto);
+    V MakeLambda(const std::shared_ptr<const LambdaProto>& proto, bool owning = false);
+    V OwnedEnv(const V& env);   ///< `own (..) => ..`: copies of the boxes it sees (design note 232)
     V IndexCompound(const V& a, const V& rhs, const V& index, Tok op);
     V Subscribe(const std::string& event, bool remove, const V& fn);
     bool SubscribeByName(const std::string& event, const std::string& fnName, bool remove, V& out);

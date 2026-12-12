@@ -378,6 +378,7 @@ struct LambdaExpr : ExprOf<ExprKind::Lambda> {
     std::vector<unsigned char> paramKinds, paramItems;
     std::vector<ExprPtr> defaults;
     StmtList body;   ///< compiled with the code that makes the lambda (LambdaProto in Bytecode.hpp)
+    bool owning = false;   ///< `own (x) => ..`: it keeps copies of the values it uses (design note 232)
     std::string Dump() const override;
 };
 

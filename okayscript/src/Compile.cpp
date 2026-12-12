@@ -642,7 +642,12 @@ private:
                 Push();
                 return;
             }
-            case ExprKind::Lambda: Emit(Op::MakeLambda, 0, Lambda(static_cast<const LambdaExpr&>(ex))); Push(); return;
+            case ExprKind::Lambda: {   // a: 1 for `own (..) => ..` (design note 232)
+                const auto& l = static_cast<const LambdaExpr&>(ex);
+                Emit(Op::MakeLambda, l.owning ? 1 : 0, Lambda(l));
+                Push();
+                return;
+            }
             case ExprKind::New: {
                 auto& e = static_cast<const NewExpr&>(ex);
                 for (auto& a : e.args) Kept(*a);

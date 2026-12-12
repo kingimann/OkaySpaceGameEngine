@@ -2029,7 +2029,11 @@ emit Moved(1)
 
 In the script VM, `event Died` (no parameter list: script values have no fixed types) declares an event in a script or
 a class; `+=`, `-=` and `emit Died(args)` work the same way, with the same order and removal rule, and calling the
-event (`Died(args)`) raises it as `emit` does.
+event (`Died(args)`) raises it as `emit` does. Since 2026-12-12 (design note 232) `okayscript script` also takes the
+native form: `event Died(string_view who, int lastHit)` at the top level and in a struct or class, `own (..) => ..`
+handlers that keep copies of the values they use, `Count()`, `Clear()`, `Subscribe(f)` with its number, `Cancel(n)` and
+`Unsubscribe(f)`, and OS2221, OS2222 and OS2223 as natively. Not yet in scripts: the handler's type checked against
+the event's (OS2002), a lambda that borrows (OS2064), and OS2224.
 
 ```okayscript vm
 class Enemy {

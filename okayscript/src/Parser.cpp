@@ -1456,7 +1456,7 @@ public:
                                   std::to_string(funcs[nt.text].line) + ")", nt.line, nt.column);
             const int fl = Peek().line; std::string name; FunctionDecl decl = ParseFunction(name);
             decl.name = name; decl.line = fl; funcs[name] = std::move(decl);
-        } else if (IsTypedFunctionAhead() || IsBareFunctionAhead()) {
+        } else if (!IsEventDeclAhead() && (IsTypedFunctionAhead() || IsBareFunctionAhead())) {
             RefuseOldFunction("");                      // `void Start() { }`, `int F(int a) { }`, `update(dt) { }`
         } else {
             top.push_back(ParseStatement());
@@ -2572,13 +2572,9 @@ private:
                 while (Peek().text != "event") ++m_pos;
                 ++m_pos;
                 const std::string ename = ConsumeIdentRun("event name");
+                const int arity = ParseEventParams();
                 Match(Tok::Semicolon);
-                auto ev = std::make_unique<MapExpr>();
-                ev->keys.push_back("__event");
-                ev->values.push_back(std::make_unique<StringExpr>(name + "." + ename));
-                ev->keys.push_back("__subs");
-                ev->values.push_back(std::make_unique<ArrayExpr>());
-                addField(ename, KAny, pub, std::move(ev), false, 0, Prev().line);
+                addField(ename, KAny, pub, EventValue(name + "." + ename, arity), false, 0, Prev().line);
                 continue;
             }
             const int vis = MemberVisibility();  // design note 75
@@ -2707,7 +2703,7 @@ private:
                     continue;
                 }
             }
-            if (IsTypedFunctionAhead() || IsBareFunctionAhead()) RefuseOldFunction(name);
+            if (!IsEventDeclAhead() && (IsTypedFunctionAhead() || IsBareFunctionAhead())) RefuseOldFunction(name);
             if (Check(Tok::Function)) {
                 const Token nameTok = m_toks[m_pos + 1];
                 const std::string& nm = nameTok.text;
@@ -3874,7 +3870,47 @@ private:
         int idents = 0;
         const std::size_t end = ScanIdentRun(i + 1, idents);
         const Tok after = m_toks[end].type;
+        if (after == Tok::LParen && idents == 1 && m_toks[end].line == m_toks[i].line) return true;   // `event Died(int n)`
         return after == Tok::Semicolon || after == Tok::RBrace || after == Tok::End || m_toks[end].line != m_toks[i].line;
+    }
+    // `(T a, U b)` after an event's name, as natively (design note 73; the VM's events have them since design note
+    // 232): how many values its handlers get (-1 when the event has no list: any count). No `ref` or `own` (OS2222),
+    // no result (OS2223).
+    int ParseEventParams() {
+        if (!Check(Tok::LParen)) return -1;
+        ++m_pos;
+        int count = 0, depth = 0;
+        bool any = false;
+        while (!Check(Tok::End) && !(depth == 0 && Check(Tok::RParen))) {
+            const Token& t = Peek();
+            if (t.type == Tok::LParen || t.type == Tok::Lt || t.type == Tok::LBracket) ++depth;
+            if (t.type == Tok::RParen || t.type == Tok::Gt || t.type == Tok::RBracket) --depth;
+            if (t.type == Tok::Ident && (t.text == "ref" || t.text == "own") && m_scoped)
+                throw ScriptError("error OS2222: an event's parameters are read only: its handlers get the values lent (no "
+                                  "`ref`)", t.line, t.column);
+            if (depth == 0 && t.type == Tok::Comma) ++count;
+            any = true;
+            ++m_pos;
+        }
+        Expect(Tok::RParen, "')'");
+        if (Check(Tok::ResultArrow) && m_scoped)
+            throw ScriptError("error OS2223: an event gives no result: its handlers return nothing (`event Asked(..)` with "
+                              "no `->`)", Peek().line, Peek().column);
+        return any ? count + 1 : 0;
+    }
+    // The value an event starts as: {"__event": name, "__subs": [], "__arity": n} (the handlers and their numbers are
+    // kept in it; detail/Eval.ipp's events).
+    static std::unique_ptr<MapExpr> EventValue(const std::string& name, int arity) {
+        auto ev = std::make_unique<MapExpr>();
+        ev->keys.push_back("__event");
+        ev->values.push_back(std::make_unique<StringExpr>(name));
+        ev->keys.push_back("__subs");
+        ev->values.push_back(std::make_unique<ArrayExpr>());
+        if (arity >= 0) {
+            ev->keys.push_back("__arity");
+            ev->values.push_back(std::make_unique<NumberExpr>((double)arity));
+        }
+        return ev;
     }
     StmtPtr ParseEventDecl() {
         while (Peek().text != "event") ++m_pos;
@@ -3884,10 +3920,16 @@ private:
         if (name.find('.') != std::string::npos)
             throw ScriptError("an event needs a plain name, not '" + name + "'", line, Prev().column);
         DeclareName(name, line, Prev().column);   // design note 144
+        const int arity = ParseEventParams();
         Match(Tok::Semicolon);
-        auto ev = std::make_unique<MapExpr>();
-        ev->keys.push_back("__event");
-        ev->values.push_back(std::make_unique<StringExpr>(name));
+        std::unique_ptr<MapExpr> ev;
+        if (m_scoped) {
+            ev = EventValue(name, arity);   // its own list of handlers, as an object's event (design note 232)
+        } else {
+            ev = std::make_unique<MapExpr>();
+            ev->keys.push_back("__event");
+            ev->values.push_back(std::make_unique<StringExpr>(name));
+        }
         auto st = std::make_unique<VarDeclStmt>(name, std::move(ev));
         st->line = line;
         return st;
@@ -4014,6 +4056,15 @@ private:
     }
     ExprPtr ParseAssignment() {
         if (IsLambdaAhead()) return ParseLambda();
+        if (m_scoped && Check(Tok::Ident) && Peek().text == "own" && Peek().line == m_toks[m_pos + 1].line) {
+            ++m_pos;   // `own (x) => ..`: a lambda that keeps copies of what it uses, as natively (design note 232)
+            if (IsLambdaAhead()) {
+                ExprPtr lam = ParseLambda();
+                if (auto* l = dynamic_cast<LambdaExpr*>(lam.get())) l->owning = true;
+                return lam;
+            }
+            --m_pos;
+        }
         const Token targetAt = Peek();
         ExprPtr left = ParseTernary();
         // `K[0] = 5`, `K[i] += 1`, `K[0]++` on a constant array (design note 155): natively OS2022

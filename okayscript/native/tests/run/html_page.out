@@ -19,3 +19,9 @@ true
 true
 <a href="mailto:ada@example.com" title="x' onmouseover='y">open</a>
 1 &lt; 2 &amp;&amp; 3 &gt; 2
+true
+<body><ul class="notes"><li><a href="/notes/12">first &lt;note&gt;</a></li><li><a href="/notes/13">second &amp; last</a></li></ul></body>
+-1
+-1
+-1
+refused 3

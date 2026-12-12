@@ -5,6 +5,7 @@ import okay.http.files
 import okay.http.router
 import okay.http.sse
 import okay.os
+import okay.process
 import okay.text
 
 // okay.http.dev: a development server for a web front end: a folder's files served (okay.http.files), and the page
@@ -19,8 +20,15 @@ import okay.text
 // when the stream began), then ends; the script reloads the page. A comment line every 15 seconds keeps an idle stream
 // open and finds a page that was closed. The script is ours and is only added by this server (never in a build).
 //
-// Not here yet: restarting an OkayScript back end when its .okay files change, and forwarding /api to it (stage W6 of
-// docs/design/okayscript_web.md); hot reload of WebAssembly front ends (W13).
+// The back end (stage W6 of docs/design/okayscript_web.md): a Backend builds an OkayScript server program with the
+// compiler, starts it, and, each time Check sees that a file under the program's folder changed, stops it, builds it
+// again and starts the new one; a build that fails keeps the old program running and its errors in `lastError`:
+//
+//   dev.Backend api = dev.Backend("okayscript", "api/server.okay", "/tmp/api-server", List<string>())
+//   api.Start()
+//   while (true) { os.SleepMs(300); api.Check() }
+//
+// Not here yet: forwarding /api from the page's server to the back end, and hot reload of WebAssembly front ends (W13).
 //
 // Our own code, written from the WHATWG HTML standard (9.2, Server-sent events and EventSource; 13.3 for where the
 // script goes) and our okay.http modules. No other project's code was read or followed.
@@ -126,4 +134,123 @@ function Serve(string_view root, http.Request q, router.Params p) -> http.Respon
         r.body = with
     }
     return r
+}
+
+// ---- the back end, rebuilt and restarted when its files change (W6, 2026-12-12)
+
+// An OkayScript program run as a development back end: built with `compiler` ("okayscript", or its path) from `source`
+// into `exe` (keep it outside the source's folder, or each build would look like a change), started with `args`, and
+// rebuilt and restarted by Check when a file under the source's folder changed (Snapshot).
+public struct Backend {
+    internal string compiler
+    internal string source
+    internal string folder
+    internal string exe
+    internal List<string> args
+    internal process.Process running
+    internal string seen          // the folder's Snapshot when the running program was built
+    public string lastError       // the compiler's message when the last build failed, else ""
+    public unsigned long builds   // builds that worked (the first included)
+
+    public constructor(string_view compiler0, string_view source0, string_view exe0, own List<string> args0) {
+        compiler = string(compiler0)
+        source = string(source0)
+        folder = string(fs.Parent(source0))
+        if (folder.Length() == 0) {
+            folder = string(".")
+        }
+        exe = string(exe0)
+        args = args0
+        running = process.Process()
+        seen = string("")
+        lastError = string("")
+        builds = 0
+    }
+
+    // Build and start it: true when it runs (else lastError says why).
+    public function Start(ref this) -> bool {
+        seen = Snapshot(folder.AsStr())
+        if (!Build()) {
+            return false
+        }
+        return Launch()
+    }
+
+    // When a file under the source's folder changed since the last build: build again and, when that worked, stop the
+    // running program and start the new one. True when it restarted.
+    public function Check(ref this) -> bool {
+        string now = Snapshot(folder.AsStr())
+        if (now.AsStr() == seen.AsStr()) {
+            return false
+        }
+        seen = now
+        if (!Build()) {
+            return false
+        }
+        Stop()
+        return Launch()
+    }
+
+    // Whether the program is running.
+    public function IsRunning(this) -> bool {
+        if (!running.IsStarted()) {
+            return false
+        }
+        bool done = running.Done() catch true
+        return !done
+    }
+
+    // The program stopped (killed, then waited for).
+    public function Stop(ref this) {
+        if (!running.IsStarted()) {
+            return
+        }
+        try {
+            if (!(try running.Done())) {
+                try running.Kill()
+            }
+            long _code = try running.Wait()
+        } catch (os.IoError e) {
+        }
+        running = process.Process()
+    }
+
+    internal function Build(ref this) -> bool {
+        List<string> a = List<string>()
+        a.Push(string("build"))
+        a.Push(string(source.AsStr()))
+        a.Push(string("-o"))
+        a.Push(string(exe.AsStr()))
+        a.Push(string("--no-warnings"))
+        string out = string("")
+        long code = -1
+        try {
+            code = try os.RunCapture(compiler.AsStr(), a, ref out)
+        } catch (os.IoError e) {
+            lastError = string("the compiler could not be started: ")
+            lastError.Append(os.ErrorText(e))
+            return false
+        }
+        if (code != 0) {
+            lastError = out
+            if (lastError.Length() == 0) {
+                lastError = string("the build failed")
+            }
+            return false
+        }
+        lastError = string("")
+        builds++
+        return true
+    }
+
+    internal function Launch(ref this) -> bool {
+        try {
+            running = try process.Start(exe.AsStr(), args, 0)
+        } catch (os.IoError e) {
+            lastError = string("the program could not be started: ")
+            lastError.Append(os.ErrorText(e))
+            return false
+        }
+        return true
+    }
 }

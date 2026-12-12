@@ -231,6 +231,7 @@ if [[ "${1:-}" == "--test" ]]; then
   bash tests/window/run_window.sh "$BP/okayscript" || status=1  # okay.window and its controls on a private Xvfb
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)
   bash tests/tls/run_tls.sh "$BP/okayscript" || status=1  # okay.tls and okay.https against real TLS (design note 198)
+  bash tests/web_dev/run_dev.sh "$BP/okayscript" || status=1  # okay.http.dev's Backend: rebuilt and restarted on a change
   # wasm32 (docs/design/okayscript_wasm.md): the test programs as WebAssembly in headless Chromium, through the
   # Playwright driver this container has; skipped, and said so, where there is no node or no driver
   if command -v node > /dev/null && node -e 'require("playwright")' 2> /dev/null; then

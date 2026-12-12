@@ -90,10 +90,10 @@ public function Parse(string_view input) -> Values {
                 out.cut = true
                 break
             }
-            string_view piece = input[start..end]
+            string_view piece = input.ByteRange(start, end)
             long eq = piece.Find("=")
-            string_view name = if (eq < 0) piece else piece[0..(eq as unsigned long)]
-            string_view value = if (eq < 0) piece[piece.length..piece.length] else piece[((eq as unsigned long) + 1)..piece.length]
+            string_view name = if (eq < 0) piece else piece.ByteRange(0, (eq as unsigned long))
+            string_view value = if (eq < 0) piece.ByteRange(piece.length, piece.length) else piece.ByteRange(((eq as unsigned long) + 1), piece.length)
             string n = string("")
             string v = string("")
             text.PercentDecode(name, ref n, true, true)
@@ -154,7 +154,7 @@ public function Segments(string_view path, ref List<string> out) -> bool {
         }
         if (end > start) {
             string seg = string("")
-            if (!text.PercentDecode(path[start..end], ref seg)) {
+            if (!text.PercentDecode(path.ByteRange(start, end), ref seg)) {
                 return false
             }
             string_view s = seg.AsStr()

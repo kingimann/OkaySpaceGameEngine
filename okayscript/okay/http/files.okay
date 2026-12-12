@@ -110,7 +110,7 @@ function AppendHex(ref string o, unsigned long v) {
 // Does an If-None-Match value (a list of entity tags, or "*") hold `etag`? Weak comparison (RFC 9110 8.8.3.2): the
 // "W/" is ignored on both sides.
 public function NoneMatchHas(string_view list, string_view etag) -> bool {
-    string_view mine = if (etag.length > 2 && etag[0] == 87 && etag[1] == 47) etag[2..etag.length] else etag
+    string_view mine = if (etag.length > 2 && etag[0] == 87 && etag[1] == 47) etag.ByteRange(2, etag.length) else etag
     unsigned long start = 0
     while (start < list.length) {
         unsigned long end = start
@@ -121,12 +121,12 @@ public function NoneMatchHas(string_view list, string_view etag) -> bool {
         unsigned long b = end
         while (a < b && (list[a] == 32 || list[a] == 9)) { a++ }
         while (b > a && (list[b - 1] == 32 || list[b - 1] == 9)) { b-- }
-        string_view t = list[a..b]
+        string_view t = list.ByteRange(a, b)
         if (t == "*") {
             return true
         }
         if (t.length > 2 && t[0] == 87 && t[1] == 47) {
-            t = t[2..t.length]
+            t = t.ByteRange(2, t.length)
         }
         if (t == mine) {
             return true

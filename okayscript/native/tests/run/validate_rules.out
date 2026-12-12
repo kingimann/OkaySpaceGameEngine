@@ -1,0 +1,12 @@
+0 problem(s), valid true
+5 problem(s), valid false
+  t (nonblank): must not be empty or only spaces
+  tags (length): must have 0 to 3 items
+  stars (range): must be from 1 to 5
+  weight (range): must be from 0.0 to 1.0
+  state (oneof): must be one of: draft,public
+1 problem(s), valid false
+  t (length): must have 1 to 20 characters
+0 problem(s), valid true
+422 application/json
+{"error":"t: must not be empty or only spaces; tags: must have 0 to 3 items; stars: must be from 1 to 5; weight: must be from 0.0 to 1.0; state: must be one of: draft,public","problems":[{"field":"t","rule":"nonblank","message":"must not be empty or only spaces"},{"field":"tags","rule":"length","message":"must have 0 to 3 items"},{"field":"stars","rule":"range","message":"must be from 1 to 5"},{"field":"weight","rule":"range","message":"must be from 0.0 to 1.0"},{"field":"state","rule":"oneof","message":"must be one of: draft,public"}]}

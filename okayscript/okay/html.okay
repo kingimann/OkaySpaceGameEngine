@@ -12,6 +12,11 @@ import okay.text
 //   p.Set(a, "href", $"/notes/{note.id}".AsStr())      attribute values are escaped; a javascript: URL is refused
 //   string page = p.Render()                           "<!DOCTYPE html><html>...": a 200 text/html body
 //
+// Templates and components are plain OkayScript functions (W4): a template is a function that adds its piece to a page
+// (`function NoteItem(ref html.Page p, long list, Note n) -> long`, using Add, AddText and Set), and a component may
+// build its piece in a Page of its own and give the node, which any page then copies in with Insert. Either way every
+// piece of text still goes through Text or Set.
+//
 // Why values and not joined strings: a page put together from strings lets text from a user become markup (cross-site
 // scripting). Here every piece of text goes through Text or Set, which escape it for where it goes, and the names of
 // elements and attributes are checked, so a page can only hold what the program built.
@@ -136,6 +141,46 @@ public struct Page {
     // An attribute with no value written (`<input disabled>`): Set(element, name, "") writes `name=""`, the same.
     public function Flag(ref this, long element, string_view name) -> bool {
         return Set(element, name, "")
+    }
+
+    // A new element `tag` with the text `s` in it (escaped, as Text) as the last child of `parent`: a heading, a list
+    // item, a cell in one call. Its number, or -1 when refused.
+    public function AddText(ref this, long parent, string_view tag, string_view s) -> long {
+        long e = Add(parent, tag)
+        if (e >= 0) {
+            Text(e, s)
+        }
+        return e
+    }
+
+    // A copy of node `node` of `part` and everything under it, as the last child of `parent`: a component (a function
+    // that builds its piece in a Page of its own and gives the node) put into this page. What `part` holds passed its
+    // own checks when it was built, so it is copied as it is; the copy is refused (-1) only where Add or Text would
+    // refuse it (under a void element; an element, or text with its end tag, under script or style). Its number here.
+    public function Insert(ref this, long parent, Page part, long node) -> long {
+        if (node < 0 || (node as unsigned long) >= part.nodes.Length() || !IsElement(parent)) {
+            refused++
+            return -1
+        }
+        string_view ptag = nodes[parent as unsigned long].name.AsStr()
+        ref Node src = part.nodes.Get(node as unsigned long)
+        if (IsVoid(ptag) || (IsRawText(ptag) && (src.kind == kElement || HasEndTag(src.name.AsStr(), ptag))) ||
+            (!IsRawText(ptag) && src.kind == kRaw)) {
+            refused++
+            return -1
+        }
+        long n = nodes.Length() as long
+        nodes.Push(Node { kind = src.kind, name = string(src.name.AsStr()), parent = parent, children = List<long>(),
+                          attrNames = List<string>(), attrValues = List<string>() })
+        for (unsigned long i = 0; i < src.attrNames.Length(); i++) {
+            nodes.At(n as unsigned long).attrNames.Push(string(src.attrNames[i].AsStr()))
+            nodes.At(n as unsigned long).attrValues.Push(string(src.attrValues[i].AsStr()))
+        }
+        nodes.At(parent as unsigned long).children.Push(n)
+        foreach (c in src.children) {
+            long _copied = Insert(n, part, c)
+        }
+        return n
     }
 
     // The page: "<!DOCTYPE html>" and the tree from <html>.

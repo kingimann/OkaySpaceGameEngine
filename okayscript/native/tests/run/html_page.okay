@@ -53,4 +53,31 @@ function main() {
     print(p.Set(a, "href", "mailto:ada@example.com"))
     print(p.RenderNode(a))
     print(html.Escape("1 < 2 && 3 > 2").AsStr())
+
+    // templates and components (W4): a function adds its piece; a component built in a Page of its own is copied in
+    html.Page list = html.Page()
+    long ul = list.Add(list.Root(), "ul")
+    list.Set(ul, "class", "notes")
+    string_view[2] titles = ["first <note>", "second & last"]
+    foreach (t in titles) {
+        NoteItem(ref list, ul, t)
+    }
+    html.Page page = html.Page()
+    long main = page.Add(page.Root(), "body")
+    print(page.Insert(main, list, ul) > 0)
+    print(page.RenderNode(main))
+    long css = page.Add(page.Root(), "style")
+    print(page.Insert(css, list, ul))                           // an element under style: refused
+    long br = page.Add(main, "br")
+    print(page.Insert(br, list, ul))                            // under a void element: refused
+    print(page.Insert(main, list, 99))                          // no such node
+    print($"refused {page.refused}")
+}
+
+// A template: one note as a list item with a link.
+function NoteItem(ref html.Page p, long list, string_view title) -> long {
+    long li = p.Add(list, "li")
+    long a = p.AddText(li, "a", title)
+    p.Set(a, "href", $"/notes/{title.length}".AsStr())
+    return li
 }

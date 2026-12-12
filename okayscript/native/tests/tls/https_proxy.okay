@@ -1,0 +1,170 @@
+module https_proxy
+import okay.base64
+import okay.fs as fs
+import okay.http
+import okay.https
+import okay.net
+import okay.os as os
+import okay.thread
+import okay.tls
+
+// okay.https through a proxy (HTTPS_PROXY, NO_PROXY, CONNECT: RFC 9110 9.3.6), run by run_tls.sh with OKAY_TLS_DIR (a
+// test CA and a certificate for localhost). The proxy is written here: it reads the CONNECT request, answers 407 unless
+// the Proxy-Authorization is Basic "user:p@ss", connects to the target and relays the bytes both ways with a readiness
+// poller until either side closes. The target is an https.Serve server.
+
+function Dir(string_view name) -> string {
+    string d = string("")
+    os.Env("OKAY_TLS_DIR", ref d)
+    return fs.Join(d.AsStr(), name)
+}
+
+// The relay: bytes from each side written to the other until one side ends.
+function Relay(ref net.TcpStream a, ref net.TcpStream b) {
+    net.Poller p = net.NewPoller() catch net.Poller()
+    try {
+        try p.Add(a.Handle(), 1, net.kReadable)
+        try p.Add(b.Handle(), 2, net.kReadable)
+        List<net.Event> ready = List<net.Event>()
+        bool open = true
+        while (open) {
+            unsigned long n = try p.Wait(ref ready, 10000)
+            if (n == 0) {
+                break
+            }
+            foreach (ev in ready) {
+                string chunk = string("")
+                unsigned long got = 0
+                if (ev.token == 1) {
+                    got = try a.Read(ref chunk, 16384)
+                    if (got > 0) {
+                        try b.Write(chunk.AsStr())
+                    }
+                } else {
+                    got = try b.Read(ref chunk, 16384)
+                    if (got > 0) {
+                        try a.Write(chunk.AsStr())
+                    }
+                }
+                if (got == 0) {
+                    open = false
+                }
+            }
+        }
+    } catch (net.NetError e) {
+    }
+}
+
+// The proxy: `connections` clients in turn. What it saw, one line each.
+function Proxy(net.TcpListener l, long connections) -> string {
+    string seen = string("")
+    for (long k = 0; k < connections; k++) {
+        try {
+            net.TcpStream c = try l.Accept()
+            c.SetTimeout(10000)
+            string head = string("")
+            while (head.AsStr().Find("\r\n\r\n") < 0) {
+                if ((try c.Read(ref head, 4096)) == 0) {
+                    break
+                }
+            }
+            string_view h = head.AsStr()
+            long lineEnd = h.Find("\r\n")
+            string_view line = h[0..(lineEnd as unsigned long)]
+            string who = string("none")
+            long a = h.Find("Proxy-Authorization: Basic ")
+            if (a >= 0) {
+                string_view rest = h[((a as unsigned long) + 27)..h.length]
+                string raw = string("")
+                base64.DecodeText(rest[0..(rest.Find("\r\n") as unsigned long)], ref raw)
+                who = raw
+            }
+            string shown = string(line[0..(line.FindLast(":") as unsigned long)])   // the port differs from run to run
+            seen.Append($"proxy saw [{shown.AsStr()}:PORT HTTP/1.1] credentials [{who.AsStr()}]\n".AsStr())
+            if (who.AsStr() != "user:p@ss") {
+                try c.Write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n\r\n")
+                Shut(ref c)
+                continue
+            }
+            // "CONNECT host:port HTTP/1.1"
+            string_view target = line[8..(line.length - 9)]
+            long colon = target.FindLast(":")
+            long port = 0
+            for (unsigned long i = (colon as unsigned long) + 1; i < target.length; i++) {
+                port = port * 10 + (target[i] - 48) as long
+            }
+            net.TcpStream t = try net.ConnectHost(target[0..(colon as unsigned long)], port as unsigned short, 10000)
+            t.SetTimeout(10000)
+            try c.Write("HTTP/1.1 200 Connection Established\r\n\r\n")
+            Relay(ref c, ref t)
+            Shut(ref c)
+            Shut(ref t)
+        } catch (net.NetError e) {
+            seen.Append($"proxy: {net.ErrorText(e)}\n".AsStr())
+        }
+    }
+    return seen
+}
+
+function Env(string_view name, string_view value) {
+    try {
+        try os.SetEnv(name, value)
+    } catch (os.IoError e) {
+    }
+}
+
+function Shut(ref net.TcpStream s) {
+    try {
+        try s.Close()
+    } catch (net.NetError e) {
+    }
+}
+
+function Answer(http.Request q) -> http.Response {
+    return http.NewResponse(200, $"secure {q.Path()}".AsStr())
+}
+
+function main() {
+    print($"bypassed: {https.Bypassed("api.example.com", "example.com")} {https.Bypassed("api.example.com", " .Example.com:443 ")} {https.Bypassed("badexample.com", "example.com")} {https.Bypassed("10.0.0.1", "10.0.0.1,x")} {https.Bypassed("::1", "[::1]")} {https.Bypassed("any", "*")} {https.Bypassed("a.b", "")}")
+    tls.Server srv = tls.NewServer(Dir("server.pem").AsStr(), Dir("server.key").AsStr()) catch tls.Server()
+    tls.ClientConfig cfg = tls.ClientConfig()
+    cfg.caFile = Dir("ca.pem")
+    net.TcpListener tl = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short tport = (tl.LocalAddress() catch net.Any4(0)).port
+    net.TcpListener pl = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short pport = (pl.LocalAddress() catch net.Any4(0)).port
+    // the target serves 2 connections (through the proxy, then straight); the proxy 2 (good and wrong credentials)
+    var target = spawn () => https.Serve(tl, srv, (http.Request q) => Answer(q), 2, 10000) catch 0
+    var proxy = spawn () => Proxy(pl, 2)
+    string url = $"https://localhost:{tport}/through"
+    Env("https_proxy", "")   // the lower-case names win when set (as the machine running the test may have them)
+    Env("HTTPS_PROXY", $"http://user:p%40ss@127.0.0.1:{pport}".AsStr())
+    Env("no_proxy", "example.org")
+    Env("NO_PROXY", "example.org")
+    print($"proxy for localhost: {https.ProxyFor("localhost").Length() > 0}")
+    http.Response r = https.Get(url.AsStr(), 10000, cfg) catch http.Response()
+    print($"through the proxy: {r.status} [{r.body.AsStr()}]")
+    Env("HTTPS_PROXY", $"127.0.0.1:{pport}".AsStr())   // no credentials, no scheme
+    try {
+        http.Response no = try https.Get(url.AsStr(), 10000, cfg)
+        print($"not refused: {no.status}")
+    } catch (http.HttpError e) {
+        print($"no credentials: {http.ErrorText(e).AsStr()}")
+    }
+    Env("no_proxy", "example.org, localhost")
+    Env("NO_PROXY", "example.org, localhost")
+    string direct = $"https://localhost:{tport}/direct"
+    http.Response d = https.Get(direct.AsStr(), 10000, cfg) catch http.Response()
+    print($"NO_PROXY localhost, straight: {d.status} [{d.body.AsStr()}]")
+    Env("HTTPS_PROXY", "ftp://127.0.0.1:1")
+    Env("no_proxy", "")
+    Env("NO_PROXY", "")
+    try {
+        http.Response no = try https.Get(direct.AsStr(), 10000, cfg)
+    } catch (http.HttpError e) {
+        print($"bad proxy URL: {http.ErrorText(e).AsStr()}")
+    }
+    print(proxy.Join().AsStr())
+    print($"target requests: {target.Join()}")
+    tls.Close(ref srv)
+}

@@ -1,11 +1,13 @@
 module okay.http.session
+import okay.crypto
 import okay.http
+import okay.http.auth
 import okay.http.cookie
 
 // okay.http.session: sessions kept in memory by a server, found again by the id a cookie (or a Bearer token) carries.
 // For a server: `session.Store<Account> s = session.Store<Account>(30 * 60000, 24 * 3600000, 100000)`, then on sign-in
-// `s.Create(id, account, now)` and `cookie.Add(ref r.headers, session.Cookie("sid", id, ...))`, and on each request
-// `s.Get(jar.Get("sid") ?? "", now)`.
+// `string id = s.Create(account, now) ?? ""` (None: the store is full, or no random bytes) and
+// `cookie.Add(ref r.headers, session.Cookie("sid", id, ...))`, and on each request `s.Get(jar.Get("sid") ?? "", now)`.
 //
 // How it works: each session holds a T, the time it was made and the time it was last used (milliseconds, passed in,
 // so tests and programs with their own clock use it the same way). A session ends when it has not been used for
@@ -14,17 +16,16 @@ import okay.http.cookie
 // (Create refuses more), so a flood of sign-ins cannot grow memory without end. Only one process: sessions are not
 // shared between servers and do not survive a restart (a database-backed store waits on the database work).
 //
-// THE ID WAITS ON THE CRYPTOGRAPHY MODULE: a session id must be unguessable, at least 128 bits from the operating
-// system's secure random source. That source comes from the libsodium-based cryptography module another branch is
-// building (CLAUDE.md rule 18; the owner allows third-party code for cryptography only). Until then the program makes
-// the id itself and passes it to Create, which refuses an id shorter than kMinIdLength or with characters a cookie
-// cannot carry; tests pass fixed ids.
+// The id: 256 bits from the operating system's secure random source (auth.NewToken: okay.crypto's RandomBytes, never
+// written by us, CLAUDE.md rule 18), as 43 base64url characters; the store makes it, a program cannot choose it (so no
+// id can be guessed or fixed in advance: OWASP's session fixation advice). On sign-in, make a new session and remove
+// the old one (Renew does both). Importing this module makes a linux-x64 program hosted (okay.crypto loads libraries).
 //
 // Our own code, written from RFC 6265 (cookies, through okay.http.cookie) and the OWASP Session Management Cheat Sheet's
-// recommendations (id length and entropy, idle and absolute timeouts, HttpOnly, Secure and SameSite). No other
-// project's code was read or followed.
+// recommendations (id length and entropy, session fixation, idle and absolute timeouts, HttpOnly, Secure and
+// SameSite). No other project's code was read or followed.
 
-public const unsigned long kMinIdLength = 22   // 128 bits as base64url (the id's randomness is the maker's job)
+public const unsigned long kIdLength = 43   // 32 random bytes as base64url, no padding
 
 struct Entry<T: Copying> {
     public T data
@@ -52,24 +53,33 @@ public struct Store<T: Copying> {
         return live.Length()
     }
 
-    // A new session `id` holding `data`, made at `nowMs`. False when the id is too short, has a character a cookie
-    // cannot carry, is already in use, or the store is full (after sweeping the ended ones).
-    public function Create(ref this, string_view id, own T data, long nowMs) -> bool {
-        if (id.length < kMinIdLength || !cookie.IsCookieValue(id) || id[0] == 34) {
-            return false
-        }
-        string k = string(id)
-        if (live.Has(k)) {
-            return false
-        }
+    // A new session holding `data`, made at `nowMs`: its id (kIdLength characters from the secure random source). None
+    // when the store is full (after sweeping the ended ones) or the random source failed.
+    public function Create(ref this, own T data, long nowMs) -> string? {
         if (live.Length() >= maxSessions) {
             Sweep(nowMs)
             if (live.Length() >= maxSessions) {
-                return false
+                return None
             }
         }
-        live.Set(string(id), Entry<T> { data = data, createdMs = nowMs, usedMs = nowMs })
-        return true
+        string id = string("")
+        try {
+            id = try auth.NewToken(32)
+        } catch (crypto.CryptoError e) {
+            return None
+        }
+        if (live.Has(id)) {   // 2^-256: never in practice, but never two sessions on one id
+            return None
+        }
+        live.Set(string(id.AsStr()), Entry<T> { data = data, createdMs = nowMs, usedMs = nowMs })
+        return id
+    }
+
+    // Session `old` ended and a new one made with `data` (sign-in, a change of rights: a new id each time, OWASP's
+    // advice against session fixation). The new id, or None as Create.
+    public function Renew(ref this, string_view old, own T data, long nowMs) -> string? {
+        Remove(old)
+        return Create(data, nowMs)
     }
 
     internal function Ended(this, Entry<T> e, long nowMs) -> bool {

@@ -5246,9 +5246,6 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         m_rtLastSceneKey = sceneKey;
         m_rtHistValid = false;
         m_giReset = true;
-        // The whole hierarchy goes to the device again: a new scene that only adds instances of trees kept from the last
-        // ones sends the top level alone, and leans on the device's copy of those trees being whole.
-        m_rtUploadAll = true;
     }
     // Every opaque object, wherever it is (a shadow or a reflection may come from outside the view): shadow rays see the
     // ones that cast shadows, reflection rays all of them.
@@ -5359,14 +5356,10 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         if (!m_rtScene.Valid()) { m_rtSceneCap = 0; return false; }
         m_dev.UpdateComputeBuffer(m_rtScene, 0, m_rt->Data().data(), records);
         m_stats.rtUploadRecords = records;
-    } else if (m_rtUploadAll) {
-        m_dev.UpdateComputeBuffer(m_rtScene, 0, m_rt->Data().data(), records);
-        m_stats.rtUploadRecords = records;
     } else if (m_rt->DirtyCount() > 0) {
         m_dev.UpdateComputeBuffer(m_rtScene, m_rt->DirtyFirst(), m_rt->Data().data() + (std::size_t)m_rt->DirtyFirst() * 4, m_rt->DirtyCount());
         m_stats.rtUploadRecords = m_rt->DirtyCount();
     }
-    m_rtUploadAll = false;
     if (!m_rt->SkinnedGpu().empty()) RayTracingSkin();
     // The traced pictures: linear values in 16-bit floats, each with its own depth buffer.
     if (!(m_rtShadowRt.Valid() && m_rtReflectRt.Valid() && m_rtLocalRt.Valid() && m_rtClearRt.Valid() && m_rtW == w && m_rtH == h)) {
@@ -5397,14 +5390,8 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         if (!m_rtHist[0].Valid() || !m_rtHist[1].Valid()) { m_rtHistCap = 0; return false; }
     }
     if (!histOn) m_rtHistValid = false;
-    // Without the light clusters the results have a buffer of their own.
-    const std::uint32_t outRecords = m_giRecords + kRtRecordsPerPixel * (std::uint32_t)w * (std::uint32_t)h;
-    if (!m_clusterOn && m_rtOutCap < outRecords) {
-        m_dev.Destroy(m_rtOut);
-        m_rtOutCap = outRecords;
-        m_rtOut = m_dev.CreateComputeBuffer(m_rtOutCap);
-        if (!m_rtOut.Valid()) { m_rtOutCap = 0; return false; }
-    }
+    // (Without the light clusters the results have a buffer of their own: RayTracingDraw sizes it, once this frame's
+    // clusters are known.)
     return true;
 }
 
@@ -5591,7 +5578,28 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     // The results buffer: the light clusters' (after their lists) or the rays' own; the probes first, then the pixels.
     const std::uint32_t giBase = m_stats.clustered ? kClusterTiles * kClusterTilesY * kClusterSlices * (1 + kMaxClusterList) : 0u;
     const std::uint32_t base = giBase + m_giRecords;
+    // Without this frame's light clusters (clustered lighting off, or on with no lights: ClustersPrepare said no) the
+    // results go into a buffer of their own, sized here. It was sized in RayTracingPrepare only when clustered lighting
+    // was off, so a frame with it on and no lights wrote past the end of a 4-record buffer: on Direct3D 11 those writes
+    // are dropped and lit read nothing traced (PR 1720: the traced water lost its reflection on WARP, unless an earlier
+    // scene had grown the buffer).
+    if (!m_stats.clustered) {
+        const std::uint32_t need = base + kRtRecordsPerPixel * (std::uint32_t)w * (std::uint32_t)h;
+        if (!m_rtOut.Valid() || m_rtOutCap < need) {
+            m_dev.Destroy(m_rtOut);
+            m_rtOutCap = need;
+            m_rtOut = m_dev.CreateComputeBuffer(m_rtOutCap);
+            if (!m_rtOut.Valid()) {
+                m_rtOutCap = 0;
+                m_rtFrame = false;
+                Log::Error("[OkayRenderer] ray tracing: no buffer for its results: ", m_dev.LastError());
+                return;
+            }
+        }
+    }
     const ComputeBufferHandle out = m_stats.clustered ? m_clusterLists : m_rtOut;
+    m_stats.rtResultsFit = (m_stats.clustered ? m_clusterListsCap : m_rtOutCap) >=
+                           base + kRtRecordsPerPixel * (std::uint32_t)w * (std::uint32_t)h;
     // The frame's values every trace draw takes (RayTraceUniforms; the water's pass draws later in the frame).
     RtDrawFrame& F = m_rtDraw;
     F.clipVp = clipVp;

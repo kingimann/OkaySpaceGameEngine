@@ -9951,12 +9951,12 @@ int main() {
                 char line[480];
                 std::snprintf(line, sizeof line, "    frame %d (sequence %llu, API frame %llu): red %d; traced %d, water traced %d (%u draws),"
                               " reflectors %u, records sent %u, trees built %u, history %d (wrote buffer %u), SSR mask %d; instances %u,"
-                              " triangles %llu; occlusion ready %d culled %u; the CPU's walk: %s (instance %d at y %.2f)\n", f,
+                              " triangles %llu; occlusion ready %d culled %u; the CPU's walk: %s (instance %d at y %.2f); clustered %d, results fit %d\n", f,
                               (unsigned long long)fs.sequenceFrame, (unsigned long long)r->GetDevice()->LastFrame().apiFrame,
                               redness(px, at), (int)fs.rayTraced, (int)fs.rtWater, fs.rtWaterDraws, fs.rtReflectors, fs.rtUploadRecords,
                               fs.rtMeshesBuilt, (int)fs.rtHistory, fs.rtHistWrite, (int)fs.rtSsrMask, fs.rtInstances,
                               (unsigned long long)fs.rtTriangles, (int)fs.occlusionReady, fs.occlusionCulled,
-                              cpuHit ? "hit" : "miss", hit.instance, hp.y);
+                              cpuHit ? "hit" : "miss", hit.instance, hp.y, (int)fs.clustered, (int)fs.rtResultsFit);
                 *log += line;
             }
             SceneRenderer::RayTracing() = true;
@@ -9988,6 +9988,9 @@ int main() {
                     (int)stOn.rtWater, stOn.rtWaterDraws, (int)stOff.rayTraced, (int)stOff.rtWater, rOn, rRip, rOff);
         CHECK(top.y / top.w > 1.0f);
         CHECK(stOn.rayTraced && stOn.rtWater && stOn.rtWaterDraws == 1 && !stOff.rayTraced && !stOff.rtWater);
+        // The traced results' buffer holds the frame's records (a scene with no lights and clustered lighting on wrote
+        // past the end of a 4-record buffer: Direct3D 11 dropped the writes, PR 1720).
+        CHECK(stOn.rtResultsFit && stRip.rtResultsFit);
         CHECK(redness(on, at) >= 25);    // the block, red in the water
         CHECK(redness(off, at) < 10);    // without the rays: the environment's grey
         CHECK(rOff == 0 && rOn >= 3);

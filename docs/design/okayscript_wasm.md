@@ -257,8 +257,9 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
     what the program writes back is read as the response (Content-Length, chunked, or up to the close) and given as a
     `Response`. An Edge Function is then
     `Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }))`.
-    Requests are answered one at a time. Test: `tests/wasm/edge/` in Chromium (a GET with a query, a POST body and a
-    response field, a 404, three requests at once).
+    Requests are answered one at a time. When the program ends (main returns, it exits or it panics), the request in
+    progress and every later one get 503 with the exit code, at once. Test: `tests/wasm/edge/` in Chromium (a GET with
+    a query, a POST body and a response field, a 404, three requests at once, the program ending mid-request).
   - **okay.crypto and okay.tls** (merged with #1757) have wasm32 paths in their own files, the same API on every
     target: Sha1/256/512, HMAC-SHA-256/512 and PBKDF2-HMAC-SHA-256 through Web Crypto (one import, `okay_crypto_wait`;
     an empty HMAC or PBKDF2 key becomes a block of zeros, the same result under RFC 2104, since Web Crypto refuses empty

@@ -965,6 +965,9 @@ export async function runOkayScript(source, options = {}) {
 export function requestListener(peer = { hostname: "127.0.0.1", port: 0 }) {
   const queue = [];  // connections waiting for accept
   let wake = null;
+  let ended = null;  // the program's exit code once it has ended (`end`): requests then get 503 at once
+  const unanswered = new Set();  // the `finish` of each request handed in and not yet answered
+  const gone = () => new Response("the server program has ended (exit code " + ended + ")", { status: 503 });
   const encoder = new TextEncoder();
 
   function responseFrom(bytes, final) {  // the program's answer, or null while it is not all there
@@ -1026,8 +1029,15 @@ export function requestListener(peer = { hostname: "127.0.0.1", port: 0 }) {
         close() {},
       };
     },
+    // the program ended (its main returned or it exited): waiting requests and every later one get 503
+    end(code) {
+      ended = code;
+      queue.splice(0);
+      for (const finish of [...unanswered]) finish(gone());
+    },
     // a request in, the program's response out
     async handle(request) {
+      if (ended !== null) return gone();
       const url = new URL(request.url);
       const body = new Uint8Array(await request.arrayBuffer());
       let head = request.method + " " + url.pathname + url.search + " HTTP/1.1\r\nHost: " + url.host + "\r\n";
@@ -1043,12 +1053,18 @@ export function requestListener(peer = { hostname: "127.0.0.1", port: 0 }) {
       let answer = null;
       const answered = new Promise((done) => { answer = done; });
       let settled = false;
+      const finish = (response) => {
+        if (settled) return;
+        settled = true;
+        unanswered.delete(finish);
+        answer(response);
+      };
+      unanswered.add(finish);
       const settle = (final) => {
         if (settled) return;
         const r = responseFrom(written, final);
-        settled = r !== null || final;
-        if (r) answer(r);
-        else if (final) answer(new Response("the program closed the connection without an answer", { status: 502 }));
+        if (r) finish(r);
+        else if (final) finish(new Response("the program closed the connection without an answer", { status: 502 }));
       };
       queue.push({
         async read(buffer) {
@@ -1095,9 +1111,14 @@ export async function serveOkayScript(source, options = {}) {
       listen: http.listen,
     },
   });
-  Promise.resolve(prog.run()).then((code) => {
+  const ended = (code) => {
+    http.end(code);
     if (options.onExit) options.onExit(code);
     else console.error("the server program ended: " + code);
+  };
+  Promise.resolve(prog.run()).then(ended, (err) => {
+    console.error(err);
+    ended(134);
   });
   return http.handle;
 }

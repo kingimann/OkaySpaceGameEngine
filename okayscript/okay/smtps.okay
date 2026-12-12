@@ -14,7 +14,7 @@ import okay.tls as tls
 //   try smtps.StartTls(ref c, "mail.example.com")          STARTTLS (RFC 3207), then EHLO again
 //   try smtps.OpenTls(ref c, "mail.example.com", 465, "me.example.com", 10000)   TLS from the first byte (RFC 8314)
 //
-// Where: as okay.tls (Linux, with libssl; Windows not yet). Our own code, written from RFC 3207 and RFC 8314 section
+// Where: as okay.tls (Linux with libssl; Windows through SChannel). Our own code, written from RFC 3207 and RFC 8314 section
 // 3.3. No other project's code was read or followed.
 
 // Make `c`'s plain connection encrypted (RFC 3207): STARTTLS, the server's 220, the TLS handshake with the server's

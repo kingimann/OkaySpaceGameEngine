@@ -5162,13 +5162,13 @@ the extensions; MAIL FROM, RCPT TO (the transaction goes on when one recipient i
 `refused`; when all are refused it sends RSET and throws), DATA with CRLF line ends and dot-stuffing (RFC 5321 4.5.2),
 QUIT; replies of one or many lines with their code checked; a timeout on every read and write; BODY=8BITMIME for 8-bit
 bodies when offered. AUTH (RFC 4954) with PLAIN (RFC 4616) or LOGIN. **Encryption** (2026-12-12, **Implemented** on
-Linux; `tests/tls/smtp_starttls` against real TLS) is in its own module, `okay.smtps` (`import okay.smtps`), as
+Linux, `tests/tls/smtp_starttls` against real TLS; on Windows it goes through okay.tls's SChannel and compiles, but has
+not been run there yet) is in its own module, `okay.smtps` (`import okay.smtps`), as
 okay.https is, so a program that sends mail without TLS does not load the TLS library: `smtps.StartTls` upgrades the connection with STARTTLS (RFC 3207: then
 EHLO again, the earlier extensions forgotten; bytes the server sends between its 220 and the handshake are refused),
 `smtps.OpenTls` uses TLS from the first byte (port 465, RFC 8314), both through [okay.tls](#okaytls) with the server's
 certificate always verified. `Login` refuses to send a password over a connection that is not encrypted
-(`NeedsEncryption`) unless the program sets `allowPlainAuth` (for a server on the same machine or a test). On Windows
-okay.tls is not done yet, so neither works there.
+(`NeedsEncryption`) unless the program sets `allowPlainAuth` (for a server on the same machine or a test).
 
 | Name | Signature | What it does |
 |---|---|---|

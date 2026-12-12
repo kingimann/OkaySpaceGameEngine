@@ -105,6 +105,8 @@ bool FindModule(const std::string& module, const std::string& importer, const st
     }
     if (IsLibraryModule(module)) {
         std::string stdRel = rel.substr(5);
+        // wasm32 uses the Linux layer: its system calls (by their Linux numbers) are answered by the JavaScript loader
+        // (okayscript/native/src/web/okay_loader.js), which does the ones a browser can and says ENOSYS to the rest
         if (module == kOsLayer) stdRel = target == Target::WindowsX64 ? "os/windows.okay" : "os/linux.okay";
         if (module == kNetLayer) stdRel = target == Target::WindowsX64 ? "net/windows.okay" : "net/linux.okay";
         for (const StdFile& f : StdFiles())
@@ -244,8 +246,8 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
     FrontendResult r;
     BuildConstants build;  // what `when` blocks test (design note 48)
     build.flags = BuildFlags();   // `-D NAME=VALUE` (design note 157)
-    build.os = target == Target::WindowsX64 ? "windows" : "linux";
-    build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
+    build.os = TargetOs(target);
+    build.arch = TargetArch(target);
     build.release = release;
     build.panicHook = panicHook;
     build.object = objectMode && !free.on;  // design note 123: no C library's malloc or threads either
@@ -377,8 +379,8 @@ FrontendResult CheckRuntimeSources(const std::vector<std::string>& systems, Targ
                                    bool release, bool panicHook) {
     FrontendResult r;
     BuildConstants build;
-    build.os = target == Target::WindowsX64 ? "windows" : "linux";
-    build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
+    build.os = TargetOs(target);
+    build.arch = TargetArch(target);
     build.release = release;
     build.panicHook = panicHook;
     build.object = true;

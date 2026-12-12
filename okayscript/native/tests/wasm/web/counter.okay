@@ -1,0 +1,59 @@
+// okay.web on a page (docs/design/okayscript_wasm.md, "The page"): run_web.js opens this program in headless Chromium,
+// clicks and types, and checks the page and its storage. A counter button, a text field copied into a heading, a
+// value kept in the page's storage, a timer, a call each frame and a class toggled.
+import okay.web as web
+
+web.SetTitle("Counter")
+web.Element heading = web.Make("h1")
+heading.SetAttribute("id", "heading")
+heading.SetText("Hello")
+web.Body().Append(heading)
+
+web.Element button = web.Make("button")
+button.SetAttribute("id", "count")
+button.SetText("0")
+web.Body().Append(button)
+
+web.Element field = web.Make("input")
+field.SetAttribute("id", "name")
+web.Body().Append(field)
+
+// the count lives in the page's storage: the handlers keep no state of their own
+string kept = string("")
+if (!web.Stored("clicks", ref kept)) {
+    web.Store("clicks", "0")
+}
+button.On("click", own () => {
+    string now = string("")
+    long n = 0
+    if (web.Stored("clicks", ref now)) {
+        n = now.AsStr().ParseLong() catch 0
+    }
+    n = n + 1
+    string text = $"{n}"
+    web.Store("clicks", text.AsStr())
+    web.ById("count").SetText(text.AsStr())
+    if (n % 2 == 1) {
+        web.ById("count").AddClass("odd")
+    } else {
+        web.ById("count").RemoveClass("odd")
+    }
+})
+field.On("input", own () => {
+    string name = web.ById("name").Value()
+    web.ById("heading").SetText($"Hello, {name.AsStr()}")
+})
+web.After(10.0, own () => {
+    web.Body().SetAttribute("data-timer", "fired")
+})
+web.EachFrame(own () => {
+    web.Body().SetAttribute("data-frames", "yes")
+})
+string missing = string("")
+print(web.Find("#nothing-here").Exists())
+print(web.ById("heading").Attribute("lang", ref missing))
+print(web.Title())
+print(web.Now() >= 0.0)
+web.Log("counter ready")
+web.Run()
+print("not reached")

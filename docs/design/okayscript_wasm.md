@@ -20,7 +20,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | wasm32 back end (OkayCodegen `tools/okaycodegen/wasm/module.cpp`) | Tested and functional | 586 of the 612 native test programs give the native output; the 26 others are listed with their reason in `tests/wasm/expect_fail.txt` |
 | Structured control flow (blocks and loops from the IR's graph) | Tested and functional | Reducible graphs by the dominator-tree method; others through a dispatch loop (no OkayScript test program makes one; tested on hand-written IR, `tests/wasm/ir_programs.cpp`) |
 | Our own validator (`tools/okaycodegen/wasm/validate.cpp`, `check_wasm`) | Tested and functional | Checks every module the tests build; Chromium accepting the same modules is the second check |
-| Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a busy wait), arguments and environment from the page; no files, processes, sockets or threads |
+| Browser OS layer (the loader answering system calls) | Partially implemented | Output, exit, panics (exit 70), memory growth, clocks, sleeping (a timer with JSPI, else a busy wait), standard input given later as a Promise (JSPI), arguments and environment from the page; no files, processes, sockets or threads |
 | Panics | Tested and functional | Message and the failed check's position; no stack of OkayScript frames yet (no trace table on wasm32; the browser's own trace names the functions from the module's name section) |
 | JavaScript calling OkayScript (`export "C"`) | Tested and functional | Numbers, bool, char, plain enums and pointers, six parameters at most (OS2264 refuses the rest at compile time) |
 | OkayScript calling JavaScript (`extern "C"`) | Tested and functional | The same types; the page gives the functions to the loader (`options.imports`) |
@@ -90,8 +90,19 @@ does, so `os.Args()` and `os.Env()` work), `stdin`, and `imports` (the program's
 
 System calls it answers: read (standard input only, from `options.stdin`), write, writev, close, getpid, exit and
 exit_group (an `OkayExit` thrown to leave the module), mmap (anonymous only), munmap, mprotect, sched_yield, futex (one
-thread), clock_gettime (`performance.now`, `timeOrigin` for Unix time), nanosleep (a busy wait: a page's main thread
-cannot block), getcwd ("/"), sched_getaffinity (one CPU). Everything else: ENOSYS.
+thread), clock_gettime (`performance.now`, `timeOrigin` for Unix time), nanosleep (a timer with JSPI, below; else a busy
+wait: a page's main thread cannot block), getcwd ("/"), sched_getaffinity (one CPU). Everything else: ENOSYS.
+
+**Calls that wait (JSPI).** OkayCodegen sends the system calls that can wait (read, nanosleep, accept, connect,
+sendto, recvfrom, epoll_wait, epoll_pwait, poll, and any call whose number is not a constant) to a second import,
+`env.syscall_wait`, of the same type as `env.syscall`. Where the browser has JSPI (the WebAssembly JavaScript Promise
+Integration proposal: `WebAssembly.Suspending` and `WebAssembly.promising`; Chromium has it), the loader makes that
+import suspending and runs `_start` through `promising`: a sleep becomes a `setTimeout`, and `options.stdin` may answer
+with a Promise; main waits and the page goes on running (its timers, events and okay.web handlers). `run()` then gives a
+Promise. Only main suspends: a handler or an exported function called while main waits runs to its end and does its
+waiting calls the old way (a busy wait). Without JSPI, `env.syscall_wait` is `env.syscall`. In a thread worker it is
+always `env.syscall` (a worker may block). Test: `tests/wasm/wait/` (a sleep and two lines of input given 50 ms apart
+as Promises; the page's 10 ms timer must keep running).
 
 ## 4a. Threads
 
@@ -217,9 +228,12 @@ as Supabase Edge Functions, which run on Deno and can load WebAssembly. Nothing 
   - wall and monotonic time, which the browser loader already answers.
 - **Async as promises.** Deno's sockets, `fetch` and the database client all answer with promises. OkayScript's
   `async`/`await` needs a way to wait on a JavaScript promise. This is the same piece the browser needs for `fetch`.
+- **Done so far (on top of #1753):** the calls that wait go through `env.syscall_wait`, which suspends main on a
+  Promise where JSPI exists (section 4, tested in Chromium). Deno has JSPI too (it is V8), so the Deno host can answer
+  socket reads and writes with `Deno.connect` promises the same way. Unverified on Deno: Deno is not in this container.
 - **Order (a follow-up PR after #1753):**
   1. random numbers;
-  2. `async` as promises;
+  2. `async` as promises (the waiting half is done: `env.syscall_wait`);
   3. `fetch`;
   4. TCP and TLS through the Deno host;
   5. an Edge Function entry (request in, response out), tested under Deno.

@@ -4,7 +4,7 @@
 # the pre-installed headless Chromium (browser_run.js) and their output compared with what the native programs print.
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
-# JavaScript interop test (interop/) and the okay.web page test (web/).
+# JavaScript interop test (interop/), the okay.web page test (web/) and the calls that wait (wait/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
 # is the wasm32 answer where the target shows, as build_values prints os and arch), and panic/ of both/ (exit 70, the
 # output without its "  at" lines = .out).
@@ -141,6 +141,16 @@ if [[ -z "$FILTER" || "todo" == *"$FILTER"* ]]; then
     pass=$((pass + 1))
   else
     echo "FAIL wasm web/todo: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# the calls that wait (wait/): a sleep and standard input given later, with the page running meanwhile (JSPI)
+if [[ -z "$FILTER" || "wait" == *"$FILTER"* ]]; then
+  if (cd "$HERE/wait" && "$OK" build --target wasm32 wait.okay -o "$W/wait.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/wait.wasm" > /dev/null &&
+     timeout 300 node "$HERE/wait/run_wait.js" "$W/wait.js" "$W/wait.wasm" "$HERE/wait/wait.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm wait: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"

@@ -96,6 +96,10 @@ struct ModuleState {
     std::map<std::string, std::uint32_t> tableIndex;  // functions whose address is taken
     std::map<std::string, std::uint64_t> dataAddr;    // globals
     std::uint32_t syscallIndex = 0;
+    // env.syscall_wait: the same calls, for the ones that can wait (blockingCall); a loader whose host has JavaScript
+    // Promise Integration suspends the module there while a promise (a timer, a socket, a fetch) settles
+    std::uint32_t syscallWaitIndex = 0;
+    bool waits = false;
     // calls through a function value: every one has the same type, MAXI integer and MAXF float arguments (missing ones
     // 0), and reaches the function through a forwarding function of that type (so a function value called with fewer
     // or more arguments than its function takes, as a closure's unused env, still works)
@@ -135,6 +139,19 @@ bool isAtomic(const std::string& n, std::string& kind, int& width) {
         }
     }
     return false;
+}
+
+// The system calls that can wait for the world outside (Linux x86-64 numbers: read, nanosleep, connect, accept4,
+// sendto, recvfrom, ppoll, epoll_pwait, wait4): a call of one of them goes to env.syscall_wait, which a host that can
+// suspend the module answers with a promise. A number not known while compiling also goes there.
+bool blockingCall(const Inst& in) {
+    if (in.args.empty() || in.args[0].kind != Operand::Kind::Imm) return true;
+    switch (in.args[0].imm) {
+    case 0: case 35: case 42: case 288: case 44: case 45: case 271: case 281: case 61:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // ---- One function's code
@@ -846,7 +863,7 @@ bool FuncWriter::emitCall(const Inst& in) {
     if (fn == "syscall") {
         for (std::size_t i = 0; i < 7; ++i) get(i < in.args.size() ? in.args[i] : Operand::none());
         op(kCall);
-        u(ms_.syscallIndex);
+        u(blockingCall(in) ? ms_.syscallWaitIndex : ms_.syscallIndex);
         set(in.dst);
         if (in.b.kind == Operand::Kind::Reg) { i64c(0); set(in.b.reg); }
         return true;
@@ -1736,12 +1753,18 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     const std::uint32_t syscallType = ms.type(Sig::i64s(7, 1));
     std::uint32_t nextFunc = 0;
     ms.syscallIndex = nextFunc++;
+    for (const Function& f : m.funcs)
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Call && in.func == "syscall" && blockingCall(in)) ms.waits = true;
+    if (ms.waits) ms.syscallWaitIndex = nextFunc++;
     struct Import {
         std::string name;
         std::uint32_t type;
     };
     std::vector<Import> imports;
     imports.push_back({"syscall", syscallType});
+    if (ms.waits) imports.push_back({"syscall_wait", syscallType});
     for (const Function& f : m.funcs)
         for (const Block& b : f.blocks)
             for (const Inst& in : b.code)
@@ -2268,6 +2291,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         std::vector<std::pair<std::uint32_t, std::string>> fns;
         for (const auto& kv : ms.funcIndex) fns.push_back({kv.second, kv.first});
         fns.push_back({ms.syscallIndex, "syscall"});
+        if (ms.waits) fns.push_back({ms.syscallWaitIndex, "syscall_wait"});
         if (!options.entry.empty()) fns.push_back({startIndex, "_start"});
         std::sort(fns.begin(), fns.end());
         Bytes sub;

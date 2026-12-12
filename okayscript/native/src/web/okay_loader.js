@@ -154,11 +154,12 @@ function makeSyscall(host) {
     const v = view();
     return Number(v.getBigInt64(addr(at), true)) * 1000 + Number(v.getBigInt64(addr(at) + 8, true)) / 1e6;
   };
-  return function syscall(n, a, b, c, d, e, f) {
+  function syscall(n, a, b, c, d, e, f) {
     switch (Number(n)) {
       case 0:  // read: standard input only, and only when the page gives one
         if (a === 0n && host.stdin) {
           const chunk = host.stdin(Number(c));
+          if (chunk && typeof chunk.then === "function") return EAGAIN;  // a Promise, and this call cannot wait
           if (!chunk || chunk.length === 0) return 0n;
           bytesAt(b, chunk.length).set(chunk);
           return BigInt(chunk.length);
@@ -218,8 +219,35 @@ function makeSyscall(host) {
       default:
         return ENOSYS;
     }
+  }
+  // The calls that can wait (OkayCodegen sends them to env.syscall_wait): when the page can suspend the module
+  // (JSPI, below), a sleep or a read of standard input gives a Promise and the page goes on meanwhile; null when the
+  // call has nothing to wait for and the plain call answers it.
+  syscall.later = function later(n, a, b, c) {
+    switch (Number(n)) {
+      case 35: {  // nanosleep: a timer instead of a busy wait
+        const ms = timespecMs(a);
+        return new Promise((done) => setTimeout(() => done(0n), ms));
+      }
+      case 0: {  // read of standard input, when options.stdin answers with a Promise
+        if (a !== 0n || !host.stdin) return null;
+        return Promise.resolve(host.stdin(Number(c))).then((chunk) => store(b, chunk));
+      }
+      default:
+        return null;
+    }
   };
+  function store(at, chunk) {
+    if (!chunk || chunk.length === 0) return 0n;
+    bytesAt(at, chunk.length).set(chunk);
+    return BigInt(chunk.length);
+  }
+  return syscall;
 }
+
+// JSPI (the WebAssembly JavaScript Promise Integration proposal: WebAssembly.Suspending and WebAssembly.promising):
+// whether this browser can suspend a module while a Promise settles.
+const canSuspend = typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
 
 function lineWriter(write) {
   // Bytes to text as UTF-8, a line at a time (a character split over two writes is kept until its end comes).
@@ -341,7 +369,9 @@ export async function loadOkayScript(source, options = {}) {
   function callHandler(code, env, ev = null) {
     if (ended !== null) return false;
     const outer = event;
+    const outerSuspendable = suspendable;
     event = ev;
+    suspendable = false;
     const fn = instance.exports.__okay_table.get(Number(code));
     const args = new Array(fn.length).fill(0n);
     if (args.length > 0) args[0] = BigInt(env);
@@ -357,12 +387,19 @@ export async function loadOkayScript(source, options = {}) {
       throw err;
     } finally {
       event = outer;
+      suspendable = outerSuspendable;
       stdout.flush();
       stderr.flush();
     }
   }
+  // env.syscall_wait: with JSPI, a call that waits suspends main (only main: a handler or an export runs to its end)
+  let suspendable = false;
   const env = {
     syscall,
+    syscall_wait: !canSuspend ? syscall : new WebAssembly.Suspending((n, a, b, c, d, e, f) => {
+      const later = suspendable ? syscall.later(n, a, b, c) : null;
+      return later || syscall(n, a, b, c, d, e, f);
+    }),
     ...webImports({
       readString: (at, length) => new TextDecoder("utf-8").decode(bytesAt(at, length)),
       bytesAt,
@@ -400,6 +437,7 @@ export async function loadOkayScript(source, options = {}) {
       };
     }
   }
+  const waits = WebAssembly.Module.imports(module).some((i) => i.module === "env" && i.name === "syscall_wait");
   let instance = null;
   instance = await WebAssembly.instantiate(module, { env });
   memory = instance.exports.memory;
@@ -407,9 +445,12 @@ export async function loadOkayScript(source, options = {}) {
   function guard(fn) {
     // a call that ends the program (exit or panic) becomes an OkayExit for the caller to see
     return (...args) => {
+      const outer = suspendable;
+      suspendable = false;
       try {
         return fn(...args);
       } finally {
+        suspendable = outer;
         stdout.flush();
         stderr.flush();
       }
@@ -458,17 +499,35 @@ export async function loadOkayScript(source, options = {}) {
     exports,
     // main: the exit code (0 when main returns normally, 70 after a panic), or null when main called okay.web's Run
     // and the program goes on running for its handlers (options.onExit(code) is called if one of them ends it)
+    // With JSPI and a program that sleeps or reads, run() gives a Promise of that and the page goes on while it waits.
     run() {
-      try {
-        guard(instance.exports._start)(...processArgs());
-        return 0;
-      } catch (err) {
+      const ending = (err) => {
         if (err instanceof OkayRunning) return null;
         if (err instanceof OkayExit) {
           ended = err.code;
           return err.code;
         }
         throw err;
+      };
+      const flush = () => {
+        stdout.flush();
+        stderr.flush();
+      };
+      const args = processArgs();
+      if (canSuspend && waits) {
+        suspendable = true;
+        return WebAssembly.promising(instance.exports._start)(...args)
+          .then(() => 0, ending)
+          .finally(() => {
+            suspendable = false;
+            flush();
+          });
+      }
+      try {
+        guard(instance.exports._start)(...args);
+        return 0;
+      } catch (err) {
+        return ending(err);
       }
     },
     // text in and out of memory (UTF-8) for JavaScript interop
@@ -605,6 +664,7 @@ async function workerMain(m) {
   const env = {
     memory,
     syscall,
+    syscall_wait: syscall,  // a worker may block (Atomics.wait), so it waits in place
     thread_start(flags, top, tid, entry, arg) {
       post({ kind: "spawn", top, tid, entry, arg });
       return BigInt(nextTid++);

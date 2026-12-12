@@ -125,6 +125,7 @@ public:
                     // slice parameters (design note 210): `T[] xs` may change its items, so a constant array is not given
                     // to one; `const T[] xs` only reads them. Kept: the item type's words of each plain `T[]`, "" else.
                     std::vector<std::string> slices;
+                    std::vector<unsigned char> views;   // any slice parameter, `T[]` or `const T[]` (design note 212)
                     std::size_t segStart = i + 3;
                     for (std::size_t q = i + 3, depthP = 0; q <= k; ++q) {
                         const Tok qt = m_toks[q].type;
@@ -145,10 +146,16 @@ public:
                                 break;
                             }
                         slices.push_back(plain);
+                        bool view = false;
+                        for (std::size_t w = from; w + 3 < q + 1 && !view; ++w)
+                            view = m_toks[w].type == Tok::Ident && m_toks[w + 1].type == Tok::LBracket &&
+                                   m_toks[w + 2].type == Tok::RBracket && m_toks[w + 3].type == Tok::Ident;
+                        views.push_back(view ? 1 : 0);
                         segStart = q + 1;
                     }
                     for (const std::string& sl : slices)
                         if (!sl.empty()) { m_sliceParams.emplace(m_toks[i + 1].text, slices); break; }
+                    if (std::find(views.begin(), views.end(), 1) != views.end()) m_viewParams.emplace(m_toks[i + 1].text, views);
                 }
                 ++k;
                 {   // typed errors (S-99): which of the file's functions say `throws E`, which have no result
@@ -2077,23 +2084,55 @@ private:
             starts.push_back(i);
         if (starts.size() < 2) return init;
         const std::size_t t = starts[starts.size() - 2], name = starts.back();
-        if (t + 4 != name || m_toks[t + 1].type != Tok::LBracket || m_toks[t + 3].type != Tok::RBracket) return init;
-        const Token& size = m_toks[t + 2];
-        double n = 0;
-        if (size.type == Tok::Number && !size.isFloat) n = size.number;
-        else if (size.type == Tok::Ident && m_enumInfo.count(size.text) && !m_enumInfo.at(size.text).hasData)
-            n = (double)m_enumInfo.at(size.text).cases.size();
-        else return init;
+        // `T[N]`, `T[N][M]`, .. (design note 212: more than one size, each level a fixed array of its own)
+        std::vector<double> dims;
+        std::vector<std::string> sizes;
+        std::size_t j = t + 1;
+        for (; j + 2 < name + 1 && m_toks[j].type == Tok::LBracket && m_toks[j + 2].type == Tok::RBracket; j += 3) {
+            const Token& size = m_toks[j + 1];
+            if (size.type == Tok::Number && !size.isFloat) dims.push_back(size.number);
+            else if (size.type == Tok::Ident && m_enumInfo.count(size.text) && !m_enumInfo.at(size.text).hasData)
+                dims.push_back((double)m_enumInfo.at(size.text).cases.size());
+            else return init;
+            sizes.push_back(size.type == Tok::Number ? std::to_string((long long)size.number) : size.text);
+        }
+        if (dims.empty() || j != name) return init;
         std::string word = m_toks[t].text;
         if (starts.size() >= 3 && (m_toks[t - 1].text == "unsigned" || m_toks[t - 1].text == "signed") && t - 1 == starts[starts.size() - 3])
             word = m_toks[t - 1].text + " " + word;
-        auto call = std::make_unique<CallExpr>("__fixed_array");
-        call->line = m_toks[t].line;
-        call->args.push_back(std::make_unique<NumberExpr>(n));
-        call->args.push_back(std::make_unique<NumberExpr>((double)(TypeKind(word) & 0x0F)));
-        call->args.push_back(std::make_unique<StringExpr>(word + "[" + (size.type == Tok::Number ? std::to_string((long long)n) : size.text) + "]"));
-        if (init) call->args.push_back(std::move(init));
-        return call;
+        for (std::size_t d = 0; d + 1 < dims.size(); ++d)   // a level of rows made one by one: keep it small
+            if (dims[d] > 4096) return init;
+        const int line = m_toks[t].line;
+        const unsigned char kind = (unsigned char)(TypeKind(word) & 0x0F);
+        // level d of the array: __fixed_array(n, kind, "T[n][..]"[, value]); an outer level holds its rows, each made
+        // from the row of a literal or as zeros
+        std::function<ExprPtr(std::size_t, ExprPtr)> level = [&](std::size_t d, ExprPtr value) -> ExprPtr {
+            std::string shown = word;
+            for (std::size_t k = d; k < sizes.size(); ++k) shown += "[" + sizes[k] + "]";
+            auto call = std::make_unique<CallExpr>("__fixed_array");
+            call->line = line;
+            call->args.push_back(std::make_unique<NumberExpr>(dims[d]));
+            const bool last = d + 1 == dims.size();
+            call->args.push_back(std::make_unique<NumberExpr>(last ? (double)kind : 0.0));
+            call->args.push_back(std::make_unique<StringExpr>(shown));
+            if (last) {
+                if (value) call->args.push_back(std::move(value));
+                return call;
+            }
+            auto rows = std::make_unique<ArrayExpr>();
+            rows->line = line;
+            if (auto* lit = dynamic_cast<ArrayExpr*>(value.get())) {
+                for (auto& row : lit->elems) rows->elems.push_back(level(d + 1, std::move(row)));
+                call->args.push_back(std::move(rows));
+            } else if (value) {
+                call->args.push_back(std::move(value));   // another array: copied where it is kept
+            } else {
+                for (std::size_t r = 0; r < (std::size_t)dims[d]; ++r) rows->elems.push_back(level(d + 1, nullptr));
+                call->args.push_back(std::move(rows));
+            }
+            return call;
+        };
+        return level(0, std::move(init));
     }
     // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
     static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
@@ -4703,7 +4742,8 @@ private:
         return v && !v->dotted ? v->n : std::string("a place");
     }
     std::unordered_map<std::string, std::vector<unsigned char>> m_ownParams;
-    std::unordered_map<std::string, std::vector<std::string>> m_sliceParams;   // function -> each plain `T[]`'s T (note 210)   // function -> 1 for each `own` parameter
+    std::unordered_map<std::string, std::vector<std::string>> m_sliceParams;
+    std::unordered_map<std::string, std::vector<unsigned char>> m_viewParams;   // function -> 1 for each slice parameter   // function -> each plain `T[]`'s T (note 210)   // function -> 1 for each `own` parameter
     /// A name a waiting `defer` uses, while the rest of its block is read (design note 192): moving it is OS2185.
     struct DeferUse { std::string name; int line; std::size_t body; };
     std::vector<DeferUse> m_deferUsed;
@@ -5059,6 +5099,15 @@ private:
                 }
                 NoteCallArguments(name, *call, refs, starts);
                 NoteFailingCall(call.get(), nameLine, nameCol);
+                if (auto vp = m_viewParams.find(name); m_scoped && vp != m_viewParams.end() && !SeenLine(name))
+                    for (std::size_t i = 0; i < call->args.size() && i < vp->second.size(); ++i)
+                        if (vp->second[i] && call->argNames.size() > i && call->argNames[i].empty()) {
+                            // a slice parameter is lent the array, not given a copy (design note 212)
+                            auto lend = std::make_unique<CallExpr>("__lend");
+                            lend->line = call->line;
+                            lend->args.push_back(std::move(call->args[i]));
+                            call->args[i] = std::move(lend);
+                        }
                 CheckMoves(name, *call, starts);   // `own` arguments and `defer` (design note 192)   // checked against the function once it is known (note 146)
                 if (const std::size_t dot = name.find('.'); m_scoped && dot != std::string::npos && call->args.size() == 1 &&
                     name.find('.', dot + 1) == std::string::npos && (name.compare(dot + 1, std::string::npos, "Add") == 0 ||

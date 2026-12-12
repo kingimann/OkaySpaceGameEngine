@@ -13387,12 +13387,24 @@ VM: a `const T[]` field or result is read, a change of an item of a read-only fi
 and a plain `T[]` parameter may now change its items (natively allowed; before, the VM refused every change through a
 parameter), its name still read only (OS2006).
 
-**Speed.** Nothing changes while running in the VM; natively a `finally` is the `defer` code it was always lowered to.
+**Fixed arrays are values in the script VM (T-29; a silent wrong answer).** Natively `long[3] b = a` copies the three
+items; the VM shared one list, so `b[0] = 10` changed `a`, and so did a struct copy that held an array, a `return` of a
+local array kept by the caller, and `var row = m[1]`. The VM's list (`ValueList`) has a `fixed` mark, set by
+`__fixed_array` (every `T[N]` declaration with or without a value, and a struct field's default); the one copy
+instruction of design note 129 (`copy_value`, after a value read from a place where it is kept) now copies a fixed array
+with its items (`CopyKept`, which `CopyStruct` uses for fields too), and a struct field that holds a fixed array stays
+one when it is set (`WriteField`, with the native length check). `T[N][M]` (any number of sizes) is read too: each level
+a fixed array, the rows of a literal made fixed row by row, and zeros without a value (before, `long[2][2] m` was "used
+before it is set"). An array given to a slice parameter (`long[] xs`, `const long[] xs`) of the file's function is lent, not copied (`__lend`, which the copy step reads through), so a change through a plain slice parameter reaches the caller's array as natively; a method's slice parameter and a call through a function value still get a copy (not yet lent). A List stays shared, and the engine's rules (no typed model) are unchanged. No new instruction and no
+bytecode change: a `.okbc` file makes the arrays while running, as before.
+
+**Speed.** Nothing changes while running in the VM except the copy of a fixed array where natively one is copied too (a
+test of one byte for any other list); natively a `finally` is the `defer` code it was always lowered to.
 
 **Tests.** `both/agree/errors_typed_allowed`, `finally_blocks`, `slice_param_items`, `readonly_slice_places`;
 `both/refuse/err_call_ignored`, `err_method_ignored`, `err_try_cannot_fail`, `err_catch_cannot_fail`, `err_throw_no_throws`,
 `err_try_no_throws`, `err_wrong_type`, `err_wrong_type_in_block`, `err_catch_void`, `err_toplevel_two_types`,
-`finally_return`, `slice_param_name`, `readonly_field_write`; `run/readonly_slice_places`; `bad/readonly_result_to_slice`,
+`finally_return`, `slice_param_name`, `readonly_field_write`; `both/agree/fixed_array_values`; `run/readonly_slice_places`; `bad/readonly_result_to_slice`,
 `readonly_type_not_slice`.
 
 **Written from, and IP.** Written from our native checker's error rules and messages and our own VM reader, in our own

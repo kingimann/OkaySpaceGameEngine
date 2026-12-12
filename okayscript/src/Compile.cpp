@@ -369,6 +369,11 @@ private:
     /// is a value; a `class` object stays shared. A new object (`P(..)`, `P { .. }`) or a function's result (copied
     /// by its `return`) needs no copy. Off: the engine's code, unchanged.
     void Kept(const Expr& ex) {
+        if (typed && ex.kind == ExprKind::Call && static_cast<const CallExpr&>(ex).name == "__lend" &&
+            static_cast<const CallExpr&>(ex).args.size() == 1) {   // lent to a slice parameter, not copied (note 212)
+            Expression(*static_cast<const CallExpr&>(ex).args[0]);
+            return;
+        }
         Expression(ex);
         if (!typed) return;
         switch (ex.kind) {

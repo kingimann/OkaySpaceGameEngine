@@ -46,6 +46,9 @@ inside other values, or in the program's data (module variables).
 - `a[i]` reads or writes one element. Any whole-number type may be the index. An index outside 0..N-1 is a panic
   (`index out of bounds`); a constant index outside the range is refused while compiling (OS2023).
 - Assigning or passing an array **copies** it (all N elements), unless its elements need cleanup (then it moves).
+  `okayscript script` copies too since 2026-12-12 (design note 212: a declaration, an assignment, a `return`, a struct
+  that holds one; before, the script VM shared one array, so changing the copy changed the original), and `T[N][M]`
+  without a value starts as zeros there as well.
 - Arrays cannot be compared with `==` (OS2012).
 
 ```okayscript run

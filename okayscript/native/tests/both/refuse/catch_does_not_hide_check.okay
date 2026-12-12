@@ -1,0 +1,11 @@
+// A check the native compiler makes while compiling is never turned into a value by `catch` in a script, where it is
+// found when the call runs (OS2152 here: hex marks on a double; design note 242).
+enum Oops {
+    Bad
+}
+function Show(double d) -> long throws Oops {
+    print($"{d:x8}")
+    return 1
+}
+long v = Show(2.5) catch 5
+print(v)

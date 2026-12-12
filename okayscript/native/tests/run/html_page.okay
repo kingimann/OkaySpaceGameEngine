@@ -103,8 +103,34 @@ function main() {
     // the server's half of hydration: a component marked, its state as JSON that cannot end the script element
     styled.Mark(card, "note-card", "7")
     styled.State(body3, "okay-state", "{\"title\":\"</script><b>&\u{2028}\",\"n\":1}")
+    // reactive state: elements bound to fields of the state (the text, one attribute); bad names and event-handler or
+    // script-URL attributes refused (4 refusals)
+    long heading = styled.AddText(card, "h2", "t")
+    print(styled.Bind(heading, "title_2"))
+    long link = styled.Add(card, "a")
+    print(styled.BindAttribute(link, "href", "url"))
+    print(styled.Bind(heading, "2nd"))
+    print(styled.BindAttribute(link, "onclick", "url"))
+    print(styled.BindAttribute(link, "a:b", "url"))
+    print(styled.Bind(heading, "a b"))
+    print(html.AttrAllowed("a", "href", "javascript:alert(1)"))
+    print(html.AttrAllowed("a", "href", "/notes/7"))
     print(styled.Render())
     print($"page refused {styled.refused}")
+    // keyed lists (W12): a list's container marked (a bad name refused), and a page read back as hydrate.Build reads it
+    html.Page keyed = html.Page()
+    long kl = keyed.Add(keyed.Root(), "ul")
+    print(keyed.KeyedList(kl, "notes"))
+    print(keyed.KeyedList(kl, "no tes"))
+    long item = NoteItem(ref keyed, kl, "a&b")
+    keyed.Mark(item, "note", "3")
+    print(keyed.RenderNode(kl))
+    print($"refused {keyed.refused}, children of the list {keyed.Children(kl).Length()}, of a text node {keyed.Children(4).Length()}")
+    for (unsigned long i = 0; i < keyed.Attributes(item); i++) {
+        print($"{keyed.TagOf(item)} {keyed.AttributeName(item, i)}={keyed.AttributeValue(item, i)}")
+    }
+    long text = keyed.Children(keyed.Children(item)[0])[0]
+    print($"[{keyed.TagOf(text)}] [{keyed.TextOf(text)}] [{keyed.TextOf(item)}] [{keyed.AttributeName(item, 9)}] [{keyed.TagOf(99)}]")
 }
 
 // A template: one note as a list item with a link.

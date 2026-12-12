@@ -1,0 +1,34 @@
+module okay.sasl
+import okay.base64
+
+// okay.sasl: the parts of SASL (RFC 4422) that the mail clients share, so okay.smtp, okay.pop3 and okay.imap have one
+// copy. PLAIN (RFC 4616 section 2): the message is the authorization identity (empty here: the same as the user), NUL,
+// the user, NUL, the password, sent as Base64 (RFC 4648 section 4, okay.base64) in AUTH (SMTP, RFC 4954; POP3, RFC
+// 5034) and AUTHENTICATE (IMAP, RFC 9051 6.2.2).
+//
+//   string token = sasl.PlainResponse("ann", "secret")      "AGFubgBzZWNyZXQ="
+//
+// Our own code, written from RFC 4616 section 2 and RFC 4422 section 5. No other project's code was read or followed.
+
+// Whether `user` and `password` can go in a PLAIN message: RFC 4616 section 2 forbids NUL in either (a NUL would move
+// where the password starts), and none of the mail commands can carry a CR or LF.
+public function PlainAllowed(string_view user, string_view password) -> bool {
+    foreach (s in [user, password]) {
+        for (unsigned long i = 0; i < s.length; i++) {
+            if (s[i] == 0 || s[i] == 13 || s[i] == 10) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// The Base64 text of PLAIN's message for `user` and `password` (no authorization identity).
+public function PlainResponse(string_view user, string_view password) -> string {
+    string token = string("")
+    token.PushByte(0)
+    token.Append(user)
+    token.PushByte(0)
+    token.Append(password)
+    return base64.EncodeText(token.AsStr())
+}

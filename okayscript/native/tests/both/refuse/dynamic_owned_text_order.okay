@@ -1,0 +1,4 @@
+// A `string` before a dynamic in an order comparison: natively OS2002 at the dynamic (design note 241).
+dynamic d = "a"
+string s = string("b")
+print(s < d)

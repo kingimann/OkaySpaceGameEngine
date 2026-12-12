@@ -16,15 +16,20 @@ import okay.mem as mem
 // the heap that is never freed, and the loader calls it through the module's table when the event comes.
 // Our own code and names, written from the WHATWG DOM Living Standard (Document, Element, EventTarget), the WHATWG
 // HTML Living Standard (localStorage, setTimeout, requestAnimationFrame, document.title) and the W3C High Resolution
-// Time specification (performance.now).
+// Time specification (performance.now); Path, Go and OnNavigate from the WHATWG HTML Living Standard's session history
+// (the History interface's pushState, the popstate event, the Location interface) and its "follow the hyperlink".
 
 when os == web {
     extern "C" {
         function okay_web_body() -> unsigned int
         function okay_web_find(ptr<unsigned char> selector, unsigned long length) -> unsigned int
+        function okay_web_find_all(ptr<unsigned char> selector, unsigned long length) -> unsigned int
+        function okay_web_found(unsigned int index) -> unsigned int
         function okay_web_by_id(ptr<unsigned char> id, unsigned long length) -> unsigned int
         function okay_web_make(ptr<unsigned char> tag, unsigned long length) -> unsigned int
         function okay_web_append(unsigned int parent, unsigned int child)
+        function okay_web_insert_before(unsigned int parent, unsigned int child, unsigned int before)
+        function okay_web_append_text(unsigned int parent, ptr<unsigned char> text, unsigned long length)
         function okay_web_remove(unsigned int element)
         function okay_web_release(unsigned int element)
         function okay_web_set_text(unsigned int element, ptr<unsigned char> text, unsigned long length)
@@ -55,6 +60,9 @@ when os == web {
         function okay_web_event_target() -> unsigned int
         function okay_web_event_key() -> long
         function okay_web_prevent_default()
+        function okay_web_path() -> long
+        function okay_web_go(ptr<unsigned char> path, unsigned long length)
+        function okay_web_on_navigate(unsigned long code, unsigned long env)
         function okay_web_run()
     }
 
@@ -161,6 +169,20 @@ when os == web {
                 okay_web_append(id, child.id)
             }
         }
+        // `child` put in this element just before its child `before` (moved there when it was somewhere else on the
+        // page: the same element, not a copy); as the last child when `before` does not exist or is not a child of this
+        // element (DOM insertBefore).
+        public function InsertBefore(this, Element child, Element before) {
+            unsafe {
+                okay_web_insert_before(id, child.id, before.id)
+            }
+        }
+        // `text` as this element's last child, a text node (DOM createTextNode and appendChild): what was there stays.
+        public function AppendText(this, string_view text) {
+            unsafe {
+                okay_web_append_text(id, text.Data(), text.Length())
+            }
+        }
         // Taken off the page (it can be appended again).
         public function Remove(this) {
             unsafe {
@@ -194,11 +216,27 @@ when os == web {
             return Element { id = okay_web_body() }
         }
     }
+    // No element (Exists is false): a starting value, and "none" where an element is optional (InsertBefore's `before`).
+    public function NoElement() -> Element {
+        return Element { id = 0 }
+    }
     // The first element a CSS selector matches (document.querySelector), or one that does not exist.
     public function Find(string_view selector) -> Element {
         unsafe {
             return Element { id = okay_web_find(selector.Data(), selector.Length()) }
         }
+    }
+    // Every element a CSS selector matches, in page order (document.querySelectorAll); empty when none does. Release
+    // the ones not kept.
+    public function FindAll(string_view selector) -> List<Element> {
+        List<Element> out = List<Element>()
+        unsafe {
+            unsigned int n = okay_web_find_all(selector.Data(), selector.Length())
+            for (unsigned int i = 0; i < n; i++) {
+                out.Push(Element { id = okay_web_found(i) })
+            }
+        }
+        return out
     }
     // The element with this id (document.getElementById), or one that does not exist.
     public function ById(string_view name) -> Element {
@@ -285,6 +323,35 @@ when os == web {
     public function PreventDefault() {
         unsafe {
             okay_web_prevent_default()
+        }
+    }
+    // The page's path (location.pathname: "/notes/7", percent-encoded as the address bar has it).
+    public function Path() -> string {
+        string out = string("")
+        unsafe {
+            Take(okay_web_path(), ref out)
+        }
+        return out
+    }
+    // A move to `path` inside the page (a path, or anything relative to the page's address): a new entry in the
+    // session history with that address (history.pushState: the page is not loaded again, the Back button comes back
+    // here), then the OnNavigate handlers run. A path of another origin is not pushed (the browser refuses it); the
+    // handlers still run.
+    public function Go(string_view path) {
+        unsafe {
+            okay_web_go(path.Data(), path.Length())
+        }
+    }
+    // `handler` runs each time the page's address changes without the page being loaded again: Go, the Back and Forward
+    // buttons (the popstate event), and a click on a link marked `data-okay-link` (<a href="/notes/7" data-okay-link>)
+    // to an address of the same origin, which then does not load a page but is pushed like Go. A click with Ctrl, Shift,
+    // Alt or Meta held, with another button than the main one, on a link with a target other than _self or with a
+    // download attribute is left to the browser. Path() is the new path when it runs.
+    public function OnNavigate(own () => void handler) {
+        unsafe {
+            ptr<unsigned long> h = HandlerBlock()
+            *(h as ptr<() => void>) = handler
+            okay_web_on_navigate(h[0], h[1])
         }
     }
     // A line on the browser's console (console.log).

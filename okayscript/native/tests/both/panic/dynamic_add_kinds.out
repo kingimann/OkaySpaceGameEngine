@@ -1,0 +1,2 @@
+2
+panic: `+` on dynamic values needs two numbers or two strings

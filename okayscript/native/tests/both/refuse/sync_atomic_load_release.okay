@@ -1,0 +1,6 @@
+// An Atomic load cannot release: written as a constant it is OS2086 on both sides (design note 239).
+import okay.sync
+
+var n = sync.Atomic<long>(1)
+print(n.Load(sync.Order.SeqCst))
+print(n.Load(sync.Order.Release))

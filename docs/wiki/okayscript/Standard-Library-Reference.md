@@ -49,6 +49,9 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
 - [okay.net.dns](#okaynetdns)
+- [okay.pdf](#okaypdf)
+- [okay.mime](#okaymime)
+- [okay.smtp](#okaysmtp)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.os.layer (internal)](#okayoslayer-internal)
 - [okay.net.layer (internal)](#okaynetlayer-internal)
@@ -2878,11 +2881,192 @@ written by a system call
 -9
 ```
 
+## okay.pdf
+
+File: `okayscript/okay/pdf.okay`; `import okay.pdf`. **Implemented** (design note 120's section 10) on all three
+targets: a PDF writer. A `Document` is built in memory, page by page, and `Bytes()` gives the whole file: the
+`%PDF-1.7` header, the objects, a cross-reference table with the exact byte offset of every object, and the trailer
+(ISO 32000-1:2008 section 7.5). Coordinates are points (1/72 inch) from the page's bottom-left corner, y going up.
+Text uses the 14 standard Type 1 fonts every PDF reader has (no font is embedded) with WinAnsiEncoding: Latin-1
+characters (U+0020 to U+007E, U+00A0 to U+00FF) are written, any other becomes `?` and is counted. Streams are written
+uncompressed (FlateDecode waits on okay.compress). Drawing before the first `AddPage` is a mistake in the program (a
+panic), and so is a page outside 3 to 14400 points.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Document` | `struct`; fields `title`, `author`, `subject`, `keywords`, `creator`, `producer` (`string`) | a document being made; the fields go into the document information dictionary (ASCII as is, other text in UTF-16BE) |
+| `SetCreated` | `function SetCreated(ref this, time.DateTime t)` | the creation date (`D:20231114221320Z`) |
+| `AddPage`, `PageCount` | `function AddPage(ref this, double width = A4_WIDTH, double height = A4_HEIGHT)` | a page; the drawing calls after it draw on it |
+| `SetFont` | `function SetFont(ref this, Font f, double size)` | the font and size of the text after it (Helvetica 12 to start) |
+| `Text` | `function Text(ref this, double x, double y, string_view s) -> unsigned long` | text at (x, y), its baseline's start, in the fill colour; how many characters the font's encoding has not |
+| `TextLines` | `function TextLines(ref this, double x, double y, List<string> lines, double leading, ref unsigned long missing) -> double` | lines `leading` points apart, down from y; the y below the last |
+| `SetFillColor`, `SetStrokeColor` | `function SetFillColor(ref this, double r, double g, double b)` | RGB, each 0 to 1 (clamped) |
+| `SetLineWidth` | `function SetLineWidth(ref this, double w)` | the width of stroked lines |
+| `Line`, `Rect` | `function Rect(ref this, double x, double y, double w, double h, bool fill = false, bool stroke = true)` | a stroked line; a rectangle filled, stroked or both |
+| `MoveTo`, `LineTo`, `CurveTo`, `ClosePath` | `function CurveTo(ref this, double x1, double y1, double x2, double y2, double x3, double y3)` | a path (CurveTo: a cubic Bezier curve) |
+| `Stroke`, `Fill`, `FillStroke` | `function Fill(ref this)` | paint the path and end it (fill: the nonzero winding rule) |
+| `AddImage` | `function AddImage(ref this, long width, long height, string_view samples, bool rgb = true) -> long` | an image of 8-bit samples, rows from the top (3 bytes a pixel, or 1 for gray); its number, or -1 when the size or the sample count is wrong |
+| `DrawImage` | `function DrawImage(ref this, long id, double x, double y, double w, double h) -> bool` | draw it into a rectangle; `false` for no such image |
+| `Bytes` | `function Bytes(this) -> string` | the whole PDF file |
+| `Font` | `enum`: `Helvetica`, `HelveticaBold`, `HelveticaOblique`, `HelveticaBoldOblique`, `TimesRoman`, `TimesBold`, `TimesItalic`, `TimesBoldItalic`, `Courier`, `CourierBold`, `CourierOblique`, `CourierBoldOblique`, `Symbol`, `ZapfDingbats` | the 14 standard fonts; Symbol and ZapfDingbats keep their own encodings (codes 32 to 255 pass through) |
+| `FontName`, `IsCourier` | `function FontName(Font f) -> string_view` | the PostScript name (`Times-Bold`); is it a Courier font |
+| `Wrap` | `function Wrap(string_view text, double width, double size, double charWidth) -> List<string>` | lines no wider than `width` points, every character `charWidth` thousandths of the size wide: exact for Courier (`COURIER_WIDTH`, 600), an average the caller chooses for the other fonts; breaks at spaces and line breaks, inside a word only when it alone is too wide |
+| `TextWidth` | `function TextWidth(string_view text, double size, double charWidth) -> double` | the width by the same measure |
+| `A4_WIDTH`, `A4_HEIGHT`, `LETTER_WIDTH`, `LETTER_HEIGHT`, `COURIER_WIDTH` | `public const double` | 595.276 x 841.89 and 612 x 792 points; 600 |
+| `AppendNumber`, `AppendLiteral`, `WinAnsi`, `DateText` | `function AppendLiteral(ref string o, string_view bytes)` | the pieces: a real number without exponent (up to 4 decimals), a literal string's escapes (`\(`, `\)`, `\\`, other bytes as `\ddd`), text as WinAnsi bytes, a PDF date |
+
+Proportional text widths for Helvetica and Times are not there: they are Adobe's published AFM metrics, a
+third-party data table (CLAUDE.md rule 19a), and wait on an owner decision.
+
+```okayscript run
+import okay.pdf
+pdf.Document d = pdf.Document()
+d.title = string("Hello")
+d.AddPage(pdf.LETTER_WIDTH, pdf.LETTER_HEIGHT)
+d.SetFont(pdf.Font.TimesBold, 14)
+print(d.Text(72, 720, "Café (1)"))
+d.SetLineWidth(0.5)
+d.Line(72, 710, 300, 710)
+foreach (line in pdf.Wrap("one two three four five six", 60, 10, pdf.COURIER_WIDTH)) {
+    print(line.AsStr())
+}
+string file = d.Bytes()
+print(file.AsStr().StartsWith("%PDF-1.7"))
+print(file.AsStr().Find("(Caf\\351 \\(1\\)) Tj") > 0)
+print(file.AsStr().EndsWith("%%EOF\n"))
+```
+
+```output
+0
+one two
+three four
+five six
+true
+true
+true
+```
+
+## okay.mime
+
+File: `okayscript/okay/mime.okay`; `import okay.mime`. **Implemented** (design note 120's section 10) on all three
+targets: e-mail messages made and read. Making (RFC 5322, RFC 2045, 2046, 2047, 2183, 2231): Date (RFC 5322 3.3 in
+UTC), From, To, Cc, Subject, Message-ID (made when none is given), MIME-Version and extra fields, folded to 78
+characters where white space allows; CR and LF inside a value become spaces, so a value cannot add a field; a Subject
+or extra field outside ASCII as encoded words; the body as text, HTML, or both as multipart/alternative, inside
+multipart/mixed with attachments; text in 7bit when it is ASCII with short lines, else quoted-printable; attachments in
+base64 (okay.base64), 76 characters a line; Bcc is not written. Reading: fields unfolded, multipart bodies of any kind
+split at their boundaries (nested up to 16 deep), every leaf part's type, charset, file name and disposition, and its
+body decoded from quoted-printable or base64. Field values are kept in okay.http's `Headers` (names compared without
+case).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Message` | `struct`; fields `from` (`string`), `to`, `cc`, `bcc` (`List<string>`), `subject`, `text`, `html`, `messageId` (`string`), `extra` (`http.Headers`) | a message to make; mailboxes as `Mailbox` writes them |
+| `SetDate` | `function SetDate(ref this, time.DateTime t)` | the Date field (the time now when not set) |
+| `Attach` | `function Attach(ref this, string_view name, string_view contentType, string_view data)` | a file (an empty type is application/octet-stream) |
+| `Recipients` | `function Recipients(this) -> List<string>` | the bare addresses of To, Cc and Bcc, for SMTP |
+| `Build` | `function Build(this) -> string` | the message, every line ending in CRLF |
+| `Parse` | `function Parse(string_view text) -> ParsedMessage throws MimeError` | read a message (CRLF or LF line ends) |
+| `ParsedMessage` | `struct`; `headers` (`http.Headers`), `parts` (`List<Part>`); `FieldText(name)`, `Text()`, `Html()` | a field with encoded words decoded; the first plain or HTML part that is not an attachment |
+| `Part` | `struct`; `headers`, `type` (small letters, text/plain when none), `charset`, `fileName`, `attachment`, `body` (decoded) | one leaf part; an unknown transfer encoding leaves the body as it came and the type application/octet-stream (RFC 2049) |
+| `MimeError`, `ErrorText` | `enum MimeError { Bad(string_view why) }` | a field line without a colon or with a bad name, a folded line first, a multipart without a boundary or a delimiter, parts too deep |
+| `Mailbox` | `function Mailbox(string_view name, string_view address) -> string` | `Ann Lee <ann@x.org>`, a quoted name when it has special characters, encoded words outside ASCII |
+| `AddressOf`, `SplitAddresses` | `function SplitAddresses(string_view list) -> List<string>` | the address between `<` `>`; a list split at commas outside quotes and brackets |
+| `QpEncode`, `QpDecode` | `function QpEncode(string_view s) -> string` | quoted-printable (RFC 2045 6.7): lines of at most 76 characters with soft breaks, CRLF line ends |
+| `EncodeWords`, `DecodeWords` | `function EncodeWords(string_view s, unsigned long first = 0) -> string` | RFC 2047 `=?UTF-8?B?...?=` words of at most 75 characters; decoding knows UTF-8, US-ASCII and ISO-8859-1 |
+| `DateField`, `MakeMessageId`, `Latin1ToUtf8` | `function DateField(time.DateTime t) -> string` | `Tue, 14 Nov 2023 22:13:20 +0000`; `<...@domain>`; ISO-8859-1 bytes as UTF-8 |
+
+Not there: dates read back from text, RFC 2231 parameter continuations (`name*0=`), message/rfc822 parts read as
+messages, S/MIME and PGP, charsets other than UTF-8, US-ASCII and ISO-8859-1.
+
+```okayscript run
+import okay.mime
+import okay.time
+mime.Message m = mime.Message()
+m.from = mime.Mailbox("Ann Lee", "ann@example.com")
+m.to.Push(mime.Mailbox("Zoë", "zoe@example.org"))
+m.subject = string("Café")
+m.SetDate(time.FromUnix(1700000000))
+m.messageId = string("1@example.com")
+m.text = string("Hi Zoë\n")
+string wire = m.Build()
+print(wire.AsStr().Replace("\r\n", "\n").AsStr())
+mime.ParsedMessage p = mime.Parse(wire.AsStr()) catch mime.ParsedMessage()
+print(p.FieldText("Subject").AsStr())
+print(p.Text().AsStr().Replace("\r\n", "").AsStr())
+print(mime.QpDecode("a=3Db =\r\nc").AsStr())
+```
+
+```output
+Date: Tue, 14 Nov 2023 22:13:20 +0000
+From: Ann Lee <ann@example.com>
+To: =?UTF-8?B?Wm/Dqw==?= <zoe@example.org>
+Subject: =?UTF-8?B?Q2Fmw6k=?=
+Message-ID: <1@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Hi Zo=C3=AB
+
+Café
+Hi Zoë
+a=b c
+```
+
+## okay.smtp
+
+File: `okayscript/okay/smtp.okay`; `import okay.smtp`. **Experimental** (design note 120's section 10): an SMTP
+client (RFC 5321) on okay.net's TCP, tested on linux-x64 and the Windows stand-ins against a scripted server on
+127.0.0.1, not yet against a real mail server or on Windows itself. The greeting, EHLO (HELO when EHLO is refused) and
+the extensions; MAIL FROM, RCPT TO (the transaction goes on when one recipient is accepted; refused ones are in
+`refused`; when all are refused it sends RSET and throws), DATA with CRLF line ends and dot-stuffing (RFC 5321 4.5.2),
+QUIT; replies of one or many lines with their code checked; a timeout on every read and write; BODY=8BITMIME for 8-bit
+bodies when offered. AUTH (RFC 4954) with PLAIN (RFC 4616) or LOGIN. **No encryption**: okay.net has no TLS yet, so
+`Login` refuses to send a password (`NeedsEncryption`) unless the program sets `allowPlainAuth` (for a server on the
+same machine or a test); STARTTLS (RFC 3207) is seen in the EHLO reply but cannot be started, and SMTPS (port 465)
+waits on the TLS module too.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Client` | `struct`; `lastCode`, `lastText`, `extensions`, `refused`, `allowPlainAuth` | one connection; the last reply's code and text |
+| `Open` | `function Open(ref this, string_view host, unsigned short port, string_view helloName, long ms) throws SmtpError` | connect, read the greeting, EHLO (or HELO); `ms` the timeout of each step |
+| `Start` | `function Start(ref this, own net.TcpStream s, string_view helloName, long ms) throws SmtpError` | the same on a connection made by the caller |
+| `HasExtension`, `OffersAuth`, `OffersStartTls` | `function OffersAuth(this, string_view mechanism) -> bool` | what the EHLO reply listed (without case) |
+| `Login` | `function Login(ref this, string_view user, string_view password) throws SmtpError` | AUTH PLAIN, else AUTH LOGIN; `NeedsEncryption` unless `allowPlainAuth` |
+| `Send` | `function Send(ref this, string_view from, List<string> to, string_view data) -> unsigned long throws SmtpError` | one message to bare addresses; how many recipients were accepted |
+| `SendMessage` | `function SendMessage(ref this, mime.Message m) -> unsigned long throws SmtpError` | an okay.mime Message to its Recipients(), from its From |
+| `Reset`, `Quit`, `Close` | `function Quit(ref this) throws SmtpError` | RSET; QUIT and close; close without QUIT |
+| `Command`, `ReadReply` | `function Command(ref this, string_view line) throws SmtpError` | one command and its reply, for extensions this client lacks |
+| `Stuffed` | `function Stuffed(string_view data) -> string` | the DATA bytes: CRLF line ends, a `.` before each line starting with `.`, then `.` CRLF |
+| `SmtpError`, `ErrorText` | `enum`: `Net(net.NetError e)`, `BadReply`, `Rejected(int code)`, `NeedsEncryption`, `NoMechanism`, `BadAddress`, `NotOpen` | what went wrong; an address with CR, LF, `<` or `>` is refused before anything is sent |
+
+Not there: STARTTLS and SMTPS (wait on TLS), pipelining, SIZE checks, SMTPUTF8, DSN, CHUNKING; reading mail (POP3,
+IMAP).
+
+```okayscript run
+import okay.smtp
+print(smtp.Stuffed(".hidden\nline\n").AsStr().Replace("\r\n", "|").AsStr())
+smtp.Client c = smtp.Client()
+try {
+    try c.Login("ann", "secret")
+} catch (smtp.SmtpError e) {
+    print(smtp.ErrorText(e).AsStr())
+}
+```
+
+```output
+..hidden|line|.|
+not connected
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
+- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http and no STARTTLS or SMTPS in
+  okay.smtp; reading mail (POP3, IMAP); compressed PDF streams (FlateDecode) and proportional widths of the standard PDF
+  fonts (Adobe's AFM metrics are a third-party data table: an owner decision); HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
   no time-zone database, rule 19a).
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
@@ -2921,7 +3105,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `time.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `meta.okay`, `time.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,

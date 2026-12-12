@@ -1,0 +1,639 @@
+module okay.pdf
+import okay.time
+
+// okay.pdf: writing PDF files (design note 120's section 10 list). A Document is built in memory, page by page, and
+// Bytes() gives the whole file:
+//
+//   pdf.Document d = pdf.Document()
+//   d.title = string("Report")
+//   d.AddPage(pdf.A4_WIDTH, pdf.A4_HEIGHT)
+//   d.SetFont(pdf.Font.HelveticaBold, 18)
+//   d.Text(72, 770, "Hello")
+//   try fs.WriteAll(path, d.Bytes().AsStr())
+//
+// Coordinates are PDF points (1/72 inch) from the bottom-left corner of the page, y going up. What it writes: pages
+// of any size (A4, Letter or a size in points); text in the 14 standard Type 1 fonts every PDF reader has (no font is
+// embedded), a size and a fill colour, Latin-1 text through WinAnsiEncoding (each character outside it becomes '?'
+// and is counted); lines, rectangles and paths (move, line, Bezier curve, close; stroked, filled or both) with a line
+// width and stroke and fill colours in RGB; images of 8-bit RGB or gray samples as image XObjects; the document
+// information (title, author, subject, keywords, creator, producer, creation date from okay.time); and a
+// cross-reference table with the exact byte offset of every object, and the trailer.
+//
+// Not there: compressed streams (FlateDecode waits on okay.compress, being written on another branch: every stream is
+// written uncompressed, which PDF allows); embedded or TrueType fonts; proportional text widths (the standard fonts'
+// widths are Adobe's published AFM metrics, a third-party data table, rule 19a: waiting on an owner decision), so
+// Wrap measures text by a width the caller gives, or exactly for Courier, whose every character is COURIER_WIDTH;
+// reading PDF files; links, outlines, forms, encryption.
+//
+// Our own code, written from ISO 32000-1:2008 (PDF 1.7): 7.2 and 7.3 (objects, the escapes of literal strings, name
+// objects, stream lengths), 7.5 (file header, body, cross-reference table of 20-byte entries, trailer, startxref),
+// 7.7.2 and 7.7.3 (the catalog, the page tree, MediaBox), 7.9.2.2 and 7.9.4 (text strings in UTF-16BE, dates),
+// 8.4 and 8.5 (line width, path construction and painting), 8.6.8 (DeviceRGB and DeviceGray colours), 8.9.5 (image
+// dictionaries), 9.3 and 9.4 (Tf, Td, Tj), 9.6.2.2 (the 14 standard font names), 14.3.3 (the document information
+// dictionary) and Annex D (WinAnsiEncoding: its codes 0x20 to 0x7E and 0xA0 to 0xFF are the same numbers as the
+// Unicode characters). No other project's code was read or followed.
+
+// Page sizes in points: A4 is 210 x 297 mm (1 mm is 72 / 25.4 points), Letter 8.5 x 11 inches.
+public const double A4_WIDTH = 595.276
+public const double A4_HEIGHT = 841.89
+public const double LETTER_WIDTH = 612.0
+public const double LETTER_HEIGHT = 792.0
+// The advance of every Courier character, in thousandths of the font size (Courier is monospaced).
+public const double COURIER_WIDTH = 600.0
+
+// The 14 standard Type 1 fonts (ISO 32000-1 9.6.2.2). Symbol and ZapfDingbats keep their own built-in encodings:
+// text in them is written as the byte codes 32 to 255 of the characters U+0020 to U+00FF, not as WinAnsi.
+public enum Font {
+    Helvetica, HelveticaBold, HelveticaOblique, HelveticaBoldOblique,
+    TimesRoman, TimesBold, TimesItalic, TimesBoldItalic,
+    Courier, CourierBold, CourierOblique, CourierBoldOblique,
+    Symbol, ZapfDingbats
+}
+
+// The font's PostScript name, as /BaseFont writes it.
+public function FontName(Font f) -> string_view {
+    return match (f) {
+        Font.Helvetica => "Helvetica"
+        Font.HelveticaBold => "Helvetica-Bold"
+        Font.HelveticaOblique => "Helvetica-Oblique"
+        Font.HelveticaBoldOblique => "Helvetica-BoldOblique"
+        Font.TimesRoman => "Times-Roman"
+        Font.TimesBold => "Times-Bold"
+        Font.TimesItalic => "Times-Italic"
+        Font.TimesBoldItalic => "Times-BoldItalic"
+        Font.Courier => "Courier"
+        Font.CourierBold => "Courier-Bold"
+        Font.CourierOblique => "Courier-Oblique"
+        Font.CourierBoldOblique => "Courier-BoldOblique"
+        Font.Symbol => "Symbol"
+        Font.ZapfDingbats => "ZapfDingbats"
+    }
+}
+
+// Is it one of the four Courier fonts (the ones Wrap can measure exactly)?
+public function IsCourier(Font f) -> bool {
+    int n = f as int
+    return n >= (Font.Courier as int) && n <= (Font.CourierBoldOblique as int)
+}
+
+// One image: its size, 1 (gray) or 3 (RGB) samples a pixel, and the samples row by row from the top.
+struct Image {
+    internal long width = 0
+    internal long height = 0
+    internal int channels = 0
+    internal string samples
+}
+
+// One page: its size and its content stream (the drawing operators).
+struct Page {
+    internal double width = 0.0
+    internal double height = 0.0
+    internal string content
+}
+
+// ---- numbers and strings as PDF writes them
+
+// A real number in PDF's syntax (7.3.3: no exponent): a whole number as it is, otherwise up to four decimals with
+// the zeros at the end left out. Not-a-number and infinities, which PDF has no way to write, are written as 0.
+public function AppendNumber(ref string o, double v) {
+    if (v != v || v > 1e15 || v < -1e15) {
+        o.Append("0")
+        return
+    }
+    long whole = v as long
+    if ((whole as double) == v) {
+        o.AppendI64(whole)
+        return
+    }
+    unsigned long start = o.Length()
+    o.AppendFixed(v, 4)
+    unsigned long end = o.Length()
+    while (end > start && o.AsStr()[end - 1] == 48) {  // '0'
+        end--
+    }
+    if (end > start && o.AsStr()[end - 1] == 46) {  // '.'
+        end--
+    }
+    string kept = string(o.AsStr()[0..end])
+    if (kept.AsStr()[start..end] == "-0") {
+        kept = string(o.AsStr()[0..start])
+        kept.Append("0")
+    }
+    o = kept
+}
+
+// The bytes of a literal string's body (7.3.4.2): '(' ')' and '\' escaped with a backslash, bytes outside 32 to 126
+// as a backslash and three octal digits, so the content stays plain ASCII.
+public function AppendLiteral(ref string o, string_view bytes) {
+    for (unsigned long i = 0; i < bytes.length; i++) {
+        unsigned char b = bytes[i]
+        if (b == 40 || b == 41 || b == 92) {  // ( ) \
+            o.PushByte(92)
+            o.PushByte(b)
+        } else if (b < 32 || b > 126) {
+            o.PushByte(92)
+            o.PushByte((48 + ((b >> 6) & 7)) as unsigned char)
+            o.PushByte((48 + ((b >> 3) & 7)) as unsigned char)
+            o.PushByte((48 + (b & 7)) as unsigned char)
+        } else {
+            o.PushByte(b)
+        }
+    }
+}
+
+// UTF-8 text as WinAnsiEncoding bytes (Annex D): U+0020 to U+007E and U+00A0 to U+00FF are the same numbers; every
+// other character is written as '?' and counted in `missing`. With `builtIn` (Symbol, ZapfDingbats) U+0020 to U+00FF
+// are passed as their numbers.
+public function WinAnsi(string_view s, ref unsigned long missing, bool builtIn = false) -> string {
+    string out = string("")
+    foreach (c in s) {
+        unsigned int u = c as unsigned int
+        if ((u >= 32 && u <= 126) || (u >= 160 && u <= 255) || (builtIn && u >= 127 && u <= 255)) {
+            out.PushByte(u as unsigned char)
+        } else {
+            out.PushByte(63)  // '?'
+            missing++
+        }
+    }
+    return out
+}
+
+// A text string for the document information (7.9.2.2): plain ASCII as a literal string, anything else as UTF-16BE
+// with its byte order mark, written in hex.
+function AppendTextString(ref string o, string_view s) {
+    bool ascii = true
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] >= 128) {
+            ascii = false
+        }
+    }
+    if (ascii) {
+        o.Append("(")
+        AppendLiteral(ref o, s)
+        o.Append(")")
+        return
+    }
+    List<unsigned short> units = List<unsigned short>()
+    AppendUtf16(ref units, s)
+    o.Append("<FEFF")
+    foreach (u in units) {
+        o.AppendHex(u as unsigned long, 4, true)
+    }
+    o.Append(">")
+}
+
+// A date (7.9.4) in UTC: "D:20231114221320Z".
+public function DateText(time.DateTime t) -> string {
+    return t.Format("D:%Y%m%d%H%M%SZ")
+}
+
+// ---- wrapping text
+
+// The width in points of `text` in a font of `size`, every character `charWidth` thousandths of the size wide (for
+// Courier, COURIER_WIDTH: exact; for the other fonts an average the caller chooses).
+public function TextWidth(string_view text, double size, double charWidth) -> double {
+    return (CharCount(text) as double) * charWidth * size / 1000.0
+}
+
+// `text` broken into lines no wider than `width` points (see TextWidth): at spaces, at each line break of the text, and
+// inside a word only when the word alone is wider than the line. Spaces where a line is broken are dropped.
+public function Wrap(string_view text, double width, double size, double charWidth) -> List<string> {
+    List<string> lines = List<string>()
+    double perChar = charWidth * size / 1000.0
+    unsigned long room = if (perChar <= 0.0) 1 else (width / perChar) as unsigned long
+    if (room == 0) {
+        room = 1
+    }
+    foreach (piece in Split(text, "\n")) {
+        string_view para = piece
+        if (para.length > 0 && para[para.length - 1] == 13) {
+            para = para[0..para.length - 1]
+        }
+        string line = string("")
+        unsigned long used = 0  // characters in `line`
+        bool any = false
+        foreach (word in Split(para, " ")) {
+            if (word.length == 0) {
+                continue
+            }
+            any = true
+            unsigned long n = CharCount(word)
+            if (used > 0 && used + 1 + n <= room) {
+                line.Append(" ")
+                line.Append(word)
+                used = used + 1 + n
+                continue
+            }
+            if (used > 0) {
+                lines.Push(line)
+                line = string("")
+                used = 0
+            }
+            // a word wider than the line: as many characters a line as fit
+            unsigned long from = 0
+            unsigned long k = 0
+            foreach (at, c in word) {
+                if (k == room) {
+                    lines.Push(string(word[from..at]))
+                    from = at
+                    k = 0
+                }
+                k++
+            }
+            line.Append(word[from..word.length])
+            used = k
+        }
+        if (used > 0 || !any) {
+            lines.Push(line)
+        }
+    }
+    return lines
+}
+
+// ---- the document
+
+// A PDF document being made. Set the information fields, call AddPage, then draw on the page last added. Drawing
+// before the first AddPage is a mistake in the program (a panic).
+public struct Document {
+    public string title
+    public string author
+    public string subject
+    public string keywords
+    public string creator
+    public string producer = string("OkayScript okay.pdf")
+    bool hasDate = false
+    time.DateTime created
+    List<Page> pages
+    List<Image> images
+    bool[14] fontUsed
+    Font font = Font.Helvetica
+    double fontSize = 12.0
+    bool fontSet = false
+
+    public constructor() {
+        title = string("")
+        author = string("")
+        subject = string("")
+        keywords = string("")
+        creator = string("")
+        producer = string("OkayScript okay.pdf")
+        pages = List<Page>()
+        images = List<Image>()
+    }
+
+    // The creation date written in the information dictionary (none unless set), such as
+    // `time.FromUnixNs(os.UnixTimeNs())` for now.
+    public function SetCreated(ref this, time.DateTime t) {
+        created = t
+        hasDate = true
+    }
+
+    // A new page of `width` x `height` points; the drawing calls that follow draw on it. Sizes below 3 or above
+    // 14400 points (ISO 32000-1 Annex C's limits) are a mistake in the program.
+    public function AddPage(ref this, double width = A4_WIDTH, double height = A4_HEIGHT) {
+        if (!(width >= 3.0 && width <= 14400.0 && height >= 3.0 && height <= 14400.0)) {
+            panic("pdf.AddPage: a page is 3 to 14400 points wide and high")
+        }
+        Page p = Page()
+        p.width = width
+        p.height = height
+        p.content = string("")
+        pages.Push(p)
+        fontSet = false
+    }
+    public function PageCount(this) -> unsigned long {
+        return pages.Length()
+    }
+
+    // The current page's content stream, to add operators to.
+    function Out(ref this) -> ref string {
+        if (pages.Length() == 0) {
+            panic("pdf: nothing to draw on; call AddPage first")
+        }
+        return pages.At(pages.Length() - 1).content
+    }
+    function Op(ref this, string_view s) {
+        ref string o = Out()
+        o.Append(s)
+    }
+    function Nums(ref this, double a, double b) {
+        ref string o = Out()
+        AppendNumber(ref o, a)
+        o.Append(" ")
+        AppendNumber(ref o, b)
+        o.Append(" ")
+    }
+
+    // The font and size (in points) of the text that follows.
+    public function SetFont(ref this, Font f, double size) {
+        font = f
+        fontSize = size
+        fontSet = false
+    }
+    // Text at (x, y), the start of its baseline, in the current font, size and fill colour; returns how many of its
+    // characters the font's encoding has not (each was written as '?'; 0 when all were written).
+    public function Text(ref this, double x, double y, string_view s) -> unsigned long {
+        unsigned long missing = 0
+        bool builtIn = font == Font.Symbol || font == Font.ZapfDingbats
+        string bytes = WinAnsi(s, ref missing, builtIn)
+        fontUsed[(font as int) as unsigned long] = true
+        ref string o = Out()
+        o.Append("BT /F")
+        o.AppendI64(((font as int) + 1) as long)
+        o.Append(" ")
+        AppendNumber(ref o, fontSize)
+        o.Append(" Tf ")
+        AppendNumber(ref o, x)
+        o.Append(" ")
+        AppendNumber(ref o, y)
+        o.Append(" Td (")
+        AppendLiteral(ref o, bytes.AsStr())
+        o.Append(") Tj ET\n")
+        return missing
+    }
+    // Lines of text from (x, y) down, `leading` points apart (Wrap makes such lines); returns the y below the last
+    // line, and adds the characters the font has not to `missing`.
+    public function TextLines(ref this, double x, double y, List<string> lines, double leading, ref unsigned long missing) -> double {
+        double at = y
+        foreach (line in lines) {
+            missing = missing + Text(x, at, line.AsStr())
+            at = at - leading
+        }
+        return at
+    }
+
+    // Colours in RGB, each 0 to 1 (values outside are clamped): fill for text and filled shapes, stroke for lines.
+    public function SetFillColor(ref this, double r, double g, double b) {
+        Colour(r, g, b)
+        Op("rg\n")
+    }
+    public function SetStrokeColor(ref this, double r, double g, double b) {
+        Colour(r, g, b)
+        Op("RG\n")
+    }
+    function Colour(ref this, double r, double g, double b) {
+        Nums(Clamp01(r), Clamp01(g))
+        ref string o = Out()
+        AppendNumber(ref o, Clamp01(b))
+        o.Append(" ")
+    }
+    // The width of stroked lines, in points (0 is the thinnest line the device can draw).
+    public function SetLineWidth(ref this, double w) {
+        ref string o = Out()
+        AppendNumber(ref o, if (w < 0.0) 0.0 else w)
+        o.Append(" w\n")
+    }
+
+    // A straight line from (x1, y1) to (x2, y2), stroked.
+    public function Line(ref this, double x1, double y1, double x2, double y2) {
+        MoveTo(x1, y1)
+        LineTo(x2, y2)
+        Stroke()
+    }
+    // A rectangle with its lower-left corner at (x, y): filled, stroked, or both (neither: nothing is drawn).
+    public function Rect(ref this, double x, double y, double w, double h, bool fill = false, bool stroke = true) {
+        if (!fill && !stroke) {
+            return
+        }
+        Nums(x, y)
+        Nums(w, h)
+        Op("re\n")
+        Paint(fill, stroke)
+    }
+
+    // A path: MoveTo starts a piece, LineTo and CurveTo (a cubic Bezier curve through two control points) add to it,
+    // ClosePath closes it; Stroke, Fill or FillStroke paints the whole path and ends it.
+    public function MoveTo(ref this, double x, double y) {
+        Nums(x, y)
+        Op("m\n")
+    }
+    public function LineTo(ref this, double x, double y) {
+        Nums(x, y)
+        Op("l\n")
+    }
+    public function CurveTo(ref this, double x1, double y1, double x2, double y2, double x3, double y3) {
+        Nums(x1, y1)
+        Nums(x2, y2)
+        Nums(x3, y3)
+        Op("c\n")
+    }
+    public function ClosePath(ref this) {
+        Op("h\n")
+    }
+    public function Stroke(ref this) {
+        Op("S\n")
+    }
+    // Fill uses the nonzero winding rule (8.5.3.3.2).
+    public function Fill(ref this) {
+        Op("f\n")
+    }
+    public function FillStroke(ref this) {
+        Op("B\n")
+    }
+    function Paint(ref this, bool fill, bool stroke) {
+        if (fill && stroke) {
+            FillStroke()
+        } else if (fill) {
+            Fill()
+        } else {
+            Stroke()
+        }
+    }
+
+    // An image of `width` x `height` pixels: `samples` row by row from the top, 3 bytes (red, green, blue) a pixel for
+    // RGB or 1 (gray) otherwise. Its number for DrawImage, or -1 when the size is not positive or `samples` does not
+    // have exactly width x height x (3 or 1) bytes. Stored once, however often it is drawn.
+    public function AddImage(ref this, long width, long height, string_view samples, bool rgb = true) -> long {
+        int channels = if (rgb) 3 else 1
+        if (width <= 0 || height <= 0 || width > 1000000 || height > 1000000) {
+            return -1
+        }
+        if (samples.length != (width * height * (channels as long)) as unsigned long) {
+            return -1
+        }
+        Image im = Image()
+        im.width = width
+        im.height = height
+        im.channels = channels
+        im.samples = string(samples)
+        images.Push(im)
+        return (images.Length() - 1) as long
+    }
+    // Draw image `id` (from AddImage) into the rectangle with its lower-left corner at (x, y), `w` x `h` points.
+    // False when there is no such image.
+    public function DrawImage(ref this, long id, double x, double y, double w, double h) -> bool {
+        if (id < 0 || (id as unsigned long) >= images.Length()) {
+            return false
+        }
+        Op("q ")
+        Nums(w, 0.0)
+        Nums(0.0, h)
+        Nums(x, y)
+        ref string o = Out()
+        o.Append("cm /Im")
+        o.AppendI64(id + 1)
+        o.Append(" Do Q\n")
+        return true
+    }
+
+    // The whole PDF file. Objects: 1 the catalog, 2 the page tree, 3 the document information, then each font used,
+    // each image, and for each page its page object and its content stream.
+    public function Bytes(this) -> string {
+        string o = string("")
+        o.Append("%PDF-1.7\n%")
+        o.PushByte(226)  // four bytes above 127: the file holds binary data (7.5.2)
+        o.PushByte(227)
+        o.PushByte(207)
+        o.PushByte(211)
+        o.Append("\n")
+        // object numbers
+        long[14] fontObj
+        long next = 4
+        for (unsigned long f = 0; f < 14; f++) {
+            fontObj[f] = 0
+            if (fontUsed[f]) {
+                fontObj[f] = next
+                next++
+            }
+        }
+        long firstImage = next
+        next = next + (images.Length() as long)
+        long firstPage = next
+        long count = next + 2 * (pages.Length() as long)  // object numbers 1 to count - 1
+        List<unsigned long> offsets = List<unsigned long>()
+        offsets.Push(0)  // object 0, the head of the free list
+
+        // the resources every page shares
+        string res = string("<< /ProcSet [/PDF /Text /ImageB /ImageC]")
+        bool anyFont = false
+        for (unsigned long f = 0; f < 14; f++) {
+            if (fontObj[f] != 0) {
+                if (!anyFont) {
+                    res.Append(" /Font <<")
+                    anyFont = true
+                }
+                res.Append($" /F{f + 1} {fontObj[f]} 0 R")
+            }
+        }
+        if (anyFont) {
+            res.Append(" >>")
+        }
+        if (images.Length() > 0) {
+            res.Append(" /XObject <<")
+            for (unsigned long i = 0; i < images.Length(); i++) {
+                res.Append($" /Im{i + 1} {firstImage + (i as long)} 0 R")
+            }
+            res.Append(" >>")
+        }
+        res.Append(" >>")
+
+        offsets.Push(o.Length())
+        o.Append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+        offsets.Push(o.Length())
+        o.Append("2 0 obj\n<< /Type /Pages /Kids [")
+        for (unsigned long p = 0; p < pages.Length(); p++) {
+            o.Append(if (p == 0) "" else " ")
+            o.Append($"{firstPage + 2 * (p as long)} 0 R")
+        }
+        o.Append($"] /Count {pages.Length()} >>\nendobj\n")
+        offsets.Push(o.Length())
+        o.Append("3 0 obj\n<<")
+        InfoEntry(ref o, "Title", title.AsStr())
+        InfoEntry(ref o, "Author", author.AsStr())
+        InfoEntry(ref o, "Subject", subject.AsStr())
+        InfoEntry(ref o, "Keywords", keywords.AsStr())
+        InfoEntry(ref o, "Creator", creator.AsStr())
+        InfoEntry(ref o, "Producer", producer.AsStr())
+        if (hasDate) {
+            InfoEntry(ref o, "CreationDate", DateText(created).AsStr())
+        }
+        o.Append(" >>\nendobj\n")
+        for (unsigned long f = 0; f < 14; f++) {
+            if (fontObj[f] == 0) {
+                continue
+            }
+            offsets.Push(o.Length())
+            o.Append($"{fontObj[f]} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /")
+            Font which = FontAt(f)
+            o.Append(FontName(which))
+            if (which != Font.Symbol && which != Font.ZapfDingbats) {
+                o.Append(" /Encoding /WinAnsiEncoding")
+            }
+            o.Append(" >>\nendobj\n")
+        }
+        for (unsigned long i = 0; i < images.Length(); i++) {
+            ref Image im = images.Get(i)
+            offsets.Push(o.Length())
+            o.Append($"{firstImage + (i as long)} 0 obj\n<< /Type /XObject /Subtype /Image /Width {im.width} /Height {im.height}")
+            o.Append(if (im.channels == 3) " /ColorSpace /DeviceRGB" else " /ColorSpace /DeviceGray")
+            o.Append($" /BitsPerComponent 8 /Length {im.samples.Length()} >>\nstream\n")
+            o.Append(im.samples.AsStr())
+            o.Append("\nendstream\nendobj\n")
+        }
+        for (unsigned long p = 0; p < pages.Length(); p++) {
+            ref Page pg = pages.Get(p)
+            long obj = firstPage + 2 * (p as long)
+            offsets.Push(o.Length())
+            o.Append($"{obj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
+            AppendNumber(ref o, pg.width)
+            o.Append(" ")
+            AppendNumber(ref o, pg.height)
+            o.Append($"] /Resources {res.AsStr()} /Contents {obj + 1} 0 R >>\nendobj\n")
+            offsets.Push(o.Length())
+            o.Append($"{obj + 1} 0 obj\n<< /Length {pg.content.Length()} >>\nstream\n")
+            o.Append(pg.content.AsStr())
+            o.Append("\nendstream\nendobj\n")
+        }
+
+        // the cross-reference table (7.5.4): one section from object 0, each entry exactly 20 bytes
+        unsigned long xref = o.Length()
+        o.Append($"xref\n0 {count}\n")
+        for (unsigned long n = 0; n < offsets.Length(); n++) {
+            string num = string("")
+            num.AppendU64(offsets.Get(n))
+            for (unsigned long k = num.Length(); k < 10; k++) {
+                o.Append("0")
+            }
+            o.Append(num.AsStr())
+            o.Append(if (n == 0) " 65535 f\r\n" else " 00000 n\r\n")
+        }
+        o.Append($"trailer\n<< /Size {count} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+        return o
+    }
+}
+
+function InfoEntry(ref string o, string_view key, string_view value) {
+    if (value.length == 0) {
+        return
+    }
+    o.Append(" /")
+    o.Append(key)
+    o.Append(" ")
+    AppendTextString(ref o, value)
+}
+
+function FontAt(unsigned long i) -> Font {
+    return match (i as int) {
+        0 => Font.Helvetica
+        1 => Font.HelveticaBold
+        2 => Font.HelveticaOblique
+        3 => Font.HelveticaBoldOblique
+        4 => Font.TimesRoman
+        5 => Font.TimesBold
+        6 => Font.TimesItalic
+        7 => Font.TimesBoldItalic
+        8 => Font.Courier
+        9 => Font.CourierBold
+        10 => Font.CourierOblique
+        11 => Font.CourierBoldOblique
+        12 => Font.Symbol
+        _ => Font.ZapfDingbats
+    }
+}
+
+function Clamp01(double v) -> double {
+    if (v != v || v < 0.0) {
+        return 0.0
+    }
+    return if (v > 1.0) 1.0 else v
+}

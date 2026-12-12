@@ -112,7 +112,7 @@ module is kept in the table below.
 | `okay.mvt` | Tested and functional | `run/mvt_encode`, `run/mvt_decode` | Mapbox Vector Tile Specification 2.1 |
 | `okay.spatial` | Not implemented | — | Guttman 1984 (R-tree); Leutenegger et al. 1997 (STR packing); geohash (public description) |
 | `okay.osm` | Not implemented | — | OSM wiki "PBF Format", fileformat.proto / osmformat.proto field numbers |
-| `okay.xml` pull reader | Not implemented | — | XML 1.0 (Fifth Edition) |
+| `okay.xml` pull reader | Tested and functional | `run/xml_pull_events`, `xml_pull_errors`, `xml_pull_pieces`, `xml_pull_osm`, `xml_pull_file` | XML 1.0 (Fifth Edition) |
 | `okay.sync` topics | Not implemented | — | our design |
 | `okay.jobs` | Not implemented | — | POSIX crontab field syntax |
 | `okay.os` signals | Not implemented | — | Linux man pages rt_sigaction(2), signalfd(2), rt_sigprocmask(2) |

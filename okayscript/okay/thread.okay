@@ -32,7 +32,9 @@ import okay.sync
 // is the C library's, the block is no thread pointer (sys.ThreadPointer() is this thread's own header, a thread-local
 // item the C library made; ThreadEnter writes the thread's number into it), a thread ends by returning to the C
 // library's thread start (Linux) or by ExitThread (Windows), and Join waits on the done word, as on Windows.
-when object && os == linux {
+// A hosted linux-x64 program (one that loads libraries, design note 60) starts its threads the same way, as the C
+// library is in it too and owns FS: a thread's block is still the thread pointer, set in GS's base (sys.SetThreadPointer).
+when (object || hosted) && os == linux {
     extern "C" function pthread_create(ptr<unsigned long> thread, unsigned long attributes, unsigned long start,
                                        unsigned long argument) -> int
     extern "C" function pthread_detach(unsigned long thread) -> int
@@ -40,7 +42,7 @@ when object && os == linux {
 
 // Whether the threads are the C library's (an object, see above) and are joined through the done word.
 function DoneWord() -> bool {
-    when object {
+    when object || hosted {
         return true
     } else {
         unsafe {
@@ -128,7 +130,7 @@ public unsafe function SpawnStart(unsigned long block, unsigned long entry) {
     mem.ShareHeap()
     ptr<unsigned long> w = block as ptr<unsigned long>
     w[2] = sys.AtomicAdd(&started, 1) + 1
-    when object && os == linux {
+    when (object || hosted) && os == linux {
         unsigned long t = 0
         if (pthread_create(&t, 0, entry, block) != 0) {
             panic("a thread could not be started")
@@ -165,7 +167,7 @@ public unsafe function ThreadEnter(unsigned long block) {
         (sys.ThreadPointer() as ptr<unsigned long>)[2] = (block as ptr<unsigned long>)[2]
     } else {
         sys.SetThreadPointer(block)
-        when os == linux && arch == x64 {
+        when os == linux && arch == x64 && !hosted {  // hosted: the C library's thread stack has its own guard
             StackGuardStart((block as ptr<unsigned long>)[3] + kGuard + kStack)
         }
     }
@@ -179,7 +181,7 @@ public unsafe function ThreadLeave(unsigned long block) {
         sys.AtomicStore((block + 12) as ptr<unsigned int>, 1)
         sys.Syscall6(sys.FUTEX, (block + 12) as long, 129, 2147483647, 0, 0, 0)
     }
-    when object && os == linux {
+    when (object || hosted) && os == linux {
     } else {
         sys.EndThread(0)
     }

@@ -5,21 +5,11 @@
 // Our own code.
 const fs = require("fs");
 const path = require("path");
-const { chromium } = require("playwright");
+const { programPage } = require("../browser_page.js");
 
 async function main() {
   const [loader, wasm, expect] = process.argv.slice(2);
-  const browser = await chromium.launch();
-  const page = await browser.newPage();
-  const origin = "http://okay-wasm.test";
-  await page.route(origin + "/**", (route) => {
-    const p = new URL(route.request().url()).pathname;
-    if (p === "/index.html") return route.fulfill({ contentType: "text/html", body: "<!doctype html><title>t</title>" });
-    if (p === "/okay_loader.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(loader) });
-    if (p === "/prog.wasm") return route.fulfill({ contentType: "application/wasm", body: fs.readFileSync(wasm) });
-    return route.fulfill({ status: 404, body: "" });
-  });
-  await page.goto(origin + "/index.html");
+  const { browser, page } = await programPage(loader, wasm);
   const result = await page.evaluate(async () => {
     const { loadOkayScript } = await import("/okay_loader.js");
     let out = "";

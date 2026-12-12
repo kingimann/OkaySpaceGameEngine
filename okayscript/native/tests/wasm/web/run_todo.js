@@ -5,29 +5,22 @@
 //   node run_todo.js <todo.js> <todo.wasm> <index.html>
 // Our own code.
 const fs = require("fs");
-const { chromium } = require("playwright");
+const { openPage } = require("../browser_page.js");
 
 async function main() {
   const [loader, wasm, html] = process.argv.slice(2);
-  const browser = await chromium.launch();
-  const page = await browser.newPage();
-  const origin = "http://okay-wasm.test";
   const errors = [];
-  page.on("pageerror", (err) => errors.push(err.message));
-  await page.route(origin + "/**", (route) => {
-    const p = new URL(route.request().url()).pathname;
-    if (p === "/index.html") return route.fulfill({ contentType: "text/html", body: fs.readFileSync(html) });
-    if (p === "/todo.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(loader) });
-    if (p === "/todo.wasm") return route.fulfill({ contentType: "application/wasm", body: fs.readFileSync(wasm) });
-    return route.fulfill({ status: 404, body: "" });
-  });
+  const { browser, page } = await openPage({
+    "/index.html": ["text/html", fs.readFileSync(html)],
+    "/todo.js": ["text/javascript", fs.readFileSync(loader)],
+    "/todo.wasm": ["application/wasm", fs.readFileSync(wasm)],
+  }, (p) => p.on("pageerror", (err) => errors.push(err.message)));
   const problems = [];
   const check = (what, got, want) => {
     if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(what + ": got " + JSON.stringify(got) + ", want " + JSON.stringify(want));
   };
   const items = () => page.evaluate(() => Array.from(document.querySelectorAll("#items li")).map((li) =>
     (li.classList.contains("done") ? "+" : "-") + li.querySelector("span").textContent));
-  await page.goto(origin + "/index.html");
   await page.waitForSelector("#new");
   await page.fill("#new", "milk");
   await page.press("#new", "Enter");

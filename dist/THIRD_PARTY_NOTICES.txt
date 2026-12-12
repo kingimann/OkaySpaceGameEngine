@@ -104,6 +104,13 @@ Parts and licences
    okayscript/okay/locale/data.okay). Copyright (c) 1991-2026 Unicode, Inc. Licence: Unicode License v3. Text:
    section O, also in okayscript/okay/locale/LICENSE-Unicode.txt.
 
+15. Unicode Character Database 18.0.0 (data tables: character categories and properties, case mappings, case
+   foldings, decomposition and composition mappings). In OkayScript's standard library, Tools\okay\unicode
+   (chartables.okay, normaltables.okay, made by scripts/gen_unicode_tables.py from the files at
+   https://www.unicode.org/Public/UCD/latest/ucd/), so in okayscript.exe, which carries the standard library, and in
+   every OkayScript program that imports okay.unicode.chars or okay.unicode.normal. Copyright (c) 1991-2026 Unicode,
+   Inc. Licence: Unicode License v3. Text: section O (the Unicode License v3 part; also Tools\okay\unicode\LICENSE-Unicode.txt).
+
 ====================================================================================================
 A. GCC Runtime Library Exception, version 3.1 (item 1)
 ====================================================================================================
@@ -1334,7 +1341,8 @@ AFM files are prominently noted in the modified file(s); and that this paragraph
 Systems has no responsibility or obligation to support the use of the AFM files.
 
 ====================================================================================================
-O. Unicode License v3 (item 14): the LICENSE file of CLDR 49's core.zip, word for word (the CLDR data is its
+O. Unicode License v3 (items 14 and 15; for item 15, the Unicode Character Database, the text from "UNICODE LICENSE
+   V3" on is its licence too): the LICENSE file of CLDR 49's core.zip, word for word (the CLDR data is its
    "other content", under the Unicode License v3)
 ====================================================================================================
 

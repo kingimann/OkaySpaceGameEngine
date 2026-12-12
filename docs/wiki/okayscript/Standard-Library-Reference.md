@@ -22,6 +22,8 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.unicode](#okayunicode)
+- [okay.unicode.chars](#okayunicodechars)
+- [okay.unicode.normal](#okayunicodenormal)
 - [okay.hash](#okayhash)
 - [okay.checksum](#okaychecksum)
 - [okay.base64](#okaybase64)
@@ -672,8 +674,9 @@ backwards, cutting on a boundary, a character's width on a grid of cells). The s
 port `engine.core.utf8` (that module keeps only its C interface on top of this one, and `utf8_compare` still checks every
 function against the engine's C++). Decoding never fails: a broken piece becomes U+FFFD, as `foreach` over a
 `string_view` reads it; `IsValid` (or okay.text's `IsValidUtf8`) tells beforehand. Encoded bytes are held in a `string`
-(it holds any bytes). Not here: normalization, case mapping and character categories, which need Unicode's data tables
-(waiting on the owner, CLAUDE.md rule 19a). The script VM does not have this module.
+(it holds any bytes). Character categories and case are in [okay.unicode.chars](#okayunicodechars), normalization in
+[okay.unicode.normal](#okayunicodenormal): they carry the Unicode data tables, so a program that only needs the encodings
+imports this module and stays small. The script VM does not have this module.
 
 | Name | Signature | What it does |
 |---|---|---|
@@ -713,6 +716,121 @@ Aé€
 true 636166e9
 café
 ```
+
+## okay.unicode.chars
+
+File: `okayscript/okay/unicode/chars.okay`; `import okay.unicode.chars`. **Implemented** (2026-12-12) on all three
+targets (linux-x64; ARM64 simulator; Windows stand-ins). Unicode characters: the general category of every code point
+(UAX #44) and plain questions built on it, and case (the Unicode Standard 3.13): upper, lower and title case of whole
+texts with the full mappings (ß to SS, ŉ to ʼN, ligatures such as ﬁ to FI, Greek with iota subscript), the final-sigma
+rule (Σ at the end of a word becomes ς), the Turkish and Azeri rules (i and İ, ı and I) and the Lithuanian ones (the dot
+over i and j) when the language is given, one-character mappings, and full case folding for comparing texts without
+regard to case. The data are the Unicode Character Database 18.0.0 (`UNICODE_VERSION`), made into compact tables in
+`okayscript/okay/unicode/chartables.okay` by `scripts/gen_unicode_tables.py` (Unicode License v3,
+`okayscript/okay/unicode/LICENSE-Unicode.txt`: a program that imports this module carries the tables, so ship that
+notice with it). okay.text's `IsLetter`, `IsDigit`, `ToUpper` and the like stay ASCII only (fast, always loaded); these
+are the Unicode ones. Text is UTF-8; a broken piece reads as U+FFFD and is written as it. A program that imports this
+module grows by about 115 KB (`--release`, linux-x64; about 40 KB of it the tables). The script VM does not have this
+module.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Category` | `public enum Category { UppercaseLetter, LowercaseLetter, ..., Unassigned }` | the 30 general categories in UAX #44's order (Lu, Ll, Lt, Lm, Lo, Mn, Mc, Me, Nd, Nl, No, Pc, Pd, Ps, Pe, Pi, Pf, Po, Sm, Sc, Sk, So, Zs, Zl, Zp, Cc, Cf, Cs, Co, Cn) |
+| `CategoryOf` | `function CategoryOf(char c) -> Category` | the general category of a character |
+| `CategoryOfCode` | `function CategoryOfCode(unsigned int cp) -> Category` | the same for a number (a surrogate is `Surrogate`; above U+10FFFF `Unassigned`) |
+| `CategoryCode` | `function CategoryCode(Category c) -> string_view` | the two-letter short name ("Lu", "Nd") |
+| `IsLetter`, `IsDigit`, `IsNumber`, `IsLetterOrNumber` | `function IsLetter(char c) -> bool` | L*; Nd (a decimal digit of any script); Nd, Nl or No; letter or number |
+| `IsUpperCase`, `IsLowerCase`, `IsTitleCase`, `IsCased` | `function IsUpperCase(char c) -> bool` | the Uppercase and Lowercase properties (so Ⓐ is upper case and ª lower case); Lt; the Cased property |
+| `IsMark`, `IsPunctuation`, `IsSymbol`, `IsSeparator`, `IsControl` | `function IsMark(char c) -> bool` | M*; P*; S*; Z*; Cc |
+| `IsWhitespace` | `function IsWhitespace(char c) -> bool` | the White_Space property (tab, line feed, space, U+00A0, U+3000, U+2028...; not U+200B) |
+| `IsAssigned` | `function IsAssigned(char c) -> bool` | any category but Cn (noncharacters such as U+FFFF are not) |
+| `CombiningClass` | `function CombiningClass(char c) -> int` | the canonical combining class, 0 to 254 (230 above, 220 below) |
+| `UpperOf`, `LowerOf`, `TitleOf`, `FoldOf` | `function UpperOf(char c) -> char` | the simple one-character mappings and simple folding ('ß' stays 'ß'; 'ǆ' title is 'ǅ'; 'ς' folds to 'σ') |
+| `ToUpper`, `ToLower` | `function ToUpper(string_view s, string_view language = "") -> string` | the text with the full mappings; `language` "tr", "az" or "lt" (also "tr-TR", "lt_LT") adds that language's rules |
+| `ToTitle` | `function ToTitle(string_view s, string_view language = "") -> string` | each word's first cased character in title case, the rest in lower case; a word is a run of letters, marks, numbers, connector punctuation and case-ignorable characters (so "don't" is one word): a simple rule, not UAX #29's word boundaries |
+| `FoldCase` | `function FoldCase(string_view s, string_view language = "") -> string` | full case folding (CaseFolding.txt C and F; with "tr" or "az" also T): for comparing and searching, not for showing |
+| `EqualsIgnoringCase` | `function EqualsIgnoringCase(string_view a, string_view b, string_view language = "") -> bool` | equal full foldings (the standard's default caseless match, D144): "Fuß" equals "FUSS" |
+| `UNICODE_VERSION` | `public const string_view` | "18.0.0" |
+
+```okayscript run
+import okay.unicode.chars
+
+print(chars.ToUpper("Straße"))
+print(chars.ToLower("ΌΣΟΣ"))
+print(chars.ToTitle("hello wORLD"))
+print(chars.ToUpper("istanbul", "tr"))
+print(chars.EqualsIgnoringCase("Fuß", "FUSS"))
+print(chars.CategoryCode(chars.CategoryOf('€')))
+print(chars.IsLetter('ж') && chars.IsDigit('٣') && chars.IsWhitespace('\u{3000}'))
+print(chars.CombiningClass('\u{301}'))
+```
+
+```output
+STRASSE
+όσος
+Hello World
+İSTANBUL
+true
+Sc
+true
+230
+```
+
+Tests: `okayscript/native/tests/run/unicode_case.okay` (one character of each of the 30 categories, the predicates, the
+simple and full mappings, final sigma, the Turkish and Lithuanian rules, folding and comparing, broken UTF-8, all worked
+out by hand from the UCD files; then, for every code point, that folding is stable and that folding removes every
+difference the upper, lower and title case mappings make: true for all but U+0131, ı, whose upper case I folds to i
+unless the Turkic folding is used).
+
+## okay.unicode.normal
+
+File: `okayscript/okay/unicode/normal.okay`; `import okay.unicode.normal`. **Implemented** (2026-12-12) on all three
+targets (linux-x64; ARM64 simulator; Windows stand-ins). Unicode normalization (UAX #15): the four forms NFD, NFC, NFKD
+and NFKC (full decomposition, canonical ordering by combining class, canonical composition with the composition
+exclusions, Hangul syllables by the arithmetic of the standard's section 3.12), a check whether a text is already in a
+form, and comparing texts by canonical equivalence. The decomposition and composition tables are in
+`okayscript/okay/unicode/normaltables.okay` (UCD 18.0.0, made by `scripts/gen_unicode_tables.py`, Unicode License v3). A
+program that imports this module grows by about 190 KB (`--release`, linux-x64: it imports okay.unicode.chars too;
+the normalization tables are about 83 KB). Text that is already in the form (ASCII, and most text with no combining
+marks) is found so in one pass and copied. Broken UTF-8 reads as U+FFFD, so such a text is never "normalized". The
+script VM does not have this module.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Form` | `public enum Form { Nfd, Nfc, Nfkd, Nfkc }` | a normalization form |
+| `Normalize` | `function Normalize(string_view s, Form form) -> string` | the text in that form |
+| `Nfc`, `Nfd`, `Nfkc`, `Nfkd` | `function Nfc(string_view s) -> string` | the same, one function a form |
+| `IsNormalized` | `function IsNormalized(string_view s, Form form) -> bool` | whether the text is already in the form |
+| `EqualsCanonical` | `function EqualsCanonical(string_view a, string_view b) -> bool` | canonically equivalent (equal NFD): "é" as one character equals "e" + U+0301; "ﬁ" does not equal "fi" (compare their NFKC for that) |
+| `EqualsIgnoringCaseCanonical` | `function EqualsIgnoringCaseCanonical(string_view a, string_view b) -> bool` | the standard's canonical caseless match (D145): case and composition both ignored |
+
+```okayscript run
+import okay.unicode.normal
+
+string composed = normal.Nfc("e\u{301}")
+print(composed == "\u{E9}")
+print(normal.Nfd("\u{E9}").Length())
+print(normal.Nfkc("ﬁ ①"))
+print(normal.EqualsCanonical("\u{E9}", "e\u{301}"))
+print(normal.IsNormalized("e\u{301}", normal.Form.Nfc))
+print(normal.EqualsIgnoringCaseCanonical("\u{C9}COLE", "e\u{301}cole"))
+```
+
+```output
+true
+3
+fi 1
+true
+false
+true
+```
+
+Tests: `okayscript/native/tests/run/unicode_normalization/` against the official NormalizationTest.txt of UCD 18.0.0:
+every line of its parts 0, 3, 4 and 5, every 8th line of part 2 and every 16th of part 1 (2,337 lines, chosen by a fixed
+rule in the generator, which writes them to `normdata.okay`; the whole file is 2.9 MB), each with all of the file's
+invariants (c2 == NFC(c1) == NFC(c2) == NFC(c3) and the others) and `IsNormalized`; and every code point that is not in
+part 1 must be the same in all four forms, checked for all 1,094,910 of them (on the ARM64 simulator every 64th block,
+for its step limit).
 
 ## okay.hash
 
@@ -4019,8 +4137,15 @@ Planned or missing; none of these exist today (the design note's section 8 lists
   a windowed-sinc resampler and a low-pass before lowering the rate, and effects (filters, reverb: the engine's own are
   in `okayscript/engine/audio/`).
 - UTM coordinates in okay.geo (the Krüger series): not written yet.
-- Unicode tables (upper and lower case, character classes, normalization): not in the library (the project adds no
-  third-party data tables such as Unicode's, CLAUDE.md rule 19a; waiting on the owner). Encodings are in okay.unicode.
+- In okay.unicode.chars and okay.unicode.normal (the Unicode tables are there, UCD 18.0.0): collation (sorting by the
+  Unicode Collation Algorithm, UTS #10, and its DUCET table), text segmentation (UAX #29: grapheme clusters, word and
+  sentence boundaries; ToTitle uses a simple word rule), line breaking (UAX #14), the bidirectional algorithm (UAX #9),
+  scripts and blocks (Script, Script_Extensions, Blocks.txt), East Asian Width from the UCD (okay.unicode's CellWidth
+  keeps the engine's ranges), character names (Name, NamesList), numeric values (Numeric_Value: the digit 7 of
+  another script as the number 7), the other binary properties (Alphabetic, Emoji, ID_Start/ID_Continue for
+  identifiers and the like), the normalization quick-check properties (NFC_QC...; IsNormalized normalizes and
+  compares, after a one-pass check of its own), and case mapping tailored for other languages than Turkish, Azeri and
+  Lithuanian.
 
 ## Names kept for now
 
@@ -4049,7 +4174,8 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `image.okay`, `audio.okay`, `audio/flac.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `cbor.okay` (RFC 8949), `msgpack.okay` (MessagePack spec.md), `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `meta.okay`, `time.okay`, `zone.okay`, `unicode.okay`, `unicode/chars.okay`, `unicode/normal.okay` (with the generated `unicode/chartables.okay` and
+  `unicode/normaltables.okay`, `scripts/gen_unicode_tables.py`), `checksum.okay`, `base64.okay`, `csv.okay`, `image.okay`, `audio.okay`, `audio/flac.okay`, `pdf.okay`, `mime.okay`, `smtp.okay`, `ini.okay`, `toml.okay`, `cbor.okay` (RFC 8949), `msgpack.okay` (MessagePack spec.md), `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`, `geo.okay`, `locale.okay`, `locale/formats.okay`, `locale/data.okay` (generated), `config.okay`: every public name, its comment
   and its code.
 - `okayscript/okay/compress.okay` (RFC 1950, 1951, 1952), `archive.okay`, `zip.okay` (PKWARE APPNOTE.TXT 6.3.x),

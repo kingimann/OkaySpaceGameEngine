@@ -1,0 +1,93 @@
+# OkayScript standard library: breadth audit and plan (owner's section 10)
+
+Internal record. The owner's request (2026-12-12, `docs/design/okayscript_mandate.md` section 10): "Mathematics.
+Collections. Strings and text processing. Regular expressions. Dates, times and time zones. File systems. Networking.
+JSON, XML, CSV and other common formats. Compression. Archives. Cryptography using vetted implementations. Unicode.
+Localization. Configuration. Error handling. Logging. Testing. Random number generation. Image manipulation. Audio
+manipulation. PDF and document generation. Email protocols. Geographical calculations. Concurrency. Process management.
+Avoid putting every specialized feature directly into the language core. Use a well-organized module system to prevent
+naming conflicts, unnecessary dependencies and bloated executables."
+
+Branch: `claude/okayscript-stdlib` (claim on #422, 2026-12-12). The per-feature detail stays in
+[okayscript/LANGUAGE_COMPLETENESS.md](../../okayscript/LANGUAGE_COMPLETENESS.md) section "Standard library (L)"; the public
+names are on the wiki page [Standard-Library-Reference](../wiki/okayscript/Standard-Library-Reference.md). This page is the
+one status per section-10 capability and the order the gaps are filled in.
+
+## How a status is given
+
+The owner's five words (mandate section 17), applied strictly:
+
+| Status | Meaning here |
+|---|---|
+| **Not implemented** | No module or function does it. |
+| **Partially implemented** | Some of it works; named parts are missing. |
+| **Implemented but untested** | Code exists and compiles, but no positive and negative test was seen to pass. |
+| **Tested and functional** | Positive and negative tests pass on linux-x64, the ARM64 simulator and the Windows stand-ins (or the targets the capability claims). |
+| **Production-ready** | Tested and functional, and also run on the real targets it claims (real Windows, real ARM64), fuzzed or checked against a reference where one exists, and used by a real program. |
+
+"VM" is the script VM (`okayscript script`); its side of the library is being unified by `claude/okayscript-unify`.
+New modules here are native; a module the VM does not have says so.
+
+## Module organisation (the "no bloat" rule)
+
+The library is already one file per module under `okayscript/okay/`, imported by name (`import okay.zip`). Only the
+prelude (`core`, `mem`, `collections`, `text`, `hash`) is in every program; everything else is linked only when imported,
+and functions nothing calls are left out of the executable (design note 115). New capabilities therefore go into new
+modules, never into the prelude, and a module imports only what it uses (for example the CRC table is in
+`okay.checksum`, not `okay.hash`, so that it is not in every program). Names are always qualified by the module
+(`zip.Read`, `tar.Read`), so two modules cannot clash.
+
+## Audit (2026-12-12, main f4053864f)
+
+| Capability | Status | What exists | Gaps |
+|---|---|---|---|
+| Mathematics | Tested and functional | `okay.math`: exact basics (0 ulp vs `<cmath>`), transcendentals within 1 ulp (Log10 2), Payne-Hanek reduction, `Expm1`...`Erf`, checked and saturating integers, float bits (L-44..L-49) | big integers and decimals (L-50); speed: about 6x the C library on some functions (rule 2b note); VM is float32 in the engine |
+| Collections | Tested and functional | List, Map, Set, Deque, PriorityQueue, SortedMap/SortedSet, sorting (stable and partial), binary search, query adaptors (L-52..L-60) | hash not randomised (hash flooding); no custom allocators (L-68); no lazy zip/chunks |
+| Strings and text processing | Tested and functional | `string`, `string_view`, search, split, replace, trim, align, case (ASCII), parse and format numbers, hex and percent encoding (L-26..L-41, L-93) | no run-time format strings; Unicode case mapping waits on data tables (rule 19a) |
+| Regular expressions | Tested and functional | `okay.regex`, linear time (L-95) | back-references and look-arounds (impossible in linear time), named groups, flags, Unicode classes |
+| Dates and times | Partially implemented | `okay.time`: UTC calendar, ISO 8601 both ways, HTTP dates, `Format` (L-11) | durations and calendar arithmetic (add months), ISO weeks, local time |
+| Time zones | Not implemented | - | read the OS's TZif files (RFC 8536) at run time; nothing bundled (L-12) |
+| File systems | Tested and functional | `okay.fs`: files, handles, seek, folders, walk, temp files, paths (L-19..L-25) | permissions, symbolic links, file locks, watching for changes |
+| Networking | Tested and functional | `okay.net`: TCP, UDP, poller, addresses, DNS; `okay.http` client and server (L-79..L-84) | TLS/HTTPS and Unix sockets (claude/okayscript-systems); WebSockets (claude/okayscript-web); multicast |
+| JSON | Tested and functional | `okay.json` typed, `okay.dynamic` (L-87..L-89) | VM's dynamic JSON is lenient |
+| XML | Partially implemented | `okay.xml` reads XML 1.0 without a DTD (L-92) | writer, DTD, other encodings |
+| CSV, INI, TOML | Tested and functional | `okay.csv` (RFC 4180), `okay.ini`, `okay.toml` (1.0.0) read and write (L-92) | - |
+| Other common formats | Partially implemented | `okay.base64`, `okay.binary` (own format), `okay.checksum` | YAML, MessagePack/CBOR (not started) |
+| Compression | Partially implemented | DEFLATE decoder and encoder, Brotli decoder, only as engine ports (`okayscript/engine/core/inflate.okay`, `deflate.okay`, `brotli.okay`, L-96) | a library module `okay.compress` (the engine's copy moved in, one copy) with raw/zlib/gzip both ways |
+| Archives | Not implemented | - | ZIP (PKWARE APPNOTE), tar (POSIX ustar) |
+| Cryptography | Not implemented in the library | libsodium in the engine (rule 18) | owned by `claude/okayscript-systems` (vetted third-party code allowed for cryptography only, owner 2026-12-12) |
+| Unicode | Partially implemented | UTF-8 decode/encode, validity, `CharCount`, `Chars` (okay.text, L-29); UTF-16 encode (L-30); the engine port `engine.core.utf8` has UTF-16/32 both ways, cutting on boundaries, repair, cell width | UTF-16/32 decode and byte-order marks in the library; normalization, case mapping, categories, collation wait on the owner (Unicode data tables, rule 19a) |
+| Localization | Not implemented | `text.GroupDigits` | message catalogs, plural rules from the catalog's own expression, language tags; locale data (CLDR) waits on the owner (rule 19a) |
+| Configuration | Partially implemented | the readers (`okay.toml`, `okay.ini`, `okay.json`), `os.Env`, `okay.os.cmdline` (L-6, L-8) | one layered module over them (defaults, files, environment, command line) |
+| Error handling | Tested and functional | typed errors (enums, `throws`, `try`, `catch`), panics with stack traces, `Optional<T>` (L-63, L-100, L-101) | VM differs (any value can be thrown) |
+| Logging | Tested and functional | `okay.log` (levels, UTC times, rotation) (L-102) | structured (key=value / JSON) lines |
+| Testing | Tested and functional (linux-x64) | `okay.test`, `okayscript test` (L-103) | test runner work belongs to `claude/okayscript-workflow` |
+| Random number generation | Tested and functional | `okay.random.Rng` (PCG32), the engine's generator (L-94) | random numbers from the OS for secrets (cryptography lane) |
+| Image manipulation | Not implemented in the library | engine C++ image code; `engine/core/png_filter.okay` port | `okay.image`: an image type, crop/resize/rotate/convert, PPM/BMP/TGA, PNG once `okay.compress` exists |
+| Audio manipulation | Not implemented in the library | engine ports `engine/audio/wav.okay`, `flac.okay`, `mixer_math.okay` | `okay.audio`: sample buffers, WAV both ways, mixing, resampling, gain |
+| PDF and document generation | Not implemented | - | `okay.pdf` writer from ISO 32000-1 |
+| Email protocols | Not implemented | `okay.net` TCP, `okay.base64` | `okay.mime` (RFC 5322, 2045-2047), `okay.smtp` (RFC 5321) client; STARTTLS waits on TLS; POP3/IMAP |
+| Geographical calculations | Not implemented | - | `okay.geo`: haversine, bearings, Vincenty on WGS 84, geohash |
+| Concurrency | Tested and functional (native) | threads, atomics, Mutex, Channel, RwLock, Condition, Once, WaitGroup, pool, async/await (L-70..L-78) | Semaphore, Barrier; async cancellation and select; the VM is single-threaded |
+| Process management | Partially implemented | `os.Run`, `RunCapture`, `okay.process` with pipes, wait, time limits, Kill (L-16, L-17) | signals (L-18); environment and working folder for a child |
+
+## Order of work (dependency order)
+
+Most other categories need compression (archives, PNG, PDF streams, HTTP bodies) and dates (archives' times, email
+dates, logs), so they come first:
+
+1. `okay.compress` (the engine's inflate and deflate moved in), then `okay.zip` and `okay.tar`.
+2. `okay.time` calendar arithmetic and time zones from the OS's TZif files.
+3. `okay.unicode` (the engine's UTF-8/16/32 helpers moved in, byte-order marks).
+4. `okay.image` and `okay.audio` (moving the engine's WAV and PNG pieces in).
+5. `okay.pdf`, `okay.mime`, `okay.smtp`.
+6. `okay.geo`, `okay.locale`, `okay.config`.
+7. Speed: `okay.math` toward the C library.
+
+Waiting on an owner decision (rule 19a, data tables): Unicode normalization, case mapping and character categories;
+CLDR locale data (month names, separators, plural rules per language); proportional font metrics for PDF text layout
+(Adobe's AFM files). Waiting on another lane: TLS (STARTTLS for SMTP, HTTPS), cryptography.
+
+## Progress
+
+Each row above is updated in the PR that changes it; the wiki page and LANGUAGE_COMPLETENESS's L-rows in the same PR.

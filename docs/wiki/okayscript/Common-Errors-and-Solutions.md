@@ -2312,7 +2312,7 @@ innermost first. Panics cannot be caught.
 | `integer overflow in T addition` (`subtraction`, `multiplication`, `negation`) | `+ - *`, unary `-`, `++`, `--`, `+= -= *=` overflow | no: wraps |
 | `invalid character value (value N)` | `unsigned int as char` with a surrogate or a value above `0x10FFFF` | yes |
 | `Pop on an empty List`, `RemoveLast on an empty List` | `List.Pop()` or `List.RemoveLast()` with no items | yes |
-| `the Map has no such key` | `Map.Get(key)` or `map[key]` for a missing key | yes |
+| `the Map has no such key` | `Map.Get(key)`, `map[key]` or `map[key] += v` for a missing key (`map[key] = v` adds it) | yes |
 | `this slot of the Map is empty` | `KeyAt`/`ValueAt` on an empty slot | yes |
 | `out of memory` | the heap could not get memory from the operating system | yes |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | a class object changed through another reference while it is borrowed | yes |

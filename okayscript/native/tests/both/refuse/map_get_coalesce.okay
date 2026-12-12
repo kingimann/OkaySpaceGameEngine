@@ -1,0 +1,4 @@
+// `m.Get(k)` gives the value (a missing key panics), one API on both sides: `??` after it is refused, since it is no
+// `T?` (design note 215). Ask `m.Has(k)` first.
+Map<string, long> m = {"a": 1}
+print(m.Get("a") ?? 0)

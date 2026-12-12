@@ -393,7 +393,7 @@ Collections](Arrays-and-Collections).
 | `Length` | `function Length(this) -> unsigned long` | key count | |
 | `Has` | `function Has(this, K key) -> bool` | is the key there | |
 | `Get` | `function Get(this, K key) -> ref V` | the value to read; `map[key]` | `the Map has no such key` |
-| `At` | `function At(ref this, K key) -> ref V` | the value to change; `map[key] = v` (the key must be there) | `the Map has no such key` |
+| `At` | `function At(ref this, K key) -> ref V` | the value to change; `map[key] += v` (the key must be there; `map[key] = v` is `Set` and adds it, since 2026-12-12) | `the Map has no such key` |
 | `Set` | `function Set(ref this, own K key, own V value)` | adds or replaces | `out of memory` |
 | `Remove` | `function Remove(ref this, K key) -> bool` | removes; `false` when missing | |
 | `Add` | `function Add(ref this, own K key, own V value) -> bool` | design note 126: sets the key only when it is missing; `true` when added | `out of memory` |
@@ -631,7 +631,7 @@ method of `string_view` and `string` (`s.Trim()`). Views in, views out where no 
 `string` where the text changes. Spaces and letter case are ASCII only (no Unicode tables, CLAUDE.md rule 19a).
 They cut text only at byte offsets they find themselves, so text that is not UTF-8 (a file's or a player's bytes)
 never makes them panic; `s[a..b]` written by hand still asks both ends to start a character, and `ByteRange(s, a, b)`
-cuts at any byte (design note 101).
+cuts at any byte (design note 101). In `okayscript script` `s.ByteRange(a, b)`, `s.Compare(t)` and `s.IsValidUtf8()` give the same answers (since 2026-12-12, design note 215).
 
 | Name | Signature | What it does |
 |---|---|---|

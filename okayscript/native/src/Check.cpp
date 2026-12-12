@@ -5610,6 +5610,7 @@ private:
         case StmtKind::Assign:
         case StmtKind::IncDec: {
             if (PropertyWrite(s)) return;  // design note 75: a property's `set`
+            if (MapIndexSet(s)) return;    // design note 215: `m[k] = v` adds a missing key, as `m.Set(k, v)`
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             topTarget_ = plain ? &target : nullptr;
@@ -8563,6 +8564,16 @@ private:
             if (arg.refArg) FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `ref`: leave `ref` out");
             if (arg.ownArg && mode != ParamMode::Own)
                 FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `own`: leave `own` out");
+            // A text literal given to a `Map<string, V>`'s method where a `string` is wanted (a key, or a value of
+            // `Map<string, string>`): the `string` made from it, as `okayscript script` reads `m["key"]` (design note 215)
+            if (!done && arg.kind == ExprKind::Str && IsTextString(pt) && g.methodOf >= 0 &&
+                IsMapStruct(g.methodOf)) {
+                auto lit = std::make_unique<Expr>(std::move(arg));
+                Expr made = MakeNode(ExprKind::Call, lit->line, lit->col);
+                made.kids.push_back(MetaLiteral(ExprKind::Name, *lit, "string"));
+                made.kids.push_back(std::move(lit));
+                arg = std::move(made);
+            }
             Require(arg, done ? done : Check(arg, pt), pt);
             Consume(arg, mode == ParamMode::Own);
         }
@@ -13938,6 +13949,10 @@ private:
         return R;
     }
     // Round E6: 1 for okay.collections' List<T>, 2 for its Map<K, V>, else 0; and their type arguments.
+    bool IsMapStruct(int structId) const {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(structId)];
+        return si.templ >= 0 && si.module == "okay.collections" && P.structs[static_cast<std::size_t>(si.templ)].name == "Map";
+    }
     int CollectionKind(const Type* t) const {
         if (!t || t->kind != Type::Kind::Struct || t->isClass) return 0;
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
@@ -14094,6 +14109,26 @@ private:
     }
     // `s.Append($"..")` as a statement, s a string in a plain place: the pieces are appended to s one by one, the code a
     // person writes by hand (no string in between).
+    // `m[k] = v` on an okay.collections Map (design note 215): `m.Set(k, v)`, which adds the key when it is missing
+    // (it panicked: `At` gives a place only for a key that is there), as the script VM does; one statement, the same
+    // lookup. Only a plain `=`: `m[k] += 1` changes a value that must be there, as before.
+    bool MapIndexSet(Stmt& s) {
+        if (s.kind != StmtKind::Assign || s.op != "=" || !s.target || s.target->kind != ExprKind::Index || !fn) return false;
+        Expr& target = *s.target;
+        std::unique_ptr<Expr> probe = CloneExpr(target.kids[0].get());
+        if (CollectionKind(Check(*probe, nullptr)) != 2) return false;
+        std::vector<std::unique_ptr<Expr>> args;
+        args.push_back(std::move(target.kids[1]));
+        args.push_back(std::move(s.expr));
+        auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, s.line, s.col));
+        ToMethodCall(*call, std::move(target.kids[0]), "Set", std::move(args));
+        s.kind = StmtKind::ExprStmt;
+        s.target.reset();
+        s.op.clear();
+        s.expr = std::move(call);
+        Statement(s);
+        return true;
+    }
     bool InterpAppendStmt(Stmt& s) {
         Expr& c = *s.expr;
         if (c.kind != ExprKind::Call || c.kids.size() != 2 || c.tryKind || c.spawn || c.kids[0]->kind != ExprKind::Field ||

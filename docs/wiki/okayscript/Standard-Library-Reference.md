@@ -45,6 +45,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.thread](#okaythread)
 - [okay.async](#okayasync)
 - [okay.process](#okayprocess)
+- [okay.jobs](#okayjobs)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
 - [okay.net.dns](#okaynetdns)
@@ -2908,6 +2909,89 @@ written by a system call
 -9
 ```
 
+## okay.jobs
+
+File: `okayscript/okay/jobs.okay`; `import okay.jobs`. Status: **Implemented**, tested on all three targets
+(`run/jobs_cron`, `run/jobs_queue`). Scheduled tasks and a job queue for long-running programs. Written from the POSIX
+crontab description (five fields; `*`, numbers, ranges, lists; when both day fields are restricted a day matching
+either is due) plus the usual extensions (steps, names, 7 for Sunday, @shorthands); the rest is our own design on
+okay.sync.
+
+**Cron.** Five fields separated by spaces or tabs: minute (0-59), hour (0-23), day of month (1-31), month (1-12 or
+`jan`-`dec`), day of week (0-7 or `sun`-`sat`; 0 and 7 are Sunday). Each field is a comma-separated list of `*`, `v`,
+`a-b`, each with an optional step `/n` (`*/15`, `1-10/3`; `5/20` is 5 to the field's end every 20). Names are in any
+case. The shorthands `@yearly` (`@annually`), `@monthly`, `@weekly`, `@daily` (`@midnight`) and `@hourly` stand for
+their usual five fields. When both day fields are restricted (neither is exactly `*`; `*/2` counts as restricted), a day
+matching either is due; otherwise only the restricted one counts. Times are UTC.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ParseCron` | `function ParseCron(string_view text) -> Cron throws CronError` | parses a cron expression | `CronError` |
+| `Cron.Next` | `function Next(this, long afterSeconds) -> long?` | the first minute strictly after `afterSeconds` (Unix seconds) at which it runs; `None` when there is none in the next 28 years (`0 0 30 2 *`) | |
+| `Cron.Matches` | `function Matches(this, time.DateTime t) -> bool` | whether the minute of `t` is one it runs at | |
+| `CronError` | `public enum CronError { FieldCount(long found), BadValue(CronField), OutOfRange(CronField), BadRange(CronField), BadStep(CronField), BadShorthand }` | what is wrong, with the field | |
+| `CronField`, `FieldName` | `public enum CronField { Minute, Hour, DayOfMonth, Month, DayOfWeek }` | the field, and its name ("day of month") | |
+| `CronErrorText` | `function CronErrorText(CronError e) -> string` | the error in words, field first: `hour: a value outside 0-23` | |
+| `Schedule` | `public struct Schedule` | a Cron schedule or a fixed interval; `NextMs(afterMs) -> long?` | |
+| `OnCron`, `CronSchedule` | `function CronSchedule(string_view expression) -> Schedule throws CronError` | a Cron schedule (times in Unix milliseconds, UTC) | `CronError` |
+| `Every` | `function Every(long ms) -> Schedule` | every `ms` milliseconds after the time the task was last due | panic below 1 |
+| `Scheduler` | `public struct Scheduler`, `constructor()` | named tasks on schedules, run by the caller | |
+| `Add` | `function Add(ref this, string_view name, Schedule when, own () => void run)` | adds a task (a function value that keeps what it uses, `own () => ..`, and handles its own errors); a name already there is replaced | |
+| `RunDue` | `function RunDue(ref this, long nowMs) -> long` | runs each task that is due at `nowMs`, once (a task that was due several times while nobody called runs once); how many ran. A task is first due at its schedule's first time after the first `RunDue` that sees it | |
+| `NextDueMs` | `function NextDueMs(ref this, long nowMs) -> long?` | the earliest time a task is due, to sleep until | |
+| `Runs`, `Remove`, `Length` | `function Runs(this, string_view name) -> long` | how many times a task ran (-1: none of that name); remove a task; how many | |
+| `JobQueue<T>` | `public struct JobQueue<T>`, `constructor(RetryPolicy retry = RetryPolicy())` | jobs carrying a `T` (which must have `Copy()`), safe from any thread | |
+| `RetryPolicy` | `public struct RetryPolicy { maxAttempts = 5, baseDelayMs = 1000, maxDelayMs = 300000 }` | at most `maxAttempts` attempts; the wait after attempt n is `baseDelayMs * 2^(n-1)`, at most `maxDelayMs` (no random spread); `DelayMs(attempts)` | |
+| `Job<T>` | `public struct Job<T> { id, payload, attempts, readyAtMs, lastError }` | one job: its number (from 1), what it carries, attempts made, when it may run next, the last failure's reason | |
+| `Outcome` | `public enum Outcome { Done, Retry(string reason), Fail(string reason) }` | what a handler says: done; failed, try again after the back-off (dead after `maxAttempts`); failed for good (dead now) | |
+| `Submit`, `SubmitAt` | `function Submit(this, own T payload) -> long` | adds a job (that may run at once, or from `readyAtMs`); its id, -1 once closed | |
+| `WorkOn` | `function WorkOn<T>(JobQueue<T> q, (Job<T>) => Outcome handler)` | works the queue on the calling thread until it is closed and empty, or stopped. Several threads: `thread.Each(4, 4, (a, b) => jobs.WorkOn(q, (j) => ..))`, or `spawn` a function given a `sync.Shared<jobs.JobQueue<T>>` (the handler is made on each worker's own thread, so the thread checker sees what it uses) | |
+| `Take`, `Finish` | `function Take(this, long nowMs) -> Job<T>?` | by hand, on a clock you choose: the oldest job ready at `nowMs`; `Finish(job, outcome, nowMs)` reports it | |
+| `Close`, `Stop` | `function Close(this)` | `Close`: no more jobs (Submit gives -1), workers end once nothing waits or runs, retries included; `Stop`: workers end after their current job, waiting jobs stay | |
+| `Waiting`, `Running`, `Completed`, `Retried` | `function Completed(this) -> long` | counts (Retried: attempts put back to wait) | |
+| `DeadLetters` | `function DeadLetters(this) -> List<Job<T>>` | copies of the jobs that kept failing (or said Fail), oldest first | |
+
+```okayscript run
+module jobs_example
+import okay.jobs
+import okay.thread
+import okay.time
+
+function main() {
+    try {
+        var c = try jobs.ParseCron("0 0 29 2 *")
+        time.DateTime t = time.DateTime()
+        time.ParseIso("2026-03-01T00:00:00Z", ref t)
+        print(time.FromUnix(c.Next(t.UnixSeconds()) ?? 0).Iso())
+        var _bad = try jobs.ParseCron("0 24 * * *")
+    } catch (jobs.CronError e) {
+        print(jobs.CronErrorText(e))
+    }
+    var q = jobs.JobQueue<long>(jobs.RetryPolicy { maxAttempts = 3, baseDelayMs = 1, maxDelayMs = 4 })
+    for i in 1..6 {
+        q.Submit(i as long)
+    }
+    q.Close()
+    thread.Each(2, 2, (a, b) => jobs.WorkOn(q, (job) => {
+        if (job.payload == 4) {
+            return jobs.Outcome.Retry(string("four never works"))
+        }
+        return jobs.Outcome.Done
+    }))
+    print(q.Completed())
+    foreach (d in q.DeadLetters()) {
+        print($"job {d.id}: {d.attempts} attempts, {d.lastError.AsStr()}")
+    }
+}
+```
+
+```output
+2028-02-29T00:00:00Z
+hour: a value outside 0-23
+4
+job 4: 3 attempts, four never works
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -2950,6 +3034,8 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 ## Sources
 
+- `okayscript/okay/jobs.okay` (okay.jobs): the POSIX crontab description (XCU "crontab", the five fields and the rule
+  for the two day fields); the job queue and scheduler are our own design.
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
   `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment

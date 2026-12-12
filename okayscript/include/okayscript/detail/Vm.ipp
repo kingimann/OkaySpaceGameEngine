@@ -55,10 +55,10 @@ template <class V> V Arith(Tok op, const V& a, const V& b);
 template <class V>
 V BasicRuntime<V>::AppendSum(bool declared, const V& cur, const V& add, const std::string& name, NameCache* cache, int column) {
     V sum;
-    if (declared) detail::CopyValue(sum, cur);
+    if (declared) sum = cur;   // (not detail::CopyValue: the machine's loop keeps that one inlined)
     else LoadNameAt(name, cache, sum, column, false);
     const bool dynamicAdd = [&] {
-        if constexpr (detail::HasInt<V>::value) return detail::TypedNumbersOn() && dyn::IsDynamic(add);
+        if constexpr (detail::HasInt<V>::value) return detail::TypedNumbersOn() && dyn::HoldsDynamic(add);
         else return false;
     }();
     if (std::string* s = sum.StringPtr(); s && !dynamicAdd) {
@@ -137,7 +137,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
     // A local's declaration: the slot holds v from now on, with no type rule (as `var` always was).
     // A dynamic beside text: okay.dynamic's `+` (`"x" + d` is a dynamic string), not a join of its JSON text (note 241).
     auto DynamicOperand = [&](const V& v) -> bool {
-        if constexpr (detail::HasInt<V>::value) return settle && dyn::IsDynamic(v);
+        if constexpr (detail::HasInt<V>::value) return settle && dyn::HoldsDynamic(v);
         else return false;
     };
     auto declare = [&](int i, V&& v) {

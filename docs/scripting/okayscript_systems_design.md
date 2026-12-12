@@ -14340,14 +14340,19 @@ long form (a slot that does not hold text) is LoadSlot, `+` and StoreSlot as bef
 (BasicRuntime::AppendSum) so the machine's loop is not larger. The piece cannot change the slot before it is added: a
 local a lambda uses is boxed, not a slot, and a piece that assigns the name keeps the long form (AssignsName, Ast.cpp).
 
-**Speed** (best of five runs, the commit before this note's against this branch's last build, `okayscript script`):
-200,000 appends (`text.Append("abcdefgh")`, `text.AppendI64(i)`; 20,000 rounds) 1.007 s before, 0.019 s after;
-`run/dynamic_json_big` 29.7 s before, 0.38 s after (the same output). The other paths: a million class method calls
-1.016 / 1.028 s (medians over nine runs 1.043 / 1.046 s after the long form moved out of the loop), 2 million `long`
-additions 0.634 / 0.648 s (medians 0.648 / 0.647 s), a million list reads 0.358 / 0.354 s, a million Map reads
-0.338 / 0.323 s, 300,000 short appends 0.305 / 0.292 s, 300,000 dynamic reads 0.149 / 0.144 s, 300,000 `"n" + 5`
-0.108 / 0.109 s, a million six-case switches 0.626 / 0.588 s (design note 242's exact compare). The native compiler is
-not changed, so the benchmark check does not move.
+**Speed** (`okayscript script`, the commit before this note's work against this branch's last build; wall clock the
+best of five runs, and instructions counted with valgrind's callgrind on a tenth of each loop, which is steadier):
+200,000 appends (`text.Append("abcdefgh")`, `text.AppendI64(i)`; 20,000 rounds) 1.001 s before, 0.019 s after;
+`run/dynamic_json_big` 35.4 s before, 0.32 s after (the same output). The other paths, wall clock and instructions:
+a million class method calls 1.023 / 1.000 s (1,375.7M / 1,373.9M instructions for 100,000), 2 million `long` additions
+0.618 / 0.616 s (976.0M / 975.0M), a million list reads 0.352 / 0.347 s (522.8M / 522.5M), a million Map reads 0.330 /
+0.330 s (485.1M / 484.9M), 300,000 short appends 0.289 / 0.282 s (398.0M / 386.4M), 300,000 dynamic reads 0.140 /
+0.142 s (210.4M / 209.6M), 300,000 `"n" + 5` 0.107 / 0.107 s (154.1M / 153.8M), a million six-case switches 0.594 /
+0.582 s (831.4M / 805.9M; design note 242's compare). No path counts more instructions than before. Two things had
+made them count more and were changed: GCC at the build's -O1 stopped inlining detail::CopyValue into the machine's
+loop once AppendSlot's long form called it too, and dyn::IsDynamic into `x[i]` once two more places called it; the long
+form copies plainly, lives in its own function (BasicRuntime::AppendSum), and the new places call an out-of-line
+dyn::HoldsDynamic. The native compiler is not changed, so the benchmark check does not move.
 
 **Tests.** `both/agree/text_append_in_place`, `dynamic_list_items`, `dynamic_text_plus`, `generic_literals_from_context`,
 `type_args_two_words`, `event_typed_lambdas`; `both/refuse/dynamic_foreach_change`, `dynamic_foreach_assign`,
@@ -14397,7 +14402,7 @@ without a `.flags` file) was run unchanged under `okayscript script` and its out
 - `switch` compared a case with the subject as 32-bit floats (Vm.ipp SwitchCase): `-9223372036854775807` took the case
   of `-9223372036854775808` (`run/switch_search`, `switch_table`). In the typed number model two whole numbers compare
   by their bits and anything else as `==` does (ValuesEqual); the engine's rules keep their compare. A million six-case
-  switches: 0.626 s before, 0.588 s after.
+  switches: 0.594 s before, 0.582 s after (831.4M and 805.9M instructions for 100,000).
 - Two UTF-8 decoders gave two answers for a broken sequence: `foreach` and `text.Chars` read U+FFFD over its longest
   valid start, as natively; `text.CharCount`, `s.CharCount()` and the older character lists gave one U+FFFD per byte
   (`run/text_chars`: 3, not 1). Utf8Decode now reads with ReadUtf8Char; the second decoder is gone.

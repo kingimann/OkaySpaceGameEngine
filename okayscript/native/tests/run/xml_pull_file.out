@@ -1,0 +1,4 @@
+file over 20 MB: true (24472544 bytes)
+elements 500004, nodes 250000, tags 250000, deepest 3
+ids sum to 31250125000; last tag value: Shop 250000 & Co
+buffer at most 128 KiB: true

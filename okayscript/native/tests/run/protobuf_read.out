@@ -1,0 +1,68 @@
+150:
+field 1 varint 150
+
+testing:
+field 2 len 7 bytes 74657374696e67
+
+embedded:
+field 3 len 3 bytes 089601
+
+packed:
+field 6 len 6 bytes 038e029ea705
+
+largest field:
+field 536870911 varint 1
+
+empty message:
+
+1 = 150
+2 = testing
+3. 1 = 150 at 14
+at end: true
+[3, 270, 86942, 3, 270, 86942]
+[3, 270, 86942, 3, 270, 86942]
+field 1 wire 3 at 0
+field 2 wire 0 at 7
+field 3 wire 5 at 9
+field 4 wire 1 at 14
+field 536870911 wire 0 at 23
+-5
+-5
+-2.5
+0.5
+-7
+-8
+true
+-3
+[1, 2, 3]
+[4, 5]
+5000000000
+705032704
+truncated varint: byte 1: the bytes end inside a varint
+truncated tag: byte 0: the bytes end inside a varint
+11-byte varint: byte 1: a varint is longer than 10 bytes or bigger than 64 bits
+varint over 64 bits: byte 1: a varint is longer than 10 bytes or bigger than 64 bits
+10-byte max is fine:
+field 1 varint 18446744073709551615
+
+length past end: byte 1: a length is more than the bytes left
+length varint past end: byte 1: the bytes end inside a varint
+wire type 6: byte 0: unknown wire type (6 or 7)
+wire type 7: byte 0: unknown wire type (6 or 7)
+field 0: byte 0: field number 0 or above 2^29 - 1
+field 2^29: byte 0: field number 0 or above 2^29 - 1
+fixed32 cut: byte 1: the bytes end inside a fixed-size value
+fixed64 cut: byte 1: the bytes end inside a fixed-size value
+end group alone: byte 0: an end group that matches no start group
+end group other field: byte 3: an end group that matches no start group
+group never ends: byte 3: the bytes end inside a varint
+group with a bad inside: byte 1: unknown wire type (6 or 7)
+group with a long LEN: byte 2: a length is more than the bytes left
+group with a cut fixed: byte 2: the bytes end inside a fixed-size value
+groups 65 deep: byte 64: groups nested more than 64 deep
+double from a varint: byte 0: the value's wire type does not hold the type asked for
+bytes from a varint: byte 0: the value's wire type does not hold the type asked for
+packed fixed32 of 3 bytes: byte 0: a packed field's length is not a multiple of its values' size
+inside a sub-message: byte 3: the bytes end inside a varint
+records read back: 2000 of 2000 bytes: 37772
+differences: 0

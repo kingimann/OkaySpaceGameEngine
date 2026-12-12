@@ -1,0 +1,23 @@
+module os_signals_windows
+import okay.os
+
+// okay.os signal watching on Windows (2026-12-12): not supported yet (console events need a SetConsoleCtrlHandler
+// callback the language cannot give kernel32), so WatchSignals and SendSignal give IoError.NotSupported; the signal
+// names and numbers are the same as on Linux. Linux's behaviour is run/os_signals.
+function main() {
+    try {
+        var w = try os.WatchSignals([os.Signal.Interrupt, os.Signal.Terminate])
+        print(w.Handle())
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))                                 // not supported on this system
+    }
+    try {
+        try os.SendSignal(os.ProcessId(), os.Signal.Terminate)
+        print("sent")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))                                 // not supported on this system
+    }
+    print(os.ProcessId() > 0)                                  // true
+    print(os.SignalName(os.Signal.Interrupt))                  // SIGINT
+    print(os.SignalNumber(os.Signal.Terminate))                // 15
+}

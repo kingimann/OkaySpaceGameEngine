@@ -47,5 +47,9 @@ int FormatCommand(int argc, char** argv);
 // skipped). Shared by `fmt`, `test` and `doc`.
 std::vector<std::string> OkayFilesOf(const std::vector<std::string>& inputs);
 
+// The text without the spaces and tabs around it (and without a '\r' at its end). Shared by `doc` and the project
+// files (Project.cpp).
+std::string Trimmed(const std::string& s);
+
 }  // namespace native
 }  // namespace okayscript

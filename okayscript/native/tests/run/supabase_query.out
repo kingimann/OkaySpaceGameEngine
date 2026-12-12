@@ -1,0 +1,53 @@
+-- operators
+/rest/v1/people?age=lt.13
+/rest/v1/people?age=gte.18&student=is.true
+/rest/v1/t?a=eq.1&b=neq.2&c=gt.3&d=lte.4
+/rest/v1/people?last_name=like.O*&first_name=ilike.*ann*
+/rest/v1/t?deleted_at=is.null&x=not.is.null
+/rest/v1/t?id=in.(1,2,3)
+/rest/v1/t?a=not.eq.2
+/rest/v1/t?tags=cs.%7Bexample,new%7D
+/rest/v1/t?values=cd.%7B1,2,3%7D
+/rest/v1/t?my_tsv=fts(french).amusant&period=ov.%5B2017-01-01,2017-06-30%5D
+-- logic
+/rest/v1/people?or=(age.lt.18,age.gt.21)
+/rest/v1/people?grade=gte.90&student=is.true&or=(age.eq.14,not.and(age.gte.11,age.lte.17))
+/rest/v1/t?not.and=(a.gte.0,a.lte.100)
+/rest/v1/t?and=(id.in.(1,%22x,y%22),or(n.is.null,s.like.%22*a%20b*%22,s.ilike.O*,s.eq.%22O*%22))
+/rest/v1/t?not.or=(name.eq.%22Hebdon,%20John%22)
+-- select, order, pages
+/rest/v1/people?select=first_name,age
+/rest/v1/people?select=fullName:full_name,birthDate:birth_date
+/rest/v1/films?select=title,directors(id,last_name),actors!inner(*)
+/rest/v1/people?select=id,json_data-%3E%3Eblood_type&json_data-%3E%3Eblood_type=eq.A-
+/rest/v1/people?order=age.desc,height.asc
+/rest/v1/people?order=age.asc.nullsfirst,age.desc.nullslast
+/rest/v1/people?limit=15&offset=30
+/rest/v1/employees?on_conflict=name&columns=source,figure
+/rest/v1/people?select=*&id=eq.7&order=id.asc&limit=1&offset=0
+/rest/v1/Order%20Items?Unit%20Price=lt.200
+range 0-19 | 10- | |
+empty query: /rest/v1/t
+-- encoding
+/rest/v1/employees?name=in.(%22Hebdon,John%22,%22Williams,Mary%22)
+/rest/v1/marks?name=in.(%22Quote:%5C%22%22,%22Backslash:%5C%5C%22)
+/rest/v1/t?v=in.(%22%22,%22null%22,%22NULL%22,%22a%20b%22,%22(x)%22,%221.5%22,plain,%22*%22)
+/rest/v1/t?name=eq.a%20b%26c%3Dd%2Be%23f%25g%3Fh%2Fi
+/rest/v1/t?q=eq.it%27s%20%22x%22%20%7By%7D%20%3Cz%3E%20%5Bw%5D%20a,b.c:d(e)*!~
+/rest/v1/t?city=eq.Z%C3%BCrich&emoji=eq.%F0%9F%98%80
+/rest/v1/t?tags=cs.%7B%22a,b%22,%22c%7Dd%22,%22e%5C%5Cf%22,%22Hello%20world%22%7D
+/rest/v1/%D9%85%D9%88%D8%A7%D8%B1%D8%AF?x=eq.1
+"a	b"
+%C3%A9%20%00%0D%0A
+-- Content-Range
+3573458 -1 0 -1 -1 -1
+-- client URLs
+http://127.0.0.1:54321 -> http://127.0.0.1:54321
+http://localhost:8000/ -> http://localhost:8000
+http://example.com/sb// -> http://example.com/sb
+https://abcdefgh.supabase.co -> https needs TLS, which okay.http does not have yet (only http:// URLs work for now)
+HTTPS://abcdefgh.supabase.co -> https needs TLS, which okay.http does not have yet (only http:// URLs work for now)
+ftp://example.com -> bad URL: only http URLs
+http://example.com/?x=1 -> bad URL: the base URL has a query or fragment
+http://user@example.com -> bad URL: user information is not allowed in an http URL
+127.0.0.1:54321 -> bad URL: no scheme (http://...)

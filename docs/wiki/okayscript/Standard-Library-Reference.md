@@ -48,6 +48,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.process](#okayprocess)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
+- [okay.supabase](#okaysupabase)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.os.layer (internal)](#okayoslayer-internal)
@@ -2867,6 +2868,86 @@ the token has expired (exp)
 malformed token: two parts (a token has three: header.payload.signature)
 ```
 
+## okay.supabase
+
+File: `okayscript/okay/supabase.okay`; `import okay.supabase`. **Implemented** on linux-x64 (query building also run
+on linux-arm64 and through the Windows stand-ins); tests `run/supabase_query` and `run/supabase_client`. **Not usable
+with a hosted Supabase project yet**: those are https only, and okay.http has no TLS, so `NewClient` refuses an
+`https://` URL with `NoTls`. It works with any `http://` URL (a local Supabase, or a proxy in front of one). The
+client was tested against a stand-in server written for the test, not against real PostgREST or Supabase Auth.
+
+A client for Supabase's REST API (PostgREST, under `/rest/v1`) and its Auth API (GoTrue, under `/auth/v1`) over
+okay.http, written from the PostgREST and Supabase Auth API documentation. Every request carries `apikey: <key>` and
+`Authorization: Bearer <the user's access token, or the key when there is none>`, on a new connection.
+
+**Queries.** `From(table)` and chained calls build the path: filters `column=operator.value` in the order they are
+added (`Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `Like`, `ILike` (`*` stands for `%`), `Is`, `In`, `Contains` (`cs`),
+`ContainedBy` (`cd`), `Not`, and any other operator through `Filter`), logic trees (`Or`, `And`, `NotOr`, `NotAnd`
+of conditions made by `Condition`, `ConditionIn`, `AllOf`, `AnyOf`, `Negate`), `Select`, `Order`, `Limit`,
+`Offset`, `OnConflict`, `Columns`, the `Range` header and `CountExact` (`Prefer: count=exact`). The path is
+`/rest/v1/table?select=...&filters...&order=...&limit=...&offset=...&on_conflict=...&columns=...`.
+
+**Encoding.** Inside an `in` list, a `cs`/`cd` array and a condition, a value holding `, . : ( ) * { }`, a double
+quote, a backslash or white space, or empty, or the word `null`, goes in double quotes, with `"` and `\` after a
+backslash (PostgREST's reserved characters; in `like` and `ilike` conditions a `*` is the wildcard and is not
+quoted, and an `is` value is never quoted). A plain filter's value is not quoted. Then names and values are
+percent-encoded byte by byte (RFC 3986), all but letters, digits, `- . _ ~` and the syntax characters `( ) , : * !`:
+`"` is `%22`, a space `%20`, `{` `%7B`, `é` `%C3%A9`.
+
+**Replies.** REST calls give a `Result`: the status, the body (JSON text), `count` (the total of `Content-Range`, -1
+when there is none) and, for a status of 400 or more, `code` and `message` from the error body. An error status is not
+thrown: `Check()` throws it as `Api`. Auth calls throw `Api(status, code, message)` for an error status, and parse the
+session JSON (`access_token`, `token_type`, `expires_in`, `expires_at`, `refresh_token`, `user`). The access token is a
+JWT ([okay.jwt](#okayjwt) reads it; its signature needs okay.crypto).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `NewClient` | `function NewClient(string_view url, string_view apiKey) -> Client throws SupabaseError` | `http://host[:port][/path]` (a `/` at the end dropped); `NoTls` for `https://`, `BadUrl` otherwise |
+| `Client` | `struct Client { string url; string apiKey; string accessToken; long timeout }` | `accessToken` `""`: the key is the bearer; `timeout` in milliseconds per wait (10000) |
+| `.Get`, `.Delete` | `.Get(Query q) -> Result`, `.Delete(Query q, bool returnRows = false) -> Result` (both `throws SupabaseError`) | GET the rows; DELETE the rows the filters select |
+| `.Insert`, `.Upsert`, `.Update` | `.Insert(Query q, string_view rows, bool returnRows = true) -> Result`, same for `Upsert` and `Update` | POST (`Prefer: return=representation` with `returnRows`); POST with `resolution=merge-duplicates`; PATCH |
+| `.Rpc` | `.Rpc(string_view name, string_view args) -> Result` | POST `/rest/v1/rpc/name` with the JSON arguments |
+| `.SignUp` | `.SignUp(string_view email, string_view password) -> Session` | POST `/auth/v1/signup`; without a session (email to confirm) `accessToken` is `""` and `user` is the new user |
+| `.SignInWithPassword` | `.SignInWithPassword(string_view email, string_view password) -> Session` | POST `/auth/v1/token?grant_type=password` |
+| `.Refresh` | `.Refresh(string_view refreshToken) -> Session` | POST `/auth/v1/token?grant_type=refresh_token` |
+| `.GetUser` | `.GetUser(string_view token = "") -> User` | GET `/auth/v1/user` with that token (`""`: the client's) |
+| `.SignOut`, `.Recover` | `.SignOut(string_view token = "")`, `.Recover(string_view email)` | POST `/auth/v1/logout`; POST `/auth/v1/recover` |
+| `From` | `function From(string_view table) -> Query` | a query on a table or view |
+| `Query` | `.Select(cols)`, `.Eq/.Neq/.Gt/.Gte/.Lt/.Lte/.Like/.ILike/.Is(col, value)`, `.In/.Contains/.ContainedBy(col, string_view[] values)`, `.Filter/.Not(col, op, value)`, `.Or/.And/.NotOr/.NotAnd(string_view[] conditions)`, `.Order(col, bool descending = false, int nulls = NULLS_DEFAULT)`, `.Limit(n)`, `.Offset(n)`, `.Range(from, to)`, `.CountExact()`, `.OnConflict(cols)`, `.Columns(cols)` | each gives the query back; `NULLS_FIRST`, `NULLS_LAST`; `Range(10, -1)` is `10-` |
+| | `.Path() -> string`, `.QueryText() -> string`, `.RangeText() -> string` | the request path, its query string, the `Range` value |
+| `Condition`, `ConditionIn` | `function Condition(string_view column, string_view op, string_view value) -> string`, `ConditionIn(column, string_view[] values)` | `age.lt.18`, `id.in.(1,2)` |
+| `AllOf`, `AnyOf`, `Negate` | `function AllOf(string_view[] conditions) -> string` | `and(...)`, `or(...)`, `not.` before a condition |
+| `Quote`, `Encode`, `AppendEncoded` | `function Quote(string_view v, bool wildcard = false) -> string`, `Encode(string_view text) -> string` | the quoting and the percent-encoding above |
+| `TotalOf` | `function TotalOf(string_view contentRange) -> long` | `"0-24/3573458"` gives 3573458; `*` or bad text -1 |
+| `Result` | `struct Result { int status; string body; long count; string code; string message }`, `.Ok()`, `.Check()`, `.Json() -> dynamic` | `Json` throws `BadReply` for a body that is not JSON |
+| `Session`, `User` | `struct Session { accessToken; refreshToken; tokenType; expiresIn; expiresAt; User user }`, `struct User { id; email; phone; role; dynamic raw }` | `ParseSession(string_view body, bool needToken = true) -> Session` reads one |
+| `SupabaseError` | `enum SupabaseError { NoTls, BadUrl(string why), Http(http.HttpError e), Api(int status, string code, string message), BadReply(string why) }` | what went wrong |
+| `Describe` | `function Describe(SupabaseError e) -> string` | `"400 invalid_grant: Invalid login credentials"` |
+
+```okayscript run
+import okay.supabase
+
+function main() {
+    supabase.Query q = supabase.From("people").Select("id,name").Gte("age", "18")
+        .In("name", ["Hebdon,John", "Ada"]).Order("age", true, supabase.NULLS_LAST).Limit(10)
+    print(q.Path().AsStr())
+    string young = supabase.Condition("age", "lt", "18")
+    string old = supabase.Condition("age", "gt", "65")
+    print(supabase.From("people").Or([young.AsStr(), old.AsStr()]).Path().AsStr())
+    try {
+        supabase.Client _c = try supabase.NewClient("https://example.supabase.co", "key")
+    } catch (supabase.SupabaseError e) {
+        print(supabase.Describe(e).AsStr())
+    }
+}
+```
+
+```output
+/rest/v1/people?select=id,name&age=gte.18&name=in.(%22Hebdon,John%22,Ada)&order=age.desc.nullslast&limit=10
+/rest/v1/people?or=(age.lt.18,age.gt.65)
+https needs TLS, which okay.http does not have yet (only http:// URLs work for now)
+```
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -2923,3 +3004,6 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).
 - `okayscript/okay/jwt.okay`: written from RFC 7519 (JWT), RFC 7515 (JWS, sections 2, 4.1, 5 and 7.1, appendix A.1)
   and RFC 4648 section 5; tests `run/jwt_rfc`, `run/jwt_checks`.
+- `okayscript/okay/supabase.okay`: written from the PostgREST API documentation ("Tables and Views", "Pagination and
+  Count", "Preferences", "URL Grammar"), the Supabase Auth (GoTrue) API documentation and RFC 3986; tests
+  `run/supabase_query`, `run/supabase_client`.

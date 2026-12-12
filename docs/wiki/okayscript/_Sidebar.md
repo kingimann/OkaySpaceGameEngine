@@ -23,6 +23,7 @@
 
 **The compiler**
 - [Compiler Commands and Options](Compiler-Commands-and-Options)
+- [Projects and Packages](Projects-and-Packages)
 - [Compiler Architecture](Compiler-Architecture)
 - [Platform Compatibility](Platform-Compatibility)
 - [Performance and Benchmarks](Performance-and-Benchmarks)

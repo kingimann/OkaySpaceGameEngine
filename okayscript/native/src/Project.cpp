@@ -956,8 +956,8 @@ const TemplateInfo kTemplates[] = {
     {"embedded", "code for a device with no operating system (--freestanding), its logic tested on this machine"},
 };
 const TemplateInfo kWaiting[] = {
-    {"webapp", "an HTTP server library and a development server (claude/okayscript-web)"},
-    {"desktop", "a desktop UI library for OkayScript programs (claude/okayscript-capabilities)"},
+    {"webapp", "an HTTP server library and a development server"},
+    {"desktop", "a desktop UI library for OkayScript programs"},
     {"mobile", "Android and iOS packaging of OkayScript programs"},
     {"game", "2D/3D rendering, audio and input for standalone OkayScript programs (games in OkayEngine are made in the editor)"},
     {"system", "boot code and linker scripts for kernels; device code works today with `embedded`"},

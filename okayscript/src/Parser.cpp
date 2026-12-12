@@ -4290,6 +4290,32 @@ private:
         }
         return e;
     }
+    // `s[a..b]`, `s[a..]`, `s[..b]` on text (design note 223): bytes a..b, which stop the program off a character's start
+    // or outside the text, as natively; m_pos is at the `..`. A slice of an array or a List is programs only.
+    ExprPtr TextSliceOf(ExprPtr of, ExprPtr from, const Token& at) {
+        m_pos += 2;
+        ExprPtr to;
+        if (!Check(Tok::RBracket)) to = ParseExpression();
+        Expect(Tok::RBracket, "']'");
+        auto* lo = dynamic_cast<const NumberExpr*>(from.get());
+        auto* hi = dynamic_cast<const NumberExpr*>(to.get());
+        if (lo && hi && lo->v > hi->v)   // natively a constant range is checked when it compiles
+            throw ScriptError("error OS2023: the range " + std::to_string((long long)lo->v) + ".." +
+                              std::to_string((long long)hi->v) + " runs backwards", at.line, at.column);
+        const KnownTy k = KnownType(of.get());
+        const auto* var = dynamic_cast<const VarExpr*>(of.get());
+        const bool items = var && !var->dotted && ItemsOfVar(var->n).first != KAny;
+        if (k.kind != KString && (k.kind != 0 || !k.cls.empty() || !k.opt.empty() || items))
+            throw ScriptError("a slice `x[a..b]` of an array or a List is not in the script VM yet (programs only); a slice "
+                              "of text is", at.line, at.column);
+        auto call = std::make_unique<CallExpr>("__text_slice");
+        call->line = at.line;
+        call->args.push_back(std::move(of));
+        call->args.push_back(std::move(from));
+        if (to) call->args.push_back(std::move(to));
+        call->argNames.assign(call->args.size(), std::string());
+        return call;
+    }
     ExprPtr ParsePostfix() {
         ExprPtr e = ParsePrimary();
         // After `?.`, the rest of this chain is skipped when a step is null.
@@ -4310,7 +4336,22 @@ private:
                 if (call->args.empty()) throw ScriptError("parse error: `with { }` needs at least one field to change", w.line, w.column);
                 e = std::move(call);
             } else if (Match(Tok::LBracket)) {
-                ExprPtr idx = ParseExpression();
+                const Token at = Prev();
+                if (m_scoped && IsRangeAhead()) {   // `s[..b]`
+                    e = TextSliceOf(std::move(e), std::make_unique<NumberExpr>(0.0), at);
+                    continue;
+                }
+                ExprPtr idx;
+                {
+                    const bool saved = m_rangeHead;
+                    m_rangeHead = m_scoped;   // `s[a..b]`: the `..` after a is the slice's
+                    idx = ParseExpression();
+                    m_rangeHead = saved;
+                }
+                if (m_scoped && IsRangeAhead()) {
+                    e = TextSliceOf(std::move(e), std::move(idx), at);
+                    continue;
+                }
                 Expect(Tok::RBracket, "']'");
                 e = std::make_unique<IndexExpr>(std::move(e), std::move(idx), safe);
             } else if (Check(Tok::LParen) && Peek().line == Prev().line) {

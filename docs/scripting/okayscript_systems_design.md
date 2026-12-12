@@ -13756,3 +13756,25 @@ overlong UTF-8, surrogates), and `foreach` over text.
 **Written from, and IP.** Our own okay/text.okay and okay/core.okay, the C standard's strtod, strtof and strtol, and
 Unicode's Table 3-7 (the well-formed UTF-8 byte sequences; a specification, not code). **Possible IP conflicts:** none
 found.
+
+## 223. Character-boundary slicing: `s[a..b]` of text in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-28 (work order step 9). Natively `s[a..b]`, `s[a..]` and `s[..b]` of a `string_view` are
+bytes a..b, and the program stops when the range is outside the text ("slice range out of bounds (range a..b, length
+n)") or starts or ends inside a character ("string slice not on a character boundary ..."). A script refused every
+slice ("a range is written only after `in` in a loop").
+
+**What changed.** In the typed number model the reader takes `x[a..b]`, `x[a..]` and `x[..b]` as `__text_slice(x, a,
+b)`; `detail::TextSlice` (Text.hpp) makes the two native checks, and is now also what `s.Slice`, `s.ByteRange` and
+`text.ByteRange` use (ByteRange without the character check, as natively), so the three copies of the range check are
+one. A constant range that runs backwards (`s[4..2]`) is OS2023 before the script runs, as natively.
+
+**Not done.** Slices of arrays and Lists: natively a view that shares the items, which the VM's values cannot be yet;
+the script VM refuses them with their line (`both/vm_refuses/array_range_slice`). A slice of a `string` (natively
+OS2012: take `s.AsStr()[a..b]`) is not refused, because the reader does not tell `string` from `string_view` yet.
+
+**Tests.** `both/agree/text_slices`; `both/panic/text_range_boundary`, `text_range_past`;
+`both/refuse/text_range_backwards`; `both/vm_refuses/array_range_slice`.
+
+**Written from, and IP.** Our own native slice rules (okay/core.okay, the checker). **Possible IP conflicts:** none
+found.

@@ -313,6 +313,17 @@ inline std::size_t ReadUtf8Char(const std::string& s, std::size_t i, std::uint32
     cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
     return 4;
 }
+/// Bytes from..to of the text, as natively: a range outside it stops the program ("slice range out of bounds"), and
+/// with `boundary` (a slice `s[a..b]`, `s.Slice(a, b)`; not ByteRange) one that starts or ends inside a character does
+/// too (design notes 221, 223).
+inline std::string TextSlice(const std::string& str, long long from, long long to, bool boundary) {
+    const std::string range = "(range " + std::to_string(from) + ".." + std::to_string(to) + ", length " +
+                              std::to_string(str.size()) + ")";
+    if (from < 0 || to < from || to > (long long)str.size()) throw PanicError("slice range out of bounds " + range, 0);
+    auto inside = [&](long long at) { return at < (long long)str.size() && ((unsigned char)str[(std::size_t)at] & 0xC0) == 0x80; };
+    if (boundary && (inside(from) || inside(to))) throw PanicError("string slice not on a character boundary " + range, 0);
+    return str.substr((std::size_t)from, (std::size_t)(to - from));
+}
 /// Whether the text is UTF-8: every character reads whole (a U+FFFD only where it is written, EF BF BD).
 inline bool ValidUtf8Text(const std::string& s) {
     std::uint32_t cp = 0;

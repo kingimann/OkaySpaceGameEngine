@@ -379,12 +379,7 @@ void InstallText(Interpreter& in) {
     }
     // The UTF-8 functions (as the text methods; design note 222): ByteRange, IsValidUtf8, Chars, AppendUtf16
     m.Fn("ByteRange", [](Args& a) {
-        const std::string s = a.String(0);
-        const std::int64_t from = IntArg(a, 1), to = IntArg(a, 2);
-        if (from < 0 || to < from || to > (std::int64_t)s.size())
-            throw PanicError("slice range out of bounds (range " + std::to_string(from) + ".." + std::to_string(to) +
-                             ", length " + std::to_string(s.size()) + ")", 0);
-        return V{s.substr((std::size_t)from, (std::size_t)(to - from))};
+        return V{detail::TextSlice(a.String(0), (long long)IntArg(a, 1), (long long)IntArg(a, 2), false)};
     }, Arity::Exactly(3));
     m.Fn("IsValidUtf8", [](Args& a) { return V{detail::ValidUtf8Text(a.String(0))}; }, Arity::Exactly(1));
     m.Fn("Chars", [](Args& a) {

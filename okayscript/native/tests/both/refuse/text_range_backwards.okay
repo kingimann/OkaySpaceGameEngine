@@ -1,0 +1,3 @@
+// A constant range that runs backwards is refused before running (OS2023, design note 223).
+string_view s = "hello"
+print(s[4..2])

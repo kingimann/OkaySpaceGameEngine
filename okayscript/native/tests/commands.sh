@@ -62,8 +62,7 @@ expect "script passes the arguments" 0 "[x, y]" "$OK" script args.okay x y
 expect "script passes the limits" 1 "loop.okay:2:16: the script ran out of its instruction budget and was stopped (an endless loop?)" \
   "$OK" script --max-instructions 1000 loop.okay
 expect "run a module file with main" 0 "1" "$OK" run mod.okay
-expect "script refuses a module file" 2 "mod.okay:1:1: this is a module file (\`module m\`): the script runner can't run it; compile it with \`okayscript run <file>\` or \`okayscript build <file>\`" \
-  "$OK" script mod.okay
+expect "script runs a module file with main, as run does (design note 242)" 0 "1" "$OK" script mod.okay
 # Design note 117: every mistake of a run with a "did you mean"; warnings do not change the exit code (check, build and
 # run), --warnings-as-errors makes them stop the build, --no-warnings prints none.
 printf 'function Add(int count) -> int {\n    return coutn + 1\n}\nbool b = 5\nprint(Add(1))\n' > "$W/two.okay"

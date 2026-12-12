@@ -1,0 +1,6 @@
+// An item of a walked dynamic set inside the loop: OS2006 (design note 241).
+dynamic d = DynamicMap()
+d["a"] = 1
+foreach (v in d) {
+    d["b"] = 2
+}

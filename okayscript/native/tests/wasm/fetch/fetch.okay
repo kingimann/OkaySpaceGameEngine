@@ -1,0 +1,41 @@
+module fetch_wasm
+import okay.http
+import okay.https
+
+// okay.http and okay.https on wasm32 in a browser (docs/design/okayscript_wasm.md 7b), run by run_fetch.js: a page has
+// no sockets, so Send goes through the page's fetch while main waits. The page's own server (the test answers it):
+// a GET, a POST whose method, field and body come back, a 404, an https address on another origin (CORS), and a
+// port nothing listens on.
+
+function Show(string_view what, string_view url) {
+    try {
+        http.Response r = try Fetch(url)
+        print($"{what}: {r.status} {r.body.AsStr()}")
+    } catch (http.HttpError e) {
+        print($"{what}: {http.ErrorText(e).AsStr()}")
+    }
+}
+
+function Fetch(string_view url) -> http.Response throws http.HttpError {
+    if (url.StartsWith("https:")) {
+        return try https.Get(url, 5000)
+    }
+    return try http.Get(url, 5000)
+}
+
+function main() {
+    Show("get", "http://localhost:47913/api/hello")
+    try {
+        http.Request q = http.NewRequest("POST", "/")
+        q.headers.Add("X-Okay", "seven")
+        q.headers.Add("Content-Type", "text/plain")
+        q.body = string("payload é")
+        http.Response r = try http.Send("http://localhost:47913/api/echo", q, 5000)
+        print($"post: {r.status} {r.body.AsStr()} (x-echo {r.headers.Get("X-Echo") ?? "none"})")
+    } catch (http.HttpError e) {
+        print($"post: {http.ErrorText(e).AsStr()}")
+    }
+    Show("missing", "http://localhost:47913/api/missing")
+    Show("https", "https://okay.test/data")
+    Show("closed port", "http://127.0.0.1:9/nothing")
+}

@@ -1,0 +1,28 @@
+// The program the device runs: no operating system under it. Start() is its entry (okayscript.toml, build.entry);
+// it writes the light's level to a device register for ever. kLightRegister is an example address: put your board's.
+module firmware
+import blink
+
+const unsigned long kLightRegister = 0x9000000
+
+long panics = 0
+
+function OnPanic(PanicInfo info) {
+    panics += 1
+    unsafe {
+        ptr<long> register = kLightRegister as ptr<long>
+        register[1] = info.line
+    }
+}
+
+function Start() {
+    SetPanicHandler(OnPanic)
+    long step = 0
+    while (true) {
+        unsafe {
+            ptr<long> register = kLightRegister as ptr<long>
+            register[0] = blink.Level(step)
+        }
+        step += 1
+    }
+}

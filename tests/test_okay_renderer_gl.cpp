@@ -5973,6 +5973,19 @@ int main() {
             }
             CHECK(n > 20 && eT < eN * 0.8);
         }
+        // A box moving right by 1.5 pixels a frame: after it moved on, the floor it left must be the background again.
+        sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        std::vector<std::uint8_t> moving, still;
+        int ghosts = 0, worst = 0;
+        for (int f = 0; f < 20; ++f) {
+            q->transform->localPosition = Vec3{-1.2f + 0.06f * (float)f, 0, 0};
+            moving = frame(W);
+        }
+        sc->Screen().antiAliasing = AntiAliasing::Off;
+        still = frame(W);   // the box where it ended, no AA
+        ghosts = TrailPixels(moving, still, W, &worst);
+        std::printf("  moving box: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
+        CHECK(ghosts == 0);
         {   // A thin bright line (about a pixel thick, tilted so it crosses every sub-pixel row) on a still frame: after
             // TAA settles it keeps its place and its brightness against the 16-sample reference. Each column's brightest
             // pixel and its brightness-weighted row are compared. Undoing the jitter with the wrong sign (or in the wrong
@@ -9979,19 +9992,6 @@ int main() {
             CHECK(flickTaa < flickNone * 1.15);
             sc->Screen().antiAliasing = AntiAliasing::Temporal;
         }
-        // A box moving right by 1.5 pixels a frame: after it moved on, the floor it left must be the background again.
-        sc->Screen().antiAliasing = AntiAliasing::Temporal;
-        std::vector<std::uint8_t> moving, still;
-        int ghosts = 0, worst = 0;
-        for (int f = 0; f < 20; ++f) {
-            q->transform->localPosition = Vec3{-1.2f + 0.06f * (float)f, 0, 0};
-            moving = frame(W);
-        }
-        sc->Screen().antiAliasing = AntiAliasing::Off;
-        still = frame(W);   // the box where it ended, no AA
-        ghosts = TrailPixels(moving, still, W, &worst);
-        std::printf("  moving box: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
-        CHECK(ghosts == 0);
         sc->Screen() = keep;
     }
 

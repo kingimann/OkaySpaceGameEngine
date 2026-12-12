@@ -4,9 +4,11 @@
 //   OS3001 a local variable that is never used          OS3002 a parameter that is never used
 //   OS3003 an import that is never used                 OS3004 code that is never reached
 //   OS3005 a value assigned and never read              OS3006 a comparison that is always true or always false
-// OS3001 to OS3005 are found here, on the syntax tree as the parser made it (before the checker changes it); the
-// checker then drops the variables whose type has cleanup (a lock's guard, a file: holding one is its use) and adds
-// OS3006, which needs the types (Check.cpp). A name that starts with `_` is never reported, and a comment
+//   OS3007 a local or parameter that hides a function, a type or `print` (step 13)
+//   OS3008 a dropped result of a call that changes nothing (step 13)
+// OS3001 to OS3005 and OS3007 are found here, on the syntax tree as the parser made it (before the checker changes
+// it); the checker then drops the variables whose type has cleanup (a lock's guard, a file: holding one is its use)
+// and adds OS3006 and OS3008, which need the types (Check.cpp). A name that starts with `_` is never reported, and a comment
 // `// allow(OS3002)` on the line silences that code there (`allow(OS3001, OS3005)` for several).
 // Our own code, written from the rules above; no code from any other compiler or lint tool.
 #include "Diag.hpp"
@@ -27,7 +29,7 @@ struct WarnVar {
 };
 
 struct WarnList {
-    std::vector<Diagnostic> ready;  // OS3002, OS3003, OS3004
+    std::vector<Diagnostic> ready;  // OS3002, OS3003, OS3004, OS3007
     std::vector<WarnVar> vars;      // OS3001, OS3005
 };
 

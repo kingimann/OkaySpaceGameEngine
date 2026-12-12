@@ -93,6 +93,15 @@ rm -f "$W/strict"
 expect "build --warnings-as-errors writes nothing" 2 "$warning
 okayscript: 1 warning, and --warnings-as-errors makes a warning stop the build" "$OK" build --warnings-as-errors warn.okay -o strict
 if [[ ! -e "$W/strict" ]]; then pass=$((pass + 1)); else echo "FAIL commands: --warnings-as-errors wrote an executable"; fail=$((fail + 1)); fi
+# Step 13: --report json, one JSON object per mistake and warning (for editors and tools); any other format is refused
+expect "check --report json" 2 '{"file":"two.okay","line":2,"column":12,"severity":"error","code":"OS2001","message":"unknown name `coutn`","note":"did you mean `count`?","replace":"coutn","with":"count"}
+{"file":"two.okay","line":4,"column":10,"severity":"error","code":"OS2002","message":"expected bool, found int"}
+{"file":"two.okay","line":1,"column":18,"severity":"warning","code":"OS3002","message":"the parameter `count` is never used (name it `_count` if that is meant)"}' "$OK" check --report json two.okay
+expect "check --report json --warnings-as-errors" 2 '{"file":"warn.okay","line":1,"column":5,"severity":"warning","code":"OS3001","message":"the variable `spare` is never used (remove it, or name it `_spare`)"}' \
+  "$OK" check --report json --warnings-as-errors warn.okay
+if "$OK" check --report xml "$W/two.okay" > /dev/null 2>&1; then echo "FAIL commands: --report xml was taken"; fail=$((fail + 1))
+elif [[ "$("$OK" check --report xml "$W/two.okay" 2>&1 | head -n 1)" == "okayscript: --report takes \`json\`" ]]; then
+  pass=$((pass + 1)); else echo "FAIL commands: --report xml: wrong message"; fail=$((fail + 1)); fi
 help="$("$OK" --help)"
 if [[ "$help" == *"  script <file.okay>"* && "$help" == *"needs no \`main\` and no \`module\`"* ]]; then pass=$((pass + 1)); else
   echo "FAIL commands --help: $help"; fail=$((fail + 1)); fi

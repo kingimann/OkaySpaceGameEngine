@@ -1,0 +1,22 @@
+module db_postgres_scram
+import okay.db
+import okay.db.postgres as pg
+
+// okay.db.postgres's SCRAM-SHA-256 (RFC 5802, RFC 7677) against RFC 7677 section 3's example: user "user", password
+// "pencil", the RFC's nonces, salt and 4096 iterations; the client-final-message and the server's signature must be the
+// RFC's bytes; then a server nonce that does not continue ours is refused. The hashing is okay.crypto's (libsodium), so
+// this runs where okay.crypto does (linux-x64, hosted).
+
+function main() {
+    // SCRAM-SHA-256 against RFC 7677 section 3's example (user "user", password "pencil", its nonces and salt): the
+    // client-final-message and the server's signature must be the RFC's bytes
+    try {
+        string sig = string("")
+        string final = try pg.ScramClientFinal("pencil", "n=user,r=rOprNGfwEbeRWgbNEkqO", "rOprNGfwEbeRWgbNEkqO", "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096", ref sig)
+        print(final)
+        print(sig)
+        string bad = try pg.ScramClientFinal("pencil", "n=user,r=abc", "abc", "r=xyz123,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096", ref sig)
+    } catch (db.DbError err) {
+        print(db.Describe(err))
+    }
+}

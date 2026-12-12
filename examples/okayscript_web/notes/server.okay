@@ -30,11 +30,10 @@ import okay.net
 import okay.os
 import okay.process
 import okay.text
+import okay.validate
 
 const unsigned short kPort = 8080
 const unsigned long kMaxNotes = 1000
-const unsigned long kMaxText = 2000
-
 // ---- the messages (the shared contract: site/contract.d.ts is made from these)
 
 public struct Note : json.Fields, Copying {
@@ -44,10 +43,11 @@ public struct Note : json.Fields, Copying {
     public bool done
 }
 
-// What a client sends to make or change a note (a key it leaves out keeps its value).
+// What a client sends to make or change a note (a key it leaves out keeps its value). Its rules are declared here
+// (okay.validate) and checked by ReadInput.
 public struct NoteInput : json.Fields {
-    public string title
-    public string text
+    @length(1, 200) @nonblank public string title
+    @length(0, 2000) public string text
     public bool done
 }
 
@@ -89,11 +89,9 @@ function ReadInput(http.Request q, ref NoteInput into) -> http.Response? {
     } catch (json.ReadError e) {
         return Fail(400, json.Describe(e).AsStr())
     }
-    if (into.title.Length() == 0 || into.title.Length() > 200) {
-        return Fail(422, "a title of 1 to 200 bytes is needed")
-    }
-    if (into.text.Length() > kMaxText) {
-        return Fail(422, "the text is over 2000 bytes")
+    List<validate.Problem> bad = validate.Check(into)
+    if (bad.Length() > 0) {
+        return Fail(422, validate.Describe(bad).AsStr())
     }
     return None
 }

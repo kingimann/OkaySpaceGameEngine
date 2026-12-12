@@ -11,7 +11,7 @@ const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Em
 async function openPage(files, prepare = () => {}) {
   const browser = await chromium.launch();
   const page = await browser.newPage();
-  prepare(page);
+  await prepare(page);
   await page.route(ORIGIN + "/**", (route) => {
     const file = files[new URL(route.request().url()).pathname];
     const [contentType, body] = file || ["text/plain", ""];

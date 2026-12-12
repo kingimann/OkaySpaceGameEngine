@@ -1,0 +1,10 @@
+import okay.window
+
+// Opens $DISPLAY with the cookie in $XAUTHORITY: "opened 320x200", or the error's text.
+try {
+    window.Display d = try window.Open()
+    print($"opened {d.screenWidth}x{d.screenHeight}")
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}

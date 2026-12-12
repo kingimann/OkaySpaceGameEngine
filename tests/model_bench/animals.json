@@ -1,7 +1,7 @@
 {
  "category": "animals",
  "budget": 15000,
- "about": "Animals: the quadruped, bird and fish body plans (model.character.make with a preset: our own base meshes, shape targets, the plan's skeleton with heat weights). Sizes and outlines from general knowledge, typed by hand.",
+ "about": "Animals: the quadruped, bird and fish body plans (model.character.make with a preset: our own base meshes, shape targets, the plan's skeleton with heat weights). Sizes from general knowledge, typed by hand. Reference outlines: each model's \"reference\" is a rough stand-in of the real thing in metres, facing +Z, built from the proportions in its \"from\" line (never from the model), and its front, side and top outlines are all drawn from it.",
  "models": [
   {
    "id": "dog",
@@ -42,47 +42,20 @@
     }
    ],
    "rigged": true,
-   "outline": {
-    "front": [
-     " #  # ",
-     " #### ",
-     " #### ",
-     "######",
-     "######",
-     "######",
-     "######",
-     "## ## ",
-     "## ## ",
-     "## ## ",
-     "## ## "
-    ],
-    "side": [
-     " ##            ",
-     "####           ",
-     "#####          ",
-     " ############ #",
-     "  ############ ",
-     "  ############ ",
-     "  ###########  ",
-     "  ##      ##   ",
-     "  ##      ##   ",
-     "  ##      ##   ",
-     "  ##      ##   "
-    ],
-    "top": [
-     "  #   ",
-     "  #   ",
-     " #### ",
-     "######",
-     "######",
-     "######",
-     "######",
-     "######",
-     "######",
-     " #### ",
-     "  ##  ",
-     "  ##  "
-    ]
+   "reference": {
+    "from": "A medium dog (a retriever): 0.56 m at the withers, body 1.1 times as long as it is tall (0.62 m), chest down to the elbow (half the withers height), 0.24 m wide; neck 0.22 m raised 50 degrees, head 0.24 m long; tail 0.32 m held 20 degrees up.",
+    "plan": "quadruped",
+    "withers": 0.56,
+    "length": 0.62,
+    "chest": 0.5,
+    "width": 0.24,
+    "neck": 0.22,
+    "neckUp": 50,
+    "head": 0.24,
+    "headDown": 15,
+    "tail": 0.32,
+    "tailUp": 20,
+    "legs": 0.035
    },
    "edit": {
     "command": "model.target.mix",
@@ -136,61 +109,21 @@
     }
    ],
    "rigged": true,
-   "outline": {
-    "front": [
-     "  ##  ",
-     "  ##  ",
-     "  ##  ",
-     " #### ",
-     " #### ",
-     "######",
-     "######",
-     "######",
-     "######",
-     "######",
-     "## ## ",
-     "## ## ",
-     "## ## ",
-     "## ## ",
-     "## ## ",
-     "## ## "
-    ],
-    "side": [
-     " ##                 ",
-     "####                ",
-     "#####               ",
-     " #####              ",
-     "  #####             ",
-     "   ############## # ",
-     "   ################ ",
-     "   ################ ",
-     "   ###############  ",
-     "   ##############   ",
-     "   ##          ##   ",
-     "   ##          ##   ",
-     "   ##          ##   ",
-     "   ##          ##   ",
-     "   ##          ##   ",
-     "   ##          ##   "
-    ],
-    "top": [
-     "  #   ",
-     "  #   ",
-     " #### ",
-     "######",
-     "######",
-     "######",
-     "######",
-     "######",
-     "######",
-     "######",
-     "######",
-     "######",
-     " #### ",
-     "  ##  ",
-     "  ##  ",
-     "  ##  "
-    ]
+   "reference": {
+    "from": "A riding horse: 1.60 m at the withers, body about as long as it is tall (1.65 m), chest depth 0.45 of the withers height, 0.55 m wide; neck 0.75 m raised 50 degrees, head 0.60 m long pointing 35 degrees down; tail 0.70 m hanging; ears 0.12 m.",
+    "plan": "quadruped",
+    "withers": 1.6,
+    "length": 1.65,
+    "chest": 0.45,
+    "width": 0.55,
+    "neck": 0.75,
+    "neckUp": 50,
+    "head": 0.6,
+    "headDown": 35,
+    "tail": 0.7,
+    "tailUp": -70,
+    "legs": 0.07,
+    "ears": 0.12
    },
    "edit": {
     "command": "model.target.mix",
@@ -234,36 +167,21 @@
     ]
    },
    "rigged": true,
-   "outline": {
-    "front": [
-     "#  #",
-     "####",
-     "####",
-     "####",
-     "####",
-     "# # ",
-     "# # "
-    ],
-    "side": [
-     "#           #",
-     "###        # ",
-     "###########  ",
-     " ########    ",
-     " ########    ",
-     " #      #    ",
-     " #      #    "
-    ],
-    "top": [
-     " # ",
-     " # ",
-     "###",
-     "###",
-     "###",
-     "###",
-     "###",
-     "###",
-     " # "
-    ]
+   "reference": {
+    "from": "A house cat: 0.25 m at the shoulder, body 0.45 m (1.8 times its height), chest depth 0.45 of the shoulder height, 0.13 m wide; short neck, head 0.10 m; tail 0.28 m held 45 degrees up; ears 0.035 m.",
+    "plan": "quadruped",
+    "withers": 0.25,
+    "length": 0.45,
+    "chest": 0.45,
+    "width": 0.13,
+    "neck": 0.06,
+    "neckUp": 40,
+    "head": 0.1,
+    "headDown": 0,
+    "tail": 0.28,
+    "tailUp": 45,
+    "legs": 0.018,
+    "ears": 0.035
    },
    "edit": {
     "command": "model.target.mix",
@@ -307,42 +225,77 @@
     ]
    },
    "rigged": true,
-   "outline": {
-    "front": [
-     " ### ",
-     " ### ",
-     "#####",
-     "#####",
-     "#####",
-     "#####",
-     " ### ",
-     " ### ",
-     "  #  ",
-     " # # ",
-     " # # "
-    ],
-    "side": [
-     " ###   ",
-     "####   ",
-     " ####  ",
-     " ##### ",
-     " ##### ",
-     "  #####",
-     "  #### ",
-     "   ### ",
-     "   ## #",
-     "   #  #",
-     "   #   "
-    ],
-    "top": [
-     "  #  ",
-     "  #  ",
-     " ### ",
-     "#####",
-     "#####",
-     "#####",
-     " ### ",
-     " ### "
+   "reference": {
+    "from": "An eagle perched: about 0.75 m from feet to crown, body held about 70 degrees up from level with the wings folded along it (0.34 m across the folded wings), head 0.14 m with a hooked beak forward, tail hanging down behind to the perch, short legs.",
+    "shapes": [
+     {
+      "rod": [
+       0,
+       0.2,
+       -0.07,
+       0,
+       0.56,
+       0.05,
+       0.1,
+       0.13
+      ]
+     },
+     {
+      "ball": [
+       0,
+       0.4,
+       -0.03,
+       0.17,
+       0.22,
+       0.12
+      ]
+     },
+     {
+      "ball": [
+       0,
+       0.67,
+       0.07,
+       0.065,
+       0.07,
+       0.08
+      ]
+     },
+     {
+      "rod": [
+       0,
+       0.67,
+       0.13,
+       0,
+       0.63,
+       0.2,
+       0.025,
+       0.008
+      ]
+     },
+     {
+      "rod": [
+       0,
+       0.24,
+       -0.09,
+       0,
+       0.04,
+       -0.2,
+       0.05,
+       0.07
+      ]
+     },
+     {
+      "rod": [
+       0.05,
+       0.2,
+       0.0,
+       0.05,
+       0.0,
+       0.03,
+       0.02
+      ],
+      "mirror": "x"
+     }
     ]
    },
    "edit": {
@@ -396,37 +349,69 @@
      ]
     }
    ],
-   "outline": {
-    "front": [
-     "  #  ",
-     " ### ",
-     "#####",
-     "#####",
-     "#####",
-     "#####",
-     " ### ",
-     "  #  "
-    ],
-    "side": [
-     "     ####          ",
-     "   ########    ### ",
-     " ############ #### ",
-     "#################  ",
-     "################   ",
-     " ############ #### ",
-     "   ########    ### ",
-     "      ##           "
-    ],
-    "top": [
-     " # ",
-     "###",
-     "###",
-     "###",
-     "###",
-     "###",
-     " # ",
-     " # ",
-     "###"
+   "reference": {
+    "from": "A trout 0.45 m long: body depth about a quarter of its length (0.11 m), 0.06 m thick, a forked tail fin 0.10 m tall, a dorsal fin in the middle of the back.",
+    "shapes": [
+     {
+      "ball": [
+       0,
+       0.06,
+       0.03,
+       0.03,
+       0.055,
+       0.19
+      ]
+     },
+     {
+      "slab": [
+       [
+        -0.15,
+        0.06
+       ],
+       [
+        -0.23,
+        0.115
+       ],
+       [
+        -0.21,
+        0.06
+       ],
+       [
+        -0.23,
+        0.005
+       ]
+      ],
+      "axis": "x",
+      "at": [
+       0,
+       0,
+       0
+      ],
+      "depth": 0.006
+     },
+     {
+      "slab": [
+       [
+        0.03,
+        0.105
+       ],
+       [
+        -0.05,
+        0.105
+       ],
+       [
+        -0.04,
+        0.145
+       ]
+      ],
+      "axis": "x",
+      "at": [
+       0,
+       0,
+       0
+      ],
+      "depth": 0.006
+     }
     ]
    },
    "edit": {

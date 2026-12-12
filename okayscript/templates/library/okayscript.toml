@@ -1,0 +1,9 @@
+# The project file of an OkayScript library (`okayscript new library template_project`). Other projects use it with
+# `okayscript add template_project --path <folder>` and `import template_project`.
+[project]
+name = "template_project"
+version = "0.1.0"
+kind = "library"
+description = "A library."
+
+[dependencies]

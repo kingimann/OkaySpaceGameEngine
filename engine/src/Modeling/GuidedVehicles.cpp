@@ -201,6 +201,11 @@ void Mirror(Out& o, const std::string& id, float x, float y, float zOuter, int s
     Frame f = FrameAA({x - 0.07f, y, std::min(zOuter, zOuter + s * 0.2f)}, {x + 0.07f, y + 0.14f, std::max(zOuter, zOuter + s * 0.2f)});
     o.Add(id, "mirror", f, [&](const std::string& d) {
         PolyMesh m = BoxAA({x - 0.02f, y - 0.01f, std::min(zIn, zOuter + s * 0.1f)}, {x + 0.02f, y + 0.03f, std::max(zIn, zOuter + s * 0.1f)});   // arm
+        if (d == "folded") {   // folded back flat against the side (as parked; within 4 cm of the body, so the vehicle's width is the body's)
+            PolyMesh f = BoxAA({x - 0.02f, y - 0.01f, std::min(zIn, zOuter + s * 0.04f)}, {x + 0.02f, y + 0.03f, std::max(zIn, zOuter + s * 0.04f)});
+            shapes::Append(f, BoxAA({x - 0.3f, y, std::min(zOuter + s * 0.005f, zOuter + s * 0.04f)}, {x - 0.02f, y + 0.14f, std::max(zOuter + s * 0.005f, zOuter + s * 0.04f)}));
+            return f;
+        }
         const float z0 = zOuter + s * 0.08f, z1 = zOuter + s * 0.2f;
         if (d == "round") {
             Frame b = FrameAA({x - 0.08f, y, std::min(z0, z1)}, {x + 0.08f, y + 0.16f, std::max(z0, z1)});
@@ -1232,7 +1237,7 @@ std::vector<DesignDef> WheelDesigns() { return {{"plain", "Plain tyre"}, {"rim",
 std::vector<DesignDef> HeadDesigns() { return {{"round", "Round"}, {"square", "Square"}, {"slim", "Slim bar"}, {"twin", "Twin lamps"}}; }
 std::vector<DesignDef> TailDesigns() { return {{"box", "Box"}, {"strip", "Strip"}, {"round", "Round"}}; }
 std::vector<DesignDef> BumperDesigns() { return {{"plain", "Plain"}, {"chrome", "Chrome bar"}, {"heavy", "Heavy"}, {"sport", "Sport lip"}}; }
-std::vector<DesignDef> MirrorDesigns() { return {{"box", "Box"}, {"round", "Round"}, {"none", "None"}}; }
+std::vector<DesignDef> MirrorDesigns() { return {{"box", "Box"}, {"round", "Round"}, {"folded", "Folded flat"}, {"none", "None"}}; }
 std::vector<DesignDef> GrilleDesigns() { return {{"slats", "Slats"}, {"plate", "Plate"}, {"none", "None"}}; }
 void CommonSlots(B& b, bool grille = true, bool mirrors = true) {
     b.S("wheel", "Wheels", WheelDesigns(), kBlack, 1);

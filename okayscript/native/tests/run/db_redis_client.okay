@@ -1,0 +1,349 @@
+module db_redis_client
+import okay.db
+import okay.db.redis as redis
+import okay.net
+
+// okay.db.redis's Client against a pretend server on loopback, in one thread so it runs the same on every target: the
+// kernel keeps what is written in its buffers, so the server's answer is written first, then the client sends its
+// command and reads that answer, then the server's end reads exactly the bytes the command must be (written by hand
+// from the RESP specification and the commands' pages on redis.io) and says whether they were right. Checked: the
+// typed calls, a value with CR LF and a command inside (sent as one bulk string), error replies as db.DbError.Query, a
+// reply of the wrong kind, a pipeline, MULTI/EXEC (and EXEC aborted by WATCH), AUTH, SELECT, HELLO 3 and RESP3 replies,
+// a push that comes before a command's reply, pub/sub in RESP2 and RESP3 (NextMessage, its timeout), and the server
+// closing the connection.
+
+// Reads exactly the bytes `want` must be from the server's end, and says whether the client sent them.
+function Sent(ref net.TcpStream s, string_view want) {
+    string got = string("")
+    try {
+        try s.ReadExact(ref got, want.length)
+    } catch (net.NetError e) {
+        print($"  server read: {net.ErrorText(e)}")
+        return
+    }
+    if (got.AsStr() == want) {
+        print("  sent right")
+    } else {
+        string g = redis.Show(redis.Reply.Bulk(got.Copy()))
+        string w = redis.Show(redis.Reply.Bulk(string(want)))
+        print($"  sent WRONG: {g}, wanted {w}")
+    }
+}
+
+function Answer(ref net.TcpStream s, string_view bytes) {
+    try {
+        try s.Write(bytes)
+    } catch (net.NetError e) {
+        print($"  server write: {net.ErrorText(e)}")
+    }
+}
+
+function Opt(string? v) -> string {
+    match (v) {
+        Has(t) => return $"\"{t}\""
+        None => return string("None")
+    }
+}
+
+function Joined(List<string> items) -> string {
+    string out = string("[")
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        if (i > 0) {
+            out.Append(", ")
+        }
+        out.Append(items.Get(i).AsStr())
+    }
+    out.Append("]")
+    return out
+}
+
+function ShowMessage(redis.Message? m) -> string {
+    match (m) {
+        Has(x) => return $"{x.kind} pattern=\"{x.pattern}\" channel=\"{x.channel}\" payload=\"{x.payload}\""
+        None => return string("no message")
+    }
+}
+
+function Run(ref net.TcpListener server) throws db.DbError {
+    net.Address at = server.LocalAddress() catch net.Any4(0)
+    redis.Client c = try redis.Connect("127.0.0.1", at.port, 2000)
+    net.TcpStream s = server.Accept() catch net.TcpStream()
+    s.SetTimeout(2000)
+    print($"connected: {c.IsOpen()}, protocol {c.Protocol()}")
+
+    Answer(ref s, "+PONG\r\n")
+    print($"PING: {try c.Ping()}")
+    Sent(ref s, "*1\r\n$4\r\nPING\r\n")
+
+    Answer(ref s, "+OK\r\n")
+    try c.Set("k", "v", 10)
+    print("SET k v EX 10")
+    Sent(ref s, "*5\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n$2\r\nEX\r\n$2\r\n10\r\n")
+
+    Answer(ref s, "+OK\r\n")
+    try c.Set("evil", "x\r\n*1\r\n$8\r\nFLUSHALL\r\n")
+    print("SET evil with a command inside its value")
+    Sent(ref s, "*3\r\n$3\r\nSET\r\n$4\r\nevil\r\n$21\r\nx\r\n*1\r\n$8\r\nFLUSHALL\r\n\r\n")
+
+    Answer(ref s, "$5\r\nhello\r\n")
+    print($"GET k: {Opt(try c.Get("k"))}")
+    Sent(ref s, "*2\r\n$3\r\nGET\r\n$1\r\nk\r\n")
+
+    Answer(ref s, "$-1\r\n")
+    print($"GET missing: {Opt(try c.Get("missing"))}")
+    Sent(ref s, "*2\r\n$3\r\nGET\r\n$7\r\nmissing\r\n")
+
+    Answer(ref s, ":11\r\n")
+    print($"INCR n: {try c.Incr("n")}")
+    Sent(ref s, "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n")
+
+    Answer(ref s, ":6\r\n")
+    print($"INCRBY n -5: {try c.IncrBy("n", -5)}")
+    Sent(ref s, "*3\r\n$6\r\nINCRBY\r\n$1\r\nn\r\n$2\r\n-5\r\n")
+
+    Answer(ref s, ":1\r\n")
+    print($"DEL k: {try c.Del("k")}")
+    Sent(ref s, "*2\r\n$3\r\nDEL\r\n$1\r\nk\r\n")
+
+    Answer(ref s, ":0\r\n")
+    print($"EXISTS k: {try c.Exists("k")}")
+    Sent(ref s, "*2\r\n$6\r\nEXISTS\r\n$1\r\nk\r\n")
+
+    Answer(ref s, ":1\r\n")
+    print($"EXPIRE n 60: {try c.Expire("n", 60)}")
+    Sent(ref s, "*3\r\n$6\r\nEXPIRE\r\n$1\r\nn\r\n$2\r\n60\r\n")
+
+    Answer(ref s, ":-2\r\n")
+    print($"TTL gone: {try c.Ttl("gone")}")
+    Sent(ref s, "*2\r\n$3\r\nTTL\r\n$4\r\ngone\r\n")
+
+    Answer(ref s, ":1\r\n")
+    print($"HSET h a 1: {try c.HSet("h", "a", "1")}")
+    Sent(ref s, "*4\r\n$4\r\nHSET\r\n$1\r\nh\r\n$1\r\na\r\n$1\r\n1\r\n")
+
+    Answer(ref s, "$1\r\n1\r\n")
+    print($"HGET h a: {Opt(try c.HGet("h", "a"))}")
+    Sent(ref s, "*3\r\n$4\r\nHGET\r\n$1\r\nh\r\n$1\r\na\r\n")
+
+    Answer(ref s, "*4\r\n$1\r\na\r\n$1\r\n1\r\n$1\r\nb\r\n$1\r\n2\r\n")
+    List<redis.Field> fields = try c.HGetAll("h")
+    for (unsigned long i = 0; i < fields.Length(); i++) {
+        print($"HGETALL h: {fields.Get(i).name} = {fields.Get(i).value}")
+    }
+    Sent(ref s, "*2\r\n$7\r\nHGETALL\r\n$1\r\nh\r\n")
+
+    Answer(ref s, ":1\r\n:2\r\n")
+    print($"LPUSH l x: {try c.LPush("l", "x")}, RPUSH l y: {try c.RPush("l", "y")}")
+    Sent(ref s, "*3\r\n$5\r\nLPUSH\r\n$1\r\nl\r\n$1\r\nx\r\n*3\r\n$5\r\nRPUSH\r\n$1\r\nl\r\n$1\r\ny\r\n")
+
+    Answer(ref s, "*2\r\n$1\r\nx\r\n$1\r\ny\r\n")
+    print($"LRANGE l 0 -1: {Joined(try c.LRange("l", 0, -1))}")
+    Sent(ref s, "*4\r\n$6\r\nLRANGE\r\n$1\r\nl\r\n$1\r\n0\r\n$2\r\n-1\r\n")
+
+    Answer(ref s, "$1\r\nx\r\n$-1\r\n")
+    print($"LPOP l: {Opt(try c.LPop("l"))}, RPOP empty: {Opt(try c.RPop("empty"))}")
+    Sent(ref s, "*2\r\n$4\r\nLPOP\r\n$1\r\nl\r\n*2\r\n$4\r\nRPOP\r\n$5\r\nempty\r\n")
+
+    Answer(ref s, ":1\r\n*2\r\n$3\r\nred\r\n$4\r\nblue\r\n:0\r\n")
+    print($"SADD c red: {try c.SAdd("c", "red")}")
+    print($"SMEMBERS c: {Joined(try c.SMembers("c"))}")
+    print($"SISMEMBER c green: {try c.SIsMember("c", "green")}")
+    Sent(ref s, "*3\r\n$4\r\nSADD\r\n$1\r\nc\r\n$3\r\nred\r\n*2\r\n$8\r\nSMEMBERS\r\n$1\r\nc\r\n*3\r\n$9\r\nSISMEMBER\r\n$1\r\nc\r\n$5\r\ngreen\r\n")
+
+    Answer(ref s, ":3\r\n")
+    print($"PUBLISH news hi: {try c.Publish("news", "hi")}")
+    Sent(ref s, "*3\r\n$7\r\nPUBLISH\r\n$4\r\nnews\r\n$2\r\nhi\r\n")
+
+    Answer(ref s, "+OK\r\n")
+    try c.Select(2)
+    print("SELECT 2")
+    Sent(ref s, "*2\r\n$6\r\nSELECT\r\n$1\r\n2\r\n")
+
+    Answer(ref s, "-WRONGPASS invalid username-password pair or user is disabled.\r\n")
+    try {
+        try c.Auth("secret")
+        print("AUTH: no error")
+    } catch (db.DbError e) {
+        print($"AUTH secret: {db.Describe(e)}")
+    }
+    Sent(ref s, "*2\r\n$4\r\nAUTH\r\n$6\r\nsecret\r\n")
+
+    Answer(ref s, "+OK\r\n")
+    try c.AuthUser("ann", "pw")
+    print("AUTH ann pw")
+    Sent(ref s, "*3\r\n$4\r\nAUTH\r\n$3\r\nann\r\n$2\r\npw\r\n")
+
+    // an error reply, and a reply of the wrong kind; the connection goes on
+    Answer(ref s, "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n")
+    try {
+        Opt(try c.Get("h"))
+    } catch (db.DbError e) {
+        print($"GET h: {db.Describe(e)}")
+    }
+    Sent(ref s, "*2\r\n$3\r\nGET\r\n$1\r\nh\r\n")
+    Answer(ref s, "+OK\r\n")
+    try {
+        try c.Incr("n")
+    } catch (db.DbError e) {
+        print($"INCR given +OK: {db.Describe(e)}")
+    }
+    Sent(ref s, "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n")
+
+    // a raw command from a List<string>
+    Answer(ref s, ":42\r\n")
+    List<string> raw = List<string>()
+    raw.Push(string("STRLEN"))
+    raw.Push(string("k"))
+    print($"Command STRLEN k: {redis.Show(try c.Command(raw))}")
+    Sent(ref s, "*2\r\n$6\r\nSTRLEN\r\n$1\r\nk\r\n")
+
+    // a pipeline: one write, three replies (an error one stays in the list)
+    redis.Pipeline p = redis.Pipeline()
+    p.Add(["SET", "a", "1"])
+    p.Add(["INCR", "a"])
+    p.Add(["LPOP", "a"])
+    Answer(ref s, "+OK\r\n:2\r\n-WRONGTYPE Operation against a key holding the wrong kind of value\r\n")
+    List<redis.Reply> replies = try c.Run(ref p)
+    for (unsigned long i = 0; i < replies.Length(); i++) {
+        print($"pipeline reply {i}: {redis.Show(replies.Get(i))}")
+    }
+    print($"pipeline emptied: {p.Count() == 0}")
+    Sent(ref s, "*3\r\n$3\r\nSET\r\n$1\r\na\r\n$1\r\n1\r\n*2\r\n$4\r\nINCR\r\n$1\r\na\r\n*2\r\n$4\r\nLPOP\r\n$1\r\na\r\n")
+
+    // MULTI/EXEC
+    Answer(ref s, "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n+OK\r\n:1\r\n")
+    try c.Multi()
+    print($"queued: {redis.Show(try c.Call(["SET", "t", "0"]))}, {redis.Show(try c.Call(["INCR", "t"]))}")
+    List<redis.Reply>? done = try c.Exec()
+    match (done) {
+        Has(items) => print($"EXEC ran {items.Length()}: {redis.Show(items.Get(0))} {redis.Show(items.Get(1))}")
+        None => print("EXEC: aborted")
+    }
+    Sent(ref s, "*1\r\n$5\r\nMULTI\r\n*3\r\n$3\r\nSET\r\n$1\r\nt\r\n$1\r\n0\r\n*2\r\n$4\r\nINCR\r\n$1\r\nt\r\n*1\r\n$4\r\nEXEC\r\n")
+
+    // EXEC after a watched key changed: a null array, so nothing ran
+    Answer(ref s, "+OK\r\n+OK\r\n+QUEUED\r\n*-1\r\n")
+    try c.Watch(["t", "u"])
+    try c.Multi()
+    try c.Call(["INCR", "t"])
+    List<redis.Reply>? aborted = try c.Exec()
+    print($"EXEC after WATCH saw a change: {if (aborted is None) "aborted" else "ran"}")
+    Sent(ref s, "*3\r\n$5\r\nWATCH\r\n$1\r\nt\r\n$1\r\nu\r\n*1\r\n$5\r\nMULTI\r\n*2\r\n$4\r\nINCR\r\n$1\r\nt\r\n*1\r\n$4\r\nEXEC\r\n")
+
+    Answer(ref s, "+OK\r\n+OK\r\n+OK\r\n")
+    try c.Multi()
+    try c.Discard()
+    try c.Unwatch()
+    print("MULTI, DISCARD, UNWATCH")
+    Sent(ref s, "*1\r\n$5\r\nMULTI\r\n*1\r\n$7\r\nDISCARD\r\n*1\r\n$7\r\nUNWATCH\r\n")
+
+    // EXECABORT: a queued command was refused
+    Answer(ref s, "-EXECABORT Transaction discarded because of previous errors.\r\n")
+    try {
+        try c.Exec()
+    } catch (db.DbError e) {
+        print($"EXEC: {db.Describe(e)}")
+    }
+    Sent(ref s, "*1\r\n$4\r\nEXEC\r\n")
+
+    // pub/sub in RESP2
+    Answer(ref s, "*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$5\r\nhello\r\n")
+    try c.Subscribe(["news"])
+    print($"SUBSCRIBE news: {c.Subscriptions()} subscription")
+    print($"message: {ShowMessage(try c.NextMessage(1000))}")
+    print($"nothing more within 50 ms: {ShowMessage(try c.NextMessage(50))}, still open: {c.IsOpen()}")
+    Answer(ref s, "*3\r\n$11\r\nunsubscribe\r\n$4\r\nnews\r\n:0\r\n")
+    try c.Unsubscribe(["news"])
+    print($"UNSUBSCRIBE news: {c.Subscriptions()} subscriptions")
+    Sent(ref s, "*2\r\n$9\r\nSUBSCRIBE\r\n$4\r\nnews\r\n*2\r\n$11\r\nUNSUBSCRIBE\r\n$4\r\nnews\r\n")
+
+    // HELLO 3: RESP3 replies
+    Answer(ref s, "%3\r\n$6\r\nserver\r\n$5\r\nredis\r\n$7\r\nversion\r\n$5\r\n7.0.0\r\n$5\r\nproto\r\n:3\r\n")
+    redis.Reply hello = try c.Hello(3)
+    print($"HELLO 3: {redis.Show(hello)}, protocol {c.Protocol()}")
+    Sent(ref s, "*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n")
+
+    Answer(ref s, "%2\r\n$1\r\na\r\n$1\r\n1\r\n$1\r\nb\r\n$1\r\n2\r\n~1\r\n$3\r\nred\r\n")
+    List<redis.Field> fields3 = try c.HGetAll("h")
+    print($"HGETALL h (a map): {fields3.Length()} fields, {fields3.Get(1).name} = {fields3.Get(1).value}")
+    print($"SMEMBERS c (a set): {Joined(try c.SMembers("c"))}")
+    Sent(ref s, "*2\r\n$7\r\nHGETALL\r\n$1\r\nh\r\n*2\r\n$8\r\nSMEMBERS\r\n$1\r\nc\r\n")
+
+    // a push before a command's reply is kept for NextMessage
+    Answer(ref s, ">3\r\n$7\r\nmessage\r\n$2\r\nch\r\n$5\r\nearly\r\n$1\r\nx\r\n")
+    print($"GET k with a push first: {Opt(try c.Get("k"))}")
+    Sent(ref s, "*2\r\n$3\r\nGET\r\n$1\r\nk\r\n")
+    print($"kept push: {ShowMessage(try c.NextMessage(0))}")
+
+    // pub/sub in RESP3: confirmations and messages are pushes
+    Answer(ref s, ">3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n>3\r\n$9\r\nsubscribe\r\n$5\r\nsport\r\n:2\r\n")
+    try c.Subscribe(["news", "sport"])
+    Answer(ref s, ">3\r\n$10\r\npsubscribe\r\n$2\r\nn*\r\n:3\r\n")
+    try c.PSubscribe(["n*"])
+    print($"SUBSCRIBE news sport, PSUBSCRIBE n*: {c.Subscriptions()} subscriptions")
+    Answer(ref s, ">4\r\n$8\r\npmessage\r\n$2\r\nn*\r\n$4\r\nnews\r\n$3\r\nyay\r\n")
+    print($"message: {ShowMessage(try c.NextMessage(1000))}")
+    Answer(ref s, ">3\r\n$11\r\nunsubscribe\r\n$4\r\nnews\r\n:2\r\n>3\r\n$11\r\nunsubscribe\r\n$5\r\nsport\r\n:1\r\n")
+    try c.UnsubscribeAll()
+    print($"UNSUBSCRIBE (all channels): {c.Subscriptions()} subscription left")
+    Answer(ref s, ">3\r\n$12\r\npunsubscribe\r\n$2\r\nn*\r\n:0\r\n")
+    try c.PUnsubscribeAll()
+    print($"PUNSUBSCRIBE (all patterns): {c.Subscriptions()} subscriptions")
+    Sent(ref s, "*3\r\n$9\r\nSUBSCRIBE\r\n$4\r\nnews\r\n$5\r\nsport\r\n*2\r\n$10\r\nPSUBSCRIBE\r\n$2\r\nn*\r\n*1\r\n$11\r\nUNSUBSCRIBE\r\n*1\r\n$12\r\nPUNSUBSCRIBE\r\n")
+
+    // nothing else was sent
+    s.SetTimeout(50)
+    string extra = string("")
+    try {
+        unsigned long n = try s.Read(ref extra, 100)
+        print($"extra bytes from the client: {n}")
+    } catch (net.NetError e) {
+        print($"extra bytes from the client: none ({net.ErrorText(e)})")
+    }
+
+    // the server goes away
+    try {
+        try s.Close()
+    } catch (net.NetError e) {
+    }
+    try {
+        try c.Ping()
+    } catch (db.DbError e) {
+        print($"PING after the server closed: {db.Describe(e)}")
+    }
+    try {
+        try c.Ping()
+    } catch (db.DbError e) {
+        print($"PING again: {db.Describe(e)}")
+    }
+}
+
+function main() {
+    try {
+        net.TcpListener server = try net.Listen(net.Loopback4(0))
+        try {
+            try Run(ref server)
+        } catch (db.DbError e) {
+            print($"unexpected: {db.Describe(e)}")
+        }
+    } catch (net.NetError e) {
+        print($"listen: {net.ErrorText(e)}")
+    }
+    // nothing listens on a closed port
+    try {
+        net.TcpListener gone = try net.Listen(net.Loopback4(0))
+        unsigned short port = (gone.LocalAddress() catch net.Any4(0)).port
+        try gone.Close()
+        try {
+            redis.Client c = try redis.Connect("127.0.0.1", port, 1000)
+            print($"connected to a closed port: {c.IsOpen()}")
+        } catch (db.DbError e) {
+            match (e) {
+                Connect(m) => print($"a closed port: DbError.Connect, refused: {m.EndsWith("connection refused")}")
+                _ => print(db.Describe(e))
+            }
+        }
+    } catch (net.NetError e) {
+        print($"listen: {net.ErrorText(e)}")
+    }
+}

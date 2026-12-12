@@ -541,6 +541,12 @@ void Collect(const std::string& dir, std::vector<std::string>& out) {
 
 }  // namespace
 
+std::string Trimmed(const std::string& s) {
+    const std::size_t first = s.find_first_not_of(" \t");
+    if (first == std::string::npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t\r") - first + 1);
+}
+
 std::vector<std::string> OkayFilesOf(const std::vector<std::string>& inputs) {
     std::vector<std::string> files;
     for (const std::string& in : inputs) {

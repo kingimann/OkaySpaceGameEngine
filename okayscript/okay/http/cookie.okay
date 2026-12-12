@@ -61,7 +61,7 @@ public function IsCookieOctet(unsigned char c) -> bool {
 public function IsCookieValue(string_view v) -> bool {
     string_view inner = v
     if (v.length >= 2 && v[0] == 34 && v[v.length - 1] == 34) {
-        inner = v[1..(v.length - 1)]
+        inner = v.ByteRange(1, (v.length - 1))
     }
     for (unsigned long i = 0; i < inner.length; i++) {
         if (!IsCookieOctet(inner[i])) {
@@ -91,17 +91,17 @@ public function ReadLine(ref Jar j, string_view line) {
         while (end < line.length && line[end] != 59) {
             end++
         }
-        string_view piece = Trim(line[start..end])
+        string_view piece = Trim(line.ByteRange(start, end))
         long eq = piece.Find("=")
         if (eq > 0) {
-            string_view name = Trim(piece[0..(eq as unsigned long)])
-            string_view value = Trim(piece[((eq as unsigned long) + 1)..piece.length])
+            string_view name = Trim(piece.ByteRange(0, (eq as unsigned long)))
+            string_view value = Trim(piece.ByteRange(((eq as unsigned long) + 1), piece.length))
             if (http.IsToken(name) && IsCookieValue(value)) {
                 if (j.Count() >= kMaxCookies) {
                     return
                 }
                 if (value.length >= 2 && value[0] == 34) {
-                    value = value[1..(value.length - 1)]
+                    value = value.ByteRange(1, (value.length - 1))
                 }
                 j.names.Push(string(name))
                 j.values.Push(string(value))
@@ -121,7 +121,7 @@ function Trim(string_view s) -> string_view {
     while (b > a && (s[b - 1] == 32 || s[b - 1] == 9)) {
         b--
     }
-    return s[a..b]
+    return s.ByteRange(a, b)
 }
 
 // SameSite (draft-ietf-httpbis-rfc6265bis 4.1.2.7). Unset writes no attribute.

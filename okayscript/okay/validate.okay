@@ -1,0 +1,121 @@
+module okay.validate
+import okay.json
+import okay.meta
+import okay.text
+
+// okay.validate: rules declared on a message's fields and one checker for all of them (docs/design/okayscript_web.md,
+// stage W5). The rules live with the type, so the API that reads a message and (later) a front end compiled from the
+// same types check the same things, and a changed rule changes both.
+//
+//   struct NewNote : json.Fields {
+//       @length(1, 200) @nonblank public string title
+//       @length(0, 10000) public string body
+//       @range(1, 5) public int stars
+//       @oneof("draft,public") public string state
+//   }
+//   List<validate.Problem> bad = validate.Check(note)        empty: every rule holds
+//   if (bad.Length() > 0) { return router.Invalid(bad) }     422 with each problem (okay.http.router)
+//
+// The rules: `@range(lo, hi)` a number from lo to hi (both included; any number type); `@length(lo, hi)` a string with
+// lo to hi characters (Unicode scalar values, as a person counts them, not bytes), or a List or array with lo to hi
+// items; `@nonblank` a string with something other than spaces, tabs and line breaks; `@oneof("a,b,c")` a string that is
+// one of the words (exactly, comma-separated). A rule on a field of a type it does not fit is a compile error at that
+// field. A problem names the field as its JSON key (`@json("key")`, else the field's name), as the front end knows it.
+// Not there yet: rules across fields, patterns (regular expressions), nested structs checked inside.
+//
+// Our own design, on okay.meta (rules read while compiling, so each check is the code a person would write by hand).
+
+public attribute range
+public attribute length
+public attribute nonblank
+public attribute oneof
+
+// One rule a value broke.
+public struct Problem : json.Fields {
+    public string field     // the field's JSON key
+    public string rule      // "range", "length", "nonblank" or "oneof"
+    public string message   // in words, for a person: "must be from 1 to 5"
+}
+
+// Every rule of T's fields that `value` breaks (empty when all hold), in field order.
+public function Check<T>(T value) -> List<Problem> {
+    List<Problem> out = List<Problem>()
+    when foreach (f in meta.Fields<T>()) {
+        if (f.Has(@range)) {
+            if (f.Get(value) < f.Argument(@range, 0) || f.Get(value) > f.Argument(@range, 1)) {
+                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("range"),
+                                   message = $"must be from {f.Argument(@range, 0)} to {f.Argument(@range, 1)}" })
+            }
+        }
+        if (f.Has(@length)) {
+            unsigned long n = LengthOf(f.Get(value))
+            if (n < (f.Argument(@length, 0) as unsigned long) || n > (f.Argument(@length, 1) as unsigned long)) {
+                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("length"),
+                                   message = $"must have {f.Argument(@length, 0)} to {f.Argument(@length, 1)} {Unit(f.Get(value))}" })
+            }
+        }
+        if (f.Has(@nonblank)) {
+            if (text.Trim(f.Get(value).AsStr()).length == 0) {
+                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("nonblank"),
+                                   message = string("must not be empty or only spaces") })
+            }
+        }
+        if (f.Has(@oneof)) {
+            if (!OneOf(f.Get(value).AsStr(), f.Argument(@oneof, 0))) {
+                out.Push(Problem { field = string(f.TextArgument(@json, f.name)), rule = string("oneof"),
+                                   message = $"must be one of: {f.Argument(@oneof, 0)}" })
+            }
+        }
+    }
+    return out
+}
+
+// Whether every rule of T's fields holds for `value`.
+public function Valid<T>(T value) -> bool {
+    return Check(value).Length() == 0
+}
+
+// The problems in one line: "title: must have 1 to 200 characters; stars: must be from 1 to 5".
+public function Describe(List<Problem> problems) -> string {
+    string out = string("")
+    foreach (p in problems) {
+        if (out.Length() > 0) {
+            out.Append("; ")
+        }
+        out.Append(p.field.AsStr())
+        out.Append(": ")
+        out.Append(p.message.AsStr())
+    }
+    return out
+}
+
+// A string's length in characters; a List's or an array's in items.
+function LengthOf<V>(V v) -> unsigned long {
+    when V == string {
+        return text.CharCount(v.AsStr())
+    } else {
+        return v.Length()
+    }
+}
+
+function Unit<V>(V v) -> string_view {
+    when V == string {
+        return "characters"
+    } else {
+        return "items"
+    }
+}
+
+// Whether `s` is one of the comma-separated words of `words`.
+function OneOf(string_view s, string_view words) -> bool {
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= words.length; i++) {
+        if (i == words.length || words[i] == 44) {
+            if (words[start..i] == s) {
+                return true
+            }
+            start = i + 1
+        }
+    }
+    return false
+}

@@ -58,6 +58,7 @@ public enum HttpError {
     BodyTooLarge                   // a body over the connection's maxBody
     BadVersion                     // an HTTP version whose major number is not 1 (HTTP/2.0, HTTP/3.0)
     Unsupported(string_view what)  // https, a transfer coding other than chunked
+    ProxyRefused(int status)       // a proxy answered CONNECT with this status, not 2xx (407: it wants credentials)
 }
 
 // An HttpError in words.
@@ -83,6 +84,10 @@ public function ErrorText(HttpError e) -> string {
             o.Append("not supported: ")
             o.Append(what)
         }
+        ProxyRefused(status) => {
+            o.Append("the proxy refused the tunnel: ")
+            o.AppendU64(status as unsigned long)
+        }
     }
     return o
 }
@@ -100,6 +105,7 @@ public function StatusFor(HttpError e) -> int {
         BodyTooLarge => return 413
         BadVersion => return 505
         Unsupported(what) => return 501
+        ProxyRefused(status) => return 502
     }
     return 400
 }
@@ -574,6 +580,29 @@ public struct Connection {
         } catch (net.NetError e) {
         }
     }
+    // The stream moved out (this connection left closed), for a protocol that runs on it from here (TLS through a
+    // proxy's tunnel). False, and nothing moved, when bytes were read ahead that the stream's new owner would not see.
+    public function ReleaseStream(ref this, ref net.TcpStream out) -> bool {
+        if (at < buf.Length()) {
+            return false
+        }
+        out = stream.Take()
+        buf.Clear()
+        at = 0
+        return true
+    }
+    // The connection moved out into a new Connection (its stream and the bytes read ahead), this one left closed: for
+    // a handler that is lent the connection (router.Site.Direct's `ref`) and keeps it (a WebSocket, okay.http.websocket).
+    public function Release(ref this) -> Connection {
+        Connection c = Connection()
+        c.stream = stream.Take()
+        c.buf = string(buf.AsStr().ByteRange(at, buf.Length()))
+        c.ended = ended
+        c.maxBody = maxBody
+        buf.Clear()
+        at = 0
+        return c
+    }
 
     // ---- reading
 
@@ -1019,7 +1048,7 @@ public struct Connection {
         }
         unsigned long have = buf.Length() - at
         unsigned long k = if (have < max) have else max
-        out.Append(buf.AsStr().ByteRange(at, (at + k)))
+        out.Append(buf.AsStr().ByteRange(at, at + k))
         at = at + k
         return k
     }
@@ -1057,7 +1086,7 @@ public struct Connection {
         try WriteRaw(out.AsStr())
     }
 
-    // One chunk of a body started by WriteRequestHead: its size in hex, CRLF, the bytes, CRLF. Empty data sends nothing
+    // One chunk of a chunked body (a request's started by WriteRequestHead; a response's by StartStream): its size in hex, CRLF, the bytes, CRLF. Empty data sends nothing
     // (an empty chunk would end the body).
     public function WriteRequestChunk(ref this, string_view data) throws HttpError {
         if (data.length == 0) {
@@ -1225,12 +1254,7 @@ public struct Connection {
             try WriteRaw(data)
             return
         }
-        string piece = string("")
-        AppendHexSize(ref piece, data.length)
-        piece.Append("\r\n")
-        piece.Append(data)
-        piece.Append("\r\n")
-        try WriteRaw(piece.AsStr())
+        try WriteRequestChunk(data)
     }
 
     // The streamed body ended: the last chunk ("0" and an empty trailer) for HTTP/1.1, the connection closed for HTTP/1.0
@@ -1238,7 +1262,7 @@ public struct Connection {
     public function EndStream(ref this, ref Stream st) -> bool throws HttpError {
         if (!st.ended && st.chunked) {
             st.ended = true
-            try WriteRaw("0\r\n\r\n")
+            try EndChunks()
         }
         st.ended = true
         if (!st.keep) {
@@ -1266,21 +1290,6 @@ public struct Stream {
     }
     public function Ended(this) -> bool {
         return ended
-    }
-}
-
-// A chunk size in hex (RFC 9112 7.1: chunk-size = 1*HEXDIG).
-function AppendHexSize(ref string out, unsigned long n) {
-    string_view digits = "0123456789abcdef"
-    int shift = 60
-    bool started = false
-    while (shift >= 0) {
-        unsigned long d = (n >> (shift as unsigned long)) & 15
-        if (d != 0 || started || shift == 0) {
-            out.PushByte(digits[d])
-            started = true
-        }
-        shift = shift - 4
     }
 }
 

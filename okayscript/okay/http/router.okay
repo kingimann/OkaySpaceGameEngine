@@ -6,6 +6,7 @@ import okay.json
 import okay.net
 import okay.sync
 import okay.thread
+import okay.validate
 
 // okay.http.router: requests sent to handlers by method and path, with named parts of the path, and JSON answers. For a
 // server:
@@ -244,6 +245,17 @@ public function JsonError(int status, string_view message) -> http.Response {
     return http.NewResponse(status, body.AsStr(), "application/json")
 }
 
+// A 422 answer for a message whose declared rules failed (okay.validate.Check): {"error": "...", "problems":
+// [{"field", "rule", "message"}, ...]}, so a front end can show each problem by its field.
+public function Invalid(List<validate.Problem> problems) -> http.Response {
+    string body = string("{\"error\":")
+    json.AppendQuoted(ref body, validate.Describe(problems).AsStr())
+    body.Append(",\"problems\":")
+    json.AppendTo(ref body, problems)
+    body.Append("}")
+    return http.NewResponse(422, body.AsStr(), "application/json")
+}
+
 // ---- a threaded server (2026-12-12)
 
 // What ServeThreads serves: a `shareable class` (its state behind sync.Mutex and sync.Atomic, so worker threads may use
@@ -257,6 +269,13 @@ public interface Site {
     // goes on to its next request while it is still open. False leaves the request to the routes (the default).
     function Direct(this, http.Request q, ref http.Connection c) -> bool {
         return false
+    }
+    // A step on each accepted connection before it is read from (its timeout set), on the worker that took it: false
+    // drops the connection. The default takes every connection as it is; a site served over TLS makes it TLS here with
+    // `return https.Secure(ref s, srv)` (okay.https), so the handshake runs on the worker and a slow client holds up
+    // only its own worker. (An address check could go here too.)
+    function Prepare(this, ref net.TcpStream s) -> bool {
+        return true
     }
     // Long-lived event streams that no thread waits on: the topic when `q` opens one (None, the default: not such a
     // stream). The worker then sends the event stream's head (okay.http.sse's Start) and gives the connection to Adopt.
@@ -324,6 +343,14 @@ function Worker(sync.Channel<net.TcpStream> queue, Site site, long ms, unsigned 
         net.TcpStream s = net.TcpStream()
         if (!queue.Receive(ref s)) {
             return served
+        }
+        s.SetTimeout(ms)
+        if (!site.Prepare(ref s)) {
+            try {
+                try s.Close()
+            } catch (net.NetError e) {
+            }
+            continue
         }
         http.Connection c = http.Over(s)
         c.SetTimeout(ms)

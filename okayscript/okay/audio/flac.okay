@@ -1,9 +1,11 @@
-module flac
-import engine.core.checksum as ck
+module okay.audio.flac
+import okay.audio
 
-// The engine's FLAC decoder (engine/src/Audio/FlacDecoder.cpp, engine/include/okay/Audio/FlacDecoder.hpp: DecodeFlac
-// and FlacStream) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 111;
-// docs/status/okayscript_migration.md, "Audio"). The C++ stays the engine's code; nothing in the engine calls this yet.
+// okay.audio.flac: FLAC files (RFC 9639) to a Sound. The engine's FLAC decoder (engine/src/Audio/FlacDecoder.cpp,
+// engine/include/okay/Audio/FlacDecoder.hpp: DecodeFlac and FlacStream), moved here from the engine port
+// okayscript/engine/audio/flac.okay (docs/scripting/okayscript_systems_design.md section 111) so the library and the
+// engine have one copy; the engine keeps only its C interface (okayscript/engine/audio/flac_c.okay), and
+// tests/okayscript_compare/interop/flac_compare.cpp still checks it against the C++.
 //
 // Written from our own C++ (the same steps, checks, limits and integer arithmetic, the same error texts) and the FLAC
 // format specification it follows (RFC 9639: the fLaC marker, metadata block headers, STREAMINFO, frame headers with
@@ -11,10 +13,9 @@ import engine.core.checksum as ck
 // residuals with partitions and escape codes, and the left/side, side/right and mid/side channel modes). No other
 // decoder was read. Our own code.
 //
-// The bytes are a slice (the C++ reads an AudioByteSource; here the source is memory). A frame whose header or CRC
-// does not match is skipped one byte at a time, as the C++ does. Errors are numbers here (the C++ keeps strings);
-// Message gives each one's text, the same as the C++. FlacStream's MemoryBytes (sizes of C++ objects) is not ported.
-// tests/okayscript_compare/interop/flac_compare.cpp checks it against the C++; its C interface is flac_c.okay.
+// The bytes are a slice. A frame whose header or CRC does not match is skipped one byte at a time, as the C++ does.
+// Errors are numbers (the C++ keeps strings); Message gives each one's text, the same as the C++. Native FLAC only
+// (not FLAC inside Ogg).
 
 // ---- errors (0 is success)
 public const int OK = 0
@@ -47,22 +48,71 @@ const unsigned long MAX_FRAME_BYTES = 4 * 1024 * 1024
 const unsigned long MAX_SAMPLES = 1 << 28
 const int MAX_UNARY = 1 << 22
 
+// The two small CRCs of a FLAC frame (RFC 9639 sections 9.1.8 and 9.3), as engine/src/Audio/FlacDecoder.cpp computes
+// them (Crc8Byte, Crc16Byte): CRC-8 with the polynomial x^8 + x^2 + x + 1 (0x07) and CRC-16 with x^16 + x^15 + x^2 + 1
+// (0x8005), both starting at 0, most significant bit first, nothing flipped at the start or the end. Written from the
+// RFC's definition (design note 111); the tables are computed while compiling, as okay.checksum's CRC-32 one.
+// Moved here from engine.core.checksum with the decoder: they are FLAC's own.
+// tests/okayscript_compare/interop/flac_compare.cpp checks them against the C++ on random bytes and running values.
+function MakeCrc8Table() -> unsigned int[256] {
+    unsigned int[256] t
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n
+        for k in 0..8 {
+            if ((c & 0x80) != 0) {
+                c = ((c << 1) ^ 0x07) & 0xFF
+            } else {
+                c = (c << 1) & 0xFF
+            }
+        }
+        t[n] = c
+    }
+    return t
+}
+function MakeCrc16Table() -> unsigned int[256] {
+    unsigned int[256] t
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n << 8
+        for k in 0..8 {
+            if ((c & 0x8000) != 0) {
+                c = ((c << 1) ^ 0x8005) & 0xFFFF
+            } else {
+                c = (c << 1) & 0xFFFF
+            }
+        }
+        t[n] = c
+    }
+    return t
+}
+
+unsigned int[256] crc8Table = MakeCrc8Table()
+unsigned int[256] crc16Table = MakeCrc16Table()
+
+// CRC-8 of `bytes` (0 to 255). `crc` is a result from before, to go on over more bytes (0 to start).
+public function Crc8(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int {
+    unsigned int c = crc & 0xFF
+    foreach (b in bytes) {
+        c = crc8Table[(c ^ (b as unsigned int)) as unsigned long]
+    }
+    return c
+}
+
+// CRC-16 of `bytes` (0 to 65535). `crc` is a result from before, to go on over more bytes (0 to start).
+public function Crc16(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int {
+    unsigned int c = crc & 0xFFFF
+    foreach (b in bytes) {
+        c = ((c << 8) & 0xFFFF) ^ crc16Table[((c >> 8) ^ (b as unsigned int)) as unsigned long]
+    }
+    return c
+}
+
 // The fixed predictors of orders 0 to 4, four coefficients each.
 int[20] FIXED = [0, 0, 0, 0, 1, 0, 0, 0, 2, -1, 0, 0, 3, -3, 1, 0, 4, -6, 4, -1]
 // Sample rates of frame header codes 0 to 11 and sample sizes of codes 0 to 7 (0: from STREAMINFO or reserved).
 int[12] RATES = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
 int[8] SIZES = [0, 8, 12, 0, 16, 20, 24, 32]
 
-// The decoded sound: interleaved samples, each the integer sample divided by 2^(bits-1).
-public struct FlacAudio {
-    public int sampleRate
-    public int channels
-    public List<float> samples
-}
-
-public function NewAudio() -> FlacAudio {
-    return FlacAudio { sampleRate = 0, channels = 0, samples = List<float>() }
-}
+// The decoded sound is an audio.Sound: interleaved samples, each the integer sample divided by 2^(bits-1).
 
 // ---- reading bits, most significant first (the C++ Bits over an AudioByteSource)
 struct Bits {
@@ -419,7 +469,7 @@ function ReadFrame(unsigned char[] d, ref Bits b, Info info, ref List<int> work,
     if (info.rate != 0 && rate != info.rate) { return false }
     unsigned long crcAt = b.at
     unsigned int crc8 = ReadBits(ref b, d, 8)
-    if (!b.ok || ck.Crc8(d[start..crcAt]) != crc8) { return false }
+    if (!b.ok || Crc8(d[start..crcAt]) != crc8) { return false }
     if (b.at > start + MAX_FRAME_BYTES) { return false }
 
     unsigned long nb = block as unsigned long
@@ -439,7 +489,7 @@ function ReadFrame(unsigned char[] d, ref Bits b, Info info, ref List<int> work,
     unsigned long crc16At = b.at
     unsigned int stored = ReadBits(ref b, d, 16)
     if (!b.ok || crc16At < start || crc16At - start > MAX_FRAME_BYTES) { return false }
-    if (ck.Crc16(d[start..crc16At]) != stored) { return false }
+    if (Crc16(d[start..crc16At]) != stored) { return false }
 
     int[] ch0 = all[0..nb]
     if (chanCode == 8) {                     // left + side; side was the right channel
@@ -632,7 +682,7 @@ public struct FlacDecoder {
     }
 
     // The whole file from the start into out (at most 2^28 frames, checked before each piece, as the C++ does).
-    internal function DecodeAll(ref this, unsigned char[] d, ref FlacAudio out) {
+    internal function DecodeAll(ref this, unsigned char[] d, ref audio.Sound out) {
         Rewind()
         out.sampleRate = info.rate
         out.channels = info.channels
@@ -652,7 +702,7 @@ public struct FlacDecoder {
 
 // Decodes a whole in-memory native FLAC file. 0, or an error code (Message gives its text). On an error before the
 // stream info is read, out stays empty with rate and channels 0, as the C++ leaves it.
-public function DecodeFlac(unsigned char[] data, ref FlacAudio out) -> int {
+public function DecodeFlac(unsigned char[] data, ref audio.Sound out) -> int {
     out.sampleRate = 0
     out.channels = 0
     out.samples.Clear()
@@ -714,4 +764,16 @@ public struct FlacStream {
             return dec.Seek(view, frame)
         }
     }
+}
+
+// A FLAC file's bytes to a Sound. Frames that are damaged are skipped (as the engine does); a file with no readable
+// frame, or no FLAC stream info, is an error (its code is one of this module's E_ constants).
+public function ReadFlac(string_view bytes) -> audio.Sound throws audio.AudioError {
+    audio.Sound s = audio.Sound { sampleRate = 0, channels = 0, samples = List<float>() }
+    int r = OK
+    unsafe {
+        r = DecodeFlac(bytes.Data()[0..bytes.length], ref s)  // only read
+    }
+    if (r != OK) { throw audio.AudioError.Invalid(r, Message(r)) }
+    return s
 }

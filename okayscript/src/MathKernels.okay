@@ -1,0 +1,63 @@
+module vm_math_kernels
+
+// okay.math's own code for `okayscript script` (L-46, design note 235): the script VM's okay.math calls these, so a
+// script gets the same bits as a compiled program (the C library's results can differ in the last place: Sin(2.5)).
+// Compiled by the native compiler (`okayscript build --emit obj --release`) and linked into okayscript_lang; the table
+// in src/MathKernels.cpp gives their addresses to src/StdlibModules.cpp. No algorithm is written in C++: each
+// function only calls okay.math. One `_d` (double) and one `_f` (float) per function, as okay.math has both.
+import okay.math
+
+export "C" function okay_vm_math_Exp_d(double x) -> double { return math.Exp(x) }
+export "C" function okay_vm_math_Exp_f(float x) -> float { return math.Exp(x) }
+export "C" function okay_vm_math_Exp2_d(double x) -> double { return math.Exp2(x) }
+export "C" function okay_vm_math_Exp2_f(float x) -> float { return math.Exp2(x) }
+export "C" function okay_vm_math_Log_d(double x) -> double { return math.Log(x) }
+export "C" function okay_vm_math_Log_f(float x) -> float { return math.Log(x) }
+export "C" function okay_vm_math_Log2_d(double x) -> double { return math.Log2(x) }
+export "C" function okay_vm_math_Log2_f(float x) -> float { return math.Log2(x) }
+export "C" function okay_vm_math_Log10_d(double x) -> double { return math.Log10(x) }
+export "C" function okay_vm_math_Log10_f(float x) -> float { return math.Log10(x) }
+export "C" function okay_vm_math_Sin_d(double x) -> double { return math.Sin(x) }
+export "C" function okay_vm_math_Sin_f(float x) -> float { return math.Sin(x) }
+export "C" function okay_vm_math_Cos_d(double x) -> double { return math.Cos(x) }
+export "C" function okay_vm_math_Cos_f(float x) -> float { return math.Cos(x) }
+export "C" function okay_vm_math_Tan_d(double x) -> double { return math.Tan(x) }
+export "C" function okay_vm_math_Tan_f(float x) -> float { return math.Tan(x) }
+export "C" function okay_vm_math_Asin_d(double x) -> double { return math.Asin(x) }
+export "C" function okay_vm_math_Asin_f(float x) -> float { return math.Asin(x) }
+export "C" function okay_vm_math_Acos_d(double x) -> double { return math.Acos(x) }
+export "C" function okay_vm_math_Acos_f(float x) -> float { return math.Acos(x) }
+export "C" function okay_vm_math_Atan_d(double x) -> double { return math.Atan(x) }
+export "C" function okay_vm_math_Atan_f(float x) -> float { return math.Atan(x) }
+export "C" function okay_vm_math_Sinh_d(double x) -> double { return math.Sinh(x) }
+export "C" function okay_vm_math_Sinh_f(float x) -> float { return math.Sinh(x) }
+export "C" function okay_vm_math_Cosh_d(double x) -> double { return math.Cosh(x) }
+export "C" function okay_vm_math_Cosh_f(float x) -> float { return math.Cosh(x) }
+export "C" function okay_vm_math_Tanh_d(double x) -> double { return math.Tanh(x) }
+export "C" function okay_vm_math_Tanh_f(float x) -> float { return math.Tanh(x) }
+export "C" function okay_vm_math_Asinh_d(double x) -> double { return math.Asinh(x) }
+export "C" function okay_vm_math_Asinh_f(float x) -> float { return math.Asinh(x) }
+export "C" function okay_vm_math_Acosh_d(double x) -> double { return math.Acosh(x) }
+export "C" function okay_vm_math_Acosh_f(float x) -> float { return math.Acosh(x) }
+export "C" function okay_vm_math_Atanh_d(double x) -> double { return math.Atanh(x) }
+export "C" function okay_vm_math_Atanh_f(float x) -> float { return math.Atanh(x) }
+export "C" function okay_vm_math_Cbrt_d(double x) -> double { return math.Cbrt(x) }
+export "C" function okay_vm_math_Cbrt_f(float x) -> float { return math.Cbrt(x) }
+export "C" function okay_vm_math_Expm1_d(double x) -> double { return math.Expm1(x) }
+export "C" function okay_vm_math_Expm1_f(float x) -> float { return math.Expm1(x) }
+export "C" function okay_vm_math_Log1p_d(double x) -> double { return math.Log1p(x) }
+export "C" function okay_vm_math_Log1p_f(float x) -> float { return math.Log1p(x) }
+export "C" function okay_vm_math_Erf_d(double x) -> double { return math.Erf(x) }
+export "C" function okay_vm_math_Erf_f(float x) -> float { return math.Erf(x) }
+export "C" function okay_vm_math_Erfc_d(double x) -> double { return math.Erfc(x) }
+export "C" function okay_vm_math_Erfc_f(float x) -> float { return math.Erfc(x) }
+export "C" function okay_vm_math_Gamma_d(double x) -> double { return math.Gamma(x) }
+export "C" function okay_vm_math_Gamma_f(float x) -> float { return math.Gamma(x) }
+export "C" function okay_vm_math_LogGamma_d(double x) -> double { return math.LogGamma(x) }
+export "C" function okay_vm_math_LogGamma_f(float x) -> float { return math.LogGamma(x) }
+export "C" function okay_vm_math_Pow_d(double x, double y) -> double { return math.Pow(x, y) }
+export "C" function okay_vm_math_Pow_f(float x, float y) -> float { return math.Pow(x, y) }
+export "C" function okay_vm_math_Atan2_d(double x, double y) -> double { return math.Atan2(x, y) }
+export "C" function okay_vm_math_Atan2_f(float x, float y) -> float { return math.Atan2(x, y) }
+export "C" function okay_vm_math_Hypot_d(double x, double y) -> double { return math.Hypot(x, y) }
+export "C" function okay_vm_math_Hypot_f(float x, float y) -> float { return math.Hypot(x, y) }

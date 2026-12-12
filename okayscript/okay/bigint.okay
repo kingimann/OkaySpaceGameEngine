@@ -8,7 +8,9 @@ import okay.text as chars
 // q-hat test of step D3 and the add-back of step D6), and section 4.4 (radix conversion: method 1a, multiplying by the
 // new radix and adding a digit, to read text; method 2a, dividing by a power of the old radix, to write it). The
 // bitwise operations use the two's complement meaning of a negative number (an endless row of 1 bits on the left), the
-// same as `&`, `|`, `^` and `>>` do on `long`. Our own code.
+// same as `&`, `|`, `^` and `>>` do on `long`. Added 2026-12-12: Karatsuba's multiplication (Karatsuba and Ofman, 1962)
+// from KARATSUBA limbs, PowMod (square and multiply), Sqrt (Newton's iteration), ToDouble, and text in bases 2 to 36
+// (Knuth 4.4 again, a power of the base a limb holds at a time). Our own code.
 //
 // The magnitude is a List of 32-bit limbs, lowest first, worked on in `unsigned long` arithmetic (the language has no
 // 128-bit type, so a 64-bit limb's products would not fit). It is always normalised: no zero limb at the top, and zero
@@ -19,6 +21,7 @@ import okay.text as chars
 const unsigned long LIMB = 4294967296        // the radix b = 2^32
 const unsigned long MASK = 4294967295        // b - 1
 const unsigned long BILLION = 1000000000     // 10^9, the most decimal digits one limb holds
+const unsigned long KARATSUBA = 48           // limbs of both factors from which MagMul splits (Karatsuba)
 
 // What Parse and ParseHex throw: the byte offset in the text (from 0) and what was wrong there.
 public enum ParseError {
@@ -152,6 +155,101 @@ public struct BigInt : Equality, Hashing, Copying, Ordered, Text {
             }
         }
         return Make(result, negative && (e & 1) != 0)
+    }
+    // this^exponent modulo `modulus`, from 0 to modulus - 1 (also for a negative this), by squaring and multiplying
+    // with a reduction after each step. Panics when `modulus` is not positive or `exponent` is negative. Not constant
+    // time: not for secrets (cryptography stays with vetted libraries, CLAUDE.md rule 18).
+    public function PowMod(this, BigInt exponent, BigInt modulus) -> BigInt {
+        if (modulus.Sign() <= 0) {
+            panic("bigint.PowMod: the modulus must be positive")
+        }
+        if (exponent.negative) {
+            panic("bigint.PowMod: the exponent must not be negative")
+        }
+        BigInt base = ModPositive(this, modulus)
+        BigInt result = ModPositive(FromLong(1), modulus)
+        unsigned long bits = exponent.BitLength()
+        for (unsigned long k = 0; k < bits; k++) {
+            result = ModPositive(result * result, modulus)
+            if (exponent.Bit(bits - 1 - k)) {
+                result = ModPositive(result * base, modulus)
+            }
+        }
+        return result
+    }
+    // The largest whole number whose square is at most this (Newton's iteration from a power of two above the root:
+    // x' = (x + this / x) / 2 falls until it stops falling). Panics for a negative value.
+    public function Sqrt(this) -> BigInt {
+        if (negative) {
+            panic("bigint.Sqrt of a negative number")
+        }
+        if (mag.Length() == 0) {
+            return Zero()
+        }
+        BigInt x = FromLong(1).ShiftLeft((BitLength() + 1) / 2)
+        while (true) {
+            BigInt y = (x + this / x).ShiftRight(1)
+            if (y >= x) {
+                return x
+            }
+            x = y
+        }
+        return x
+    }
+    // The nearest double below or at the value's magnitude (the top 64 bits rounded once, then scaled), with its sign;
+    // infinity beyond the largest double.
+    public function ToDouble(this) -> double {
+        double v = 0.0
+        unsigned long n = mag.Length()
+        for (unsigned long k = 0; k < n; k++) {
+            v = v * 4294967296.0 + (mag.Get(n - 1 - k) as double)
+        }
+        return if (negative) -v else v
+    }
+    // The digits in `base` (2 to 36, letters a-z above 9), with '-' before a negative value; a panic for another base.
+    public function ToTextInBase(this, int base) -> string {
+        if (base < 2 || base > 36) {
+            panic("bigint.ToTextInBase: the base must be 2 to 36")
+        }
+        string out = string("")
+        if (mag.Length() == 0) {
+            out.Append("0")
+            return out
+        }
+        // the largest power of the base that fits a limb, and how many digits it holds
+        unsigned long b = base as unsigned long
+        unsigned long chunk = b
+        unsigned long per = 1
+        while (chunk * b <= MASK) {
+            chunk = chunk * b
+            per++
+        }
+        List<unsigned int> rest = mag.Copy()
+        List<unsigned int> pieces = List<unsigned int>()
+        while (rest.Length() != 0) {
+            pieces.Push(DivSmallInPlace(ref rest, chunk as unsigned int))
+            Trim(ref rest)
+        }
+        if (negative) {
+            out.Append("-")
+        }
+        unsigned long np = pieces.Length()
+        for (unsigned long k = 0; k < np; k++) {
+            unsigned long piece = pieces.Get(np - 1 - k) as unsigned long
+            unsigned char[40] digits
+            unsigned long d = 0
+            while (piece != 0 || (k > 0 && d < per) || (k == 0 && d == 0)) {
+                unsigned long digit = piece % b
+                digits[d] = (if (digit < 10) 48 + digit else 87 + digit) as unsigned char
+                piece = piece / b
+                d++
+            }
+            while (d > 0) {
+                d--
+                out.PushByte(digits[d])
+            }
+        }
+        return out
     }
 
     // ---- shifts and bits (two's complement meaning: a negative value has endless 1 bits on the left)
@@ -504,7 +602,16 @@ function MagSubSmall(ref List<unsigned int> m, unsigned long s) {
 }
 
 // Algorithm M: |a| * |b|, the schoolbook way.
+// a * b: Karatsuba's split (Karatsuba and Ofman, 1962) when both have at least KARATSUBA limbs, else SchoolMul.
 function MagMul(unsigned int[] a, unsigned int[] b) -> List<unsigned int> {
+    if (a.length >= KARATSUBA && b.length >= KARATSUBA) {
+        return KaratsubaMul(a, b)
+    }
+    return SchoolMul(a, b)
+}
+
+// Knuth 4.3.1 Algorithm M (schoolbook), every limb of b times a.
+function SchoolMul(unsigned int[] a, unsigned int[] b) -> List<unsigned int> {
     List<unsigned int> w = List<unsigned int>()
     if (a.length == 0 || b.length == 0) {
         return w
@@ -746,4 +853,93 @@ function Bitwise(BigInt a, BigInt b, int op) -> BigInt {
     }
     MagAddSmall(ref x, 1)
     return Make(x, true)
+}
+
+// Text in `base` (2 to 36; letters in either case above 9): an optional '+' or '-', then one or more digits; nothing
+// else. ParseError for anything else (or a base outside 2 to 36), with where.
+public function ParseInBase(string_view text, int base) -> BigInt throws ParseError {
+    if (base < 2 || base > 36) {
+        throw ParseError.Invalid(0, "the base must be 2 to 36")
+    }
+    unsigned long i = 0
+    bool neg = ReadSign(text, ref i)
+    if (i == text.length) {
+        throw ParseError.Invalid(i as long, "no digits")
+    }
+    unsigned long b = base as unsigned long
+    List<unsigned int> m = List<unsigned int>()
+    unsigned long chunk = 0
+    unsigned long scale = 1
+    while (i < text.length) {
+        unsigned long c = text[i] as unsigned long
+        unsigned long v = 99
+        if (c >= 48 && c <= 57) {
+            v = c - 48
+        } else if (c >= 97 && c <= 122) {
+            v = c - 87
+        } else if (c >= 65 && c <= 90) {
+            v = c - 55
+        }
+        if (v >= b) {
+            throw ParseError.Invalid(i as long, "not a digit of the base")
+        }
+        chunk = chunk * b + v
+        scale = scale * b
+        if (scale * b > MASK) {
+            MagMulAddSmall(ref m, scale, chunk)
+            chunk = 0
+            scale = 1
+        }
+        i++
+    }
+    if (scale != 1) {
+        MagMulAddSmall(ref m, scale, chunk)
+    }
+    return Make(m, neg)
+}
+
+// The limbs a[from..to] (cut to a's length) as a trimmed magnitude of their own.
+function LimbRange(unsigned int[] a, unsigned long from, unsigned long to) -> List<unsigned int> {
+    List<unsigned int> out = List<unsigned int>()
+    unsigned long end = if (to < a.length) to else a.length
+    for (unsigned long k = from; k < end; k++) {
+        out.Push(a[k])
+    }
+    Trim(ref out)
+    return out
+}
+
+// x * y = z2 B^2m + ((x0 + x1)(y0 + y1) - z2 - z0) B^m + z0, with x = x1 B^m + x0, y = y1 B^m + y0 and B = 2^32
+// (Karatsuba and Ofman, 1962): three half-size products instead of four.
+function KaratsubaMul(unsigned int[] a, unsigned int[] b) -> List<unsigned int> {
+    unsigned long m = (if (a.length > b.length) a.length else b.length) / 2
+    List<unsigned int> a0 = LimbRange(a, 0, m)
+    List<unsigned int> a1 = LimbRange(a, m, a.length)
+    List<unsigned int> b0 = LimbRange(b, 0, m)
+    List<unsigned int> b1 = LimbRange(b, m, b.length)
+    List<unsigned int> z0 = MagMul(a0.Items(), b0.Items())
+    List<unsigned int> z2 = MagMul(a1.Items(), b1.Items())
+    List<unsigned int> sa = MagAdd(a0.Items(), a1.Items())
+    List<unsigned int> sb = MagAdd(b0.Items(), b1.Items())
+    List<unsigned int> mid = MagMul(sa.Items(), sb.Items())
+    List<unsigned int> z1a = MagSub(mid.Items(), z2.Items())
+    List<unsigned int> z1 = MagSub(z1a.Items(), z0.Items())
+    List<unsigned int> hi = MagShiftLeft(z2.Items(), 64 * m)
+    List<unsigned int> midShifted = MagShiftLeft(z1.Items(), 32 * m)
+    List<unsigned int> sum = MagAdd(hi.Items(), midShifted.Items())
+    List<unsigned int> all = MagAdd(sum.Items(), z0.Items())
+    Trim(ref all)
+    return all
+}
+
+// a modulo the positive m, from 0 to m - 1.
+function ModPositive(BigInt a, BigInt m) -> BigInt {
+    List<unsigned int> q = List<unsigned int>()
+    List<unsigned int> r = List<unsigned int>()
+    DivideMags(a, m, ref q, ref r)
+    Trim(ref r)
+    if (a.negative && r.Length() != 0) {
+        return Make(MagSub(m.mag.Items(), r.Items()), false)
+    }
+    return Make(r, false)
 }

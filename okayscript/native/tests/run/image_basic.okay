@@ -1,0 +1,267 @@
+import okay.image
+
+// okay.image: files written byte by byte from their specifications (a 2x2 24-bit BMP and an 8-bit paletted one from
+// Microsoft's BITMAPINFOHEADER layout, Netpbm P1 to P7 from the Netpbm format descriptions, TGA types 1, 2, 3 and 10
+// from the Truevision TGA 2.0 specification) read, written back and refused when damaged; and the changes worked out
+// by hand on tiny images (flips, quarter turns, crop, nearest, bilinear and box resizing, grey from colour, premultiplied
+// alpha, "over" blending, paste and filled rectangles, the PNG row filters).
+
+function Put(ref string b, unsigned long v, unsigned long n) {
+    unsigned long x = v
+    for i in 0..n {
+        b.PushByte((x & 255) as unsigned char)
+        x = x >> 8
+    }
+}
+function Bytes(ref string b, unsigned long[] v) {
+    foreach (x in v) { b.PushByte(x as unsigned char) }
+}
+
+// Bytes a .. b of a string, as a string (a string_view range must fall on UTF-8 character boundaries; these are
+// file bytes).
+function Part(string_view s, unsigned long a, unsigned long b) -> string {
+    string out = string("")
+    for (unsigned long i = a; i < b; i++) { out.PushByte(s[i]) }
+    return out
+}
+
+function Show(image.Image img) -> string {
+    string out = string($"{img.width}x{img.height}x{img.channels}:")
+    for (int y = 0; y < img.height; y++) {
+        out.Append(" |")
+        for (int x = 0; x < img.width; x++) {
+            image.Color c = img.Get(x, y)
+            if (img.channels <= 2) {
+                out.Append($" {c.r}")
+            } else {
+                out.Append($" {c.r},{c.g},{c.b}")
+            }
+            if (img.channels == 2 || img.channels == 4) { out.Append($"/{c.a}") }
+        }
+    }
+    return out
+}
+
+function TryRead(string_view name, string_view bytes) {
+    try {
+        var img = try image.Read(bytes)
+        print($"{name}: {Show(img)}")
+    } catch (image.ImageError e) {
+        print($"{name}: {image.Describe(e)}")
+    }
+}
+
+function Gray(int w, int h, unsigned long[] v) -> image.Image {
+    var img = image.Blank(w, h, image.GRAY)
+    for (unsigned long i = 0; i < v.length; i++) { img.pixels[i] = v[i] as unsigned char }
+    return img
+}
+
+// ---- BMP: 2x2, 24 bits, bottom-up: top row red, green; bottom row blue, white
+string bmp = string("")
+bmp.Append("BM")
+Put(ref bmp, 70, 4)          // 14 + 40 + 2 rows of 8 bytes
+Put(ref bmp, 0, 4)
+Put(ref bmp, 54, 4)          // the pixels' offset
+Put(ref bmp, 40, 4)          // BITMAPINFOHEADER
+Put(ref bmp, 2, 4)
+Put(ref bmp, 2, 4)           // positive: bottom-up
+Put(ref bmp, 1, 2)
+Put(ref bmp, 24, 2)
+Put(ref bmp, 0, 4)           // BI_RGB
+Put(ref bmp, 16, 4)
+Put(ref bmp, 2835, 4)
+Put(ref bmp, 2835, 4)
+Put(ref bmp, 0, 4)
+Put(ref bmp, 0, 4)
+unsigned long[8] bottom = [255, 0, 0, 255, 255, 255, 0, 0]   // blue (B, G, R), white, 2 bytes of padding
+unsigned long[8] top = [0, 0, 255, 0, 255, 0, 0, 0]          // red, green, padding
+Bytes(ref bmp, bottom)
+Bytes(ref bmp, top)
+TryRead("bmp24", bmp.AsStr())
+var b24 = image.ReadBmp(bmp.AsStr()) catch image.Blank(0, 0)
+string bmpAgain = image.WriteBmp(b24)
+print($"bmp24 written again: {bmpAgain.Length()} bytes, same: {bmpAgain.AsStr() == bmp.AsStr()}")
+// the same rows read top-down (height -2): the first row in the file is the top
+string down = bmp.Copy()
+down.Clear()
+down.Append(Part(bmp, 0, 22))
+Put(ref down, 0xFFFFFFFE, 4)
+down.Append(Part(bmp, 26, 70))
+TryRead("bmp24 top-down", down.AsStr())
+// 8-bit paletted, 2x1, two palette entries: index 1 (red) then index 0 (R 30, G 20, B 10)
+string pal = string("")
+pal.Append("BM")
+Put(ref pal, 66, 4)
+Put(ref pal, 0, 4)
+Put(ref pal, 62, 4)          // 14 + 40 + 2 palette entries of 4 bytes
+Put(ref pal, 40, 4)
+Put(ref pal, 2, 4)
+Put(ref pal, 1, 4)
+Put(ref pal, 1, 2)
+Put(ref pal, 8, 2)
+Put(ref pal, 0, 4)
+Put(ref pal, 4, 4)
+Put(ref pal, 0, 4)
+Put(ref pal, 0, 4)
+Put(ref pal, 2, 4)           // colours used
+Put(ref pal, 0, 4)
+unsigned long[12] palRest = [10, 20, 30, 0, 0, 0, 255, 0, 1, 0, 0, 0]
+Bytes(ref pal, palRest)
+TryRead("bmp8", pal.AsStr())
+string badIndex = pal.Copy()
+badIndex.Clear()
+badIndex.Append(Part(pal, 0, 62))
+Put(ref badIndex, 2, 4)
+TryRead("bmp8 index 2", badIndex.AsStr())
+// 32 bits with alpha: WriteBmp writes a BITMAPV4HEADER with masks
+var rgba = image.Blank(2, 1)
+rgba.Set(0, 0, image.Rgba(1, 2, 3, 4))
+rgba.Set(1, 0, image.Rgba(250, 251, 252, 253))
+string b32 = image.WriteBmp(rgba)
+print($"bmp32: {b32.Length()} bytes, header {b32.AsStr()[14]}, compression {b32.AsStr()[30]}")
+TryRead("bmp32 back", b32.AsStr())
+TryRead("bmp cut", Part(bmp, 0, 60))
+TryRead("bmp header cut", Part(bmp, 0, 30))
+string rle = bmp.Copy()
+rle.Clear()
+rle.Append(Part(bmp, 0, 30))
+Put(ref rle, 1, 4)
+rle.Append(Part(bmp, 34, 70))
+TryRead("bmp rle", rle.AsStr())
+string zeroWide = bmp.Copy()
+zeroWide.Clear()
+zeroWide.Append(Part(bmp, 0, 18))
+Put(ref zeroWide, 0, 4)
+zeroWide.Append(Part(bmp, 22, 70))
+TryRead("bmp width 0", zeroWide.AsStr())
+
+// ---- Netpbm
+TryRead("P1", "P1\n# a comment\n3 1\n1 0 1\n")
+string p4 = string("P4 3 1\n")
+p4.PushByte(0xA0)
+TryRead("P4", p4.AsStr())
+TryRead("P2 maxval 15", "P2 3 1 15 0 7 15")
+TryRead("P3", "P3\n2 1 # size\n255\n255 0 0  0 0 255\n")
+string p5 = string("P5 1 1 1000\n")
+p5.PushByte(0x01)
+p5.PushByte(0xF4)            // 500 of 1000
+TryRead("P5 16-bit", p5.AsStr())
+string p6 = image.WriteNetpbm(b24)
+print($"P6 written: {p6.Length()} bytes, starts {Part(p6, 0, 11).Replace("\n", "|")}")
+TryRead("P6 back", p6.AsStr())
+string p7 = image.WriteNetpbm(rgba)
+TryRead("P7 back", p7.AsStr())
+TryRead("P5 grey back", image.WriteNetpbm(Gray(2, 1, [7, 8])).AsStr())
+TryRead("P2 above maxval", "P2 1 1 15 16")
+TryRead("P2 maxval 0", "P2 1 1 0 0")
+TryRead("P6 cut", Part(p6, 0, 14))
+TryRead("P3 not a number", "P3 1 1 255 1 2 x")
+TryRead("P7 no ENDHDR", "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\nMAXVAL 255\n")
+
+// ---- TGA
+// type 2, 24 bits, 2x2, bottom-left origin: the first stored row is the bottom one
+string tga = string("")
+unsigned long[18] head = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 24, 0]
+Bytes(ref tga, head)
+unsigned long[12] tpx = [255, 0, 0, 255, 255, 255, 0, 0, 255, 0, 255, 0]   // blue, white; red, green
+Bytes(ref tga, tpx)
+TryRead("tga24", tga.AsStr())
+// type 10 (run-length), 32 bits with 8 alpha bits, top-left origin, 3x1: a run of 2, then one raw pixel
+string tgaRle = string("")
+unsigned long[18] head2 = [0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 1, 0, 32, 0x28]
+Bytes(ref tgaRle, head2)
+unsigned long[10] packets = [0x81, 10, 20, 30, 40, 0x00, 1, 2, 3, 4]
+Bytes(ref tgaRle, packets)
+TryRead("tga rle", tgaRle.AsStr())
+// type 1: a two-entry 24-bit colour map from index 0, 8-bit indexes, 2x1 top-left
+string tgaMap = string("")
+unsigned long[18] head3 = [0, 1, 1, 0, 0, 2, 0, 24, 0, 0, 0, 0, 2, 0, 1, 0, 8, 0x20]
+Bytes(ref tgaMap, head3)
+unsigned long[8] mapAndPx = [0, 0, 255, 255, 0, 0, 1, 0]   // map: red, blue; pixels: 1, 0
+Bytes(ref tgaMap, mapAndPx)
+TryRead("tga map", tgaMap.AsStr())
+// type 3 grey written and read back, and an RLE write worked out by hand: [A, A, B] is a run of 2 and one raw pixel
+var g3 = Gray(3, 1, [9, 9, 200])
+string tg = image.WriteTga(g3, true)
+string_view tgv = tg.AsStr()
+print($"tga grey rle: {tg.Length()} bytes, type {tgv[2]}, packets {tgv[18]} {tgv[19]} {tgv[20]} {tgv[21]}")
+TryRead("tga grey back", tgv)
+TryRead("tga rgba back", image.WriteTga(rgba).AsStr())
+TryRead("tga rgba rle back", image.WriteTga(rgba, true).AsStr())
+TryRead("tga24 rle back", image.WriteTga(b24, true).AsStr())
+TryRead("tga cut", Part(tga, 0, 25))
+string overRun = tgaRle.Copy()
+overRun.Clear()
+overRun.Append(Part(tgaRle, 0, 18))
+unsigned long[5] tooLong = [0x83, 1, 2, 3, 4]   // a run of 4 in a 3-pixel image
+Bytes(ref overRun, tooLong)
+TryRead("tga run too long", overRun.AsStr())
+string badType = tga.Copy()
+badType.Clear()
+badType.Append(Part(tga, 0, 2))
+badType.PushByte(5)
+badType.Append(Part(tga, 3, tga.Length()))
+TryRead("tga type 5", badType.AsStr())
+TryRead("png", "\x89PNG\r\n\x1a\n")
+
+// ---- turning and cutting: a 3x2 grey image 1 2 3 / 4 5 6
+var six = Gray(3, 2, [1, 2, 3, 4, 5, 6])
+print($"flip h {Show(image.FlipHorizontal(six))}")
+print($"flip v {Show(image.FlipVertical(six))}")
+print($"rotate 90 {Show(image.Rotate90(six))}")
+print($"rotate 180 {Show(image.Rotate180(six))}")
+print($"rotate 270 {Show(image.Rotate270(six))}")
+print($"crop {Show(image.Crop(six, 1, 0, 5, 5))}")
+print($"crop outside {Show(image.Crop(six, 7, 0, 2, 2))}")
+
+// ---- resizing
+var two = Gray(2, 1, [0, 255])
+print($"nearest x2 {Show(image.Resize(two, 4, 1, image.Filter.Nearest))}")
+print($"bilinear x2 {Show(image.Resize(two, 4, 1))}")
+print($"box 4 to 2 {Show(image.Resize(Gray(4, 1, [0, 100, 200, 255]), 2, 1, image.Filter.Box))}")
+print($"box 3 to 2 {Show(image.Resize(Gray(3, 1, [0, 90, 180]), 2, 1, image.Filter.Box))}")
+var square = Gray(2, 2, [10, 20, 30, 41])
+print($"box 2x2 to 1 {Show(image.Resize(square, 1, 1, image.Filter.Box))}")
+print($"bilinear 2x2 to 1 {Show(image.Resize(square, 1, 1))}")
+print($"to 0x0 {Show(image.Resize(square, 0, 0))}")
+
+// ---- channels and alpha
+print($"grey of red, green, blue {Show(image.Convert(b24, image.GRAY))}")
+print($"rgba of grey {Show(image.Convert(Gray(1, 1, [77]), image.RGBA))}")
+var pm = image.Blank(1, 1)
+pm.Set(0, 0, image.Rgba(200, 100, 50, 128))
+image.Premultiply(ref pm)
+print($"premultiplied {Show(pm)}")
+image.Unpremultiply(ref pm)
+print($"and back {Show(pm)}")
+image.Color half = image.Rgba(255, 0, 0, 128)
+image.Color o1 = image.Over(half, image.Rgba(0, 0, 255))
+image.Color o2 = image.Over(half, image.Rgba(0, 0, 0, 0))
+print($"over opaque blue {o1.r},{o1.g},{o1.b}/{o1.a}; over nothing {o2.r},{o2.g},{o2.b}/{o2.a}")
+var src = image.Blank(2, 1)
+src.Set(0, 0, half)
+src.Set(1, 0, image.Rgba(0, 255, 0, 0))
+var dst = image.Blank(3, 1, image.RGB)
+image.FillRect(ref dst, 0, 0, 3, 1, image.Rgba(0, 0, 255))
+image.Paste(ref dst, src, 1, 0)
+print($"paste blended {Show(dst)}")
+image.Paste(ref dst, src, -1, 0, false)
+print($"paste at -1 replacing {Show(dst)}")
+var box = image.Blank(3, 2, image.RGB)
+image.FillRect(ref box, 1, 1, 5, 5, image.Rgba(255, 0, 0))
+image.FillRect(ref box, 0, 0, 1, 1, half, true)
+print($"fill {Show(box)}")
+
+// ---- PNG row filters: two rows of 10 20 (one byte a pixel)
+unsigned char[4] rows = [10, 20, 10, 20]
+unsigned char[6] raw
+image.PngFilterRows(rows, 2, 2, 1, raw)
+print($"filtered {raw[0]} {raw[1]} {raw[2]} {raw[3]} {raw[4]} {raw[5]}")
+unsigned char[2] zero = [0, 0]
+unsigned char[2] r0 = [raw[1], raw[2]]
+unsigned char[2] r1 = [raw[4], raw[5]]
+bool ok0 = image.PngUnfilterRow(raw[0] as int, r0, zero, 1)
+bool ok1 = image.PngUnfilterRow(raw[3] as int, r1, r0, 1)
+print($"unfiltered {ok0} {ok1}: {r0[0]} {r0[1]} {r1[0]} {r1[1]}; filter 5: {image.PngUnfilterRow(5, r1, r0, 1)}")
+print($"paeth(10, 20, 15) {image.Paeth(10, 20, 15)}")

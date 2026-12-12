@@ -1,9 +1,10 @@
 module flac_c
 import okay.mem
-import engine.core.checksum as ck
-import flac
+import okay.audio
+import okay.audio.flac as flac
 
-// The C interface of flac.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
+// The C interface of the engine's FLAC decoder, which is the standard library's okay.audio.flac (moved there from
+// engine/audio/flac.okay: one copy) (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
 // own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Each slice is a pointer and a count. A stream
 // is a handle (a FlacStream this side owns, with its own copy of the bytes):
 //   int32_t okay_flac_decode(const uint8_t* data, uint64_t n, float* out, uint64_t room, FlacInfo* info)
@@ -25,7 +26,7 @@ public struct FlacInfo {
 }
 
 function Decode(unsigned char[] data, float[] out, ref FlacInfo info) -> int {
-    flac.FlacAudio a = flac.NewAudio()
+    audio.Sound a = audio.Sound { sampleRate = 0, channels = 0, samples = List<float>() }
     int r = flac.DecodeFlac(data, ref a)
     info.sampleRate = a.sampleRate
     info.channels = a.channels
@@ -82,8 +83,8 @@ function StreamSeek(unsigned long h, long frame) -> bool {
     unsafe { return (*(h as ptr<flac.FlacStream>)).Seek(frame) }
 }
 
-function Crc8(unsigned char[] data, unsigned int crc) -> unsigned int { return ck.Crc8(data, crc) }
-function Crc16(unsigned char[] data, unsigned int crc) -> unsigned int { return ck.Crc16(data, crc) }
+function Crc8(unsigned char[] data, unsigned int crc) -> unsigned int { return flac.Crc8(data, crc) }
+function Crc16(unsigned char[] data, unsigned int crc) -> unsigned int { return flac.Crc16(data, crc) }
 
 export "C" "okay_flac_" {
     decode = Decode

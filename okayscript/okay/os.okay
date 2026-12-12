@@ -90,8 +90,8 @@ public function RunCapture(string_view program, List<string> args, ref string ou
 }
 
 // NotFound when `folder` is missing, NotAFolder when it is a file (asked before the program starts, so every target
-// gives the same error; Windows' CreateProcessW would say "invalid folder name" for both).
-function CheckFolder(string_view folder) throws IoError {
+// gives the same error; Windows' CreateProcessW would say "invalid folder name" for both). Also okay.process's.
+public function CheckFolder(string_view folder) throws IoError {
     long size = 0
     bool isDir = false
     long when = 0

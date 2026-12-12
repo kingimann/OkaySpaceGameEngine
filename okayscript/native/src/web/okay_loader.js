@@ -467,6 +467,11 @@ function makeSockets(provider, m) {
 // memory() the module's memory, write(fd, bytes), stdin(n), mapMemory(bytes) -> address or ENOMEM, futex(op, word
 // index, value, timeout ms or -1) for FUTEX_WAIT (op 0) and FUTEX_WAKE (1), sleepMs(ms), exit(code) for exit_group,
 // threadExit(code) for a thread's exit. One copy for the page and the thread workers.
+// Unix time in milliseconds when performance.now() was 0: the High Resolution Time specification's timeOrigin, or,
+// where the host has none (Supabase's Edge Runtime 1.79.1), Date.now() less performance.now() at load. Taken once, so
+// the wall clock and the monotonic clock move together.
+const wallOrigin = Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : Date.now() - performance.now();
+
 function makeSyscall(host) {
   const view = () => new DataView(host.memory().buffer);
   const addr = (at) => (typeof at === "bigint" ? Number(at) : at >>> 0);
@@ -478,7 +483,7 @@ function makeSyscall(host) {
   }
   function nowNs(clock) {
     // CLOCK_REALTIME (0): Unix time; the others: a clock that does not go back (the page's own time origin)
-    const ms = clock === 0n ? performance.timeOrigin + performance.now() : performance.now();
+    const ms = clock === 0n ? wallOrigin + performance.now() : performance.now();
     return BigInt(Math.floor(ms * 1e6));
   }
   const timespecMs = (at) => {
@@ -797,23 +802,71 @@ export async function loadOkayScript(source, options = {}) {
       return 0;
     }, () => -1);
   };
+  // Waiting without JSPI (`okayscript build --no-jspi`, docs/design/okayscript_wasm.md 4b): the module exports
+  // __okay_async_state (0 running, 1 unwinding, 2 rewinding). A call that waits starts its Promise, says "unwinding"
+  // and gives a zero; the module saves its functions' values as it returns to here (`drive`), which awaits the Promise,
+  // says "rewinding" and calls in again; the functions go back to where they were, and the call that waited now gives
+  // the Promise's result. Without that export, the waiting calls suspend through JSPI where the host has it.
+  const unwinds = WebAssembly.Module.exports(module).some((e) => e.name === "__okay_async_state");
+  const asyncState = () => instance.exports.__okay_async_state.value;
+  const setAsyncState = (v) => { instance.exports.__okay_async_state.value = v; };
+  let waitingFor = null;  // the Promise the module stopped for
+  let waitedResult;       // its result, for the call when the module goes on
+  const UNWIND_BUFFER = 1 << 20;  // bytes for the saved values of the functions that stopped
+  let unwindBuffer = 0;
+  function waitImport(start, zero) {  // `start` gives a result now, or a Promise
+    return (...args) => {
+      if (asyncState() === 2) {  // going on: the result of the wait this call started
+        setAsyncState(0);
+        const r = waitedResult;
+        waitedResult = undefined;
+        return r;
+      }
+      const r = start(...args);
+      if (!r || typeof r.then !== "function") return r;
+      waitingFor = r;
+      const v = new DataView(memory.buffer);
+      v.setUint32(992, unwindBuffer, true);  // the module's frames from the start of the buffer (kUnwindCur)
+      v.setUint32(996, unwindBuffer + UNWIND_BUFFER, true);  // kUnwindEnd
+      setAsyncState(1);
+      return zero;
+    };
+  }
+  // `call` run until it ends, through every stop to wait: its result, as a Promise
+  async function drive(call) {
+    let result = call();
+    while (asyncState() === 1) {
+      setAsyncState(0);
+      const wait = waitingFor;
+      waitingFor = null;
+      try {
+        waitedResult = await wait;
+      } catch (err) {
+        waitedResult = -5n;  // EIO; the loader's own Promises do not fail, so this is a host's error
+      }
+      setAsyncState(2);
+      result = call();
+    }
+    return result;
+  }
+  // the four imports that wait: with JSPI suspending, without it (unwinds) driven as above, else answered at once
+  const waiter = (start, zero) => (unwinds ? waitImport(start, zero) : canSuspend ? new WebAssembly.Suspending(start) : start);
+  const syscallWait = (n, a, b, c, d, e, f) => {
+    const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
+    return later || syscall(n, a, b, c, d, e, f);
+  };
+  const tlsStart = (fd, at, length) => {
+    if (!suspendable) return -38n;
+    return syscall.startTls(fd, new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
+  };
   const env = {
     syscall,
     ...(memory ? { memory, thread_start: () => -11n } : {}),
-    syscall_wait: !canSuspend ? syscall : new WebAssembly.Suspending((n, a, b, c, d, e, f) => {
-      const later = suspendable ? syscall.later(n, a, b, c, d, e, f) : null;
-      return later || syscall(n, a, b, c, d, e, f);
-    }),
-    okay_net_lookup_wait: canSuspend ? new WebAssembly.Suspending(lookup) : lookup,
-    okay_crypto_wait: canSuspend ? new WebAssembly.Suspending(cryptoCall) : cryptoCall,
+    syscall_wait: unwinds || canSuspend ? waiter(syscallWait, 0n) : syscall,
+    okay_net_lookup_wait: waiter(lookup, 0n),
+    okay_crypto_wait: waiter(cryptoCall, 0),
     // okay.tls's StartClient on wasm32 (okay/tls.okay): the host's TLS on the loader's socket (makeSockets.startTls)
-    okay_tls_start_wait: (() => {
-      const start = (fd, at, length) => {
-        if (!suspendable) return -38n;
-        return syscall.startTls(fd, new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
-      };
-      return canSuspend ? new WebAssembly.Suspending(start) : start;
-    })(),
+    okay_tls_start_wait: waiter(tlsStart, 0n),
     okay_net_lookup_take: (at) => {
       bytesAt(at, found.length).set(found);
       found = new Uint8Array(0);
@@ -861,6 +914,11 @@ export async function loadOkayScript(source, options = {}) {
   let instance = null;
   instance = await WebAssembly.instantiate(module, { env });
   if (!memory) memory = instance.exports.memory;
+  if (unwinds) unwindBuffer = Number(mapMemory(UNWIND_BUFFER));
+  if (waits && !unwinds && !canSuspend) {
+    console.warn("okayscript: this host has no JSPI (WebAssembly.Suspending), so the program's calls that wait (sleep, " +
+                 "sockets, TLS, crypto, name lookup) cannot wait here: build it with `okayscript build --target wasm32 --no-jspi`");
+  }
 
   function guard(fn) {
     // a call that ends the program (exit or panic) becomes an OkayExit for the caller to see
@@ -880,8 +938,8 @@ export async function loadOkayScript(source, options = {}) {
   // An exported function for JavaScript: a string argument is copied into the program's heap for the call (UTF-8) and
   // freed after it; a string_view result (an address and a length) is read into a JavaScript string. `value` may give a
   // Promise (a function made `promising`): the result is read and the copies freed when it settles.
-  function exported(value, kinds) {
-    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) return value;
+  function exported(value, kinds, run = null) {
+    if (!kinds || (!kinds.params.includes("s") && kinds.result !== "s")) return run ? (...a) => run(() => value(...a)) : value;
     return (...args) => {
       const raw = [];
       const blocks = [];
@@ -906,7 +964,7 @@ export async function loadOkayScript(source, options = {}) {
           bytesAt(at, bytes.length).set(bytes);
           raw.push(at, bytes.length);
         }
-        got = value(...raw);
+        got = run ? run(() => value(...raw)) : value(...raw);
       } catch (err) {
         free();
         throw err;
@@ -940,9 +998,10 @@ export async function loadOkayScript(source, options = {}) {
     if (typeof value !== "function" || name === "_start") continue;
     const kinds = boundary.exports[name];
     exports[name] = guard(exported(value, kinds));
-    // with JSPI: the same function giving a Promise, able to sleep, read and use sockets while the page goes on
-    if (canSuspend && waits && !name.startsWith("__okay")) {
-      const call = exported(WebAssembly.promising(value), kinds);
+    // the same function giving a Promise, able to sleep, read and use sockets while the page goes on: driven through
+    // its stops (no JSPI), or with JSPI
+    if (waits && (unwinds || canSuspend) && !name.startsWith("__okay")) {
+      const call = unwinds ? exported(value, kinds, drive) : exported(WebAssembly.promising(value), kinds);
       waiting[name] = (...args) => inTurn(() => call(...args));
     }
   }
@@ -966,6 +1025,7 @@ export async function loadOkayScript(source, options = {}) {
         throw err;
       };
       const args = processArgs();
+      if (unwinds && waits) return inTurn(() => drive(() => instance.exports._start(...args))).then(() => 0, ending);
       if (canSuspend && waits) return inTurn(() => WebAssembly.promising(instance.exports._start)(...args)).then(() => 0, ending);
       try {
         guard(instance.exports._start)(...args);
@@ -1139,6 +1199,8 @@ export function requestListener(peer = { hostname: "127.0.0.1", port: 0 }) {
 // Under Deno (a Supabase Edge Function): loads the server program, starts its main, and gives the request handler for
 // Deno.serve. Its sockets go to Deno.connect (the database, other services); its listener gets the requests.
 //   Deno.serve(await serveOkayScript(new URL("./server.wasm", import.meta.url), { env: Deno.env.toObject() }));
+// options.tls is passed to Deno.startTls (caCerts, ...). A host without shared memory (Supabase's Edge Runtime) needs a
+// module built with `--no-threads`.
 export async function serveOkayScript(source, options = {}) {
   const http = requestListener();
   const base = options.net || (typeof Deno !== "undefined" ? Deno : null);
@@ -1147,6 +1209,9 @@ export async function serveOkayScript(source, options = {}) {
     net: {
       connect: (a) => (base ? base.connect(a) : Promise.reject(new Error("no sockets here"))),
       resolveDns: (name, kind) => (base && base.resolveDns ? base.resolveDns(name, kind) : Promise.resolve([])),
+      // okay.tls's StartClient: the host's TLS, with options.tls added (for example { caCerts: [pem] } when the server's
+      // authority is not in the host's own list)
+      startTls: base && base.startTls ? (conn, o) => base.startTls(conn, { ...o, ...(options.tls || {}) }) : undefined,
       listen: http.listen,
     },
   });
@@ -1179,7 +1244,13 @@ function usesThreads(module) {
 function sharedMemory(module) {
   const custom = WebAssembly.Module.customSections(module, "okay.threads");
   const pages = custom.length ? new DataView(custom[0]).getUint32(0, true) : 1;
-  const memory = new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true });
+  let memory;
+  try {
+    memory = new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true });
+  } catch (err) {
+    throw new Error("this host has no shared WebAssembly memory (" + err.message + "): build the program with " +
+                    "`okayscript build --target wasm32 --no-threads`");
+  }
   Atomics.store(new Int32Array(memory.buffer), HEAP_WORD, pages * PAGE);
   return memory;
 }

@@ -14045,3 +14045,58 @@ value (`err_from`), a function type with `throws` (`err_func_value`), and `c < '
 the VM); a VM test in `test_errors.cpp` (a VM error passes a typed `catch`).
 
 **Written from, and IP.** The native checker's typed-error rules. **Possible IP conflicts:** none found.
+
+## 235. okay.math's own code in the script VM; the build change (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-46 (approved by the coordinator; branch `local/okayscript-vm-math`). Design note 230 found
+`math.Sin(2.5)` 1 ulp apart: the script VM worked the transcendental functions out with the C library in long double
+and rounded once, and okay.math has its own algorithms. A bit-for-bit match needs the VM to run okay.math's code.
+
+**What changed.**
+- `okayscript/src/MathKernels.okay` (new): one `export "C"` function per transcendental function and width
+  (`okay_vm_math_Sin_d(double)`, `okay_vm_math_Sin_f(float)`, ... 27 functions, 54 exports), each only calling
+  okay.math: no algorithm is written in C++. Compiled with `okayscript build --emit obj --release` (the object has its
+  own runtime inside, with no global name but the 54; COFF for windows-x64).
+- `okayscript/src/MathKernels.cpp` (new): `LinkedMathKernels()`, the table of their addresses; compiled with
+  `OKAYSCRIPT_NO_MATH_KERNELS` it returns nothing, with `OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE` the C library's. `StdlibModules.cpp`'s okay.math calls the table for Exp, Exp2, Log,
+  Log2, Log10, Sin, Cos, Tan, Asin, Acos, Atan, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh, Cbrt, Expm1, Log1p, Erf, Erfc,
+  Gamma, LogGamma, Pow, Atan2 and Hypot (a float argument runs okay.math's float version, not the double one
+  rounded); with no table those stop the script with "okay.math's compiled code is not linked into this okayscript (a
+  bootstrap build ...)", never the C library's answer (only the bootstrap compiler inside build.sh has no table). The
+  exact functions (Sqrt, Floor, Ceil, Trunc, Round,
+  RoundEven, Fmod, CopySign, NextAfter, Fma, Ldexp) stay on <cmath>: IEEE 754 rounds them correctly, so both agree.
+  The X-macro list of the functions is in `src/StdlibShared.hpp`, once.
+
+**The build change.**
+- `okayscript/native/build.sh`: the compiler writes the object, so it is built in two steps. A bootstrap okayscript is
+  linked with MathKernels.cpp compiled under `OKAYSCRIPT_NO_MATH_KERNELS`, writes `obj/okayscript_math_kernels.o`, and
+  is deleted; the real okayscript is linked with the object. This runs again only when the object is older than
+  MathKernels.okay, okay/*.okay or the compiler's sources. `--windows` writes a COFF object with a host okayscript:
+  `OKAYSCRIPT_HOST` if given, else one built first with the host's g++ (`HOST_CXX`) in `<out>/host`.
+- CMake (`cmake/OkayScriptSystems.cmake`, `okay_okayscript_math_kernels`): the host native compiler the engine's
+  OkayScript systems already build writes the object for the build's target (linux-x64, linux-arm64, windows-x64 with
+  MinGW), and every program that links okayscript_lang links it. Where OkayScript cannot write objects (MSVC, macOS, the
+  web, or `-DOKAY_OKAYSCRIPT_SYSTEMS=OFF`) okayscript_lang is built with `OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE`: the
+  table is the C library's functions as before (long double, rounded once; they can be 1 ulp from okay.math), so the
+  engine's and players' scripts run there, and configure says "okay.math in scripts: the C library (..); math.Sin and
+  the like can differ from a compiled program's by 1 ulp in this build". A configure check stops when okayscript_lang
+  has neither the object nor that define, or has the bootstrap's define.
+- CI: the jobs that run `build.sh --windows` with a linux okayscript already made pass it as `OKAYSCRIPT_HOST`
+  (dev-build.yml: CMake's `build-win/okayscript-native/okayscript`; okaycodegen-run.yml: the native build of the same
+  job; scripts/build-windows-dist.sh: CMake's host compiler). The windows object is named
+  `okayscript_math_kernels_windows.o`, so it is never taken for the host's ELF one in a shared output folder.
+
+**Build time.** native build.sh: about 3.5 s more when the object is made again (one more link of the compiler and
+1 s to compile the object), nothing when it is not; `--windows` from a clean folder (JOBS=2, 4 cores, load about 2.5): 177 s with
+`OKAYSCRIPT_HOST` (the object about 1 s of it), 347 s without (a host compiler built first, about 170 s).
+CMake: about 1 s for the object after the host compiler, which the engine's systems build anyway.
+
+**Speed.** One call of okay.math's Sin from C++ is about 10 ns here, where the long double C library call the VM made
+was about 120 ns; a script loop of a million `math.Sin` calls takes the same time as one of `math.Floor` (about 1.07
+s, the interpreter's own work).
+
+**Tests.** `both/agree/math_hard_inputs` (Sin, Cos, Tan, Exp, Log, Atan, Sinh, Cbrt, Pow, Atan2 at 2.5 and 7 more
+inputs, double and float). Checked by hand: the bootstrap build's message; the CMake-built CLI (Linux) gives the same
+bits as the native one; the MinGW CMake build and `build.sh --windows` link the object (not run: no Windows here).
+
+**Written from, and IP.** Our own okay/math.okay. **Possible IP conflicts:** none found.

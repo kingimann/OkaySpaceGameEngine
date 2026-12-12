@@ -157,6 +157,19 @@ page_test todo web/todo "$TODO" todo.okay todo "$HERE/web/run_todo.js" "$TODO/in
 page_test wait wait "$HERE/wait" wait.okay wait "$HERE/wait/run_wait.js" "$HERE/wait/wait.expect"
 # TCP sockets through the loader's provider (net/): a client, a refused connection, a server, a waiting export
 page_test net net "$HERE/net" tcp.okay tcp "$HERE/net/run_net.js" "$HERE/net/tcp.expect"
+# the same socket program built with --no-threads (net/ again): plain memory (no shared env.memory import, which hosts
+# such as Supabase's Edge Runtime refuse), and every check still passes
+if [[ -z "$FILTER" || "nothreads" == *"$FILTER"* ]]; then
+  if (cd "$HERE/net" && "$OK" build --target wasm32 --no-threads tcp.okay -o "$W/tcp1.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/tcp1.wasm" > /dev/null &&
+     node -e 'const m = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
+              process.exit(WebAssembly.Module.imports(m).some((i) => i.kind === "memory") ? 1 : 0)' "$W/tcp1.wasm" &&
+     timeout 300 node "$HERE/net/run_net.js" "$W/tcp1.js" "$W/tcp1.wasm" "$HERE/net/tcp.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm nothreads: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
 # a server program as an Edge Function (edge/): requests handed in as connections, its answers as Responses
 page_test edge edge "$HERE/edge" server.okay server "$HERE/edge/run_edge.js"
 # okay.crypto through the host's Web Crypto (crypto/): the same bytes as libsodium and OpenSSL on linux-x64
@@ -181,6 +194,44 @@ if [[ -z "$FILTER" || "random" == *"$FILTER"* ]]; then
     pass=$((pass + 1))
   else
     echo "FAIL wasm random: $(head -c 300 "$W/build.txt") $(head -c 300 "$W/random.wasm.out" 2>/dev/null)"; fail=$((fail + 1))
+  fi
+fi
+# the same page tests built for a host without JSPI and without shared memory (Supabase's Edge Runtime): --no-threads
+# --no-jspi, run on pages whose WebAssembly.Suspending and promising are removed (OKAY_TEST_NO_JSPI, browser_page.js)
+if [[ -z "$FILTER" || "nojspi" == *"$FILTER"* ]]; then
+  nojspi() {  # nojspi <name> <folder> <file.okay> <runner> [expect]
+    local n="$1" dir="$2" src="$3" runner="$4" exp="${5:-}"
+    if (cd "$HERE/$dir" && "$OK" build --target wasm32 --no-threads --no-jspi "$src" -o "$W/nj_$n.wasm" > "$W/build.txt" 2>&1) &&
+       "$CHECK" "$W/nj_$n.wasm" > /dev/null &&
+       OKAY_TEST_NO_JSPI=1 timeout 300 node "$HERE/$runner" "$W/nj_$n.js" "$W/nj_$n.wasm" ${exp:+"$HERE/$exp"}; then
+      pass=$((pass + 1))
+    else
+      echo "FAIL wasm nojspi/$n: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+    fi
+  }
+  nojspi wait wait wait.okay wait/run_wait.js wait/wait.expect
+  nojspi net net tcp.okay net/run_net.js net/tcp.expect
+  nojspi edge edge server.okay edge/run_edge.js
+  nojspi tls tls tls.okay tls/run_tls.js tls/tls.expect
+  if (cd "$HERE/crypto" && "$OK" build --target wasm32 --no-threads --no-jspi crypto.okay -o "$W/nj_crypto.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/nj_crypto.wasm" > /dev/null &&
+     timeout 300 node "$HERE/browser_run.js" "$W/nj_crypto.js" "$W/nj_crypto.wasm" &&
+     cmp -s "$W/nj_crypto.wasm.out" "$HERE/crypto/crypto.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm nojspi/crypto: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# the same modules in plain Node, which has no JSPI at all (node/): no browser between our loader and the module
+if [[ -z "$FILTER" || "node" == *"$FILTER"* ]]; then
+  mkdir -p "$W/node"
+  if (cd "$HERE/wait" && "$OK" build --target wasm32 --no-threads --no-jspi wait.okay -o "$W/node/wait.wasm" > "$W/build.txt" 2>&1) &&
+     (cd "$HERE/crypto" && "$OK" build --target wasm32 --no-threads --no-jspi crypto.okay -o "$W/node/crypto.wasm" >> "$W/build.txt" 2>&1) &&
+     (cd "$HERE/node" && "$OK" build --target wasm32 --no-threads --no-jspi clock.okay -o "$W/node/clock.wasm" >> "$W/build.txt" 2>&1) &&
+     timeout 300 node "$HERE/node/run_node.mjs" "$W/node/wait.js" "$W/node" "$HERE"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm node: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
 echo "wasm32: $pass passed, $fail failed, $known known not to work yet (expect_fail.txt)"

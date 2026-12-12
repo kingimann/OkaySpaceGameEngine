@@ -11,6 +11,16 @@ const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Em
 async function openPage(files, prepare = () => {}) {
   const browser = await chromium.launch();
   const page = await browser.newPage();
+  // OKAY_TEST_NO_JSPI=1: the page without JSPI (WebAssembly.Suspending and promising removed before anything runs), as
+  // on hosts that lack it (Supabase's Edge Runtime): modules built with --no-jspi must work there; window.okayNoJspi
+  // tells the tests not to skip
+  if (process.env.OKAY_TEST_NO_JSPI === "1") {
+    await page.addInitScript(() => {
+      delete WebAssembly.Suspending;
+      delete WebAssembly.promising;
+      window.okayNoJspi = true;
+    });
+  }
   await prepare(page);
   await page.route(ORIGIN + "/**", (route) => {
     const file = files[new URL(route.request().url()).pathname];

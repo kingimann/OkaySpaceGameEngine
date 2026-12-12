@@ -1,0 +1,32 @@
+4100ac203dd800de
+feff004120acd83dde00
+41000000ac20000000f60100
+0000feff00000041000020ac0001f600
+true
+true
+true
+true
+efbfbd41
+41efbfbd
+efbfbdefbfbd
+efbfbdefbfbd42efbfbd
+0
+mark efbbbf41: utf8 3
+mark fffe0000: utf32le 4
+mark 0000feff: utf32be 4
+mark fffe4100: utf16le 2
+mark feff0041: utf16be 2
+mark 41: utf8 0
+mark : utf8 0
+41efbfbd
+61efbfbd62
+c3a941c3bf
+false unchanged
+true e941ff
+false e941ff
+length 3 offset 4 truncate 1 4
+prev 1f600 at 4
+utf16 units 4: 20ac d83d de00
+back 8 bytes, same true
+valid true ascii false
+widths 1 2 0

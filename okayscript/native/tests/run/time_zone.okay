@@ -1,0 +1,431 @@
+module time_zone
+import okay.time
+import okay.zone
+import okay.fs
+import okay.os
+
+// design note 120: okay.zone without the operating system's files (so it runs the same on every target): a TZif
+// version 1 and version 2 file built here byte by byte by RFC 8536's layout (section 3: the header, the data block, the
+// footer), POSIX TZ rules (XBD 8.3) north and south of the equator, all-year daylight time and RFC 8536 3.3.1's negative
+// times of day, UTC <-> local with the gaps and repeated hours, and damaged files and bad rules refused. Expected values
+// worked out by hand: EST5EDT,M3.2.0,M11.1.0 in 2024 starts on the second Sunday of March (1 March was a Friday, so
+// the 10th) at 02:00 EST = 07:00 UTC and ends on the first Sunday of November (the 3rd) at 02:00 EDT = 06:00 UTC;
+// CET-1CEST,M3.5.0,M10.5.0/3 starts on the last Sunday of March (the 31st) at 02:00 CET = 01:00 UTC and ends on the
+// last Sunday of October (the 27th) at 03:00 CEST = 01:00 UTC.
+// The last part loads zones the way programs do: the file built here, written to OKAY_TEST_DIR and found through TZDIR,
+// the TZ variable's forms, and names refused. Windows has no zone files, so there Load and ":name" are NotSupported
+// (time_zone.out.windows-x64). Then the machine's own /usr/share/zoneinfo, when it has one, against offsets every tz
+// release agrees on; a machine without it skips that check, and the line printed is the same either way (0 mismatches),
+// so the expected output does not depend on the machine.
+
+function D(long y, int m, int d, int h = 0, int mi = 0, int s = 0) -> time.DateTime {
+    return time.DateTime { year = y, month = m, day = d, hour = h, minute = mi, second = s }
+}
+
+// n bytes of v, most significant first
+function Be(ref string o, long v, int n) {
+    for (int k = n - 1; k >= 0; k--) {
+        o.PushByte(((v >> ((k * 8) as long)) & 255) as unsigned char)
+    }
+}
+
+function Header(ref string o, unsigned char version, long leaps, long timecnt, long typecnt, long charcnt) {
+    o.Append("TZif")
+    o.PushByte(version)
+    for (int k = 0; k < 15; k++) {
+        o.PushByte(0)
+    }
+    Be(ref o, 0, 4)   // isutcnt
+    Be(ref o, 0, 4)   // isstdcnt
+    Be(ref o, leaps, 4)
+    Be(ref o, timecnt, 4)
+    Be(ref o, typecnt, 4)
+    Be(ref o, charcnt, 4)
+}
+
+// The data block: transitions at 0 (to CET) and `second` (to type `kind`, normally CEST); types LMT +00:53:28, CET
+// +01:00, CEST +02:00 daylight (the first `typecnt` of them); the names "LMT\0CET\0CEST\0" (the last 0 left out when
+// not `lastZero`); `leaps` leap-second records of zeros.
+function Block(ref string o, int size, long second, int kind, long leaps, long typecnt, bool lastZero) {
+    Be(ref o, 0, size)
+    Be(ref o, second, size)
+    o.PushByte(1)
+    o.PushByte(kind as unsigned char)
+    long[3] offs = [3208, 3600, 7200]
+    long[3] names = [0, 4, 8]
+    for (long k = 0; k < typecnt && k < 3; k++) {
+        Be(ref o, offs[k], 4)
+        o.PushByte(if (k == 2) 1 else 0)
+        o.PushByte(names[k] as unsigned char)
+    }
+    o.Append("LMT")
+    o.PushByte(0)
+    o.Append("CET")
+    o.PushByte(0)
+    o.Append("CEST")
+    if (lastZero) {
+        o.PushByte(0)
+    }
+    for (long k = 0; k < leaps * ((size + 4) as long); k++) {
+        o.PushByte(0)
+    }
+}
+
+// A TZif file of `version` (0, '2' or '3') with the two transitions above and, after version 1, `footer`.
+function File(unsigned char version, string_view footer, long second = 1711846800, int kind = 2, long leaps = 0,
+              long typecnt = 3, bool lastZero = true) -> string {
+    long charcnt = if (lastZero) 13 else 12
+    string o = string()
+    Header(ref o, version, leaps, 2, typecnt, charcnt)
+    Block(ref o, 4, second, kind, leaps, typecnt, lastZero)
+    if (version == 0) {
+        return o
+    }
+    Header(ref o, version, leaps, 2, typecnt, charcnt)
+    Block(ref o, 8, second, kind, leaps, typecnt, lastZero)
+    o.Append("\n")
+    o.Append(footer)
+    o.Append("\n")
+    return o
+}
+
+// `s` with byte `at` set to `b`.
+function Patched(string_view s, unsigned long at, unsigned char b) -> string {
+    string o = string()
+    for (unsigned long k = 0; k < s.length; k++) {
+        o.PushByte(if (k == at) b else s[k])
+    }
+    return o
+}
+
+function Show(zone.Zone z, time.DateTime utc) {
+    zone.LocalTime l = z.ToLocal(utc)
+    print($"  {utc.Iso()} -> {l.Iso()} {l.offset.abbreviation} {l.offset.daylight}")
+}
+
+function ShowAt(zone.Zone z, long u) {
+    Show(z, time.FromUnix(u))
+}
+
+function Next(zone.Zone z, time.DateTime after) {
+    long at = 0
+    if (z.NextChange(after.UnixSeconds(), ref at)) {
+        print($"  next change after {after.Iso()}: {time.FromUnix(at).Iso()}")
+    } else {
+        print($"  no change after {after.Iso()}")
+    }
+}
+
+function Back(zone.Zone z, time.DateTime local) {
+    time.DateTime a = time.DateTime()
+    time.DateTime b = time.DateTime()
+    int n = z.Resolve(local, ref a, ref b)
+    print($"  local {local.Iso()}: {n} ({a.Iso()} {b.Iso()}) ToUtc {z.ToUtc(local).Iso()}")
+}
+
+function Bytes(string_view what, string_view bytes) {
+    try {
+        zone.Zone z = try zone.FromBytes("Test/Zone", bytes)
+        print($"{what}: read, {z.Name()}")
+    } catch (zone.ZoneError e) {
+        print($"{what}: {zone.Describe(e)}")
+    }
+}
+
+function Rule(string_view text) {
+    try {
+        zone.Zone z = try zone.FromRule(text)
+        print($"rule {text}: read")
+    } catch (zone.ZoneError e) {
+        print($"rule {text}: {zone.Describe(e)}")
+    }
+}
+
+function LoadShow(string_view name) {
+    try {
+        zone.Zone z = try zone.Load(name)
+        print($"Load {name}: {z.Name()}")
+        Show(z, D(2024, 7, 1, 12))
+    } catch (zone.ZoneError e) {
+        print($"Load {name}: {zone.Describe(e)}")
+    }
+}
+
+function SetTz(string_view tz) {
+    try {
+        try os.SetEnv("TZ", tz)
+    } catch (os.IoError e) {
+        print($"SetEnv: {os.ErrorText(e)}")
+    }
+}
+
+function LocalShow(string_view tz) {
+    SetTz(tz)
+    try {
+        zone.Zone z = try zone.Local()
+        print($"TZ={tz}: {z.Name()}")
+        Show(z, D(2024, 7, 1, 12))
+    } catch (zone.ZoneError e) {
+        print($"TZ={tz}: {zone.Describe(e)}")
+    }
+}
+
+// One known offset of a real zone file: `bad` counts the mismatches (a missing or unsupported zone is not one).
+function Real(string_view name, time.DateTime utc, int seconds, string_view abbreviation, bool daylight, ref int bad) {
+    try {
+        zone.Zone z = try zone.Load(name)
+        zone.Offset o = z.OffsetAt(utc.UnixSeconds())
+        if (o.seconds != seconds || o.abbreviation.AsStr() != abbreviation || o.daylight != daylight) {
+            print($"mismatch: {name} at {utc.Iso()}: {o.seconds} {o.abbreviation} {o.daylight}")
+            bad++
+        }
+    } catch (zone.ZoneError e) {
+        match (e) {
+            NotSupported(reason) => {}
+            _ => {
+                print($"mismatch: {name}: {zone.Describe(e)}")
+                bad++
+            }
+        }
+    }
+}
+
+function FromSystem() {
+    string dir = string()
+    if (!os.Env("OKAY_TEST_DIR", ref dir)) {
+        print("no OKAY_TEST_DIR")
+        return
+    }
+    string folder = fs.Join(dir.AsStr(), "Test")
+    string file = fs.Join(folder.AsStr(), "Zone")
+    string bad = fs.Join(folder.AsStr(), "Bad")
+    try {
+        try fs.MakeDirs(folder.AsStr())
+        try fs.WriteAll(file.AsStr(), File(50, "CET-1CEST,M3.5.0,M10.5.0/3").AsStr())
+        try fs.WriteAll(bad.AsStr(), "TZif2 not really")
+        try os.SetEnv("TZDIR", dir.AsStr())
+    } catch (os.IoError e) {
+        print($"set-up: {os.ErrorText(e)}")
+        return
+    }
+    LoadShow("Test/Zone")
+    LoadShow("Test/Missing")
+    LoadShow("Test")
+    LoadShow("Test/Bad")
+    LoadShow("../Test/Zone")
+    LoadShow("/etc/localtime")
+    LoadShow("Test//Zone")
+    LoadShow("Test/Zone ")
+    LoadShow("")
+    LocalShow(":Test/Zone")
+    LocalShow("EST5EDT,M3.2.0,M11.1.0")
+    LocalShow("")
+    LocalShow("Test/Zone")
+    LocalShow("EST5EDT")                     // not a full rule, and no file of that name in TZDIR
+    LocalShow("5 bad")
+    string absolute = string(":")
+    absolute.Append(file.AsStr())
+    SetTz(absolute.AsStr())
+    try {
+        zone.Zone z = try zone.Local()
+        print($"TZ=:<the test folder>/Test/Zone: {z.OffsetAt(D(2024, 7, 1).UnixSeconds()).abbreviation}")
+    } catch (zone.ZoneError e) {
+        print($"TZ=:<the test folder>/Test/Zone: {zone.Describe(e)}")
+    }
+
+    // the machine's own files, when it has them
+    try {
+        try os.UnsetEnv("TZDIR")
+        try os.UnsetEnv("TZ")
+    } catch (os.IoError e) {
+        print($"UnsetEnv: {os.ErrorText(e)}")
+    }
+    int mismatches = 0
+    if (fs.IsDir("/usr/share/zoneinfo")) {
+        Real("America/New_York", D(2024, 7, 1, 12), -14400, "EDT", true, ref mismatches)
+        Real("America/New_York", D(2024, 1, 15, 12), -18000, "EST", false, ref mismatches)
+        Real("America/New_York", D(2100, 7, 1), -14400, "EDT", true, ref mismatches)     // after the table: the footer
+        Real("America/New_York", D(1800, 1, 1), -17762, "LMT", false, ref mismatches)    // before the first transition
+        Real("Europe/Berlin", D(2024, 7, 1, 12), 7200, "CEST", true, ref mismatches)
+        Real("Europe/Berlin", D(2024, 1, 15, 12), 3600, "CET", false, ref mismatches)
+        Real("Europe/Berlin", D(2024, 3, 31, 0, 59, 59), 3600, "CET", false, ref mismatches)
+        Real("Europe/Berlin", D(2024, 3, 31, 1), 7200, "CEST", true, ref mismatches)
+        Real("UTC", D(2024, 7, 1), 0, "UTC", false, ref mismatches)
+        try {
+            zone.Zone ny = try zone.Load("America/New_York")
+            time.DateTime a = time.DateTime()
+            time.DateTime b = time.DateTime()
+            if (ny.ToUtc(D(2024, 3, 10, 2, 30)) != D(2024, 3, 10, 7, 30) ||
+                ny.Resolve(D(2024, 11, 3, 1, 30), ref a, ref b) != 2 || a != D(2024, 11, 3, 5, 30)) {
+                print("mismatch: America/New_York local to UTC")
+                mismatches++
+            }
+        } catch (zone.ZoneError e) {
+            match (e) {
+                NotSupported(reason) => {}
+                _ => mismatches++
+            }
+        }
+    }
+    print($"real zone files: {mismatches} mismatches")
+}
+
+function main() {
+    try {
+        // ---- a version 2 file with a footer
+        string v2 = File(50, "CET-1CEST,M3.5.0,M10.5.0/3")
+        zone.Zone z = try zone.FromBytes("Test/Zone", v2.AsStr())
+        print($"{z.Name()}: {v2.Length()} bytes")
+        ShowAt(z, -1)                          // before the first transition: type 0, LMT
+        ShowAt(z, 0)
+        ShowAt(z, 1711846799)
+        ShowAt(z, 1711846800)                  // the last transition; from here the footer
+        Show(z, D(2024, 10, 27, 0, 59, 59))
+        Show(z, D(2024, 10, 27, 1))
+        Show(z, D(2100, 7, 1))
+        Next(z, time.FromUnix(-100))
+        Next(z, time.FromUnix(0))
+        Next(z, D(2024, 3, 31, 1))
+        Next(z, D(2024, 10, 27, 1))            // 2025-03-30 (the last Sunday of March 2025) at 01:00 UTC
+        Back(z, D(2024, 10, 27, 2, 30))        // the repeated hour: 00:30 UTC in CEST, 01:30 UTC in CET
+        Back(z, D(2025, 3, 30, 2, 30))         // the skipped hour
+        Back(z, D(1970, 1, 1, 0, 55))          // LMT +00:53:28 to CET +01:00 skips 6 minutes 32 seconds
+        Back(z, D(2024, 7, 1, 12))
+
+        // ---- version 1 (no footer) and version 2 with an empty footer: the last type stays
+        zone.Zone one = try zone.FromBytes("v1", File(0, "").AsStr())
+        Show(one, D(2024, 10, 27, 1))
+        Next(one, D(2024, 3, 31, 1))
+        zone.Zone empty = try zone.FromBytes("empty footer", File(50, "").AsStr())
+        Show(empty, D(2100, 1, 1))
+        zone.Zone three = try zone.FromBytes("v3", File(51, "CET-1CEST,M3.5.0,M10.5.0/3").AsStr())
+        Show(three, D(2030, 1, 1))
+
+        // ---- POSIX rules
+        zone.Zone ny = try zone.FromRule("EST5EDT,M3.2.0,M11.1.0")
+        print(ny.Name())
+        Show(ny, D(2024, 3, 10, 6, 59, 59))
+        Show(ny, D(2024, 3, 10, 7))
+        Show(ny, D(2024, 11, 3, 5, 59, 59))
+        Show(ny, D(2024, 11, 3, 6))
+        Next(ny, D(2024, 1, 1))
+        Next(ny, D(2024, 3, 10, 7))
+        Back(ny, D(2024, 3, 10, 2, 30))
+        Back(ny, D(2024, 3, 10, 2))
+        Back(ny, D(2024, 3, 10, 1, 59, 59))
+        Back(ny, D(2024, 3, 10, 3))
+        Back(ny, D(2024, 11, 3, 1, 30))
+        Back(ny, D(2024, 11, 3, 1))
+        Back(ny, D(2024, 11, 3, 0, 59, 59))
+        Back(ny, D(2024, 11, 3, 2))
+        zone.LocalTime july = ny.ToLocal(D(2024, 7, 4, 16))
+        print(july.Format("  %Y-%m-%d %H:%M:%S %Z %z %%z %a"))
+        print($"  back to UTC: {july.Utc().Iso()}")
+
+        zone.Zone sydney = try zone.FromRule("AEST-10AEDT,M10.1.0,M4.1.0/3")
+        print(sydney.Name())
+        Show(sydney, D(2024, 1, 15))
+        Show(sydney, D(2024, 7, 1))
+        Show(sydney, D(2024, 4, 6, 15, 59, 59))
+        Show(sydney, D(2024, 4, 6, 16))
+        Show(sydney, D(2024, 10, 5, 15, 59, 59))
+        Show(sydney, D(2024, 10, 5, 16))
+        Show(sydney, D(2024, 12, 31, 13))
+        Next(sydney, D(2024, 7, 1))
+
+        zone.Zone always = try zone.FromRule("EST5EDT,0/0,J365/25")   // RFC 8536 3.3.1: daylight time all year
+        print(always.Name())
+        Show(always, D(2024, 1, 1, 4, 59, 59))
+        Show(always, D(2024, 1, 1, 5))
+        Show(always, D(2024, 7, 1))
+        Next(always, D(2024, 1, 1))
+
+        zone.Zone nuuk = try zone.FromRule("<-03>3<-02>,M3.5.0/-2,M10.5.0/-1")  // times of day before midnight
+        print(nuuk.Name())
+        Show(nuuk, D(2024, 3, 31, 0, 59, 59))
+        Show(nuuk, D(2024, 3, 31, 1))
+        Show(nuuk, D(2024, 10, 27, 0, 59, 59))
+        Show(nuuk, D(2024, 10, 27, 1))
+
+        zone.Zone india = try zone.FromRule("<+0530>-5:30")
+        Show(india, D(2024, 7, 1, 12))
+        Next(india, D(2024, 7, 1))
+        Back(india, D(2024, 7, 1, 17, 30))
+        Show(try zone.FromRule("UTC0"), D(2024, 7, 1, 12))
+        Show(zone.Utc(), D(2024, 7, 1, 12))
+        Show(try zone.FromRule("<+03>-3"), D(2024, 7, 1, 12))
+    } catch (zone.ZoneError e) {
+        print($"unexpected: {zone.Describe(e)}")
+    }
+
+    // ---- damaged files
+    string good = File(50, "CET-1CEST,M3.5.0,M10.5.0/3")
+    Bytes("empty", "")
+    Bytes("bad magic", Patched(good.AsStr(), 2, 106).AsStr())
+    Bytes("version 9", Patched(good.AsStr(), 4, 57).AsStr())
+    Bytes("cut short", ByteRange(good.AsStr(), 0, 60))
+    Bytes("cut in the second block", ByteRange(good.AsStr(), 0, 140))
+    Bytes("type 3", File(50, "", 1711846800, 3).AsStr())
+    Bytes("times go back", File(50, "", -5).AsStr())
+    Bytes("no types", File(50, "", 1711846800, 0, 0, 0).AsStr())
+    Bytes("leap seconds", File(50, "", 1711846800, 2, 1).AsStr())
+    Bytes("leap seconds, version 1", File(0, "", 1711846800, 2, 1).AsStr())
+    Bytes("name without its 0 byte", File(50, "", 1711846800, 2, 0, 3, false).AsStr())
+    Bytes("footer without its newline", ByteRange(good.AsStr(), 0, good.Length() - 1))
+    string extra = good.Copy()
+    extra.Append("x")
+    Bytes("bytes after the footer", extra.AsStr())
+    Bytes("footer not a rule", File(50, "CET-1CEST").AsStr())
+    string v1extra = File(0, "")
+    v1extra.Append("x")
+    Bytes("bytes after version 1 data", v1extra.AsStr())
+    Bytes("two versions", Patched(good.AsStr(), 4, 51).AsStr())
+    // every cut of the file and every byte set to 0, 255 or a newline: each is read or refused, none crashes (an
+    // out-of-range index would panic) or loops
+    long tried = 0
+    long read = 0
+    for (unsigned long n = 0; n < good.Length(); n++) {
+        tried++
+        try {
+            zone.Zone z = try zone.FromBytes("cut", ByteRange(good.AsStr(), 0, n))
+            read++
+        } catch (zone.ZoneError e) {}
+    }
+    unsigned char[3] values = [0, 255, 10]
+    for (unsigned long at = 0; at < good.Length(); at++) {
+        foreach (v in values) {
+            tried++
+            try {
+                zone.Zone z = try zone.FromBytes("patched", Patched(good.AsStr(), at, v).AsStr())
+                z.OffsetAt(1711846800)
+                read++
+            } catch (zone.ZoneError e) {}
+        }
+    }
+    print($"{tried} changed files tried, none crashed")
+
+    // ---- bad rules
+    Rule("")
+    Rule("ES5")
+    Rule("EST")
+    Rule("EST25")
+    Rule("EST5:60")
+    Rule("EST5EDT")
+    Rule("EST5EDT,M3.2.0")
+    Rule("EST5EDT,M13.2.0,M11.1.0")
+    Rule("EST5EDT,M3.6.0,M11.1.0")
+    Rule("EST5EDT,M3.2.7,M11.1.0")
+    Rule("EST5EDT,J0,J365")
+    Rule("EST5EDT,366,0")
+    Rule("EST5EDT,M3.2.0/168,M11.1.0")
+    Rule("EST5EDT,M3.2.0/167,M11.1.0")
+    Rule("EST5EDT,M3.2.0,M11.1.0x")
+    Rule("<+0>0")
+    Rule("<+03-3")
+    Rule("EST5EDT4,M3.2.0/2:00:00,M11.1.0/2:00")
+    Rule("ABC\u{e9}5")
+    Rule("<AB\u{e9}>5")
+
+    // ---- from the operating system
+    FromSystem()
+}

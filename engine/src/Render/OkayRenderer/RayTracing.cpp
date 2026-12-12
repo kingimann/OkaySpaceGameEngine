@@ -395,6 +395,8 @@ void RayScene::BuildTop() {
     for (std::uint32_t i = 0; i < n; ++i) idx[i] = (int)i;
     BuildTopRange(idx, 0, (int)n);
     m_data.insert(m_data.end(), m_top.begin(), m_top.end());
+    // Round 16: the painted terrains' layer blocks follow the instances; record 4's w points at an instance's block.
+    std::uint32_t nextBlock = m_instBase + kInstanceRecords * n;
     for (std::uint32_t i = 0; i < n; ++i) {
         const Instance& in = m_inst[i];
         const Blas& b = m_blas[in.key];
@@ -402,10 +404,22 @@ void RayScene::BuildTop() {
         for (int r = 0; r < 3; ++r) Push4(m_data, w[r], w[4 + r], w[8 + r], w[12 + r]);
         Push4(m_data, (float)b.root, (float)b.end, (float)in.flags, (float)i);
         const RayMaterial& m = in.material;
-        Push4(m_data, m.albedo.x, m.albedo.y, m.albedo.z, 0.0f);
+        const bool layered = m.layers[0] > 0.5f;
+        Push4(m_data, m.albedo.x, m.albedo.y, m.albedo.z, layered ? (float)nextBlock : 0.0f);
+        if (layered) nextBlock += kLayerRecords;
         Push4(m_data, m.tile[0], m.tile[1], m.tile[2], m.tile[3]);
         Push4(m_data, m.tiling[0], m.tiling[1], m.offset[0], m.offset[1]);
         Push4(m_data, m.emission.x, m.emission.y, m.emission.z, 0.0f);
+    }
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const RayMaterial& m = m_inst[i].material;
+        if (m.layers[0] <= 0.5f) continue;
+        Push4(m_data, m.layers[0], m.layers[1], m.layers[2], m.layers[3]);
+        Push4(m_data, m.weightsTile[0], m.weightsTile[1], m.weightsTile[2], m.weightsTile[3]);
+        for (int k = 0; k < 4; ++k) {
+            Push4(m_data, m.layerTile[k][0], m.layerTile[k][1], m.layerTile[k][2], m.layerTile[k][3]);
+            Push4(m_data, m.layerInfo[k][0], m.layerInfo[k][1], m.layerInfo[k][2], m.layerInfo[k][3]);
+        }
     }
 }
 

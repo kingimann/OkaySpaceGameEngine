@@ -17,7 +17,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Backend | 10 | 80 | [code_index/engine-Backend.md](code_index/engine-Backend.md) |
 | engine-Browser | 15 | 206 | [code_index/engine-Browser.md](code_index/engine-Browser.md) |
 | engine-Combat | 2 | 31 | [code_index/engine-Combat.md](code_index/engine-Combat.md) |
-| engine-Components | 262 | 762 | [code_index/engine-Components.md](code_index/engine-Components.md) |
+| engine-Components | 262 | 763 | [code_index/engine-Components.md](code_index/engine-Components.md) |
 | engine-Core | 88 | 599 | [code_index/engine-Core.md](code_index/engine-Core.md) |
 | engine-Crypto | 2 | 21 | [code_index/engine-Crypto.md](code_index/engine-Crypto.md) |
 | engine-Debug | 11 | 89 | [code_index/engine-Debug.md](code_index/engine-Debug.md) |

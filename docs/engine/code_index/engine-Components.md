@@ -2,7 +2,7 @@
 
 # Code index: engine-Components
 
-Back to the [code index](../code_index.md). 262 headers, 762 names.
+Back to the [code index](../code_index.md). 262 headers, 763 names.
 
 ## `engine/include/okay/Components/ActionList.hpp`
 
@@ -494,9 +494,9 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 
 ## `engine/include/okay/Components/Light.hpp`
 
-- `Light` class, line 20: A scene light. 'Directional' shines along its GameObject's forward (+Z) from
-- `DirectionalShadowWarning` function, line 118: Set when more than one Directional light wants to cast shadows. Only one sun
-- `ApplySceneLight` function, line 124: Gather every active Light in the scene into SceneLights for multi-light
+- `Light` class, line 21: A scene light. 'Directional' shines along its GameObject's forward (+Z) from
+- `DirectionalShadowWarning` function, line 119: Set when more than one Directional light wants to cast shadows. Only one sun
+- `ApplySceneLight` function, line 125: Gather every active Light in the scene into SceneLights for multi-light
 
 ## `engine/include/okay/Components/LimbIK.hpp`
 
@@ -677,9 +677,10 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 ## `engine/include/okay/Components/ParticleSystem.hpp`
 
 - `ParticleGround` struct, line 18: A Terrain a particle system bounces off this frame (its matrices taken once per Update).
-- `ParticleGradient` struct, line 30: A colour gradient of up to 'kMaxStops' (time, colour) stops over a 0..1
-- `ParticleCurve` struct, line 73: A curve of up to 'kMaxKeys' (time, value) keys over a 0..1 range, blended
-- `ParticleSystem` class, line 129: A billboarded particle emitter — compact but feature-rich, modelled on a classic
+- `ParticleSeenDepth` struct, line 29: Round 16 (docs/rendering/okay_renderer.md "Round 16" (b)): what a camera saw of a scene, coarse, for particles that
+- `ParticleGradient` struct, line 45: A colour gradient of up to 'kMaxStops' (time, colour) stops over a 0..1
+- `ParticleCurve` struct, line 88: A curve of up to 'kMaxKeys' (time, value) keys over a 0..1 range, blended
+- `ParticleSystem` class, line 144: A billboarded particle emitter — compact but feature-rich, modelled on a classic
 
 ## `engine/include/okay/Components/PauseMenu.hpp`
 

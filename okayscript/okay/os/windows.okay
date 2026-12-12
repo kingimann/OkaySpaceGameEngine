@@ -50,6 +50,22 @@ extern "C" {
     function SetFilePointerEx(unsigned long file, long distance, ptr<long> position, unsigned int method) -> int
     function SetFileInformationByHandle(unsigned long file, int infoClass, ptr<unsigned char> info, unsigned int size) -> int
     function FlushFileBuffers(unsigned long file) -> int
+    function LoadLibraryW(ptr<unsigned short> name) -> unsigned long
+    function GetProcAddress(unsigned long module, ptr<unsigned char> name) -> ptr<unsigned char>
+    function FreeLibrary(unsigned long module) -> int
+}
+
+// kernel32's loader, declared once here for okay.dylib and okay.window's Windows part (design note 60): load a
+// library by its UTF-16 name (0 when it fails; LastErrorCode says why), find a function or variable in it by its
+// 0-ended name (0 when none), let it go (0 when that fails).
+public unsafe function LoadLibrary(ptr<unsigned short> name) -> unsigned long {
+    return LoadLibraryW(name)
+}
+public unsafe function ProcAddress(unsigned long module, ptr<unsigned char> name) -> ptr<unsigned char> {
+    return GetProcAddress(module, name)
+}
+public unsafe function UnloadLibrary(unsigned long module) -> int {
+    return FreeLibrary(module)
 }
 
 const unsigned long kInvalidHandle = 18446744073709551615  // INVALID_HANDLE_VALUE, (HANDLE)-1

@@ -12,6 +12,10 @@ namespace okayscript {
 
 namespace detail {
 template <class V> V Arith(Tok op, const V& a, const V& b);   // Eval.ipp
+// A tuple's array marks itself (`tuple`, design note 217); the engine's script values have no such mark, so their
+// arrays are never tuples. The overloads pick the member when the array type has it (C++17, no requires).
+template <class A> auto IsTupleArray(const A& a, int) -> decltype(bool(a.tuple)) { return a.tuple; }
+template <class A> bool IsTupleArray(const A&, long) { return false; }
 template <class V> bool SameListener(const V& a, const V& b);   // below (events)
 // The error names the function only when it is raised: building that text on every call cost a heap allocation.
 /// The memory meter went over the run's limit (RunBudgets).
@@ -1239,9 +1243,10 @@ template <class V> std::string BasicRuntime<V>::Text(const V& v) {
             bool objects = false;
             for (const V& x : *items) if (detail::IsClassInstance(x)) { objects = true; break; }
             if (objects) {
-                std::string t = items->tuple ? "(" : "[";
+                const bool tuple = detail::IsTupleArray(*items, 0);
+                std::string t = tuple ? "(" : "[";
                 for (std::size_t i = 0; i < items->size(); ++i) t += (i ? ", " : "") + Text((*items)[i]);
-                return t + (items->tuple ? ")" : "]");
+                return t + (tuple ? ")" : "]");
             }
         }
     return v.AsString();

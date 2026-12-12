@@ -32,14 +32,14 @@ public function Credentials(http.Headers h, string_view scheme) -> string_view? 
         return None
     }
     string_view v = h.Get("Authorization") ?? ""
-    if (v.length <= scheme.length || !http.SameNoCase(v[0..scheme.length], scheme) || v[scheme.length] != 32) {
+    if (v.length <= scheme.length || !http.SameNoCase(v.ByteRange(0, scheme.length), scheme) || v[scheme.length] != 32) {
         return None
     }
     unsigned long at = scheme.length
     while (at < v.length && v[at] == 32) {
         at++
     }
-    return v[at..v.length]
+    return v.ByteRange(at, v.length)
 }
 
 // The Bearer token (RFC 6750 2.1: letters, digits and "-._~+/", then '=' padding only at the end), or None.
@@ -86,8 +86,8 @@ public function Basic(http.Headers h, ref string user, ref string password) -> b
     if (colon < 0) {
         return false
     }
-    user = string(raw.AsStr()[0..(colon as unsigned long)])
-    password = string(raw.AsStr()[((colon as unsigned long) + 1)..raw.Length()])
+    user = string(raw.AsStr().ByteRange(0, (colon as unsigned long)))
+    password = string(raw.AsStr().ByteRange(((colon as unsigned long) + 1), raw.Length()))
     return true
 }
 

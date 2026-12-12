@@ -151,9 +151,9 @@ builds values, not strings, so the same code renders on the server and drives th
 | Server-side rendering | Partially implemented | the Notes application's `/list` page is made on the server with `okay.html` (checked by its demo); no components or hydration yet |
 | Forms and validation | Partially implemented | form, query and multipart parsing tested; validation rules by hand in the Notes app (no declared rules yet) |
 | Browser storage | Not implemented | W10 |
-| HTTP client | Tested and functional | `okay.http` (http only; https and streaming are another branch's) |
+| HTTP client | Tested and functional | `okay.http`, `okay.https` (verified TLS, streamed bodies) and `HTTPS_PROXY`/`NO_PROXY` through a CONNECT tunnel (test `tests/tls/https_proxy`) |
 | HTTP server | Tested and functional | `okay.http` + router, files, limits; `router.ServeThreads` (worker threads, shared state in a shareable class; test `http_threads`, 400 runs with no failure); no https |
-| HTTPS server | Not implemented | waits on the TLS branch |
+| HTTPS server | Tested and functional | `router.ServeThreads` with `Site.Prepare` calling `https.Secure` (the handshake on the worker thread), and `https.Serve`; test `tests/tls/wss_threads` (with a test CA made by openssl), linux-x64 only (okay.tls has no Windows side yet) |
 | REST APIs | Tested and functional | router + JSON helpers; Notes app (in-memory store) |
 | WebSockets | Tested and functional | server and client (`okay.http.websocket`, `okay.http.websocket.client`); test `http_websocket_e2e`: a real handshake with the accept value from okay.crypto's SHA-1 (RFC 6455's example), a client written by hand, 6 clients through `Dial` on 3 server threads, 50 runs with no failure; idle sockets without a thread each (`websocket.Hub` on `net.Poller`: test `http_ws_hub`, 300 clients on 2 workers and 1 hub thread, each answered on its own socket and every published message read, 50 runs with no failure); linux-x64 only (hosted) |
 | Sessions and cookies | Tested and functional | cookies tested on all three targets; sessions with 256-bit secure random ids made by the store, `Renew` on sign-in (test `http_auth_session`, linux-x64 only: it needs okay.crypto) |

@@ -23,7 +23,7 @@ import okay.tls
 //
 // Cryptography is okay.crypto's (CLAUDE.md rule 18): the key and the masking keys from crypto.RandomBytes (the operating
 // system's secure source), SHA-1 from crypto.Sha1; wss:// goes over okay.tls (the system's OpenSSL: the server's
-// certificate always verified and its name checked; Linux only for now, okay.tls has no Windows side yet). Importing this
+// certificate always verified and its name checked; through HTTPS_PROXY when it is set, as okay.https; Linux only for now, okay.tls has no Windows side yet). Importing this
 // module makes a linux-x64 program hosted (okay.crypto and okay.tls load libraries, design note 60). Not there:
 // redirects, proxies, extensions (permessage-deflate).
 //
@@ -99,6 +99,27 @@ public function Problem(int n) -> string_view {
     return "a wrong answer to the handshake"
 }
 
+// A connection to the URL's host: TLS (through HTTPS_PROXY when it is set, as okay.https) for wss://.
+function Reach(bool secure, http.Url u, long ms, tls.ClientConfig cfg) -> http.Connection throws websocket.WsError {
+    if (!secure) {
+        try {
+            return http.Over(try net.ConnectHost(u.host.AsStr(), u.port, ms))
+        } catch (net.NetError e) {
+            throw websocket.WsError.Net(e)
+        }
+    }
+    try {
+        return http.Over(try https.ConnectTls(u.host.AsStr(), u.port, ms, cfg))
+    } catch (http.HttpError e) {
+        match (e) {
+            Net(n) => throw websocket.WsError.Net(n)
+            _ => {}
+        }
+        throw websocket.WsError.BadHandshake("the proxy (HTTPS_PROXY) refused or could not be used")
+    }
+    return http.Connection()
+}
+
 // A WebSocket to `url` ("ws://host[:port][/path][?query]", or "wss://..." over TLS, port 443 when none is written),
 // asking for `protocol` when it is not "". Each wait (connecting, the TLS handshake, each read and write) gives up after
 // `ms` milliseconds (less than 0: no limit); the socket keeps that timeout (Socket.SetTimeout changes it). `cfg`: where
@@ -111,14 +132,14 @@ public function Dial(string_view url, string_view protocol = "", long ms = 10000
     if (colon < 0) {
         throw websocket.WsError.BadHandshake("not a ws:// or wss:// URL")
     }
-    string_view scheme = url[0..(colon as unsigned long)]
+    string_view scheme = url.ByteRange(0, (colon as unsigned long))
     bool secure = http.SameNoCase(scheme, "wss")
     if (!secure && !http.SameNoCase(scheme, "ws")) {
         throw websocket.WsError.BadHandshake("not a ws:// or wss:// URL")
     }
     // RFC 6455 3: a ws URI is read as an http URI with the same parts, wss as https
     string asHttp = string(if (secure) "https" else "http")
-    asHttp.Append(url[(colon as unsigned long)..url.length])
+    asHttp.Append(url.ByteRange((colon as unsigned long), url.length))
     http.Url u = http.Url()
     try {
         if (secure) {
@@ -139,16 +160,7 @@ public function Dial(string_view url, string_view protocol = "", long ms = 10000
     if (protocol.length > 0) {
         q.headers.Add("Sec-WebSocket-Protocol", protocol)
     }
-    http.Connection c = http.Connection()
-    try {
-        if (secure) {
-            c = http.Over(try tls.Connect(u.host.AsStr(), u.port, ms, cfg))
-        } else {
-            c = http.Over(try net.ConnectHost(u.host.AsStr(), u.port, ms))
-        }
-    } catch (net.NetError e) {
-        throw websocket.WsError.Net(e)
-    }
+    http.Connection c = try Reach(secure, u, ms, cfg)
     c.SetTimeout(ms)
     http.Response r = http.Response()
     try {

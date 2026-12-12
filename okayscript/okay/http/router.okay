@@ -258,6 +258,13 @@ public interface Site {
     function Direct(this, http.Request q, ref http.Connection c) -> bool {
         return false
     }
+    // A step on each accepted connection before it is read from (its timeout set), on the worker that took it: false
+    // drops the connection. The default takes every connection as it is; a site served over TLS makes it TLS here with
+    // `return https.Secure(ref s, srv)` (okay.https), so the handshake runs on the worker and a slow client holds up
+    // only its own worker. (An address check could go here too.)
+    function Prepare(this, ref net.TcpStream s) -> bool {
+        return true
+    }
     // Long-lived event streams that no thread waits on: the topic when `q` opens one (None, the default: not such a
     // stream). The worker then sends the event stream's head (okay.http.sse's Start) and gives the connection to Adopt.
     function StreamTopic(this, http.Request q) -> string? {
@@ -324,6 +331,14 @@ function Worker(sync.Channel<net.TcpStream> queue, Site site, long ms, unsigned 
         net.TcpStream s = net.TcpStream()
         if (!queue.Receive(ref s)) {
             return served
+        }
+        s.SetTimeout(ms)
+        if (!site.Prepare(ref s)) {
+            try {
+                try s.Close()
+            } catch (net.NetError e) {
+            }
+            continue
         }
         http.Connection c = http.Over(s)
         c.SetTimeout(ms)

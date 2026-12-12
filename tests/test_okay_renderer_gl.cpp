@@ -5889,7 +5889,7 @@ int main() {
         Scene s{"taa"};
         GameObject* q = s.CreateGameObject("Box");
         auto* mr = q->AddComponent<MeshRenderer>();
-        mr->mesh = Mesh::Cube(1.0f);
+        mr->mesh = Mesh::Cube(0.999f);   // (bisect C2: not the same mesh content as the 1 m cubes elsewhere)
         mr->unlit = true;
         mr->color = Color::FromBytes(240, 240, 240);
         q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);

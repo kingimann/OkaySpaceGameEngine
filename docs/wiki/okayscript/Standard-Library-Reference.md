@@ -2298,6 +2298,17 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Add`, `Done` | `function Add(this, unsigned int n)` | `n` more pieces; `Done()`: one piece ended | `Done` more often than `Add` |
 | `WaitGroup.Wait`, `WaitFor` | `function WaitFor(this, long ms) -> bool` | until the count is 0 (`WaitFor`: at most `ms` milliseconds; `false` when the time ran out) | |
 | `Count` | `function Count(this) -> unsigned int` | the pieces not done yet | |
+| `Semaphore` | `public struct Semaphore` | **Implemented** (2026-12-12): a count of free places; at most that many threads hold one at a time. A taker sleeps on the count (futex; Windows: the OS layer's wait), a giver wakes as many as it gives | |
+| `Semaphore(places)` | `constructor(unsigned int places)` | starts with `places` free places (0: every `Acquire` waits for a `Release`) | |
+| `Acquire` | `function Acquire(this)` | takes a place, waiting as long as it takes | |
+| `TryAcquire` | `function TryAcquire(this) -> bool` | takes a place only if one is free now | |
+| `AcquireFor` | `function AcquireFor(this, long ms) -> bool` | waits at most `ms` milliseconds for a place: `false` when the time ran out (nothing taken) | |
+| `Release` | `function Release(this, unsigned int n)` | gives back `n` places and wakes up to `n` waiters | more than 4294967295 free places |
+| `Available` | `function Available(this) -> unsigned int` | the free places now (for reports: other threads change it at once) | |
+| `Barrier` | `public struct Barrier` | **Implemented** (2026-12-12): a meeting point for a fixed number of threads, used again round after round | |
+| `Barrier(threads)` | `constructor(unsigned int threads)` | waits for `threads` threads each round | `threads` is 0 |
+| `Barrier.Wait` | `function Wait(this) -> bool` | waits until all the threads of this round have arrived; `true` for exactly one of them, the last to arrive (to do the work between rounds alone) | |
+| `Size`, `Rounds` | `function Rounds(this) -> unsigned int` | the threads each round waits for; how many rounds have ended | |
 | `RwLock<T>` | `public struct RwLock<T>` | many readers at once or one writer, with the data inside (T Transferable and Shareable: OS2082, OS2083). A waiting writer keeps new readers out. | |
 | `RwLock<T>(value)` | `constructor(own T value)` | | |
 | `Read`, `ReadFor` | `function Read(this) -> ReadGuard<T>` | read access until the ReadGuard ends; `ReadFor(ms)` waits at most `ms` milliseconds (check `Held()`) | |
@@ -2360,6 +2371,63 @@ once
 true
 6
 false
+```
+
+A Semaphore lets at most two of five threads in at once; a Barrier makes three threads finish each round together
+(copying either one is refused, as for a Mutex: OS2058, OS2059):
+
+```okayscript run
+module semaphore_example
+import okay.thread
+import okay.sync
+
+function main() {
+    sync.Semaphore two = sync.Semaphore(2)
+    sync.Atomic<long> inside = sync.Atomic<long>(0)
+    sync.Atomic<long> most = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        for i in 0..5 {
+            s.Start(() => {
+                two.Acquire()
+                long now = inside.Add(1, sync.Order.SeqCst) + 1
+                if (now > most.Load(sync.Order.SeqCst)) {
+                    most.Store(now, sync.Order.SeqCst)
+                }
+                inside.Sub(1, sync.Order.SeqCst)
+                two.Release(1)
+            })
+        }
+    })
+    print(most.Load(sync.Order.SeqCst) <= 2)
+    print(two.TryAcquire())
+    print(two.AcquireFor(1))
+    print(two.AcquireFor(1))
+
+    sync.Barrier meet = sync.Barrier(3)
+    sync.Atomic<long> lasts = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        for i in 0..3 {
+            s.Start(() => {
+                for round in 0..4 {
+                    if (meet.Wait()) {
+                        lasts.Add(1, sync.Order.SeqCst)
+                    }
+                }
+            })
+        }
+    })
+    print(lasts.Load(sync.Order.SeqCst))
+    print(meet.Rounds())
+}
+```
+
+```output
+true
+true
+true
+false
+4
+4
 ```
 
 ## okay.thread
@@ -2487,16 +2555,25 @@ false
 ## okay.process
 
 File: `okayscript/okay/process.okay`; `import okay.process`. Programs that run beside this one (design note 73.7): start
-one without waiting, talk to it through pipes, wait for it (with a time limit, or from async code), or end it. All
-three targets; the work is done by `okay.os.layer` (Linux: clone, execve, pipes, a pidfd on Linux 5.3 and later;
-Windows: CreatePipe, CreateProcessW, WaitForSingleObject, TerminateProcess). `os.Run` and `os.RunCapture` stay the
-simple "run and wait" forms.
+one without waiting (in a folder of its own and with a changed environment: `StartWith`), talk to it through pipes,
+wait for it (with a time limit, or from async code), ask it to stop, or end it. All three targets; the work is done by
+`okay.os.layer` (Linux: clone, chdir, execve with its own envp, pipes, a pidfd on Linux 5.3 and later; Windows:
+CreatePipe, CreateProcessW with lpCurrentDirectory and a sorted UTF-16 environment block, WaitForSingleObject,
+TerminateProcess). The Windows parts are checked only through the `--windows-stand-ins` build (Linux stand-ins of
+kernel32), not on Windows itself. `os.Run` and `os.RunCapture` (and `RunIn`, `RunCaptureIn`) stay the simple "run and
+wait" forms.
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
 | `kInput`, `kOutput`, `kError` | `const long` (1, 2, 4) | which of the program's standard handles come through pipes (join with `|`; 0: it shares this program's) | |
-| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait | `NotFound`, ... |
-| `Process` | `.Write(string_view)`, `.CloseInput()`, `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadError(...)`, `.Wait() -> long`, `.WaitTimeout(long ms, ref long code) -> bool`, `.Done() -> bool`, `.Kill()`, `.Id()`, `.IsStarted()` | `Read` gives 0 when the program closed its output. `Wait` gives the exit code (Linux: 128 + the signal when one ended it). `WaitTimeout` is false when it still runs after `ms`. `Kill` ends it (exit code 137 on every system); a program that has ended is not an error. When the Process ends the pipes close; the program is not stopped | `NotOpen` (not piped), `PipeClosed` |
+| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait; it gets this program's folder and environment (with the changes `os.SetEnv` and `os.UnsetEnv` made) | `NotFound`, ... |
+| `StartSettings` | `public struct StartSettings` (`StartSettings()`) | **Implemented** (2026-12-12): how `StartWith` starts a program; made empty (this program's folder and environment) | |
+| `.InFolder` | `function InFolder(ref this, string_view path)` | the program's current folder | |
+| `.SetVar`, `.RemoveVar` | `function SetVar(ref this, string_view name, string_view value)` | a variable set (made when missing) or removed for the program; the changes apply in the order they were made | |
+| `.EmptyEnvironment` | `function EmptyEnvironment(ref this)` | the program starts from no variables at all (then the `SetVar` ones); a program may need some to run (Windows programs often need `SystemRoot`) | |
+| `.Environment` | `function Environment(this) -> List<string> throws os.IoError` | the "NAME=value" texts the program would get. Names compare as the system does: Linux exactly, Windows without the case of ASCII letters (other letters exactly: Windows folds those too) | `InvalidArgument` (an empty name, '=' or a 0 byte in it) |
+| `StartWith` | `function StartWith(string_view program, List<string> args, long pipes, StartSettings settings) -> Process throws os.IoError` | **Implemented** (2026-12-12): `Start` in the settings' folder with their environment (Windows: the block sorted by name, as CreateProcessW requires) | `NotFound` (folder or program), `NotAFolder`, `InvalidArgument` |
+| `Process` | `.Write(string_view)`, `.CloseInput()`, `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadError(...)`, `.Wait() -> long`, `.WaitTimeout(long ms, ref long code) -> bool`, `.Done() -> bool`, `.Stop()`, `.Kill()`, `.Id()`, `.IsStarted()` | `Read` gives 0 when the program closed its output. `Wait` gives the exit code (Linux: 128 + the signal when one ended it). `WaitTimeout` is false when it still runs after `ms`. `Stop` (2026-12-12) asks it to stop: Linux sends SIGTERM, which the program may catch to clean up (one that does not ends with 143); Windows has no such request for a console program, so it is ended at once with exit code 143 (it cannot clean up). `Kill` ends it at once (exit code 137 on every system). A program that has ended is not an error for either. When the Process ends the pipes close; the program is not stopped | `NotOpen` (not piped, or never started), `PipeClosed` |
 | `.WaitAsync()`, `.ReadAsync(max)`, `.ReadErrorAsync(max)`, `.WriteAsync(data)` | `-> async.TaskThrows<long / string / Nothing, os.IoError>` | the same as tasks, run on okay.async's blocking pool | as above |
 
 ```okayscript run
@@ -2523,6 +2600,45 @@ try {
 ```output
 piped through cat
 4
+```
+
+A program in another folder with one variable set and one removed, then one asked to stop:
+
+```okayscript run
+import okay.os
+import okay.process
+
+try {
+    try os.SetEnv("GREETING", "hello")
+    process.StartSettings settings = process.StartSettings()
+    settings.InFolder("/")
+    settings.SetVar("NAME", "child")
+    settings.RemoveVar("GREETING")
+    List<string> args = List<string>()
+    args.Push(string("-c"))
+    args.Push(string("pwd; echo \"$NAME [$GREETING]\""))
+    process.Process p = try process.StartWith("sh", args, process.kOutput, settings)
+    string out = string("")
+    while (try p.Read(ref out, 100) > 0) {
+    }
+    os.Write(1, out.AsStr())
+    print(try p.Wait())
+    List<string> wait = List<string>()
+    wait.Push(string("-c"))
+    wait.Push(string("sleep 30"))
+    process.Process sleeper = try process.Start("sh", wait, 0)
+    try sleeper.Stop()
+    print(try sleeper.Wait())
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+/
+child []
+0
+143
 ```
 
 ## okay.net
@@ -2909,7 +3025,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `Stat(path, ref size, ref isDir, ref modifiedNs)` | `statx` | `GetFileAttributesExW` |
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
 | `Run(program, args, folder, capture, ref output)` | `pipe2`, `clone`, `dup3`, `chdir`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
-| `Spawn(program, args, pipes, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildKill`, `ChildRelease` (okay.process) | `pipe2`, `clone`, `dup3`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |
+| `Spawn(program, args, pipes, folder, ownEnv, env, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildStop`, `ChildKill`, `ChildRelease`, `FindVar` (okay.process) | `pipe2`, `clone`, `dup3`, `chdir`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` (SIGTERM, SIGKILL) | `CreatePipe`, `CreateProcessW` (lpEnvironment with CREATE_UNICODE_ENVIRONMENT, lpCurrentDirectory), `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` (143 or 137) |
 
 ## okay.net.layer (internal)
 
@@ -3748,6 +3864,12 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
 - File permissions, symbolic links, file locks.
+- Signals sent to this program (SIGINT, SIGTERM; Ctrl+C on Windows): it cannot learn that one came, so it cannot
+  clean up first. A safe design needs more than the library has: on Linux a handler that returns needs a restorer
+  (an `rt_sigreturn` stub written as machine code) or, with signalfd, the signals blocked in every thread from the
+  start and unblocked again in every started program before execve; on Windows SetConsoleCtrlHandler calls back into
+  the program on a thread of its own with the Microsoft x64 convention, which needs an adapter the compiler does not
+  make yet. A started program can be asked to stop (`process.Process.Stop`).
 - A DTD in an XML document, XML namespaces, and other encodings than UTF-8 (okay.xml reads and writes UTF-8 documents
   without a DTD; okay.csv, okay.ini and okay.toml read and write).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is

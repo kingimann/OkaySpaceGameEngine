@@ -39,7 +39,7 @@ async function main() {
     });
   });
   const got = await page.evaluate(async ({ echoPort, closedPort, servePort }) => {
-    if (typeof WebAssembly.Suspending !== "function") return null;
+    if (typeof WebAssembly.Suspending !== "function" && !window.okayNoJspi) return null;
     const { loadOkayScript } = await import("/okay_loader.js");
     // Deno.resolveDns's shape: the addresses of a record kind, or a NotFound error
     const provider = window.okayTcpProvider(async (name, kind) => {

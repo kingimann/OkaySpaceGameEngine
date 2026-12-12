@@ -126,6 +126,8 @@ other files are found through `import` ("one source file at a time" is a usage e
 |---|---|---|
 | `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64, `.wasm` for wasm32 (its loader `.js` beside it); `.o` for `--emit obj` |
 | `--target <t>` | `linux-x64`, `linux-arm64`, `windows-x64` or `wasm32` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
+| `--no-threads` | wasm32 only: one thread and plain (not shared) memory, for hosts that refuse shared memory (Supabase's Edge Runtime); starting a thread then fails (EAGAIN) | threads on: a program that can start one gets shared memory and runs in Web Workers |
+| `--no-jspi` | wasm32 only: the module waits (sleeps, sockets, TLS, crypto, name lookup) without JSPI, by stopping and going on by itself (the loader drives it); for hosts without WebAssembly.Suspending (Supabase's Edge Runtime); about 1.6 times bigger | JSPI where the host has it, else calls that wait cannot wait |
 | `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines and moves loop-invariant code | off (a debug build) |
 | `-O` (also `--optimize`) | the full optimizer (inlining, loop-invariant code motion), as `--release`, but integer overflow still panics: a debug build's checks with release speed elsewhere | off |
 | `--no-opt` | skip the optimizer (every pass); wins over `-O` and `--release`'s optimizing | off |
@@ -237,7 +239,7 @@ word of the language, gives `program`). The program's `main` is always the symbo
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
 simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
-666 of the 700 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
+679 of the 713 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
 per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |
@@ -323,7 +325,7 @@ Sockets: TCP works where the host has it, through `options.net`, an object shape
 function as a Promise that may wait on sockets; such calls and main run one at a time. A server program (`net.Listen`
 and `http.Serve`) runs as a Supabase Edge Function or under any `Deno.serve` through the loader's `serveOkayScript`:
 each request reaches the program as a connection on its listener, and its answer comes back as a `Response`.
-Experimental, run in tests in Chromium only, not yet on Deno.
+Supabase's Edge Runtime has neither shared memory nor JSPI: build for it with `--no-threads --no-jspi`. Experimental: tested in Chromium (also with JSPI removed) and plain Node, and a real server (OpenWar's) runs this way on Supabase Edge Functions.
 
 ```text
 import { serveOkayScript } from "./server.js";

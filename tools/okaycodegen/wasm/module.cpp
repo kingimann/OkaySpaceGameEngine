@@ -22,6 +22,10 @@ using Bytes = std::vector<unsigned char>;
 
 const std::uint32_t kLowReserved = 1024;  // addresses below this are never given out: 0 stays the null address
 const int kSpGlobal = 0;
+const int kCanWaitGlobal = 2;     // ModuleState::suspends
+const int kAsyncStateGlobal = 3;  // ModuleState::unwinds: 0 running, 1 unwinding, 2 rewinding
+const std::uint32_t kUnwindCur = 992;  // in the reserved low memory: the unwind buffer's next free address (i32)
+const std::uint32_t kUnwindEnd = 996;  // and its end (i32)
 const int kTpGlobal = 1;
 const std::uint32_t kSharedMaxPages = 16384;  // a shared memory's maximum: 1 GiB
 
@@ -108,6 +112,12 @@ struct ModuleState {
     // import whose name ends in "_wait" answers -38 (ENOSYS, "it cannot wait here") when the flag is not set.
     bool suspends = false;
     std::uint32_t syscallGuardIndex = 0;
+    // Waiting without JSPI (WasmOptions::unwind, docs/design/okayscript_wasm.md 4b): the functions that can reach a
+    // call that waits. Global 3 (exported as __okay_async_state) is 0 running, 1 unwinding, 2 rewinding; the saved
+    // values go to a buffer whose next free address is the i32 at kUnwindCur and whose end is the i32 at kUnwindEnd
+    // (both written by the loader).
+    std::set<std::string> unwinds;
+    bool unwindIndirect = false;  // a call through a function value can reach a call that waits
     // calls through a function value: every one has the same type, MAXI integer and MAXF float arguments (missing ones
     // 0), and reaches the function through a forwarding function of that type (so a function value called with fewer
     // or more arguments than its function takes, as a closure's unused env, still works)
@@ -216,6 +226,14 @@ private:
     void shareLocals();
     std::uint32_t fb() const { return scratchBase_; }
     std::uint32_t savedSp() const { return scratchBase_ + 1; }
+    // Waiting without JSPI (ModuleState::unwinds): this function saves all its values in a frame of the unwind buffer
+    // when it stops, and takes them back when it goes on. One frame: every parameter and value, the frame base and the
+    // saved stack pointer (8 bytes each; a SIMD vector 16), then the number of the call it stopped in (8 bytes, last).
+    bool unwinds_ = false;
+    std::uint32_t unwindBytes_ = 0;
+    int unwindLevel_ = 0;  // open_ inside the block around the body that a stop to wait branches out of
+    std::uint32_t unwindCall() const { return scratchBase_ + 9; }  // the i64 local: the number of the call that stops
+    void unwindFrame(bool save, std::int64_t call = 0);  // save: the call's number is in unwindCall()
     std::uint32_t t(int i) const { return scratchBase_ + 2 + static_cast<std::uint32_t>(i); }
     std::uint32_t pc() const { return scratchBase_ + 5; }
     std::uint32_t dtmp() const { return scratchBase_ + 6; }
@@ -242,7 +260,14 @@ private:
     }
     bool badVector_ = false;
 
-    void op(unsigned char b) { code_.push_back(b); }
+    void op(unsigned char b) {
+        code_.push_back(b);
+        // how many blocks, loops and ifs are open here (every byte op writes is an opcode or a block type; data bytes go
+        // into code_ directly), so a branch to an outer block can be given its depth (the unwind block, write())
+        if (b == kBlock || b == kLoop || b == kIf) ++open_;
+        else if (b == kEnd) --open_;
+    }
+    int open_ = 0;
     void u(std::uint64_t v) { uleb(code_, v); }
     void localGet(std::uint32_t i) { op(kLocalGet); u(i); }
     void localSet(std::uint32_t i) { op(kLocalSet); u(i); }
@@ -349,6 +374,79 @@ std::uint32_t FuncWriter::depthOf(Ctx::Kind kind, int node) const {
     for (std::size_t i = ctx_.size(); i-- > 0;)
         if (ctx_[i].kind == kind && ctx_[i].node == node) return static_cast<std::uint32_t>(ctx_.size() - 1 - i);
     return 0xFFFFFFFFu;
+}
+
+void FuncWriter::unwindFrame(bool save, std::int64_t call) {
+    struct Slot { std::uint32_t local; unsigned char load, store; bool vec; std::uint32_t align; };
+    std::vector<Slot> slots;
+    const std::uint32_t values = static_cast<std::uint32_t>(f_.params + nfp_);
+    for (std::uint32_t i = 0; i < values + nInt_; ++i) slots.push_back({i, kI64Load, kI64Store, false, 3});
+    for (std::uint32_t i = 0; i < nF64_; ++i) slots.push_back({values + nInt_ + i, kF64Load, kF64Store, false, 3});
+    for (std::uint32_t i = 0; i < nF32_; ++i) slots.push_back({values + nInt_ + nF64_ + i, kF32Load, kF32Store, false, 2});
+    for (std::uint32_t i = 0; i < nV128_; ++i)
+        slots.push_back({values + nInt_ + nF64_ + nF32_ + i, kV128Load, kV128Store, true, 3});
+    slots.push_back({fb(), kI64Load, kI64Store, false, 3});
+    slots.push_back({savedSp(), kI64Load, kI64Store, false, 3});
+    auto cur = [&]() {  // the i32 at kUnwindCur
+        op(kI32Const);
+        sleb(code_, kUnwindCur);
+        op(kI32Load);
+        u(2);
+        u(0);
+    };
+    auto moveCur = [&](unsigned char by) {  // kUnwindCur += or -= unwindBytes_
+        op(kI32Const);
+        sleb(code_, kUnwindCur);
+        cur();
+        op(kI32Const);
+        sleb(code_, static_cast<std::int64_t>(unwindBytes_));
+        op(by);
+        op(kI32Store);
+        u(2);
+        u(0);
+    };
+    if (save) {
+        // a buffer too small for the frame is a trap, not memory written past its end
+        cur();
+        op(kI32Const);
+        sleb(code_, static_cast<std::int64_t>(unwindBytes_));
+        op(kI32Add);
+        op(kI32Const);
+        sleb(code_, kUnwindEnd);
+        op(kI32Load);
+        u(2);
+        u(0);
+        op(kI32GtU);
+        op(kIf);
+        op(kBlockEmpty);
+        op(kUnreachable);
+        op(kEnd);
+    } else {
+        moveCur(kI32Sub);
+    }
+    std::uint32_t off = 0;
+    for (const Slot& sl : slots) {
+        cur();
+        if (save) {
+            localGet(sl.local);
+            if (sl.vec) simd(sl.store); else op(sl.store);
+        } else {
+            if (sl.vec) simd(sl.load); else op(sl.load);
+        }
+        u(sl.align);
+        u(off);
+        if (!save) localSet(sl.local);
+        off += sl.vec ? 16 : 8;
+    }
+    if (save) {
+        cur();
+        localGet(unwindCall());
+        (void)call;
+        op(kI64Store);
+        u(3);
+        u(off);
+        moveCur(kI32Add);
+    }
 }
 
 void FuncWriter::emitReturn(const Inst* in) {
@@ -855,6 +953,45 @@ bool FuncWriter::emitCall(const Inst& in) {
         set(in.dst);
     };
     const std::string& fn = in.func;
+    // waiting without JSPI (unwindable, below): after a call that can wait, stop here when the module is unwinding
+    // (save this function's values and the call's number, then return at once, the stack pointer left as it is)
+    if (fn == "__okay_unwind_check") {
+        op(kGlobalGet);
+        u(kAsyncStateGlobal);
+        op(kI32Const);
+        sleb(code_, 1);
+        op(kI32Eq);
+        op(kIf);
+        op(kBlockEmpty);
+        i64c(in.a.imm);
+        localSet(unwindCall());
+        op(kBr);
+        u(static_cast<std::uint64_t>(open_ - unwindLevel_));  // out of the unwind block, to the one saving of the values
+        op(kEnd);
+        return true;
+    }
+    if (fn == "__okay_rewinding") {  // dst = 1 while the module is rewinding
+        op(kGlobalGet);
+        u(kAsyncStateGlobal);
+        op(kI32Const);
+        sleb(code_, 2);
+        op(kI32Eq);
+        op(kI64ExtendI32U);
+        set(in.dst);
+        return true;
+    }
+    if (fn == "__okay_rewind_k") {  // dst = the number of the call to go on at (the frame the prologue took back)
+        op(kI32Const);
+        sleb(code_, kUnwindCur);
+        op(kI32Load);
+        u(2);
+        u(0);
+        op(kI64Load);
+        u(3);
+        u(unwindBytes_ - 8);
+        set(in.dst);
+        return true;
+    }
     if (fn.empty()) {
         for (int i = 0; i < ms_.maxInts; ++i)
             get(static_cast<std::size_t>(i) < in.args.size() ? in.args[static_cast<std::size_t>(i)] : Operand::none());
@@ -955,6 +1092,11 @@ bool FuncWriter::emitCall(const Inst& in) {
         for (std::size_t i = 0; i < 5; ++i) get(i < in.args.size() ? in.args[i] : Operand::none());
         op(kCall);
         u(ms_.threadStartIndex);
+        set(in.dst);
+        return true;
+    }
+    if (fn == "__okay_thread_start") {  // a module built without threads (WasmOptions::threads): clone(2)'s EAGAIN
+        i64c(-11);
         set(in.dst);
         return true;
     }
@@ -1642,7 +1784,7 @@ void FuncWriter::shareLocals() {
             }
         }
         std::uint32_t l;
-        if (!freeLocals[c].empty()) {
+        if (!freeLocals[c].empty() && !unwinds_) {  // a function that unwinds keeps every value in its own local
             l = freeLocals[c].back();
             freeLocals[c].pop_back();
         } else {
@@ -1692,10 +1834,23 @@ bool FuncWriter::write(Bytes& body) {
         }
     if (f_.varIntNamed >= 0) return refuse("a variadic function");
     frameSize_ = (cursor + 15) / 16 * 16;
+    unwinds_ = ms_.unwinds.count(f_.name) > 0;
     classify();
     shareLocals();
     scratchBase_ = static_cast<std::uint32_t>(f_.params + nfp_) + nInt_ + nF64_ + nF32_ + nV128_;
+    unwindBytes_ = (static_cast<std::uint32_t>(f_.params + nfp_) + nInt_ + nF64_ + nF32_ + 2) * 8 + nV128_ * 16 + 8;
     if (!analyze()) return false;
+    if (unwinds_) {  // rewinding: the values back from the saved frame instead of the prologue
+        op(kGlobalGet);
+        u(kAsyncStateGlobal);
+        op(kI32Const);
+        sleb(code_, 2);
+        op(kI32Eq);
+        op(kIf);
+        op(kBlockEmpty);
+        unwindFrame(false);
+        op(kElse);
+    }
     // prologue: the float parameters into their values; the frame below the stack pointer
     for (int i = 0; i < nfp_; ++i) {
         localGet(static_cast<std::uint32_t>(f_.params + i));
@@ -1713,6 +1868,12 @@ bool FuncWriter::write(Bytes& body) {
         op(kGlobalSet);
         u(kSpGlobal);
     }
+    if (unwinds_) {
+        op(kEnd);
+        op(kBlock);  // the unwind block: a stop to wait branches out of it, to the saving of the values below
+        op(kBlockEmpty);
+        unwindLevel_ = open_;
+    }
     if (!order_.empty()) {
         if (dispatch_) {
             if (!emitDispatch()) return false;
@@ -1721,11 +1882,18 @@ bool FuncWriter::write(Bytes& body) {
         }
     }
     op(kUnreachable);  // every path returned; the function's two results are never made here
+    if (unwinds_) {
+        op(kEnd);
+        unwindFrame(true);
+        i64c(0);
+        i64c(0);
+        op(kReturn);
+    }
     op(kEnd);
     if (badVector_) return refuse("a SIMD vector used as a number, or a number as a vector");
     // the local declarations: the values that are not parameters, then the scratch locals
     Bytes locals;
-    uleb(locals, 9);
+    uleb(locals, unwinds_ ? 10 : 9);
     uleb(locals, nInt_);  // the values' shared locals per class
     locals.push_back(kI64);
     uleb(locals, nF64_);
@@ -1744,6 +1912,10 @@ bool FuncWriter::write(Bytes& body) {
     locals.push_back(kF32);
     uleb(locals, 1);
     locals.push_back(kV128);  // vtmp
+    if (unwinds_) {  // unwindCall
+        uleb(locals, 1);
+        locals.push_back(kI64);
+    }
     // with the values first, the scratch locals start at params + nfp + the shared ones (scratchBase_)
     Bytes fn;
     fn.insert(fn.end(), locals.begin(), locals.end());
@@ -1751,6 +1923,91 @@ bool FuncWriter::write(Bytes& body) {
     uleb(body, fn.size());
     body.insert(body.end(), fn.begin(), fn.end());
     return true;
+}
+
+// Function `f` rewritten so that it can stop at each call that can wait and go on there later (WasmOptions::unwind;
+// the "Asyncify" technique, done on the IR): after each such call an unwind check (the call __okay_unwind_check, its
+// number in `a`), and the rest of the block in a block of its own; per call a resume block (the call again, its check,
+// then the block after it); and a new entry that, while the module is rewinding, goes to the resume block whose
+// number the saved frame holds (__okay_rewind_k), else to the old entry.
+Function unwindable(const Function& f, const std::function<bool(const Inst&)>& waits) {
+    Function g = f;
+    g.blocks.clear();
+    int next = f.params;
+    auto note = [&](int r) { if (r >= next) next = r + 1; };
+    for (int r : f.fpParams) note(r);
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            note(in.dst);
+            if (in.a.kind == Operand::Kind::Reg) note(in.a.reg);
+            if (in.b.kind == Operand::Kind::Reg) note(in.b.reg);
+        }
+    auto check = [](int k) {
+        Inst c;
+        c.op = Inst::Op::Call;
+        c.func = "__okay_unwind_check";
+        c.a = Operand::number(k);
+        return c;
+    };
+    auto jump = [](const std::string& to) {
+        Inst j;
+        j.op = Inst::Op::Jmp;
+        j.label = to;
+        return j;
+    };
+    std::vector<Block> resume;
+    int k = 0;
+    for (const Block& b : f.blocks) {
+        Block cur;
+        cur.name = b.name;
+        for (const Inst& in : b.code) {
+            cur.code.push_back(in);
+            if (!waits(in)) continue;
+            const std::string after = "unwind.after." + std::to_string(k);
+            cur.code.push_back(check(k));
+            cur.code.push_back(jump(after));
+            g.blocks.push_back(cur);
+            Block r;
+            r.name = "unwind.resume." + std::to_string(k);
+            r.code.push_back(in);
+            r.code.push_back(check(k));
+            r.code.push_back(jump(after));
+            resume.push_back(r);
+            cur = Block();
+            cur.name = after;
+            ++k;
+        }
+        g.blocks.push_back(cur);
+    }
+    if (resume.empty() || f.blocks.empty()) return g;
+    Block entry;
+    entry.name = "unwind.entry";
+    Inst t;
+    t.op = Inst::Op::Call;
+    t.func = "__okay_rewinding";
+    t.dst = next;
+    Inst br;
+    br.op = Inst::Op::Br;
+    br.a = Operand::vreg(next);
+    br.label = "unwind.dispatch";
+    br.label2 = f.blocks[0].name;
+    entry.code = {t, br};
+    Block dispatch;
+    dispatch.name = "unwind.dispatch";
+    Inst which;
+    which.op = Inst::Op::Call;
+    which.func = "__okay_rewind_k";
+    which.dst = next + 1;
+    Inst sw;
+    sw.op = Inst::Op::Switch;
+    sw.a = Operand::vreg(next + 1);
+    for (const Block& r : resume) sw.labels.push_back(r.name);
+    sw.label = resume[0].name;
+    dispatch.code = {which, sw};
+    g.blocks.insert(g.blocks.begin(), entry);
+    g.blocks.push_back(dispatch);
+    for (Block& r : resume) g.blocks.push_back(r);
+    return g;
 }
 
 }  // namespace
@@ -1776,7 +2033,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     for (const Function& f : m.funcs)
         for (const Block& b : f.blocks)
             for (const Inst& in : b.code)
-                if (in.op == Op::Call && in.func == "__okay_thread_start") ms.threads = true;
+                if (in.op == Op::Call && in.func == "__okay_thread_start" && options.threads) ms.threads = true;
     if (ms.threads) {
         ms.threadStartIndex = nextFunc++;
         imports.push_back({"thread_start", ms.type(Sig::i64s(5, 1))});
@@ -1906,9 +2163,49 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     }
     // the code
     Bytes code;
+    // waiting without JSPI (WasmOptions::unwind): the functions that can reach a call that waits (a system call that
+    // can wait, a JavaScript import named "..._wait", one of these functions, or a call through a function value once
+    // a function in the table is one), each rewritten by unwindable
+    std::map<std::string, Function> rewritten;
+    if (options.unwind && ms.suspends) {
+        std::set<std::string> waitImports;
+        for (const WasmOptions::Boundary* b : jsImports)
+            if (suspendingImport(b->name)) waitImports.insert(b->symbol);
+        const std::function<bool(const Inst&)> waits = [&](const Inst& in) {
+            if (in.op != Op::Call) return false;
+            if (in.func.empty()) return ms.unwindIndirect;
+            if (in.func == "syscall") return blockingCall(in);
+            return waitImports.count(in.func) > 0 || ms.unwinds.count(in.func) > 0;
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const Function& f : m.funcs) {
+                if (ms.unwinds.count(f.name)) continue;
+                bool any = false;
+                for (const Block& b : f.blocks)
+                    for (const Inst& in : b.code) any = any || waits(in);
+                if (any) {
+                    ms.unwinds.insert(f.name);
+                    changed = true;
+                }
+            }
+            if (!ms.unwindIndirect)
+                for (const std::string& n : tableFuncs)
+                    if (ms.unwinds.count(n)) {
+                        ms.unwindIndirect = true;
+                        changed = true;
+                        break;
+                    }
+        }
+        for (const Function& f : m.funcs)
+            if (ms.unwinds.count(f.name)) rewritten[f.name] = unwindable(f, waits);
+    }
+    const bool unwinding = !ms.unwinds.empty();
     uleb(code, m.funcs.size() + jsImports.size() + options.exports.size() + tableFuncs.size() +
                    (options.entry.empty() ? 0 : 1) + (ms.threads ? 1 : 0) + (ms.waits ? 1 : 0));
-    for (const Function& f : m.funcs) {
+    for (const Function& original : m.funcs) {
+        auto re = rewritten.find(original.name);
+        const Function& f = re == rewritten.end() ? original : re->second;
         FuncWriter w(ms, f);
         if (!w.write(code)) {
             error = ms.error;
@@ -1940,7 +2237,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
             Bytes g;
             uleb(g, 0);
             g.push_back(kGlobalGet);
-            uleb(g, 2);
+            uleb(g, kCanWaitGlobal);
             g.push_back(kIf);
             g.push_back(kI64);
             g.insert(g.end(), c.begin() + 1, c.end());
@@ -1960,7 +2257,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         Bytes c;
         uleb(c, 0);
         c.push_back(kGlobalGet);
-        uleb(c, 2);
+        uleb(c, kCanWaitGlobal);
         c.push_back(kIf);
         c.push_back(kI64);
         for (int k = 0; k < 7; ++k) { c.push_back(kLocalGet); uleb(c, static_cast<std::uint64_t>(k)); }
@@ -2015,6 +2312,31 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         (void)ints;
         c.push_back(kCall);
         uleb(c, ms.funcIndex[b.symbol]);
+        if (unwinding && ms.unwinds.count(b.symbol)) {
+            // the function stopped to wait (unwinding): return at once with zeros of the export's type; the loader
+            // calls the export again, with the same arguments, to go on
+            c.push_back(kGlobalGet);
+            uleb(c, kAsyncStateGlobal);
+            c.push_back(kI32Const);
+            sleb(c, 1);
+            c.push_back(kI32Eq);
+            c.push_back(kIf);
+            c.push_back(kBlockEmpty);
+            auto zero = [&](char k) {
+                if (k == 'I') { c.push_back(kI64Const); sleb(c, 0); }
+                else if (k == 'f') { c.push_back(kF32Const); for (int z = 0; z < 4; ++z) c.push_back(0); }
+                else if (k == 'd') { c.push_back(kF64Const); for (int z = 0; z < 8; ++z) c.push_back(0); }
+                else { c.push_back(kI32Const); sleb(c, 0); }
+            };
+            if (b.result == 's') {
+                zero('u');
+                zero('u');
+            } else if (b.result != 'v') {
+                zero(b.result);
+            }
+            c.push_back(kReturn);
+            c.push_back(kEnd);
+        }
         if (b.result == 's') {  // the address and the length, both as i32
             const std::uint64_t spare = b.params.size();
             c.push_back(kLocalSet);
@@ -2074,6 +2396,15 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         uleb(c, 1);
         uleb(c, 1);
         c.push_back(kI64);  // local 2: the entry's result
+        if (unwinding && ms.unwinds.count(options.entry)) {  // not while rewinding (below: the initializers too)
+            c.push_back(kGlobalGet);
+            uleb(c, kAsyncStateGlobal);
+            c.push_back(kI32Const);
+            sleb(c, 2);
+            c.push_back(kI32Ne);
+            c.push_back(kIf);
+            c.push_back(kBlockEmpty);
+        }
         // a module with threads: its data written into the shared memory once, here (memory.init, then data.drop)
         for (std::size_t i = 0; ms.threads && i < segs.size(); ++i) {
             c.push_back(kI32Const);
@@ -2090,6 +2421,9 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
             uleb(c, kDataDrop);
             uleb(c, i);
         }
+        // waiting without JSPI: while rewinding, the initializers (and the data) are not done again; main goes on
+        const bool mainUnwinds = unwinding && ms.unwinds.count(options.entry) > 0;
+        (void)mainUnwinds;
         auto callAll = [&](const std::string& n, bool passArgs = false) {
             const std::pair<int, int> pc = ms.paramCounts[n];
             for (int i = 0; i < pc.first + pc.second; ++i) {
@@ -2109,10 +2443,22 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
             c.push_back(kDrop);
             c.push_back(kDrop);
         }
+        if (mainUnwinds) c.push_back(kEnd);
         callAll(options.entry, true);  // main(argc, argv) as the Linux start code calls it
         c.push_back(kDrop);
         c.push_back(kLocalSet);
         uleb(c, 2);
+        if (mainUnwinds) {  // main stopped to wait: _start returns, and the loader calls it again to go on
+            c.push_back(kGlobalGet);
+            uleb(c, kAsyncStateGlobal);
+            c.push_back(kI32Const);
+            sleb(c, 1);
+            c.push_back(kI32Eq);
+            c.push_back(kIf);
+            c.push_back(kBlockEmpty);
+            c.push_back(kReturn);
+            c.push_back(kEnd);
+        }
         for (const std::string& n : finis) {
             callAll(n);
             c.push_back(kDrop);
@@ -2237,7 +2583,7 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
     }
     {
         Bytes b;
-        uleb(b, ms.suspends ? 3 : 2);
+        uleb(b, (ms.suspends ? 3 : 2) + (unwinding ? 1 : 0));
         b.push_back(kI64);  // the stack pointer
         b.push_back(0x01);
         b.push_back(kI64Const);
@@ -2249,6 +2595,13 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         sleb(b, 0);
         b.push_back(kEnd);
         if (ms.suspends) {  // can a call wait now (ModuleState::suspends): 0 until the loader says so
+            b.push_back(kI32);
+            b.push_back(0x01);
+            b.push_back(kI32Const);
+            sleb(b, 0);
+            b.push_back(kEnd);
+        }
+        if (unwinding) {  // 0 running, 1 unwinding, 2 rewinding (ModuleState::unwinds)
             b.push_back(kI32);
             b.push_back(0x01);
             b.push_back(kI32Const);
@@ -2272,11 +2625,16 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
             ex.push_back({"__okay_alloc", ms.funcIndex["okay.mem.Alloc"]});
             ex.push_back({"__okay_free", ms.funcIndex["okay.mem.Free"]});
         }
-        uleb(b, ex.size() + 1 + (ms.suspends ? 1 : 0));
+        uleb(b, ex.size() + 1 + (ms.suspends ? 1 : 0) + (unwinding ? 1 : 0));
         if (ms.suspends) {
             name(b, "__okay_can_wait");
             b.push_back(0x03);
-            uleb(b, 2);
+            uleb(b, kCanWaitGlobal);
+        }
+        if (unwinding) {
+            name(b, "__okay_async_state");
+            b.push_back(0x03);
+            uleb(b, kAsyncStateGlobal);
         }
         for (const auto& e : ex) {
             name(b, e.first);

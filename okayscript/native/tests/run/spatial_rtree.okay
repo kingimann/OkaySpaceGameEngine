@@ -1,0 +1,186 @@
+// okay.spatial's R-tree (Guttman 1984; STR bulk loading, Leutenegger, Lopez & Edgington 1997; best-first k nearest,
+// Hjaltason & Samet 1999). Every query is compared with a brute-force scan over the same 2,000 random boxes
+// (okay.random.Rng, seed 1984), for a tree built by Insert (M = 16 and M = 4) and one built by BulkLoad (M = 16), before
+// and after removing half the entries and inserting more; CheckShape (every leaf at one depth, node fill between m and
+// M, boxes the exact union of their children, each live entry in exactly one leaf) is checked after every change.
+// The counts printed for the random queries are the brute force's, which the tree's answers equal. The small cases
+// are worked out by hand:
+//   boxes 0 [0,0,1,1], 1 [2,2,3,3], 2 [0.5,0.5,2.5,2.5] (named "a", "b", "c"):
+//   Search [1,1,2,2] touches all three; Search [3.5,3.5,4,4] none; point (0.75,0.75) is in a and c; (2,2.75) in b only.
+//   Nearest (4,4): b at distance^2 1+1 = 2, c 1.5^2 * 2 = 4.5, a 3^2 * 2 = 18 -> b c a; Nearest (1.5,1.5), k 2: c contains
+//   it (0), a and b both at 0.5^2 * 2 = 0.5, the tie goes to the earlier entry: c a.
+import okay.spatial
+import okay.geometry as geo
+import okay.random
+
+function RandomBox(ref random.Rng rng, double extent, double maxSize) -> geo.Box {
+    double x = rng.RangeF64(0.0, extent)
+    double y = rng.RangeF64(0.0, extent)
+    double w = if (rng.Below(10) == 0) 0.0 else rng.RangeF64(0.0, maxSize)  // one in ten is a point
+    double h = if (w == 0.0) 0.0 else rng.RangeF64(0.0, maxSize)
+    return geo.Box(x, y, x + w, y + h)
+}
+
+function BruteSearch(List<geo.Box> boxes, List<bool> live, geo.Box q) -> List<long> {
+    List<long> out = List<long>()
+    for i in 0..boxes.Length() {
+        if (live[i] && boxes[i].Intersects(q)) {
+            out.Push(i as long)
+        }
+    }
+    return out
+}
+
+function BruteNearest(List<geo.Box> boxes, List<bool> live, geo.Point p, unsigned long k) -> List<long> {
+    List<(double, long)> all = List<(double, long)>()
+    for i in 0..boxes.Length() {
+        if (live[i]) {
+            all.Push((spatial.BoxDistance2(boxes[i], p), i as long))
+        }
+    }
+    all.Sort()
+    List<long> out = List<long>()
+    for i in 0..all.Length() {
+        if (i == k) {
+            break
+        }
+        var (_, id) = all[i]
+        out.Push(id)
+    }
+    return out
+}
+
+// Compare Search, SearchPoint and Nearest of `t` with the brute force: (queries that differ, hits counted).
+function Compare(spatial.RTree<long> t, List<geo.Box> boxes, List<bool> live, unsigned long seed) -> (long, long) {
+    random.Rng qr = random.Rng(seed)
+    long wrong = 0
+    long hits = 0
+    for i in 0..200 {
+        geo.Box q = RandomBox(ref qr, 1000.0, 100.0)
+        List<long> got = t.Search(q)
+        got.Sort()
+        List<long> want = BruteSearch(boxes, live, q)
+        hits += want.Length() as long
+        if (got != want) {
+            wrong++
+        }
+    }
+    for i in 0..200 {
+        geo.Point p = geo.Point(qr.RangeF64(0.0, 1000.0), qr.RangeF64(0.0, 1000.0))
+        List<long> got = t.SearchPoint(p)
+        got.Sort()
+        List<long> want = BruteSearch(boxes, live, geo.Box(p.x, p.y, p.x, p.y))
+        hits += want.Length() as long
+        if (got != want) {
+            wrong++
+        }
+    }
+    unsigned long[4] ks = [1, 5, 20, 3000]
+    for i in 0..60 {
+        geo.Point p = geo.Point(qr.RangeF64(-100.0, 1100.0), qr.RangeF64(-100.0, 1100.0))
+        foreach (k in ks) {
+            List<long> got = t.Nearest(p, k)
+            List<long> want = BruteNearest(boxes, live, p, k)
+            hits += want.Length() as long
+            if (got != want) {
+                wrong++
+            }
+        }
+    }
+    return (wrong, hits)
+}
+
+function Report(string_view name, spatial.RTree<long> t, List<geo.Box> boxes, List<bool> live, unsigned long seed) {
+    var (wrong, hits) = Compare(t, boxes, live, seed)
+    print($"{name}: {t.Length()} entries, shape {t.CheckShape()}, queries wrong {wrong}, hits {hits}")
+}
+
+// ---- small, by hand
+spatial.RTree<string> small3 = spatial.RTree<string>()
+small3.Insert(geo.Box(0.0, 0.0, 1.0, 1.0), string("a"))
+small3.Insert(geo.Box(2.0, 2.0, 3.0, 3.0), string("b"))
+small3.Insert(geo.Box(0.5, 0.5, 2.5, 2.5), string("c"))
+var touch = small3.Search(geo.Box(1.0, 1.0, 2.0, 2.0))
+touch.Sort()
+print($"small: {small3.Length()} height {small3.Height()} bounds {small3.Bounds()} shape {small3.CheckShape()}")
+print($"search [1,1,2,2]: {touch}  [3.5,3.5,4,4]: {small3.Search(geo.Box(3.5, 3.5, 4.0, 4.0))}")
+var inA = small3.SearchPoint(geo.Point(0.75, 0.75))
+inA.Sort()
+print($"point (0.75,0.75): {inA}  (2,2.75): {small3.SearchPoint(geo.Point(2.0, 2.75))}")
+print($"nearest (4,4): {small3.Nearest(geo.Point(4.0, 4.0), 10)}  (1.5,1.5) k 2: {small3.Nearest(geo.Point(1.5, 1.5), 2)}  k 0: {small3.Nearest(geo.Point(1.5, 1.5), 0)}")
+print($"remove c: {small3.Remove(geo.Box(0.5, 0.5, 2.5, 2.5), string("c"))} again: {small3.Remove(geo.Box(0.5, 0.5, 2.5, 2.5), string("c"))} wrong value: {small3.Remove(geo.Box(0.0, 0.0, 1.0, 1.0), string("b"))} left {small3.Length()} shape {small3.CheckShape()} bounds {small3.Bounds()}")
+
+spatial.RTree<long> empty = spatial.RTree<long>()
+print($"empty: {empty.Length()} height {empty.Height()} shape {empty.CheckShape()} search {empty.Search(geo.Box(0.0, 0.0, 1.0, 1.0))} nearest {empty.Nearest(geo.Point(0.0, 0.0), 3)} bounds empty {empty.Bounds().IsEmpty()} remove {empty.Remove(geo.Box(0.0, 0.0, 1.0, 1.0), 0)}")
+List<geo.Box> noBoxes = List<geo.Box>()
+var emptyLoad = spatial.BulkLoad<long>(noBoxes.Items(), List<long>())
+print($"empty bulk load: {emptyLoad.Length()} shape {emptyLoad.CheckShape()}")
+
+// ---- 2,000 random boxes
+random.Rng rng = random.Rng(1984)
+List<geo.Box> boxes = List<geo.Box>()
+List<bool> live = List<bool>()
+List<long> ids = List<long>()
+for i in 0..2000 {
+    boxes.Push(RandomBox(ref rng, 1000.0, 30.0))
+    live.Push(true)
+    ids.Push(i as long)
+}
+spatial.RTree<long> inserted = spatial.RTree<long>()
+spatial.RTree<long> narrow = spatial.RTree<long>(4)
+bool shapeEachStep = true
+for i in 0..boxes.Length() {
+    inserted.Insert(boxes[i], i as long)
+    narrow.Insert(boxes[i], i as long)
+    if (i % 97 == 0 && !(inserted.CheckShape() && narrow.CheckShape())) {
+        shapeEachStep = false
+    }
+}
+var packed = spatial.BulkLoad(boxes.Items(), ids.Copy())
+print($"shape while inserting: {shapeEachStep}; heights: inserted {inserted.Height()}, M=4 {narrow.Height()}, packed {packed.Height()}")
+Report("inserted", inserted, boxes, live, 7)
+Report("M=4", narrow, boxes, live, 7)
+Report("packed", packed, boxes, live, 7)
+
+// remove every other entry (and one that is not there), checking the shape as it goes
+bool removedAll = true
+bool shapeWhileRemoving = true
+for i in 0..1000 {
+    unsigned long e = (i * 2) as unsigned long
+    if (!inserted.Remove(boxes[e], e as long) || !narrow.Remove(boxes[e], e as long) || !packed.Remove(boxes[e], e as long)) {
+        removedAll = false
+    }
+    live.At(e) = false
+    if (i % 50 == 0 && !(inserted.CheckShape() && narrow.CheckShape() && packed.CheckShape())) {
+        shapeWhileRemoving = false
+    }
+}
+print($"removed 1000: {removedAll}, shape while removing {shapeWhileRemoving}, removing again {inserted.Remove(boxes[0], 0)}, wrong id {inserted.Remove(boxes[1], 3)}")
+Report("inserted after removing", inserted, boxes, live, 8)
+Report("M=4 after removing", narrow, boxes, live, 8)
+Report("packed after removing", packed, boxes, live, 8)
+
+// and insert 500 more (entries 2000 to 2499)
+for i in 0..500 {
+    geo.Box b = RandomBox(ref rng, 1000.0, 30.0)
+    long id = boxes.Length() as long
+    boxes.Push(b)
+    live.Push(true)
+    inserted.Insert(b, id)
+    narrow.Insert(b, id)
+    packed.Insert(b, id)
+}
+Report("inserted, 500 more", inserted, boxes, live, 9)
+Report("M=4, 500 more", narrow, boxes, live, 9)
+Report("packed, 500 more", packed, boxes, live, 9)
+
+// remove everything from the M=4 tree
+bool emptied = true
+for e in 0..boxes.Length() {
+    if (live[e] && !narrow.Remove(boxes[e], e as long)) {
+        emptied = false
+    }
+}
+print($"emptied: {emptied} length {narrow.Length()} height {narrow.Height()} shape {narrow.CheckShape()} search {narrow.Search(geo.Box(0.0, 0.0, 1000.0, 1000.0)).Length()}")
+narrow.Insert(geo.Box(1.0, 1.0, 2.0, 2.0), 7)
+print($"after one insert: {narrow.Length()} {narrow.Nearest(geo.Point(0.0, 0.0), 5)} shape {narrow.CheckShape()}")

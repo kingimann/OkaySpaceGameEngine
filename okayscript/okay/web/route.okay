@@ -80,30 +80,33 @@ public struct Routes {
     }
 }
 
-// The routes Start was given, kept for the page's life (a class, so the module variable can hold it).
+// The routes Start was given, kept for the page's life by the handler that shows them (a class: shared, not copied).
 class Table {
     public Routes routes
 }
-Table? started
-bool listening = false
+// Which Start is the page's now: a handler of an earlier Start does nothing once a later one has replaced its routes.
+// (A number, not the routes themselves: a module variable holding a class object is not allowed in a program that may
+// start threads, as one using okay.http may.)
+unsigned long current = 0
 
 // `routes` as the page's: the view for the page's path (web.Path) is shown now, and again each time the path changes
 // without a page load (Go, Back and Forward, a click on a data-okay-link link). A second Start replaces the routes.
 public function Start(own Routes routes) {
-    started = Table { routes = routes }
-    ShowPath()
-    if (!listening) {
-        listening = true
-        web.OnNavigate(own () => { ShowPath() })
-    }
+    current = current + 1
+    unsigned long mine = current
+    Table t = Table { routes = routes }
+    ShowPath(t)
+    web.OnNavigate(own () => {
+        if (mine == current) {
+            ShowPath(t)
+        }
+    })
 }
 
-// The view for the page's path, by the routes Start was given.
-function ShowPath() {
-    if (started is Has(t)) {
-        string path = web.Path()
-        t.routes.Show(path.AsStr())
-    }
+// The view for the page's path, by `t`'s routes.
+function ShowPath(Table t) {
+    string path = web.Path()
+    t.routes.Show(path.AsStr())
 }
 
 // A move to `path` inside the page: a new history entry with that address, then the view for it (okay.web's Go).

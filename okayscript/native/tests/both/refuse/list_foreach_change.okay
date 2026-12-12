@@ -1,0 +1,8 @@
+// A List walked by a `foreach` cannot change inside the loop: OS2006, as natively (design note 241).
+function Grow() {
+    List<long> xs = [1, 2]
+    foreach (x in xs) {
+        xs.Add(3)
+    }
+}
+Grow()

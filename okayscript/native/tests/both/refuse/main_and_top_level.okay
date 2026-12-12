@@ -1,0 +1,8 @@
+// A program file with `function main()` and statements at the top level: OS2110 at the first statement (design note 242).
+const long LIMIT = 3
+
+function main() {
+    print(LIMIT)
+}
+
+print(1)

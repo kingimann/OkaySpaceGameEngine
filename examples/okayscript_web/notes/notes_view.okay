@@ -1,0 +1,107 @@
+module notes_view
+import notes_messages as msg
+import okay.html
+import okay.json
+
+// How the Notes page shows notes (docs/design/okayscript_web.md, W12), for both sides: the server draws the page with
+// these functions (server.okay's AppPage) and the front end built for wasm32 (client.okay) draws the notes it adds with
+// the same ones, so an item made in the browser is the same HTML the server writes. Which notes a view shows is decided
+// here too, so the server's first page and the browser's later ones agree.
+
+// A view of the notes, chosen by the page's path: "all" (/), "open" (/open), "done" (/done) or "one" (/notes/:id).
+public struct Filter : json.Fields, Copying {
+    public string show
+    public long id
+}
+
+// What the page starts from (its state block): every note, and the view the server drew.
+public struct PageState : json.Fields {
+    public List<msg.Note> notes
+    public Filter filter
+}
+
+// The view `show` ("all", "open", "done"; "one" with the note's number as text in `id`).
+public function For(string_view show, string_view id) -> Filter {
+    return Filter { show = string(show), id = if (show == "one") ParseId(id) else 0 }
+}
+
+// A note's number written in a path: decimal digits (at most 15); -1 for anything else.
+public function ParseId(string_view s) -> long {
+    long id = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] < 48 || s[i] > 57 || i >= 15) {
+            return -1
+        }
+        id = id * 10 + (s[i] - 48) as long
+    }
+    return if (s.length == 0) -1 else id
+}
+
+// The notes the view shows, in their order.
+public function Shown(List<msg.Note> notes, Filter f) -> List<msg.Note> {
+    List<msg.Note> out = List<msg.Note>()
+    string_view show = f.show.AsStr()
+    foreach (n in notes) {
+        if (show == "all" || (show == "open" && !n.done) || (show == "done" && n.done) || (show == "one" && n.id == f.id)) {
+            out.Push(n.Copy())
+        }
+    }
+    return out
+}
+
+// The view's heading.
+public function Heading(Filter f) -> string {
+    string_view show = f.show.AsStr()
+    if (show == "open") {
+        return string("Open notes")
+    }
+    if (show == "done") {
+        return string("Done notes")
+    }
+    if (show == "one") {
+        return string($"Note {f.id}")
+    }
+    return string("All notes")
+}
+
+// One note under `parent` (the keyed list "notes"): <li class="note" data-okay-component="note" data-okay-key=ID
+// data-done=DONE> with a check box, the title (a link to /notes/ID that moves inside the page) and the text, and a
+// Delete button; the check box and the button carry data-id for the list's one click and change handler. The title's
+// text is bound to the field title, the text's to text and the root's data-done to done, so hydrate.Patch sets just
+// those when a note changes. The root's number.
+public function Item(ref html.Page p, long parent, msg.Note n) -> long {
+    string id = $"{n.id}"
+    string done = string(if (n.done) "true" else "false")
+    long li = p.Add(parent, "li")
+    p.Set(li, "class", "note")
+    p.Mark(li, "note", id.AsStr())
+    p.Set(li, "data-done", done.AsStr())
+    p.BindAttribute(li, "data-done", "done")
+    long box = p.Add(li, "input")
+    p.Set(box, "type", "checkbox")
+    p.Set(box, "class", "toggle")
+    p.Set(box, "data-id", id.AsStr())
+    p.Set(box, "aria-label", "Done")
+    if (n.done) {
+        p.Flag(box, "checked")
+    }
+    long body = p.Add(li, "div")
+    long title = p.AddText(p.Add(body, "h2"), "a", n.title.AsStr())
+    p.Set(title, "href", $"/notes/{id.AsStr()}".AsStr())
+    p.Set(title, "data-okay-link", "")
+    p.Bind(title, "title")
+    long text = p.AddText(body, "p", n.text.AsStr())
+    p.Bind(text, "text")
+    long del = p.AddText(li, "button", "Delete")
+    p.Set(del, "class", "delete")
+    p.Set(del, "type", "button")
+    p.Set(del, "data-id", id.AsStr())
+    return li
+}
+
+// One note alone in a page (its root the root's first child): hydrate.Keyed's render.
+public function Alone(msg.Note n) -> html.Page {
+    html.Page p = html.Page()
+    long _li = Item(ref p, p.Root(), n)
+    return p
+}

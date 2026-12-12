@@ -1,0 +1,5 @@
+// `d as long` of a dynamic that holds a string panics with okay.dynamic's words (design note 236).
+dynamic d = "seven"
+print(d)
+long n = d as long
+print(n)

@@ -1007,6 +1007,9 @@ template <class V> void BasicRuntime<V>::OperatorShape(const UserClass* c, const
                            "integer (below 0, 0 or above 0)", 0);
 }
 template <class V> bool BasicRuntime<V>::NegateObject(V& v) {
+    if constexpr (detail::HasInt<V>::value) {   // `-d` of a dynamic (design note 236)
+        if (dyn::IsDynamic(v) && detail::TypedNumbersOn()) { v = dyn::Negate(v); return true; }
+    }
     if (classes.empty() || !detail::IsClassInstance(v) || !FindMethod(ClassOf(v), "Negate")) return false;
     if (detail::TypedNumbersOn()) OperatorShape(ClassOf(v), "Negate", "-");   // design note 197
     std::vector<V> none;   // `-a` is a.Negate() (design note 191, as natively)
@@ -1697,6 +1700,16 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             if (ok && QueryMethod(obj, method, args, out)) return out;   // a query step (design note 231)
             if (ok && EventMethod(obj, method, args, out)) return out;   // an event's Count, Subscribe .. (design note 232)
             if (ok && detail::IsClassInstance(obj)) return CallMethod(obj, method, args, true);
+            if constexpr (detail::HasInt<V>::value) {   // okay.dynamic's methods (design note 236)
+                if (ok && dyn::IsDynamic(obj) && detail::TypedNumbersOn()) {
+                    try {
+                        return dyn::Method(obj, method, args);
+                    } catch (RuntimeError& e) {
+                        if (e.line == 0) e.line = line;
+                        throw;
+                    }
+                }
+            }
             if (ok && hooks && hooks->CallMember(*this, obj, method, args, out)) return out;
             if (ok && GeneratorMethod(obj, method, args, out)) return out;
             if (ok && TaskMethod(obj, method, args, out)) return out;

@@ -3459,16 +3459,12 @@ private:
         ExprPtr left = ParseTernary();
         // `K[0] = 5`, `K[i] += 1`, `K[0]++` on a constant array (design note 155): natively OS2022
         if (const VarExpr* k = ConstArrayTarget(left.get()))
-            if (BitAssignAhead() != Tok::End || WrappingAhead(true) || Check(Tok::Assign) || Check(Tok::PlusEq) ||
-                Check(Tok::MinusEq) || Check(Tok::StarEq) || Check(Tok::SlashEq) || Check(Tok::PercentEq) ||
-                Check(Tok::Inc) || Check(Tok::Dec) || Check(Tok::QuestionQuestionEq))
+            if (ChangeAhead())
                 throw ScriptError("error OS2022: `" + k->n + "` is a constant array: its items cannot be changed (copy it "
                                   "into a variable to change the copy: `var t = " + k->n + "`)", targetAt.line, targetAt.column);
         // an item of a read-only slice (`const T[]`: a parameter or a field, design note 212): natively OS2019
         if (const std::string ro = ReadOnlySliceTarget(left.get()); !ro.empty())
-            if (BitAssignAhead() != Tok::End || WrappingAhead(true) || Check(Tok::Assign) || Check(Tok::PlusEq) ||
-                Check(Tok::MinusEq) || Check(Tok::StarEq) || Check(Tok::SlashEq) || Check(Tok::PercentEq) ||
-                Check(Tok::Inc) || Check(Tok::Dec) || Check(Tok::QuestionQuestionEq))
+            if (ChangeAhead())
                 throw ScriptError("error OS2019: the items of a `const " + ro + "[]` cannot be changed: it is a read-only "
                                   "slice (take `" + ro + "[]` to change them)", targetAt.line, targetAt.column);
         if (const Tok bop = BitAssignAhead(); bop != Tok::End) {   // x <<= n is x = x << n (design note 137)
@@ -6018,6 +6014,13 @@ private:
     }
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> m_roFields;   // class -> field -> T
     std::unordered_map<std::string, std::string> m_roSliceNames;   // a `const T[]` parameter -> T (last declared)
+    /// An assignment of any kind comes next (`=`, `+=` and the others, `++`, `--`, `??=`, a bit or wrapping assignment):
+    /// the place just read is changed.
+    bool ChangeAhead() {
+        return BitAssignAhead() != Tok::End || WrappingAhead(true) || Check(Tok::Assign) || Check(Tok::PlusEq) ||
+               Check(Tok::MinusEq) || Check(Tok::StarEq) || Check(Tok::SlashEq) || Check(Tok::PercentEq) ||
+               Check(Tok::Inc) || Check(Tok::Dec) || Check(Tok::QuestionQuestionEq);
+    }
     const VarExpr* ConstArrayTarget(const Expr* e) const {
         bool step = false;
         for (;;) {

@@ -626,6 +626,20 @@ public struct TcpStream {
     public function Handle(this) -> long {
         return handle
     }
+    // The connection moved out into a new TcpStream (its socket, timeout, mode and TLS session), this one left closed:
+    // for code that is lent a stream (a `ref`) and must keep it (okay.http's Connection.Release).
+    public function Take(ref this) -> TcpStream {
+        TcpStream t = TcpStream()
+        t.handle = handle
+        t.timeoutMs = timeoutMs
+        t.nonBlocking = nonBlocking
+        t.tls = tls
+        t.tlsOps = tlsOps
+        handle = -1
+        tls = 0
+        tlsOps = 0
+        return t
+    }
     // How long Read and Write wait, in milliseconds, before they throw NetError.TimedOut; less than 0 (the start): as
     // long as it takes.
     public function SetTimeout(ref this, long ms) {

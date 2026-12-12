@@ -21,6 +21,12 @@
 #include <iostream>
 #include <sstream>
 #include <system_error>
+#include <ctime>
+#ifdef _WIN32
+#include <windows.h>   // Sleep (no <thread>: the MinGW release compiler's win32 threads, CLAUDE.md rule 21a)
+#else
+extern char** environ;
+#endif
 
 namespace okayscript {
 namespace libmod {
@@ -451,6 +457,54 @@ void InstallOs(Interpreter& in) {
         return Long((std::int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
     }, Arity::Exactly(0));
+    // the rest of the native okay.os's process functions (design note 219)
+    m.Fn("SleepMs", [](Args& a) {
+        const std::int64_t ms = IntArg(a, 0);
+        if (ms <= 0) return V{};
+#ifdef _WIN32
+        Sleep((DWORD)(ms > 0x7FFFFFFF ? 0x7FFFFFFF : ms));
+#else
+        struct timespec t;
+        t.tv_sec = (time_t)(ms / 1000);
+        t.tv_nsec = (long)(ms % 1000) * 1000000L;
+        while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+#endif
+        return V{};
+    }, Arity::Exactly(1));
+    m.Fn("SetEnv", [](Args& a) {
+        const std::string name = a.String(0), value = a.String(1);
+        if (name.empty() || name.find('=') != std::string::npos || name.find('\0') != std::string::npos ||
+            value.find('\0') != std::string::npos)
+            ThrowIo(7);   // InvalidInput, as natively
+#ifdef _WIN32
+        if (_putenv_s(name.c_str(), value.c_str()) != 0) ThrowIo(17);
+#else
+        if (setenv(name.c_str(), value.c_str(), 1) != 0) ThrowIo(std::error_code(errno, std::generic_category()));
+#endif
+        return V{};
+    }, Arity::Exactly(2));
+    m.Fn("UnsetEnv", [](Args& a) {
+        const std::string name = a.String(0);
+        if (name.empty() || name.find('=') != std::string::npos || name.find('\0') != std::string::npos) ThrowIo(7);
+#ifdef _WIN32
+        if (_putenv_s(name.c_str(), "") != 0) ThrowIo(17);
+#else
+        if (unsetenv(name.c_str()) != 0) ThrowIo(std::error_code(errno, std::generic_category()));
+#endif
+        return V{};
+    }, Arity::Exactly(1));
+    m.Fn("EnvList", [](Args&) {   // "NAME=value", in the system's order; Windows' hidden "=C:" entries left out
+        std::vector<std::string> out;
+#ifdef _WIN32
+        for (char** e = _environ; e && *e; ++e) if (**e != '=') out.push_back(*e);
+#else
+        for (char** e = environ; e && *e; ++e) out.push_back(*e);
+#endif
+        return TextList(out);
+    }, Arity::Exactly(0));
+    m.Fn("Exit", [](Args& a) -> V {   // the process ends with the code's low eight bits, as natively
+        throw ExitRequest{(int)(IntArg(a, 0) & 0xFF)};
+    }, Arity::Exactly(1));
     m.Fn("CurrentDir", [](Args&) { return V{CurrentDir()}; }, Arity::Exactly(0));
     m.Fn("SetCurrentDir", [](Args& a) {
         const std::string p = PathArg(a, 0);

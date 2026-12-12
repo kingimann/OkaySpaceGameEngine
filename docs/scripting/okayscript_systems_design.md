@@ -13641,3 +13641,140 @@ while reading.
 
 **Written from, and IP.** Written from our own round E6 rules and the VM's list code. **Possible IP conflicts:** none
 found.
+
+## 218. Tuples in the script VM, the two gaps: item types and the unpack count of a call's tuple (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` T-26. Design note 217 left two gaps: a tuple type's items were not converted or checked
+(`(long, double) p = (1, 2)` printed `(1, 2)`; natively `(1, 2.0)`), and `var (a, b) = Three()` of a three-item tuple
+from a call ran.
+
+- **Item types.** A declaration `(T, U) x = ..` and a function's `-> (T, U)` result keep their item types
+  (`TupleTypesAt`); the value is `__tuple_as(value, "T", "U")`, which converts each item with the generic machinery's
+  `GenericArg` (design note 153) when it runs and refuses one that does not fit (OS2002), and a tuple written there has
+  its count and items checked while reading with the native words (`TupleTyped`, `CheckValue`).
+- **The unpack count.** `var (a, b) = value` checks, when it runs, that a tuple value has as many items as names
+  (`__unpack_tuple`, OS2162 at the line); a tuple written there is still checked while reading.
+- Not done: a tuple type on a parameter is read but not converted.
+
+**Tests.** `both/agree/tuple_types`; `both/refuse/tuple_item_type`, `tuple_unpack_call_count`.
+
+**Written from, and IP.** Our own round E6 rules and VM code. **Possible IP conflicts:** none found.
+
+## 219. One library surface, fourth step: okay.os's process functions in the script VM (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-4, L-5, L-8, L-9, L-10, L-13, L-19, L-22 (work order step 9). Each native okay.os and
+okay.fs function of these rows was run through both sides with the same program. Clocks (`MonotonicNs`, `UnixTimeNs`),
+`Args`, `Env` and the file functions (`ReadAll`, `WriteAll`, `Append`, `Stat`, `Exists`, `IsDir`) already gave the
+same answers (design notes 178 and 182); `SleepMs`, `SetEnv`, `UnsetEnv`, `EnvList` and `Exit` were "not in okay.os (in
+the script VM)".
+
+**What changed** (`src/StdlibSystem.cpp`, the command line's okay.os): `SleepMs(ms)` (nanosleep, Windows `Sleep`; no
+`<thread>`, rule 21a), `SetEnv(name, value)` and `UnsetEnv(name)` (setenv/unsetenv, Windows `_putenv_s`; a name that
+is empty or has `=` or a zero byte is IoError.InvalidInput, a failure the system's error), `EnvList()` ("NAME=value" in
+the system's order; Windows' hidden "=C:" entries left out, as natively) and `Exit(code)` (the process ends with the
+code's low eight bits, as natively, through the runner's own exit). The VM's lowercase builtins (`exit`, `env`, `clock`,
+`now`, `sleep`, `file_*`) stay beside them for older scripts.
+
+**Not verified:** the Windows branches (`Sleep`, `_putenv_s`, `_environ`) were not compiled here (no MinGW in this
+machine) or run on Windows.
+
+**Tests.** `both/agree/lib_os_process` (SleepMs, SetEnv, Env, EnvList, UnsetEnv, MonotonicNs, UnixTimeNs, Args, Exit
+ending the program); `both/agree/lib_fs_os` (the files).
+
+**Written from, and IP.** Written from our own `okay/os.okay` and the POSIX and Microsoft C runtime documentation of
+nanosleep, setenv, unsetenv, environ and _putenv_s. **Possible IP conflicts:** none found.
+
+## 220. One library surface, fifth step: the native format marks in a script's interpolation (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-37 (work order step 9). The native compiler reads a hole's marks as our own short set,
+in this order: `x`/`X`, `+`, `0`, a width, `.N` (design note on round E5; ModuleParser.cpp `ReadFormatMarks`). A
+script turned every spec into `format("{0:spec}")`, whose spec is the other mini-language: `{u:X4}` was not a spec
+there (the number as it is), `{-1:x}` gave `-1` and not the bits, and text with a width went to the left (`ab    `)
+where natively it goes to the right (`    ab`). Probe: 20 holes, 6 gave other text.
+
+**What changed.** In the typed number model (`okayscript script`), a hole whose marks are written in the native set
+calls `__marks(value, "marks")` (`detail::FormatHoleMarks`, Text.hpp), which writes them as okay.text's AppendHex,
+AppendLongMarked, AppendUnsignedMarked, AppendDoubleMarked and PadStart do: hex is the bits at the value's own width
+(an int literal 32 bits), filled with zeros to the width; `+` on numbers that are not negative (every unsigned, not
+-0.0 or nan); `0` zeros after the sign (none for nan and inf); a width counts UTF-8 characters and puts spaces before
+anything else; `.N` rounds from the exact binary value. A mark the value's type does not take stops the script with
+OS2152 when the hole is written (natively when it compiles; both name the line). A spec outside the native set
+(`.2f`, `>8`) is still `format`'s, so older scripts and `format("{0:6}")` are unchanged; the engine's VM is unchanged.
+
+**Tests.** `both/agree/interp_marks_typed` (hex of every width and sign, `+`, `0`, widths of numbers, text, bool and
+UTF-8 text, `.N`, nan, -0.0, a float32's shortest digits); `both/refuse/interp_hex_double`, `interp_plus_text`.
+
+**Written from, and IP.** Our own native marks (ModuleParser.cpp, okay/text.okay) and C's printf `%.*f` documentation.
+**Possible IP conflicts:** none found.
+
+## 221. One library surface, sixth step: okay.text's string appends in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-41 (work order step 9). Natively a `string` is built with its appends (`s.AppendI64(v)`,
+`AppendU64`, `AppendHex`, `AppendFixed` ...); a script refused every one ("'AppendI64' isn't a method of s"), and also
+`Length()` and `Slice(from, to)`, so a program that builds text could not run as a script.
+
+**What changed.** In the typed number model, a statement `s.M(args)` on a `string` (a name, a dotted field, a `ref`
+parameter or a List item, whose type the reader knows) with M one of Append, Push, PushByte, AppendI64, AppendU64,
+AppendF64, AppendF32, AppendHex, AppendFixed or Reserve is read as `s += __text_piece("M", args)`; `s.Clear()` as
+`s = ""`. Each argument is checked while reading where its type is known (`s.AppendI64(2.5)`: OS2002) and converted
+to the parameter's type when it runs (`s.AppendU64(-1)`: "-1 does not fit in unsigned long"), as a call of the
+script's own function is. `detail::AppendedText` (Text.hpp) gives the text each adds, as okay.text writes it: the bits of a whole number
+(so `AppendU64` of the largest unsigned long and `AppendI64` of the smallest long are right), the shortest digits of a
+double or a float (`Value::FormatReal`), hex filled with zeros to `digits`, `AppendFixed` through `DecimalsText` (also what
+the `.N` mark uses now, design note 220). `Length()` gives the bytes as an `unsigned long`; `Slice` stops with the
+native messages when the range is outside the text or starts or ends inside a character.
+
+**Not done.** The marked appends, `PadStart`, `AppendGeneral`, `AppendBytes`, `AppendUtf16` (programs only). A script's
+append copies the text (`s += x` does the same), so a long build is slower than natively.
+
+**Tests.** `both/agree/lib_text_appends` (every append, a `ref string` parameter, a field, a List item, Clear, Length,
+Slice); `both/panic/text_slice_boundary`, `text_slice_range`; `both/refuse/text_append_negative`, `text_append_double`.
+
+**Written from, and IP.** Our own okay/text.okay. **Possible IP conflicts:** none found.
+
+## 222. One library surface, seventh step: okay.text's parsing, prefix readers and UTF-8 in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-39, L-40, L-29 (work order step 9). Every public function of okay.text was looked up in
+the script VM's okay.text: 24 of them were "not in okay.text (in the script VM)", and `foreach (c in s)` over text ran
+its body no times in a script (natively it walks the characters).
+
+**What changed.** `src/StdlibModules.cpp` adds `ParseF64Status`, `ParseF32Status`, `ParseF32` (the grammar ParseF64
+reads, then the C library's strtod or strtof, which round correctly as okay.text does: status 2 where they set
+ERANGE), `ReadF64Prefix` and `ReadF32Prefix` (strtod and strtof on the start of the text; the native readers were
+checked against the C library by interop/strtod_prefix), `ReadI64Prefix` and `ReadU64Prefix` (our own reader, the
+native one's rules: white space, a sign, `0x` and `0b` where the base allows them, base 0 picks the base, status 2 when
+the number does not fit and status 1 for a bad base), `ByteRange`, `IsValidUtf8`, `Chars`, `AppendUtf16`, the ten ASCII
+character classes, `UpperChar`, `LowerChar`, `DigitOf` and `HexDigitOf`. `detail::ReadUtf8Char` (Text.hpp) reads one
+character as okay.core's Utf8Decode does (Unicode's Table 3-7; a broken sequence is one U+FFFD over its longest valid
+start, 1 to 3 bytes), and the VM's `foreach` over text in the typed number model walks the characters it gives
+(`char` values). The engine's VM is unchanged.
+
+**Tests.** `both/agree/lib_text_parse_utf8`: each function on ordinary, broken, out-of-range and empty text (overflow,
+underflow, a float's subnormal, `inf`, `nan(..)`, hex floats, `0x` and `0b` in bases 0, 10 and 16, a bad base, cut and
+overlong UTF-8, surrogates), and `foreach` over text.
+
+**Written from, and IP.** Our own okay/text.okay and okay/core.okay, the C standard's strtod, strtof and strtol, and
+Unicode's Table 3-7 (the well-formed UTF-8 byte sequences; a specification, not code). **Possible IP conflicts:** none
+found.
+
+## 223. Character-boundary slicing: `s[a..b]` of text in scripts (2026-12-12)
+
+`LANGUAGE_COMPLETENESS.md` L-28 (work order step 9). Natively `s[a..b]`, `s[a..]` and `s[..b]` of a `string_view` are
+bytes a..b, and the program stops when the range is outside the text ("slice range out of bounds (range a..b, length
+n)") or starts or ends inside a character ("string slice not on a character boundary ..."). A script refused every
+slice ("a range is written only after `in` in a loop").
+
+**What changed.** In the typed number model the reader takes `x[a..b]`, `x[a..]` and `x[..b]` as `__text_slice(x, a,
+b)`; `detail::TextSlice` (Text.hpp) makes the two native checks, and is now also what `s.Slice`, `s.ByteRange` and
+`text.ByteRange` use (ByteRange without the character check, as natively), so the three copies of the range check are
+one. A constant range that runs backwards (`s[4..2]`) is OS2023 before the script runs, as natively.
+
+**Not done.** Slices of arrays and Lists: natively a view that shares the items, which the VM's values cannot be yet;
+the script VM refuses them with their line (`both/vm_refuses/array_range_slice`). A slice of a `string` (natively
+OS2012: take `s.AsStr()[a..b]`) is not refused, because the reader does not tell `string` from `string_view` yet.
+
+**Tests.** `both/agree/text_slices`; `both/panic/text_range_boundary`, `text_range_past`;
+`both/refuse/text_range_backwards`; `both/vm_refuses/array_range_slice`.
+
+**Written from, and IP.** Our own native slice rules (okay/core.okay, the checker). **Possible IP conflicts:** none
+found.

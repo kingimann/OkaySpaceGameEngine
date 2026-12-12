@@ -417,7 +417,8 @@ A hole may end with format marks after a `:`, our own short set, in this order (
 | `.N` | exactly N digits after the point (`float`, `double`; at most 30), rounded from the exact binary value with ties to the even digit, as C's `printf("%.Nf")` | `{2.675:.2}`, `{0.5:.0}` | `2.67`, `0` |
 
 A mark that does not fit the value (`x` on a double, `.2` on a long, `+` on text) is OS2152; one that is not in the
-set is OS2151.
+set is OS2151. `okayscript script` writes these marks the same way since 2026-12-12 (design note 220), and stops
+with OS2152 when the hole is written; a spec outside the set there is its older `format` spec.
 
 **What it compiles to.** `s.Append($"...")`, written as a statement on a string `s` in a variable or a field, appends
 each piece straight into `s`: the same calls as writing them by hand (a literal piece is `Append` of the text, one byte
@@ -999,7 +1000,8 @@ back by a function (`-> (long, long)`) and taken apart by `var (a, b) = value` (
 something, such as a `string`, names its place in the hidden tuple, which cleans it up). `==`, `<`, Hash and Copy come
 from the items, `print` writes `(a, b)`, and a tuple can be a Map key. Its items cannot be read by name (OS2162): take it
 apart, or use a struct, whose fields have names. `okayscript script` has them too since 2026-12-12 (design note 217): the
-same values, unpacking, `==`, order, printing, Map keys and sorting, and the same refusals (OS2162).
+same values, unpacking, `==`, order, printing, Map keys and sorting, a tuple type's items converted and checked, and
+the same refusals (OS2162, OS2002).
 
 ```okayscript run
 function DivMod(long a, long b) -> (long, long) {

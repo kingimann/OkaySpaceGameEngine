@@ -7,12 +7,21 @@ two fields: false
 no colon: false
 401 Bearer realm="notes"
 bad message: a realm with a quote, backslash or control character
-short id: false
-quote id: false
-ada: true
-same id: false
-bob: true
-full: false
+tokens: 43 and 43 characters, url-safe true, different true
+16-byte token: 22 characters
+same secret: true false false
+stored: starts $argon2id$ length over 90 true
+salted: the same password twice gives different strings: true
+right: 1
+wrong: 0
+no account: 0
+empty: 0
+damaged: 0
+empty password: wrong input for this operation
+long password: wrong input for this operation
+ada: 43 characters, bob: 43, different true
+full: true
+made-up id: true
 ada at 900: Ada 3
 put: true
 bob at 1800 (idle): true count 1
@@ -21,6 +30,7 @@ ada at 2700: Ada 4
 ada at 3600: Ada 4
 ada at 4500: Ada 4
 ada at 5400: ended -1
+renewed: old gone true, new 2
 swept 1 count 0 remove false
 sid=AAAAAAAAAAAAAAAAAAAAAAAA; Max-Age=1800; Path=/; Secure; HttpOnly; SameSite=Lax
 401 {"error":"sign in first"} /me 401

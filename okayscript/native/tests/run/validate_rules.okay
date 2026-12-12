@@ -1,0 +1,49 @@
+module validate_rules
+import okay.http
+import okay.http.router
+import okay.json
+import okay.validate
+
+// okay.validate: rules declared on a message's fields (W5), checked by one function, and router.Invalid's 422 answer.
+// Expected values worked out by hand.
+
+struct NewNote : json.Fields {
+    @length(1, 20) @nonblank @json("t") public string title
+    @length(0, 3) public List<string> tags
+    @range(1, 5) public int stars
+    @range(0.0, 1.0) public double weight
+    @oneof("draft,public") public string state
+    public string free
+}
+
+function Show(NewNote n) {
+    List<validate.Problem> bad = validate.Check(n)
+    print($"{bad.Length()} problem(s), valid {validate.Valid(n)}")
+    foreach (p in bad) {
+        print($"  {p.field.AsStr()} ({p.rule.AsStr()}): {p.message.AsStr()}")
+    }
+}
+
+function main() {
+    List<string> few = List<string>()
+    few.Push(string("a"))
+    NewNote good = NewNote { title = string("Shopping"), tags = few, stars = 3, weight = 0.5, state = string("draft"),
+                             free = string("") }
+    Show(good)
+    List<string> many = List<string>()
+    for (int i = 0; i < 4; i++) {
+        many.Push(string("x"))
+    }
+    NewNote bad = NewNote { title = string("   "), tags = many, stars = 9, weight = 1.5, state = string("secret"),
+                            free = string("anything") }
+    Show(bad)
+    NewNote longer = NewNote { title = string("ééééééééééééééééééééé"), tags = List<string>(), stars = 1, weight = 0.0,
+                               state = string("public"), free = string("") }
+    Show(longer)   // 21 characters (42 bytes): too long by one character
+    NewNote edge = NewNote { title = string("éééééééééééééééééééé"), tags = List<string>(), stars = 5, weight = 1.0,
+                             state = string("public"), free = string("") }
+    Show(edge)     // 20 characters: allowed
+    http.Response r = router.Invalid(validate.Check(bad))
+    print($"{r.status} {r.headers.Get("Content-Type") ?? ""}")
+    print(r.body.AsStr())
+}

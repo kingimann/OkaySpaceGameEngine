@@ -1,0 +1,3 @@
+// `x` on a double: refused natively when it compiles, by the VM when the hole is written (OS2152, design note 220).
+double d = 1.5
+print($"{d:x}")

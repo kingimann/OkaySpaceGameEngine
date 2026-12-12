@@ -219,6 +219,13 @@ function Fn(int i) -> ptr<unsigned char> throws net.NetError {
         if (init(0, 0 as ptr<unsigned char>) != 1) {
             throw Fail(string("libssl failed to start (OPENSSL_init_ssl)"))
         }
+        // libssl writes with write(2), so a peer that closed makes the kernel send SIGPIPE, which would end the program
+        // (OpenSSL's ssl(7) asks programs to ignore it). Ignored here (SIG_IGN, 1), once: the write then fails with
+        // EPIPE, which okay.tls reports as an error of that connection.
+        when os == linux {
+            unsigned long[4] ignore = [1, 0, 0, 0]   // handler SIG_IGN, flags, restorer, mask
+            sys.Syscall4(sys.RT_SIGACTION, 13, &ignore[0] as long, 0, 8)   // SIGPIPE is 13
+        }
         sys.AtomicStore(&state, 2)
         return sys.AtomicLoad(&fns[i]) as ptr<unsigned char>
     }

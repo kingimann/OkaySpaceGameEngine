@@ -184,7 +184,10 @@ int SysvIndexOfMsPosition(int pos) {
     return -1;
 }
 
-CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const Type* result) {
+// byAddress (wasm32, whose C boundary is only the JavaScript loader's): every struct parameter travels as the address of
+// a copy (byRef, an integer place) and a struct result through a hidden first address, whatever their size, so the
+// loader turns a JavaScript object into memory in C's layout and back (docs/design/okayscript_wasm.md section 5).
+CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const Type* result, bool byAddress = false) {
     const okaycodegen::x64::SysvCallConv& cc = okaycodegen::x64::sysv();
     okaycodegen::CallConv::Count c;
     CPlan plan;
@@ -196,7 +199,7 @@ CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const 
     };
     if (result->IsAggregate()) {
         plan.result.aggregate = true;
-        if (cc.aggregateInMemory(result->size)) {
+        if (cc.aggregateInMemory(result->size) || (byAddress && result->kind == Type::Kind::Struct)) {
             plan.result.memory = true;
             plan.hiddenResult = true;
             c.ints = cc.hiddenResultRegs();
@@ -208,7 +211,12 @@ CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const 
     }
     for (const Type* t : params) {
         CValue v;
-        if (t->IsAggregate()) {
+        if (byAddress && t->kind == Type::Kind::Struct) {
+            v.aggregate = true;
+            v.byRef = true;
+            okaycodegen::CallConv::Place pl = cc.placeInt(c, 1, 8);
+            v.pieces.push_back(pl.memory ? CPiece{CPiece::Mem, pl.memOff, 8} : CPiece{CPiece::IntReg, pl.reg, 8});
+        } else if (t->IsAggregate()) {
             v.aggregate = true;
             int n = 0;
             bool sse[2] = {false, false};
@@ -897,7 +905,7 @@ private:
             A64Entry(preg);
             return;
         }
-        cplan_ = PlanCCall(P, F.params, F.result);
+        cplan_ = PlanCCall(P, F.params, F.result, opt_.target == Target::Wasm32);
         f_.params = cplan_.ints;
         next_ = cplan_.ints;
         std::vector<int> fpRegs = CEntryStart(cplan_.fps);
@@ -905,7 +913,10 @@ private:
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             const CValue& v = cplan_.params[i];
             const Type* t = F.params[i];
-            if (v.aggregate && v.memory) preg[i] = FrameAddr(argBase + v.memOff);  // the caller's copy in the argument area
+            if (v.byRef)  // wasm32: the address of the caller's copy
+                preg[i] = v.pieces[0].kind == CPiece::Mem ? Load(R(FrameAddr(argBase + v.pieces[0].index)), 8, true)
+                                                          : v.pieces[0].index;
+            else if (v.aggregate && v.memory) preg[i] = FrameAddr(argBase + v.memOff);  // the caller's copy in the argument area
             else if (v.aggregate) preg[i] = CEntryAggregate(v, t, fpRegs);  // at most 16 bytes: a 16-byte local
             else preg[i] = CEntryScalar(v.pieces[0], t, fpRegs, argBase);
         }
@@ -1058,7 +1069,7 @@ private:
         if (MsAbi(g)) return CallMs(e, g, through);
         if (A64Abi(g)) return CallA64(e, g, through);
         const std::vector<const Type*> ps = CParams(e, g);
-        CPlan plan = PlanCCall(P, ps, g.result);
+        CPlan plan = PlanCCall(P, ps, g.result, opt_.target == Target::Wasm32);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
@@ -1081,6 +1092,14 @@ private:
             const CValue& v = plan.params[i - 1];
             const Type* t = ps[i - 1];
             Operand val = Value(*e.kids[i]);
+            if (v.byRef) {  // wasm32: the address of a copy of its own (the JavaScript function may change it)
+                int copy = Local(t->size);
+                Copy(R(copy), val, t->size);
+                const CPiece& pc = v.pieces[0];
+                if (pc.kind == CPiece::Mem) mem[static_cast<std::size_t>(pc.index / 8)] = R(copy);
+                else ints[static_cast<std::size_t>(pc.index)] = R(copy);
+                continue;
+            }
             if (v.aggregate) {
                 // Its eightbytes, read from a copy padded to whole eightbytes.
                 int n = (t->size + 7) / 8;

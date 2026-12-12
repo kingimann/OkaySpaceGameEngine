@@ -26,7 +26,7 @@ Nothing here has been run in Firefox or Safari, or on a phone.
 | OkayScript calling JavaScript (`extern "C"`) | Tested and functional | The same types; the page gives the functions to the loader (`options.imports`) |
 | Strings across the boundary (`string_view`) | Tested and functional | Section 5: a JavaScript string in both directions for exports, and into JavaScript functions; the interop test checks UTF-8 text, empty text and a callback |
 | Slices of numbers across the boundary (`int[]`, `double[]` ...) | Tested and functional | Section 5: a typed array or a plain array into an export (copied into the heap, a typed array gets the changes back), a typed array over the memory into a JavaScript function; the interop test checks `int[]`, `double[]` changed in place, `const unsigned char[]` and a JavaScript function filling a slice |
-| Structs across the boundary | Not implemented | Today a `ptr<T>` and the reading done on the JavaScript side |
+| Structs across the boundary | Tested and functional | Section 5: a struct in C's layout is a JavaScript object, as a parameter and as a result, for exports and for JavaScript functions; the interop test checks nested structs, an array field, bool, a 64-bit field, missing fields, a struct result and a JavaScript function taking and giving one |
 | async/await as JavaScript promises | Not implemented | |
 | Threads (okay.thread, okay.sync, okay.async's workers) | Tested and functional | Section 4a: Web Workers on one shared memory, wasm atomics, futex waits through `Atomics.wait`; every thread and async test program that needs no files or sockets gives the native output. The page must be cross-origin isolated |
 | SIMD vectors (`f32x4`, `i8x16` ...) | Tested and functional | wasm SIMD128; what it lacks (8-bit multiply, 64-bit minimum, maximum and unsigned compares, 64-bit conversions) is done lane by lane, as on x86-64 for what SSE2 lacks; the four SIMD test programs and `raster_bench` give the native output |
@@ -195,7 +195,12 @@ numbers crosses the same way, as its address and item count, with the element's 
 w/W, l/L for 8, 16, 32 and 64-bit signed and unsigned, F and D for float and double): the loader copies a typed array or
 plain array into the heap for an export's call and copies the program's changes back into a typed array after it; a
 JavaScript function gets a typed array view over the memory (a copy when the address is not aligned for the element). A
-struct, a slice of anything else, a slice result, `string` or class object is refused at compile time (OS2264), as are more than six parameters and C's
+struct in C's layout (kind 'S') crosses by its address on wasm32 whatever its size (Lower.cpp PlanCCall's byAddress:
+the boundary is only the loader's, so System V's registers for small structs do not matter), and a struct result
+through a hidden first address that comes back; the module's `okay.structs` section gives each struct's size and fields
+(name, kind, offset, array count), and the loader writes a JavaScript object into a heap copy for an export, reads a
+struct result back into a new object, gives a JavaScript function an object read from the program's copy and writes
+the object it gives back. A slice of anything else, a slice result, `string` or class object is refused at compile time (OS2264), as are more than six parameters and C's
 `...`. The back end makes the JavaScript-facing function for each and moves the values
 to and from the IR's form. Tested by `tests/wasm/interop/` (calls both ways, 32- and 64-bit numbers, floats, bool, a
 callback from an export into JavaScript).
@@ -369,7 +374,7 @@ calls (`Open`, `OpenGet`) are not through fetch yet. Tested by `tests/wasm/fetch
    test `tests/wasm/random/`. Next: `okay.crypto`'s hashes, HMAC and PBKDF2 through Web Crypto (`crypto.subtle`, a
    Promise, so through JSPI) once that branch is merged, for PostgreSQL's SCRAM-SHA-256 login from an Edge Function;
    TLS through `Deno.connectTls`/`Deno.startTls` for `okay.tls`.
-2. Structs across the JavaScript boundary (slices of numbers are done: section 5), then async/await as promises.
+2. Async/await as promises (slices of numbers and structs across the JavaScript boundary are done: section 5).
 3. Events with their details, WebSockets (fetch is done: section 7b), drawing (canvas), and a reference
    website and web application (mandate section 16).
 4. Speed: 32-bit address arithmetic where the front end allows it (matmul), direct calls for function values whose

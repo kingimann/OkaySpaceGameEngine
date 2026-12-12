@@ -293,7 +293,12 @@ export's `string_view` result must point at text that stays, such as a literal).
 array, which the loader copies into the program's heap for the call, and a typed array gets the program's changes copied
 back after it; a JavaScript function is given a typed array over the program's own memory, so what it writes there the
 program sees (only during the call: the memory can move when it grows). A slice result, and a slice of anything else
-(bool, char, structs, text), is refused with OS2264, as is a JavaScript function that gives back a `string_view`. Calling an `extern "C"` function needs an
+(bool, char, structs, text), is refused with OS2264, as is a JavaScript function that gives back a `string_view`. A
+struct in C's layout (numbers, `bool`, pointers, arrays of them and structs of them; its fields `public` to be read
+from another module) is a plain JavaScript object with the same field names, as a parameter and as a result, both
+ways: an export copies the object into the program's heap for the call (a missing field is 0, `long` fields are
+BigInts, an array field is an array) and gives back a struct result as a new object; a JavaScript function is given an
+object and may give one back. A struct with text, a slice or a class object inside has no C layout (OS2041). Calling an `extern "C"` function needs an
 `unsafe` block, as on every target:
 
 ```okayscript check target=wasm32

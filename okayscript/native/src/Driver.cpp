@@ -273,6 +273,7 @@ char WasmKind(const Type* t) {
     case Type::Kind::Void: return 'v';
     case Type::Kind::Float: return t->size == 4 ? 'f' : 'd';
     case Type::Kind::Str: return 's';  // a string_view: its address and length, a JavaScript string to the page
+    case Type::Kind::Struct: return 'S';  // a struct in C's layout: its address, a JavaScript object to the page
     case Type::Kind::Slice: {  // a slice of numbers: its address and length, a typed array to the page; the letter says
         // the element (b/B 8-bit signed/unsigned, h/H 16, w/W 32, l/L 64, F float, D double; a char is a byte)
         const Type* e = t->elem;
@@ -291,6 +292,8 @@ char WasmKind(const Type* t) {
     default: return 'u';  // bool, char, ptr<T>, a C function's address
     }
 }
+// A struct that crosses to JavaScript ('S'): named "s<id>" in WasmOptions::structs, where its C layout is written once.
+std::string WasmStructName(const Type* t) { return "s" + std::to_string(t->structId); }
 std::vector<WasmBoundary> WasmBoundaries(const Program& p, bool imports) {
     std::vector<WasmBoundary> out;
     for (const FuncInfo& fi : p.funcs) {
@@ -299,9 +302,54 @@ std::vector<WasmBoundary> WasmBoundaries(const Program& p, bool imports) {
         WasmBoundary b;
         b.symbol = fi.symbol;
         b.name = fi.symbol;
-        for (const Type* t : fi.params) b.params.push_back(WasmKind(t));
         b.result = WasmKind(fi.result);
+        if (b.result == 'S') b.structNames.push_back(WasmStructName(fi.result));
+        for (const Type* t : fi.params) {
+            b.params.push_back(WasmKind(t));
+            if (b.params.back() == 'S') b.structNames.push_back(WasmStructName(t));
+        }
         out.push_back(b);
+    }
+    return out;
+}
+// WasmOptions::structs for the structs that `bs` name and the structs inside them.
+std::string WasmStructLayouts(const Program& p, const std::vector<WasmBoundary>& bs) {
+    std::vector<int> todo;
+    for (const WasmBoundary& b : bs)
+        for (const std::string& n : b.structNames) todo.push_back(std::stoi(n.substr(1)));
+    std::set<int> done;
+    std::string out;
+    while (!todo.empty()) {
+        const int id = todo.back();
+        todo.pop_back();
+        if (!done.insert(id).second) continue;
+        const StructInfo& si = p.structs[static_cast<std::size_t>(id)];
+        out += "struct s" + std::to_string(id) + " " + std::to_string(si.type->size);
+        for (const FieldInfo& f : si.fields) {
+            const Type* t = f.type;
+            long long count = 0;
+            while (t->kind == Type::Kind::Array) {
+                count = (count ? count : 1) * t->count;
+                t = t->elem;
+            }
+            std::string kind;
+            if (t->kind == Type::Kind::Struct) {
+                kind = "S" + WasmStructName(t);
+                todo.push_back(t->structId);
+            } else if (t->kind == Type::Kind::Bool) {
+                kind = "z";
+            } else if (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::CFunc) {
+                kind = "p";
+            } else if (t->kind == Type::Kind::Float) {
+                kind = t->size == 4 ? "F" : "D";
+            } else {
+                const bool sig = t->isSigned;
+                kind = t->size == 1 ? (sig ? "b" : "B") : t->size == 2 ? (sig ? "h" : "H") : t->size == 4 ? (sig ? "w" : "W")
+                                                                                                         : (sig ? "l" : "L");
+            }
+            out += " " + f.name + ":" + kind + ":" + std::to_string(f.offset) + ":" + std::to_string(count);
+        }
+        out += "\n";
     }
     return out;
 }
@@ -458,7 +506,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             for (const WasmBoundary& b : WasmExports(*p)) {
                 roots.insert(b.symbol);
                 // a string_view from JavaScript is copied into the heap by the loader (the module exports these)
-                if (b.params.find_first_of("sbBhHwWlLFD") != std::string::npos) roots.insert({"okay.mem.Alloc", "okay.mem.Free"});
+                // (and a typed array, and a struct argument or result)
+                if (b.params.find_first_of("sbBhHwWlLFDS") != std::string::npos || b.result == 'S')
+                    roots.insert({"okay.mem.Alloc", "okay.mem.Free"});
             }
         PruneExecutable(m, roots);
     }
@@ -532,6 +582,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         okaycodegen::wasm::WasmOptions wo;
         wo.exports = WasmExports(*p);
         wo.imports = WasmImports(*p);
+        std::vector<WasmBoundary> all = wo.exports;
+        all.insert(all.end(), wo.imports.begin(), wo.imports.end());
+        wo.structs = WasmStructLayouts(*p, all);
         wo.threads = !o.noThreads;
         wo.unwind = o.noJspi;
         exe = okaycodegen::wasm::wasmModule(m, error, wo);

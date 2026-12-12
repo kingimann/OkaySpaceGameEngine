@@ -24,6 +24,7 @@ async function main() {
         js_note: (n) => { notes.push(n); out += "note " + n + "\n"; },
         js_say: (text, times) => { out += "say " + text + " x" + times + "\n"; return text.length * times; },
         js_fill: (into) => { into.set([1, 20, 300, 4000]); },  // a typed array over the program's memory
+        js_mirror: (p, k) => ({ x: p.y * k, y: p.x * k }),  // an object in, an object back
       },
     });
     const code = prog.run();
@@ -63,6 +64,15 @@ async function main() {
     check("ScaleAll changed the array", Array.from(v).join(","), "3,-4,8");
     check("Checksum", e.Checksum(new TextEncoder().encode("héllo")), 104 + 195 + 169 + 108 + 108 + 111);
     check("Filled", e.Filled(), 4321);
+    // structs: objects in C's layout both ways
+    const box = { low: { x: 1, y: 2 }, high: { x: 4, y: 6 }, tags: [5, 7], open: true, id: 41n };
+    check("Area", e.Area(box), 24);
+    check("Area closed", e.Area({ ...box, open: false }), -12);
+    check("Area missing fields are 0", e.Area({ high: { x: 2, y: 3 }, open: true }), 6);
+    const grown = e.Grow(box, 0.5);
+    check("Grow", JSON.stringify(grown, (k, v) => (typeof v === "bigint" ? v + "n" : v)),
+          '{"low":{"x":1,"y":2},"high":{"x":4.5,"y":6.5},"tags":[5,70],"open":false,"id":"42n"}');
+    check("Mirrored", e.Mirrored({ x: 3, y: 0.25 }), 0.5 * 100 + 6);
     return { code, out, checks: checks.filter((c) => c) };
   });
   await browser.close();

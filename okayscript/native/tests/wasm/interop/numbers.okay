@@ -100,6 +100,46 @@ export "C" function Filled() -> int {
     return a[0] + a[1] + a[2] + a[3]
 }
 
+// structs in C's layout both ways: a JavaScript object in (written into a copy), a struct result back as an object,
+// and a JavaScript function given an object and giving one back
+struct Point {
+    public double x
+    public double y
+}
+
+struct Box {
+    public Point low
+    public Point high
+    public int[2] tags
+    public bool open
+    public long id
+}
+
+extern "C" function js_mirror(Point p, double k) -> Point
+
+export "C" function Area(Box b) -> double {
+    double area = (b.high.x - b.low.x) * (b.high.y - b.low.y)
+    return if (b.open) area + (b.tags[0] + b.tags[1]) as double else -area
+}
+
+export "C" function Grow(Box b, double by) -> Box {
+    Box out = b
+    out.high.x = b.high.x + by
+    out.high.y = b.high.y + by
+    out.tags[1] = b.tags[1] * 10
+    out.open = !b.open
+    out.id = b.id + 1
+    return out
+}
+
+export "C" function Mirrored(Point p) -> double {
+    Point q = Point { x = 0.0, y = 0.0 }
+    unsafe {
+        q = js_mirror(p, 2.0)
+    }
+    return q.x * 100.0 + q.y
+}
+
 function main() {
     unsafe {
         print(js_add(2, 3))

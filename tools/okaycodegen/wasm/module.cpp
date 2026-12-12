@@ -70,7 +70,12 @@ Sig boundarySig(const WasmOptions::Boundary& b) {
 WasmOptions::Boundary splitStrings(WasmOptions::Boundary b) {
     std::string ps;
     // a string_view ('s') and a slice of numbers (one of "bBhHwWlLFD", its element) cross as an address and a length
-    for (char k : b.params) ps += (k == 's' || std::strchr("bBhHwWlLFD", k)) ? std::string("uu") : std::string(1, k);
+    for (char k : b.params) ps += (k == 's' || std::strchr("bBhHwWlLFD", k)) ? std::string("uu") : std::string(1, k == 'S' ? 'u' : k);
+    // a struct ('S') crosses as its address; a struct result through a hidden first address, which comes back
+    if (b.result == 'S') {
+        ps = "u" + ps;
+        b.result = 'u';
+    }
     b.params = ps;
     return b;
 }
@@ -2645,7 +2650,8 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         // the heap, for the loader to put a JavaScript string into memory for an export that takes a string_view
         bool strings = false;
         for (const WasmOptions::Boundary& bd : options.exports)
-            strings = strings || bd.params.find_first_of("sbBhHwWlLFD") != std::string::npos;  // strings, slices
+            strings = strings || bd.params.find_first_of("sbBhHwWlLFDS") != std::string::npos ||
+                      bd.result == 'S';  // strings, slices, structs
         if (strings && defined.count("okay.mem.Alloc") && defined.count("okay.mem.Free")) {
             ex.push_back({"__okay_alloc", ms.funcIndex["okay.mem.Alloc"]});
             ex.push_back({"__okay_free", ms.funcIndex["okay.mem.Free"]});
@@ -2711,16 +2717,28 @@ std::vector<unsigned char> wasmModule(const Module& m, std::string& error, const
         section(out, kSecData, b);
     }
     // "okay.js": the JavaScript boundary as the loader needs it, one line each: "export" or "import", the name, the
-    // parameter kinds and the result kind (WasmOptions::Boundary; 's' a string_view the loader turns into a string)
+    // parameter kinds and the result kind (WasmOptions::Boundary; 's' a string_view the loader turns into a string),
+    // then the name of each struct ('S') in order
     if (!options.exports.empty() || !options.imports.empty()) {
         std::string text;
-        for (const WasmOptions::Boundary& bd : options.exports)
-            text += "export " + bd.name + " " + (bd.params.empty() ? "-" : bd.params) + " " + std::string(1, bd.result) + "\n";
-        for (const WasmOptions::Boundary& bd : options.imports)
-            text += "import " + bd.name + " " + (bd.params.empty() ? "-" : bd.params) + " " + std::string(1, bd.result) + "\n";
+        auto line = [&](const char* what, const WasmOptions::Boundary& bd) {
+            text += std::string(what) + " " + bd.name + " " + (bd.params.empty() ? "-" : bd.params) + " " +
+                    std::string(1, bd.result);
+            for (const std::string& n : bd.structNames) text += " " + n;
+            text += "\n";
+        };
+        for (const WasmOptions::Boundary& bd : options.exports) line("export", bd);
+        for (const WasmOptions::Boundary& bd : options.imports) line("import", bd);
         Bytes b;
         name(b, "okay.js");
         b.insert(b.end(), text.begin(), text.end());
+        section(out, kSecCustom, b);
+    }
+    // "okay.structs": the C layout of each struct that crosses (WasmOptions::structs)
+    if (!options.structs.empty()) {
+        Bytes b;
+        name(b, "okay.structs");
+        b.insert(b.end(), options.structs.begin(), options.structs.end());
         section(out, kSecCustom, b);
     }
     // "okay.threads": a module with threads imports its memory, so the loader makes it, this many pages to start (u32)

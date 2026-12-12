@@ -30,23 +30,81 @@ export class OkayExit extends Error {
 }
 
 // The module's JavaScript boundary from its okay.js section (OkayCodegen wasm/module.cpp): for each export and import
-// the kinds of its parameters and result ('s' a string_view, crossing as an address and a length).
+// the kinds of its parameters and result ('s' a string_view, crossing as an address and a length; 'S' a struct, by its
+// address, then the structs' names in order), and the structs' C layouts from its okay.structs section: for each, its
+// size and fields (name, kind, offset, count: 0 for one value, else the items of an array).
 function readBoundary(module) {
-  const out = { exports: {}, imports: {} };
+  const out = { exports: {}, imports: {}, structs: {} };
   for (const section of WebAssembly.Module.customSections(module, "okay.js")) {
     for (const line of new TextDecoder().decode(section).split("\n")) {
-      const [side, name, params, result] = line.split(" ");
+      const [side, name, params, result, ...structs] = line.split(" ");
       if (!name) continue;
-      (side === "export" ? out.exports : out.imports)[name] = { params: params === "-" ? "" : params, result };
+      (side === "export" ? out.exports : out.imports)[name] = { params: params === "-" ? "" : params, result, structs };
+    }
+  }
+  for (const section of WebAssembly.Module.customSections(module, "okay.structs")) {
+    for (const line of new TextDecoder().decode(section).split("\n")) {
+      const [word, name, size, ...fields] = line.split(" ");
+      if (word !== "struct") continue;
+      out.structs[name] = {
+        size: Number(size),
+        fields: fields.map((f) => {
+          const [field, kind, offset, count] = f.split(":");
+          return { field, kind, offset: Number(offset), count: Number(count) };
+        }),
+      };
     }
   }
   return out;
 }
 
+// A struct at the boundary in C's layout (little-endian, as wasm memory is) read into a plain JavaScript object, and
+// an object written into one (a missing field is 0). Kinds as in SLICES, plus z (bool), p (a pointer: its address) and
+// S<name> (a struct inside). An array field is a JavaScript array.
+const FIELD = {
+  b: [1, "Int8"], B: [1, "Uint8"], h: [2, "Int16"], H: [2, "Uint16"], w: [4, "Int32"], W: [4, "Uint32"],
+  l: [8, "BigInt64"], L: [8, "BigUint64"], F: [4, "Float32"], D: [8, "Float64"], z: [1, "Uint8"], p: [8, "BigUint64"],
+};
+function structCodec(structs) {
+  const size = (kind) => (kind[0] === "S" ? structs[kind.slice(1)].size : FIELD[kind][0]);
+  function readOne(v, kind, at) {
+    if (kind[0] === "S") return read(v, kind.slice(1), at);
+    const x = v["get" + FIELD[kind][1]](at, true);
+    if (kind === "z") return x !== 0;
+    if (kind === "p") return Number(x & 0xffffffffn);
+    return x;
+  }
+  function writeOne(v, kind, at, x) {
+    if (kind[0] === "S") return write(v, kind.slice(1), at, x || {});
+    if (kind === "z") x = x ? 1 : 0;
+    if (kind === "l" || kind === "L" || kind === "p") x = BigInt(x ?? 0);
+    v["set" + FIELD[kind][1]](at, x ?? 0, true);
+  }
+  function read(v, name, at) {
+    const obj = {};
+    for (const f of structs[name].fields) {
+      const base = at + f.offset;
+      if (f.count === 0) obj[f.field] = readOne(v, f.kind, base);
+      else obj[f.field] = Array.from({ length: f.count }, (_, k) => readOne(v, f.kind, base + k * size(f.kind)));
+    }
+    return obj;
+  }
+  function write(v, name, at, obj) {
+    for (const f of structs[name].fields) {
+      const base = at + f.offset;
+      const x = obj[f.field];
+      if (f.count === 0) writeOne(v, f.kind, base, x);
+      else for (let k = 0; k < f.count; k++) writeOne(v, f.kind, base + k * size(f.kind), x ? x[k] : undefined);
+    }
+  }
+  return { read, write };
+}
+
 // A slice of numbers at the boundary (Driver.cpp WasmKind): its letter's typed array. Its length is in elements.
 const SLICES = { b: Int8Array, B: Uint8Array, h: Int16Array, H: Uint16Array, w: Int32Array, W: Uint32Array,
                  l: BigInt64Array, L: BigUint64Array, F: Float32Array, D: Float64Array };
-const copies = (params) => /[sbBhHwWlLFD]/.test(params);  // parameters that cross as an address and a length
+// parameters that need the loader: an address and a length, or a struct's address
+const copies = (params) => /[sbBhHwWlLFDS]/.test(params);
 
 // What okay.web's Run throws to leave main and keep the program running for its handlers.
 export class OkayRunning extends Error {
@@ -918,17 +976,23 @@ export async function loadOkayScript(source, options = {}) {
   // an address and a length (the okay.js section says which), given to the function as a JavaScript string
   const boundary = readBoundary(module);
   const decode = (at, length) => (Number(length) === 0 ? "" : new TextDecoder("utf-8").decode(bytesAt(at, length).slice()));
+  const structs = structCodec(boundary.structs);
   for (const [name, fn] of Object.entries(options.imports || {})) {
     const kinds = boundary.imports[name];
-    if (!kinds || !copies(kinds.params)) {
+    if (!kinds || (!copies(kinds.params) && kinds.result !== "S")) {
       env[name] = fn;
       continue;
     }
     env[name] = (...raw) => {
       const args = [];
-      for (let i = 0, r = 0; i < kinds.params.length; i++) {
+      let s = 0;  // the next struct name
+      // a struct result: the function's object is written where the hidden first address says, which goes back
+      const into = kinds.result === "S" ? { at: addr(raw[0]), name: kinds.structs[s++] } : null;
+      for (let i = 0, r = into ? 1 : 0; i < kinds.params.length; i++) {
         const k = kinds.params[i];
-        if (k === "s") {
+        if (k === "S") {  // a struct: a plain object read from the program's copy
+          args.push(structs.read(view(), kinds.structs[s++], addr(raw[r++])));
+        } else if (k === "s") {
           args.push(decode(raw[r], raw[r + 1]));
           r += 2;
         } else if (SLICES[k]) {
@@ -942,7 +1006,9 @@ export async function loadOkayScript(source, options = {}) {
           args.push(raw[r++]);
         }
       }
-      return fn(...args);
+      if (!into) return fn(...args);
+      structs.write(view(), into.name, into.at, fn(...args) || {});
+      return into.at;
     };
   }
   for (const imp of WebAssembly.Module.imports(module)) {
@@ -983,7 +1049,9 @@ export async function loadOkayScript(source, options = {}) {
   // freed after it; a string_view result (an address and a length) is read into a JavaScript string. `value` may give a
   // Promise (a function made `promising`): the result is read and the copies freed when it settles.
   function exported(value, kinds, run = null) {
-    if (!kinds || (!copies(kinds.params) && kinds.result !== "s")) return run ? (...a) => run(() => value(...a)) : value;
+    if (!kinds || (!copies(kinds.params) && kinds.result !== "s" && kinds.result !== "S")) {
+      return run ? (...a) => run(() => value(...a)) : value;
+    }
     return (...args) => {
       const raw = [];
       const blocks = [];
@@ -994,10 +1062,32 @@ export async function loadOkayScript(source, options = {}) {
         }
         for (const [at, n] of blocks) instance.exports.__okay_free(BigInt(at), BigInt(n));
       };
-      const finish = (got) => (kinds.result === "s" ? decode(got[0] >>> 0, got[1] >>> 0) : got);
+      let s = 0;  // the next struct name
+      const heap = (n) => {  // n bytes of the program's heap for this call, freed after it
+        const at = Number(instance.exports.__okay_alloc(BigInt(n))[0]);
+        blocks.push([at, n]);
+        return at;
+      };
+      // a struct result: written by the program where the hidden first address says, read back as an object
+      let result = null;
+      if (kinds.result === "S") {
+        result = { name: kinds.structs[s++] };
+        result.at = heap(boundary.structs[result.name].size);
+        raw.push(result.at);
+      }
+      const finish = (got) => (kinds.result === "s" ? decode(got[0] >>> 0, got[1] >>> 0)
+        : result ? structs.read(view(), result.name, result.at) : got);
       let got;
       try {
         for (let i = 0; i < kinds.params.length; i++) {
+          if (kinds.params[i] === "S") {  // a struct: the object written into a copy in the heap, its address
+            const name = kinds.structs[s++];
+            const at = heap(boundary.structs[name].size);
+            bytesAt(at, boundary.structs[name].size).fill(0);
+            structs.write(view(), name, at, args[i] || {});
+            raw.push(at);
+            continue;
+          }
           const T = SLICES[kinds.params[i]];
           if (T) {  // a slice of numbers: the typed array (or array) copied into the heap, its element count
             const given = args[i] ?? [];

@@ -1,5 +1,6 @@
 // The browser's side of the hydration test (wasm32): the Board read from the page's state block, each counter's root
-// found by its marks, its button checked against the state and given a click handler; nothing is drawn again.
+// found by its marks, its button checked against the state and given a click handler that changes the counter's state
+// (hydrate.Live, so Patch sets the bound elements); nothing is drawn again.
 import counter_view as view
 import okay.json
 import okay.web as web
@@ -26,13 +27,15 @@ foreach (c in board.counters) {
     if (shown.AsStr() == want.AsStr()) {
         agree++
     }
-    // the handler finds its button again by the same selector and counts on from what the page shows
+    // reactive state: the handler counts on from the state it keeps (hydrate.Live) and Patch sets only the elements
+    // bound to the count (the button's text and its data-count); the label is bound too but does not change
+    hydrate.Live<view.Counter> live = hydrate.Live<view.Counter>("counter", c.key.AsStr(), c.Copy())
     button.On("click", own () => {
-        web.Element b = web.Find(selector.AsStr())
-        string now = b.Text()
-        long n = now.AsStr().ParseLong() catch 0
-        string next = $"{n + 1}"
-        b.SetText(next.AsStr())
+        view.Counter next = live.Now()
+        next.count = next.count + 1
+        string line = $"{next.key.AsStr()}: {next.count}"
+        unsigned long set = live.Set(next)
+        print($"{line.AsStr()}, {set} set")
     })
     hydrate.Done(root)
 }

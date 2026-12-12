@@ -70,9 +70,34 @@ function webImports(m) {
     return BigInt(pending.length);
   };
   const str = (at, length) => m.readString(at, length);
+  let found = [];  // okay_web_find_all's elements, until okay_web_found has taken them
+  // okay.web's OnNavigate: the handlers that run when the address changes with no page load (Go, popstate, a click on
+  // a[data-okay-link]); the page's listeners are added with the first handler.
+  const navigateHandlers = [];
+  const navigated = (ev) => { for (const [code, env] of navigateHandlers) m.callHandler(code, env, ev); };
+  const push = (url) => {  // history.pushState, for an address of the page's origin (other origins throw)
+    try {
+      if (url.origin === location.origin && url.href !== location.href) history.pushState(null, "", url.href);
+    } catch (err) { /* refused: the handlers still run */ }
+  };
+  // a click on a link marked data-okay-link, of the page's origin, with the main button and no keys held, and opening
+  // in this page (HTML: "follow the hyperlink"): pushed instead of loaded
+  const linkClicked = (ev) => {
+    if (ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return;
+    const a = ev.target && ev.target.closest ? ev.target.closest("a[data-okay-link]") : null;
+    if (!a || !a.hasAttribute("href") || a.hasAttribute("download")) return;
+    if (a.target && a.target.toLowerCase() !== "_self") return;
+    const url = new URL(a.href, location.href);
+    if (url.origin !== location.origin) return;
+    ev.preventDefault();
+    push(url);
+    navigated(ev);
+  };
   return {
     okay_web_body: () => keep(document.body),
     okay_web_find: (at, n) => keep(document.querySelector(str(at, n))),
+    okay_web_find_all: (at, n) => { found = Array.from(document.querySelectorAll(str(at, n))); return found.length; },
+    okay_web_found: (i) => keep(found[i]),
     okay_web_by_id: (at, n) => keep(document.getElementById(str(at, n))),
     okay_web_make: (at, n) => keep(document.createElement(str(at, n))),
     okay_web_append: (parent, child) => { if (el(parent) && el(child)) el(parent).appendChild(el(child)); },
@@ -127,6 +152,20 @@ function webImports(m) {
     okay_web_now: () => performance.now(),
     okay_web_take: (at) => { m.bytesAt(at, pending.length).set(pending); pending = new Uint8Array(0); },
     okay_web_run: () => { throw new OkayRunning(); },
+    okay_web_path: () => give(location.pathname),
+    okay_web_go: (at, n) => {
+      let url = null;
+      try { url = new URL(str(at, n), location.href); } catch (err) { /* not an address: only the handlers run */ }
+      if (url) push(url);
+      navigated(null);
+    },
+    okay_web_on_navigate: (code, env) => {
+      if (navigateHandlers.length === 0) {
+        window.addEventListener("popstate", navigated);
+        document.addEventListener("click", linkClicked);
+      }
+      navigateHandlers.push([code, env]);
+    },
     okay_web_event_target: () => keep(m.currentEvent() ? m.currentEvent().target : null),
     okay_web_event_key: () => give(m.currentEvent() && typeof m.currentEvent().key === "string" ? m.currentEvent().key : ""),
     okay_web_prevent_default: () => { if (m.currentEvent()) m.currentEvent().preventDefault(); },

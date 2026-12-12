@@ -1,5 +1,8 @@
 module okay.web.hydrate
+import okay.html
 import okay.json
+import okay.math
+import okay.meta
 import okay.web as web
 
 // okay.web.hydrate: the browser's half of hydration (docs/design/okayscript_web.md, stage W12). A page made on the
@@ -16,9 +19,18 @@ import okay.web as web
 //   }
 //   web.Run()
 //
+// Reactive state: the server marks the elements that show a field of a component's state (Page.Bind for the text,
+// Page.BindAttribute for an attribute); when the state changes in the browser, Patch(component, key, old, now) compares
+// the two field by field and sets only the elements bound to the fields that changed. Every other element stays the
+// same object with the same contents (no re-render, no diff of the page):
+//
+//   view.Counter now = c                    (c: the state the page shows)
+//   now.count = now.count + 1
+//   hydrate.Patch("counter", c.key.AsStr(), c, now)
+//
 // For wasm32 only (it imports okay.web). Our own code, on okay.web and okay.json, written from the WHATWG DOM standard
-// (selectors through querySelector) and CSS Selectors Level 4 (attribute selectors; CSS Syntax Level 3 for escaping a
-// string in one).
+// (selectors through querySelector and querySelectorAll) and CSS Selectors Level 4 (attribute selectors, [att$=val]
+// among them; CSS Syntax Level 3 for escaping a string in one).
 
 // The state block `id` (Page.State) read into a T. ReadError when the block is not there or is not a T's JSON.
 public function State<T>(string_view id) -> T throws json.ReadError {
@@ -59,6 +71,118 @@ public function Root(string_view component, string_view key) -> web.Element {
 // server's HTML alone.
 public function Done(web.Element root) {
     root.SetAttribute("data-okay-hydrated", "yes")
+}
+
+// Reactive state: the elements inside the root of component `component` with key `key` that are bound to a field of T
+// (Page.Bind, Page.BindAttribute on the server) set for each field whose value differs between `old` and `now`, in field
+// order: a Bind's text to the new value, a BindAttribute's attribute to it (by okay.html's AttrAllowed rule; refused
+// values are left as they were). Fields of type string, bool, a number (integer, float, double) are compared and shown
+// as `$"{value}"` shows them (bool as true and false); fields of other types (lists, structs, enums) are passed over,
+// for the component's own code. Nothing else on the page is touched. A component inside another one with a field of the
+// same name is inside its root as well, so give nested components' fields their own names. The number of elements set.
+public function Patch<T>(string_view component, string_view key, T old, T now) -> unsigned long {
+    unsigned long set = 0
+    when foreach (f in meta.Fields<T>()) {
+        if (Differs(f.Get(old), f.Get(now))) {
+            string shown = Shown(f.Get(now))
+            set += SetBound(component, key, f.name, shown.AsStr())
+        }
+    }
+    return set
+}
+
+// A component's state kept in the browser, Patch run on each change: `Set` gives it a new value and sets the bound
+// elements of the fields that changed. A class, so a handler that captures it changes the one copy the page shares:
+//
+//   hydrate.Live<view.Counter> live = hydrate.Live<view.Counter>("counter", c.key.AsStr(), c.Copy())
+//   button.On("click", own () => {
+//       view.Counter next = live.Now()
+//       next.count = next.count + 1
+//       live.Set(next)
+//   })
+public class Live<T> {
+    internal string component
+    internal string key
+    internal T state
+
+    public constructor(string_view componentName, string_view componentKey, own T start) {
+        component = string(componentName)
+        key = string(componentKey)
+        state = start
+    }
+    // The state now (a copy: T must have Copy, as a struct listing okay.core's Copying has).
+    public function Now(this) -> T {
+        return state.Copy()
+    }
+    // `now` as the state, the elements bound to the fields that changed set (Patch); how many were set.
+    public function Set(this, own T now) -> unsigned long {
+        unsigned long set = Patch(component.AsStr(), key.AsStr(), state, now)
+        state = now
+        return set
+    }
+}
+
+// Whether a field's two values differ; false for types Patch passes over.
+function Differs<V>(V a, V b) -> bool {
+    when V == string {
+        return a.AsStr() != b.AsStr()
+    } else when V == bool {
+        return a != b
+    } else when V == float || V == double {
+        return a != b
+    } else when V : math.Integer {
+        return a != b
+    } else {
+        return false
+    }
+}
+
+// A field's value as an element shows it.
+function Shown<V>(V v) -> string {
+    when V == string {
+        return string(v.AsStr())
+    } else when V == bool {
+        return string(if (v) "true" else "false")
+    } else {
+        return $"{v}"
+    }
+}
+
+// The elements of the component bound to `field` set to `value`; how many.
+function SetBound(string_view component, string_view key, string_view field, string_view value) -> unsigned long {
+    unsigned long set = 0
+    string inner = string("[data-okay-field=\"")
+    AppendCssString(ref inner, field)
+    inner.Append("\"]")
+    string selector = Inside(component, key, inner.AsStr())
+    List<web.Element> texts = web.FindAll(selector.AsStr())
+    foreach (e in texts) {
+        e.SetText(value)
+        e.Release()
+        set++
+    }
+    string attrInner = string("[data-okay-attr$=\":")
+    AppendCssString(ref attrInner, field)
+    attrInner.Append("\"]")
+    string attrSelector = Inside(component, key, attrInner.AsStr())
+    List<web.Element> attrs = web.FindAll(attrSelector.AsStr())
+    foreach (e in attrs) {
+        string pair = string("")
+        if (e.Attribute("data-okay-attr", ref pair)) {
+            string_view p = pair.AsStr()
+            unsigned long colon = 0
+            while (colon < p.length && p[colon] != 58) {
+                colon++
+            }
+            string_view name = p[0..colon]
+            if (colon < p.length && p[colon + 1..p.length] == field && html.AttrAllowed("", name, value)) {
+                e.SetAttribute(name, value)
+                set++
+            }
+        }
+        e.Release()
+    }
+    return set
 }
 
 // `s` as the inside of a double-quoted CSS string: '"' and '\' escaped with '\', a line break as "\a " (CSS Syntax

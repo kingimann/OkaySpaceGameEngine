@@ -28,9 +28,16 @@ import okay.web as web
 //   now.count = now.count + 1
 //   hydrate.Patch("counter", c.key.AsStr(), c, now)
 //
+// Keyed lists: the server marks a list's container (Page.KeyedList) and each item's root (Page.Mark, the item's key);
+// Keyed<T> takes the drawn items over and Set(now) changes only the items whose keys came, went or moved, making new
+// ones with the component's own okay.html render function (Build), so one function draws an item on both sides.
+//
 // For wasm32 only (it imports okay.web). Our own code, on okay.web and okay.json, written from the WHATWG DOM standard
-// (selectors through querySelector and querySelectorAll) and CSS Selectors Level 4 (attribute selectors, [att$=val]
-// among them; CSS Syntax Level 3 for escaping a string in one).
+// (selectors through querySelector and querySelectorAll; createElement, setAttribute, createTextNode, insertBefore) and
+// CSS Selectors Level 4 (attribute selectors, [att$=val] among them, the child combinator and selector lists; CSS Syntax
+// Level 3 for escaping a string in one). The fewest moves of a keyed list come from a longest increasing subsequence of
+// the items' old places, found by patience sorting with back links (the general algorithm, as in textbooks on
+// algorithms; written here from that description).
 
 // The state block `id` (Page.State) read into a T. ReadError when the block is not there or is not a T's JSON.
 public function State<T>(string_view id) -> T throws json.ReadError {
@@ -74,7 +81,7 @@ public function Done(web.Element root) {
 }
 
 // Reactive state: the elements inside the root of component `component` with key `key` that are bound to a field of T
-// (Page.Bind, Page.BindAttribute on the server) set for each field whose value differs between `old` and `now`, in field
+// (Page.Bind, Page.BindAttribute on the server; the root itself too) set for each field whose value differs between `old` and `now`, in field
 // order: a Bind's text to the new value, a BindAttribute's attribute to it (by okay.html's AttrAllowed rule; refused
 // values are left as they were). Fields of type string, bool, a number (integer, float, double) are compared and shown
 // as `$"{value}"` shows them (bool as true and false); fields of other types (lists, structs, enums) are passed over,
@@ -122,6 +129,270 @@ public class Live<T> {
     }
 }
 
+// The elements of node `node` of `page` and everything under it, made in the browser (not on the page until appended or
+// put in with InsertBefore): the same tags, attributes in the same order and text as the server writes for that node
+// (Page.RenderNode), so a component's one render function (okay.html) draws its piece on the server and, for a piece
+// that only the browser has (a new item of a list), in the browser. What the page holds passed okay.html's checks when
+// it was built (no "on..." attribute, no javascript: URL, names checked), and its text becomes text nodes, never
+// markup. An element that does not exist when `node` is not an element of `page`.
+public function Build(html.Page page, long node) -> web.Element {
+    string_view tag = page.TagOf(node)
+    if (tag.length == 0) {
+        return web.NoElement()
+    }
+    web.Element e = web.Make(tag)
+    for (unsigned long i = 0; i < page.Attributes(node); i++) {
+        e.SetAttribute(page.AttributeName(node, i), page.AttributeValue(node, i))
+    }
+    foreach (c in page.Children(node)) {
+        if (page.TagOf(c).length > 0) {
+            web.Element child = Build(page, c)
+            e.Append(child)
+            child.Release()
+        } else {
+            e.AppendText(page.TextOf(c))
+        }
+    }
+    return e
+}
+
+// What one Keyed.Set changed: the items made and put in, taken out, moved, and the bound elements Patch set in the
+// items that stayed.
+public struct ListChanges {
+    public unsigned long added
+    public unsigned long removed
+    public unsigned long moved
+    public unsigned long set
+}
+
+// What a Keyed list draws with: the key of an item, and its piece of page.
+struct Drawing<T> {
+    public (T) => string keyOf
+    public (T) => html.Page render
+}
+
+// A keyed list kept in the browser (W12): the items of the list the server marked with Page.KeyedList, each a component
+// root marked with Page.Mark (its key the item's own: `keyOf`). Set(now) brings the page to the new list with the
+// fewest changes: the items whose keys are gone are taken out, the new ones made with `render` (the component's
+// okay.html render function, as the server draws it; Build) and put in their place, and of the items that stay only the
+// ones out of order are moved (those not in a longest run of items already in order), so every other item stays the
+// same element with the same contents, its focus, its form values and its handlers kept. Items that stay get Patch for
+// the fields that changed. A class, so the handlers that capture it share one list:
+//
+//   hydrate.Keyed<Note> list = hydrate.Keyed<Note>("notes", "note", own (Note n) => $"{n.id}",
+//       own (Note n) => { html.Page p = html.Page(); view.Item(ref p, p.Root(), n); return p }, state.notes)
+//   ...
+//   list.Set(newNotes)                      (from a handler: added, removed and moved items, patched fields)
+//
+// `render` gives a page whose root's first child is the item's root (marked with Page.Mark, as the server's is). The
+// list hydrates what the server drew: an item of `start` whose root is in the container is kept as it is; one that is
+// not is made; a marked child of the container that is not in `start` is taken out. A key that comes twice in a list
+// is kept the first time and its later items are left out. The container should hold only the items (other elements
+// stay before them). T must have Copy (a struct listing okay.core's Copying has it).
+public class Keyed<T> {
+    internal string list
+    internal string component
+    internal List<Drawing<T>> drawing   // one: the key and render functions (kept in a List, as okay.http.router's)
+    internal web.Element container
+    internal List<T> items
+    internal List<string> keys
+    internal List<web.Element> roots
+
+    public constructor(string_view listName, string_view componentName, own (T) => string key,
+                       own (T) => html.Page draw, List<T> start) {
+        list = string(listName)
+        component = string(componentName)
+        drawing = List<Drawing<T>>()
+        drawing.Push(Drawing<T> { keyOf = key, render = draw })
+        items = List<T>()
+        keys = List<string>()
+        roots = List<web.Element>()
+        string sel = string("[data-okay-list=\"")
+        AppendCssString(ref sel, listName)
+        sel.Append("\"]")
+        container = web.Find(sel.AsStr())
+        // the marked children the server drew, by key
+        Map<string, unsigned long> drawn = Map<string, unsigned long>()
+        string childSel = string(sel.AsStr())
+        childSel.Append(" > [data-okay-key]")
+        List<web.Element> children = web.FindAll(childSel.AsStr())
+        for (unsigned long i = 0; i < children.Length(); i++) {
+            string k = string("")
+            string c = string("")
+            if (children[i].Attribute("data-okay-key", ref k) && children[i].Attribute("data-okay-component", ref c) &&
+                c.AsStr() == componentName && !drawn.Has(k)) {
+                drawn.Set(k, i)
+            }
+        }
+        // `start` without repeated keys, each with the place of its drawn root (-1: none, made here)
+        List<T> first = List<T>()
+        List<string> firstKeys = List<string>()
+        List<long> from = List<long>()
+        List<bool> used = ListOf(children.Length(), false)
+        Map<string, bool> seen = Map<string, bool>()
+        foreach (item in start) {
+            string k = drawing[0].keyOf(item)
+            if (seen.Has(k)) {
+                continue
+            }
+            seen.Set(string(k.AsStr()), true)
+            long at = -1
+            if (drawn.Has(k)) {
+                at = drawn.Get(k) as long
+                used[at as unsigned long] = true
+            }
+            from.Push(at)
+            first.Push(item.Copy())
+            firstKeys.Push(k)
+        }
+        for (unsigned long i = 0; i < children.Length(); i++) {
+            if (!used[i]) {
+                children[i].Remove()
+                children[i].Release()
+            }
+        }
+        ListChanges ignored = ListChanges { added = 0, removed = 0, moved = 0, set = 0 }
+        roots = Place(from, first, firstKeys, children, first, false, ref ignored)
+        items = first
+        keys = firstKeys
+    }
+
+    // How many items the list shows, and a copy of them in order.
+    public function Length(this) -> unsigned long {
+        return items.Length()
+    }
+    public function Now(this) -> List<T> {
+        List<T> out = List<T>()
+        foreach (item in items) {
+            out.Push(item.Copy())
+        }
+        return out
+    }
+    // Whether the list's container is on the page (Find found it).
+    public function Exists(this) -> bool {
+        return container.Exists()
+    }
+
+    // The page brought to `now` (see the class): what changed.
+    public function Set(this, List<T> now) -> ListChanges {
+        ListChanges changes = ListChanges { added = 0, removed = 0, moved = 0, set = 0 }
+        Map<string, unsigned long> oldAt = Map<string, unsigned long>()
+        for (unsigned long i = 0; i < keys.Length(); i++) {
+            oldAt.Set(string(keys[i].AsStr()), i)
+        }
+        // the new list without repeated keys, each with its old place (-1: new)
+        List<T> next = List<T>()
+        List<string> nextKeys = List<string>()
+        List<long> from = List<long>()
+        Map<string, bool> seen = Map<string, bool>()
+        foreach (item in now) {
+            string k = drawing[0].keyOf(item)
+            if (seen.Has(k)) {
+                continue
+            }
+            seen.Set(string(k.AsStr()), true)
+            from.Push(if (oldAt.Has(k)) oldAt.Get(k) as long else -1)
+            next.Push(item.Copy())
+            nextKeys.Push(k)
+        }
+        // the items whose keys are gone
+        for (unsigned long i = 0; i < keys.Length(); i++) {
+            if (!seen.Has(keys[i])) {
+                roots[i].Remove()
+                roots[i].Release()
+                changes.removed++
+            }
+        }
+        roots = Place(from, next, nextKeys, roots, items, true, ref changes)
+        items = next
+        keys = nextKeys
+        return changes
+    }
+
+    // The roots of `next` in order in the container: from the end, each put before the one after it, unless it already
+    // has an element (from[i]: its place in `old`) that is in the longest rising run (Steady), which stays. A new item is
+    // made (MakeItem). With `patch`, an item that stays gets Patch from its old state (oldItems[from[i]]).
+    internal function Place(this, List<long> from, List<T> next, List<string> nextKeys, List<web.Element> old,
+                            List<T> oldItems, bool patch, ref ListChanges changes) -> List<web.Element> {
+        List<bool> stays = Steady(from)
+        List<web.Element> out = ListOf(next.Length(), web.NoElement())
+        web.Element after = web.NoElement()
+        for (unsigned long j = next.Length(); j > 0; j--) {
+            unsigned long i = j - 1
+            web.Element root = web.NoElement()
+            if (from[i] < 0) {
+                root = MakeItem(next[i])
+                container.InsertBefore(root, after)
+                changes.added++
+            } else {
+                unsigned long o = from[i] as unsigned long
+                root = old[o]
+                if (!stays[i]) {
+                    container.InsertBefore(root, after)
+                    changes.moved++
+                }
+                if (patch) {
+                    changes.set += Patch(component.AsStr(), nextKeys[i].AsStr(), oldItems[o], next[i])
+                }
+            }
+            out[i] = root
+            after = root
+        }
+        return out
+    }
+
+    internal function MakeItem(this, T item) -> web.Element {
+        html.Page p = drawing[0].render(item)
+        List<long> top = p.Children(p.Root())
+        if (top.Length() == 0) {
+            return web.Make("template")   // the render function drew nothing: an inert placeholder keeps the place
+        }
+        return Build(p, top[0])
+    }
+}
+
+// For a list of old places (-1 for a new item), which items belong to one longest run of old places that rise from
+// left to right: those can stay where they are while the others move around them. Patience sorting with back links
+// (O(n log n)): tails[l] is the item ending the best run of length l + 1 found so far.
+function Steady(List<long> from) -> List<bool> {
+    unsigned long n = from.Length()
+    List<bool> out = ListOf(n, false)
+    List<unsigned long> tails = List<unsigned long>()
+    List<long> back = ListOf(n, -1 as long)
+    for (unsigned long i = 0; i < n; i++) {
+        if (from[i] < 0) {
+            continue
+        }
+        // the first run length whose tail's old place is not below this one's
+        unsigned long lo = 0
+        unsigned long hi = tails.Length()
+        while (lo < hi) {
+            unsigned long mid = (lo + hi) / 2
+            if (from[tails[mid]] < from[i]) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if (lo > 0) {
+            back[i] = tails[lo - 1] as long
+        }
+        if (lo == tails.Length()) {
+            tails.Push(i)
+        } else {
+            tails[lo] = i
+        }
+    }
+    if (tails.Length() > 0) {
+        long at = tails[tails.Length() - 1] as long
+        while (at >= 0) {
+            out[at as unsigned long] = true
+            at = back[at as unsigned long]
+        }
+    }
+    return out
+}
+
 // Whether a field's two values differ; false for types Patch passes over.
 function Differs<V>(V a, V b) -> bool {
     when V == string {
@@ -154,7 +425,7 @@ function SetBound(string_view component, string_view key, string_view field, str
     string inner = string("[data-okay-field=\"")
     AppendCssString(ref inner, field)
     inner.Append("\"]")
-    string selector = Inside(component, key, inner.AsStr())
+    string selector = RootAndInside(component, key, inner.AsStr())
     List<web.Element> texts = web.FindAll(selector.AsStr())
     foreach (e in texts) {
         e.SetText(value)
@@ -164,7 +435,7 @@ function SetBound(string_view component, string_view key, string_view field, str
     string attrInner = string("[data-okay-attr$=\":")
     AppendCssString(ref attrInner, field)
     attrInner.Append("\"]")
-    string attrSelector = Inside(component, key, attrInner.AsStr())
+    string attrSelector = RootAndInside(component, key, attrInner.AsStr())
     List<web.Element> attrs = web.FindAll(attrSelector.AsStr())
     foreach (e in attrs) {
         string pair = string("")
@@ -183,6 +454,16 @@ function SetBound(string_view component, string_view key, string_view field, str
         e.Release()
     }
     return set
+}
+
+// The selector of the root of that component when it matches `inner` (a compound selector: attributes), and of the
+// elements inside it that do: "ROOT{inner}, ROOT {inner}".
+function RootAndInside(string_view component, string_view key, string_view inner) -> string {
+    string out = Selector(component, key)
+    out.Append(inner)
+    out.Append(", ")
+    out.Append(Inside(component, key, inner).AsStr())
+    return out
 }
 
 // `s` as the inside of a double-quoted CSS string: '"' and '\' escaped with '\', a line break as "\a " (CSS Syntax

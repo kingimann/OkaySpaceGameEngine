@@ -1,0 +1,6 @@
+// A Map walked by a `foreach` cannot get a key inside the loop: OS2006 (design note 241).
+Map<string, long> m = Map<string, long>()
+m["a"] = 1
+foreach (k, v in m) {
+    m["b"] = 2
+}

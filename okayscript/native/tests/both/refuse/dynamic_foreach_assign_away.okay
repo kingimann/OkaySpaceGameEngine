@@ -1,0 +1,6 @@
+// A walked dynamic moved by an assignment inside its loop: OS2057 (design note 241).
+dynamic d = DynamicList()
+foreach (v in d) {
+    dynamic e = DynamicList()
+    e = d
+}

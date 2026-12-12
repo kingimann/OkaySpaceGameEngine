@@ -385,25 +385,15 @@ template <class V> V Utf8Chars(const std::string& s) {
     return out;
 }
 
-/// The code points of UTF-8 text; a byte that does not start a valid sequence reads as U+FFFD.
+/// The code points of UTF-8 text, read with ReadUtf8Char: a broken sequence is one U+FFFD over its longest valid start,
+/// as okay.core's Utf8Decode reads it natively (so text.CharCount and the character lists agree with `foreach`; the
+/// one decoder since design note 242, which retired a second one that gave a U+FFFD for each byte).
 inline std::vector<std::uint32_t> Utf8Decode(const std::string& s) {
     std::vector<std::uint32_t> out;
+    std::uint32_t cp = 0;
     for (std::size_t i = 0; i < s.size();) {
-        const unsigned char c = (unsigned char)s[i];
-        int len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-        std::uint32_t cp = len == 1 ? c : len == 2 ? (c & 0x1F) : len == 3 ? (c & 0x0F) : (c & 0x07);
-        bool ok = len > 0 && i + (std::size_t)len <= s.size();
-        for (int k = 1; ok && k < len; ++k) {
-            const unsigned char cc = (unsigned char)s[i + (std::size_t)k];
-            if ((cc >> 6) != 2) ok = false;
-            else cp = (cp << 6) | (cc & 0x3F);
-        }
-        if (ok && ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
-                   (cp >= 0xD800 && cp <= 0xDFFF)))
-            ok = false;   // overlong forms and surrogates are not characters
-        if (!ok) { out.push_back(0xFFFD); ++i; continue; }
+        i += ReadUtf8Char(s, i, cp);
         out.push_back(cp);
-        i += (std::size_t)len;
     }
     return out;
 }

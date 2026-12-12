@@ -1,4 +1,4 @@
-// await is for an async function (or the top level).
+// await is for an async function (as natively: OS2202; the top level waits with t.Wait()).
 async function Load() {
     return 1
 }

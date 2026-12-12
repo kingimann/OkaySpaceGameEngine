@@ -1,0 +1,4 @@
+// A dynamic in an item stays with its owner: OS2058 (`.Copy()` makes a new one; design note 241).
+dynamic d = DynamicMap()
+d["a"] = 1
+dynamic x = d["a"]

@@ -122,7 +122,11 @@ enum class Op : unsigned char {
                    ///< 2 a step (the top value is a class object: off), 4 the end (on and the place written, the walked
                    ///< value or the top one, is a struct, a list or a map: the error), 8 the end of a method call
                    ///< (on and strings[c] is a `ref this` method of the struct on top: the error); line d
-    Count          ///< not an instruction: the number of ops
+    // Text appends in place (2026-12-12, design note 241): `s.Append(x)` as a statement on a local `string`.
+    AppendSlot,    ///< pop the value on top and add it to local slot a (named strings[k], cache b): appended in place
+                   ///< when the slot holds text and the value is text (the text's room grows by doubling, so n appends
+                   ///< copy O(n) bytes in all); anything else as LoadSlot, Binary +, StoreSlotPop
+    Count         ///< not an instruction: the number of ops
 };
 
 struct Instr {

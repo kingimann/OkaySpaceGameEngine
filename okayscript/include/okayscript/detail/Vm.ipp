@@ -52,6 +52,27 @@ template <class V> V Arith(Tok op, const V& a, const V& b);
 
 } // namespace detail
 
+template <class V>
+V BasicRuntime<V>::AppendSum(bool declared, const V& cur, const V& add, const std::string& name, NameCache* cache, int column) {
+    V sum;
+    if (declared) sum = cur;   // (not detail::CopyValue: the machine's loop keeps that one inlined)
+    else LoadNameAt(name, cache, sum, column, false);
+    const bool dynamicAdd = [&] {
+        if constexpr (detail::HasInt<V>::value) return detail::TypedNumbersOn() && dyn::HoldsDynamic(add);
+        else return false;
+    }();
+    if (std::string* s = sum.StringPtr(); s && !dynamicAdd) {
+        const std::string t = Text(add);
+        detail::CheckTextLength(s->size() + t.size());
+        s->append(t);
+        return sum;
+    }
+    const auto* x = sum.NumberPtr();
+    const auto* y = add.NumberPtr();
+    if (!(x && y && detail::NumberArith<V>(Tok::Plus, *x, *y, sum))) sum = BinarySlow(Tok::Plus, sum, add);
+    return sum;
+}
+
 template <class V> Flow BasicRuntime<V>::RunChunk(const Chunk& c, V* const slots, unsigned char* const state, GenRun<V>* const gen) {
     // Without an instruction budget (nearly always) the machine runs with no counting at all.
     if (Budgets().instructions < 0) return RunChunkLoop<false>(c, slots, state, gen);
@@ -114,6 +135,11 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
     // where no type is declared settles (detail::Settle). Read once here, so the engine's rules pay one test of a local.
     const bool settle = detail::HasInt<V>::value && detail::TypedNumbersOn();
     // A local's declaration: the slot holds v from now on, with no type rule (as `var` always was).
+    // A dynamic beside text: okay.dynamic's `+` (`"x" + d` is a dynamic string), not a join of its JSON text (note 241).
+    auto DynamicOperand = [&](const V& v) -> bool {
+        if constexpr (detail::HasInt<V>::value) return settle && dyn::HoldsDynamic(v);
+        else return false;
+    };
     auto declare = [&](int i, V&& v) {
         if (settle) detail::Settle(v);   // a literal with no type yet: an int or a double (the typed number model)
         slots[i] = std::move(v);
@@ -182,6 +208,22 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         if (in.op == Op::StorePop) --sp;
                         break;
                     }
+                    case Op::AppendSlot: {   // `s.Append(x)` on a local (design note 241)
+                        V& v = bp[sp - 1];
+                        if (state[in.a] & kDeclared) {
+                            if (std::string* s = slots[in.a].StringPtr()) {
+                                if (const std::string* t = v.StringPtr()) {
+                                    detail::CheckTextLength(s->size() + t->size());
+                                    s->append(*t);   // std::string's room grows by a factor: amortised
+                                    --sp;
+                                    break;
+                                }
+                            }
+                        }
+                        // anything else: the long form, LoadSlot, Binary +, StoreSlotPop
+                        v = AppendSum((state[in.a] & kDeclared) != 0, slots[in.a], v, strs[in.k], &caches[in.b], in.d);
+                    }
+                        [[fallthrough]];
                     case Op::StoreSlot:
                     case Op::StoreSlotPop: {
                         V& v = bp[sp - 1];
@@ -189,14 +231,14 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                             if (settle) detail::Settle(v);
                             V& to = slots[in.a];
                             if (const auto* f = v.NumberPtr()) to.SetNumber(*f);
-                            else if (in.op == Op::StoreSlotPop) to = std::move(v);
+                            else if (in.op != Op::StoreSlot) to = std::move(v);
                             else to = v;
                         } else if (state[in.a] & kDeclared) {
                             detail::StoreTypedSlot<V>(slots[in.a], state[in.a], v, strs[in.k]);
                         } else {
                             AssignCached(strs[in.k], v, caches[in.b]);
                         }
-                        if (in.op == Op::StoreSlotPop) --sp;
+                        if (in.op != Op::StoreSlot) --sp;
                         break;
                     }
                     case Op::Define:
@@ -232,10 +274,19 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         V& b = bp[sp - 1];
                         if (in.tok == Tok::Plus) {
                             if (std::string* s = a.StringPtr()) {   // text + anything: append in place (JoinText's rule)
-                                if (const std::string* t = b.StringPtr()) { detail::CheckTextLength(s->size() + t->size()); s->append(*t); }
-                                else { const std::string t2 = Text(b); detail::CheckTextLength(s->size() + t2.size()); s->append(t2); }
-                                --sp;
-                                break;
+                                if (const std::string* t = b.StringPtr()) {
+                                    detail::CheckTextLength(s->size() + t->size());
+                                    s->append(*t);
+                                    --sp;
+                                    break;
+                                }
+                                if (!DynamicOperand(b)) {   // text + a dynamic is a dynamic (design note 241): below
+                                    const std::string t2 = Text(b);
+                                    detail::CheckTextLength(s->size() + t2.size());
+                                    s->append(t2);
+                                    --sp;
+                                    break;
+                                }
                             }
                         }
                         const auto* x = a.NumberPtr();
@@ -366,6 +417,14 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     }
                     case Op::Index: {
                         V& a = bp[sp - 2];
+                        if constexpr (detail::HasInt<V>::value) {   // the object of an assignment (design note 236)
+                            if (in.a == 1 && dyn::IsDynamic(a) && detail::TypedNumbersOn()) {
+                                V r = dyn::IndexRead(a, bp[sp - 1], true);
+                                a = std::move(r);
+                                --sp;
+                                break;
+                            }
+                        }
                         V r = IndexRead(a, bp[sp - 1]);
                         a = std::move(r);
                         --sp;
@@ -489,7 +548,13 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::SwitchCase: {
                         const V& m = bp[--sp];
                         const V& v = bp[sp - 1];
-                        const bool eq = (v.IsString() || m.IsString()) ? v.AsString() == m.AsString() : v.AsFloat() == m.AsFloat();
+                        // the typed number model compares as `==` does (whole numbers exactly, design note 242); the
+                        // engine's rules keep their float compare
+                        const std::int64_t* x = settle ? detail::IntOf(v) : nullptr;
+                        const std::int64_t* y = x ? detail::IntOf(m) : nullptr;
+                        const bool eq = y ? *x == *y   // two whole numbers: their bits (the case has the subject's type)
+                                        : settle ? ValuesEqual(v, m)
+                                        : (v.IsString() || m.IsString()) ? v.AsString() == m.AsString() : v.AsFloat() == m.AsFloat();
                         if (eq) { --sp; pc = in.a; }
                         break;
                     }
@@ -583,6 +648,8 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         }
                         if constexpr (detail::HasInt<V>::value)   // text: its characters, as natively (design note 222)
                             if (detail::TypedNumbersOn() && st.coll.IsString()) st.coll = detail::Utf8Chars<V>(st.coll.AsString());
+                        if constexpr (detail::HasInt<V>::value)   // a dynamic list's items, a map's values (design note 236)
+                            if (dyn::IsDynamic(st.coll) && detail::TypedNumbersOn()) st.coll = dyn::LoopItems(st.coll);
                         if (auto arr = st.coll.AsArray()) st.n = arr->size();
                         else if (auto m = st.coll.AsMap()) {
                             st.keys.reserve(m->size());
@@ -638,7 +705,12 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
         } catch (const std::exception& ex) {
             // An error inside a try body: go to its catch (with what it takes), or past it when it has none, or to
             // its finally code (which rethrows it at its end).
-            if (handlers.empty() || dynamic_cast<const PanicError*>(&ex)) {   // a panic is never caught (as natively)
+            // a panic is never caught (as natively), nor in the typed number model a check the native compiler makes
+            // while compiling ("error OS....", found only when the script runs: design note 242), so no `catch` turns
+            // a mistake into a value
+            const bool compileCheck = settle && !dynamic_cast<const ThrownError<V>*>(&ex) &&
+                                      std::strncmp(ex.what(), "error OS", 8) == 0;
+            if (handlers.empty() || dynamic_cast<const PanicError*>(&ex) || compileCheck) {
                 // Nothing in the program will catch it: the debugger sees it first, while this frame is alive.
                 if (debug && openTries == 0 && debug->ErrorsActive() && debugReported != std::current_exception()) {
                     debugReported = std::current_exception();

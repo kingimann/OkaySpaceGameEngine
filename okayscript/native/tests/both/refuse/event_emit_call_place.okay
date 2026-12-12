@@ -1,0 +1,10 @@
+// `emit` names its event through a name or a field, not a call: OS2224 on both sides (design note 237).
+struct Door {
+    public event Opened(int n)
+}
+
+function Make() -> Door {
+    return Door()
+}
+
+emit Make().Opened(1)

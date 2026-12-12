@@ -2,10 +2,10 @@ module engine.core.checksum
 import okay.checksum
 
 // The engine's checksums for C and C++ (docs/scripting/okayscript_systems_design.md sections 23.3 and 59): the C
-// interface of okay.checksum's CRC-32 and Adler-32 (the library's one copy since design note 120), and the FLAC
-// frame CRCs. tests/okayscript_compare/interop/checksum_compare.cpp checks CRC-32 and Adler-32 against the C++. The
-// engine runs this code when built with OKAY_OKAYSCRIPT_CHECKSUMS (cmake/OkayScriptSystems.cmake); the C++ stays as the
-// fallback until the migration tracker marks it verified.
+// interface of okay.checksum's CRC-32 and Adler-32 (the library's one copy since design note 120); the FLAC frame
+// CRCs moved to okay.audio.flac with the FLAC decoder. tests/okayscript_compare/interop/checksum_compare.cpp checks
+// CRC-32 and Adler-32 against the C++. The engine runs this code when built with OKAY_OKAYSCRIPT_CHECKSUMS
+// (cmake/OkayScriptSystems.cmake); the C++ stays as the fallback until the migration tracker marks it verified.
 
 // CRC-32 and Adler-32 are okay.checksum's (design note 120 moved them into the library: one copy); the export list
 // below names functions of this module, so these call them.
@@ -14,63 +14,6 @@ function Crc32(unsigned char[] bytes, unsigned int crc) -> unsigned int {
 }
 function Adler32(unsigned char[] bytes, unsigned int adler) -> unsigned int {
     return checksum.Adler32(bytes, adler)
-}
-
-// The two small CRCs of a FLAC frame (RFC 9639 sections 9.1.8 and 9.3), as engine/src/Audio/FlacDecoder.cpp computes
-// them (Crc8Byte, Crc16Byte): CRC-8 with the polynomial x^8 + x^2 + x + 1 (0x07) and CRC-16 with x^16 + x^15 + x^2 + 1
-// (0x8005), both starting at 0, most significant bit first, nothing flipped at the start or the end. Written from the
-// RFC's definition (design note 111); the tables are computed while compiling, as okay.checksum's CRC-32 one.
-// tests/okayscript_compare/interop/flac_compare.cpp checks them against the C++ on random bytes and running values.
-function MakeCrc8Table() -> unsigned int[256] {
-    unsigned int[256] t
-    for (unsigned int n = 0; n < 256; n++) {
-        unsigned int c = n
-        for k in 0..8 {
-            if ((c & 0x80) != 0) {
-                c = ((c << 1) ^ 0x07) & 0xFF
-            } else {
-                c = (c << 1) & 0xFF
-            }
-        }
-        t[n] = c
-    }
-    return t
-}
-function MakeCrc16Table() -> unsigned int[256] {
-    unsigned int[256] t
-    for (unsigned int n = 0; n < 256; n++) {
-        unsigned int c = n << 8
-        for k in 0..8 {
-            if ((c & 0x8000) != 0) {
-                c = ((c << 1) ^ 0x8005) & 0xFFFF
-            } else {
-                c = (c << 1) & 0xFFFF
-            }
-        }
-        t[n] = c
-    }
-    return t
-}
-
-unsigned int[256] crc8Table = MakeCrc8Table()
-unsigned int[256] crc16Table = MakeCrc16Table()
-
-// CRC-8 of `bytes` (0 to 255). `crc` is a result from before, to go on over more bytes (0 to start).
-public function Crc8(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int {
-    unsigned int c = crc & 0xFF
-    foreach (b in bytes) {
-        c = crc8Table[(c ^ (b as unsigned int)) as unsigned long]
-    }
-    return c
-}
-
-// CRC-16 of `bytes` (0 to 65535). `crc` is a result from before, to go on over more bytes (0 to start).
-public function Crc16(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int {
-    unsigned int c = crc & 0xFFFF
-    foreach (b in bytes) {
-        c = ((c << 8) & 0xFFFF) ^ crc16Table[((c >> 8) ^ (b as unsigned int)) as unsigned long]
-    }
-    return c
 }
 
 // ---- the C interface (section 21): what a C or C++ program links against (round E8: an `export "C"` list; each

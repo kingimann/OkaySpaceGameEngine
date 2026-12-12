@@ -1,0 +1,560 @@
+module okay.config
+import okay.text
+import okay.dynamic
+import okay.toml
+import okay.ini
+import okay.os
+import okay.fs
+
+// A program's settings gathered from several layers, each later layer overriding the earlier ones: defaults set in
+// the program, then files (TOML, INI or JSON, read by okay.toml, okay.ini and okay.dynamic's ParseJson: this module
+// parses none of them itself), then environment variables with a prefix, then the command line. Keys are dotted paths:
+// the TOML table `[server]` with `port = 8080` is the key "server.port", as is the INI section `[server]` key `port`
+// and the JSON {"server": {"port": 8080}}. Lists stay one value (a TOML or JSON array); keys before any INI section are
+// top level.
+//
+// Environment variables (AddEnvironment("APP_")): APP_SERVER_PORT is the key server.port: the prefix taken off, the
+// rest in lower case, each `_` a dot, and `__` a `_` (APP_LOG__LEVEL is log_level). Command line (AddArguments):
+// `--server.port=8080`; anything else (`--verbose`, `file.txt`, everything after `--`) is given back for the program's
+// own option reader (okay.os.cmdline needs its options declared beforehand, which a free set of dotted keys is not).
+// Values from the environment and the command line are text; the typed getters read text as a number or a bool.
+//
+// Getters with a default (Get, GetLong, GetDouble, GetBool, GetList) give the default when the key is missing or its
+// value is not of the kind asked for; the Require... getters throw ConfigError instead, naming the key, every place it
+// was looked for, and for a value of the wrong kind the layer it came from. Source(key) says which layer a value came
+// from. Our own code.
+
+// What the Require... getters and the file readers throw.
+public enum ConfigError {
+    Missing(string key, string lookedIn),            // the key is in no layer; lookedIn lists the places
+    WrongKind(string key, string layer, string_view wanted), // the value is not of the kind asked for
+    ReadFailed(string source, string reason)         // a file could not be read or is not valid
+}
+
+// The error in words: "server.port is not set (looked in: defaults, app.toml, environment variable APP_SERVER_PORT,
+// command line --server.port=...)", "server.port (from app.toml) is not a whole number", "app.toml: line 2: ...".
+public function Describe(ConfigError e) -> string {
+    string out = string("")
+    match (e) {
+        Missing(key, lookedIn) => out.Append($"{key.AsStr()} is not set (looked in: {lookedIn.AsStr()})")
+        WrongKind(key, layer, wanted) => out.Append($"{key.AsStr()} (from {layer.AsStr()}) is not {wanted}")
+        ReadFailed(source, reason) => out.Append($"{source.AsStr()}: {reason.AsStr()}")
+    }
+    return out
+}
+
+const int kPlain = 0
+const int kEnvironment = 1
+const int kArguments = 2
+const int kMissingFile = 3
+
+struct Layer {
+    internal string name     // the layer's name, the environment prefix, or a file's path
+    internal int kind
+}
+
+// The settings: each key's value and the layer it came from.
+public struct Config {
+    dynamic values     // key -> value
+    dynamic from       // key -> the name of its layer
+    List<Layer> layers
+
+    public constructor() {
+        values = DynamicMap()
+        from = DynamicMap()
+        layers = List<Layer>()
+    }
+
+    function Note(ref this, string_view name, int kind) {
+        for k in 0..layers.Length() {
+            if (layers.Get(k).name.AsStr() == name && layers.Get(k).kind == kind) {
+                return
+            }
+        }
+        layers.Push(Layer { name = string(name), kind = kind })
+    }
+
+    // Set one key (a later Set, or a later layer, replaces it), from the layer named `layer`.
+    public function Set(ref this, string_view key, own dynamic value, string_view layer = "set") {
+        Note(layer, kPlain)
+        values.Set(key, value)
+        from.Set(key, FromText(layer))
+    }
+
+    // Set a default: Set in the layer "defaults". Defaults are meant to come first; one set later still overrides.
+    public function SetDefault(ref this, string_view key, own dynamic value) {
+        Set(key, value, "defaults")
+    }
+
+    // Every key of a tree of dynamic maps, flattened into dotted keys (a map inside a map adds its keys under
+    // "outer."; lists and other values are set whole), as layer `layer`.
+    public function AddTree(ref this, dynamic tree, string_view layer) {
+        Note(layer, kPlain)
+        Flatten(tree, "", layer)
+    }
+
+    function Flatten(ref this, dynamic tree, string_view prefix, string_view layer) {
+        if (!tree.IsMap()) {
+            return
+        }
+        for k in 0..tree.Count() {
+            string_view name = tree.KeyAt(k)
+            string key = string(prefix)
+            if (prefix.length > 0) {
+                key.PushByte('.')
+            }
+            key.Append(name)
+            ref dynamic v = tree.GetKey(name)
+            if (v.IsMap() && v.Count() > 0) {
+                Flatten(v, key.AsStr(), layer)
+            } else {
+                values.Set(key.AsStr(), v.Copy())
+                from.Set(key.AsStr(), FromText(layer))
+            }
+        }
+    }
+
+    // A TOML text (okay.toml.Read) as layer `layer` (usually its file name).
+    public function AddToml(ref this, string_view source, string_view layer) throws ConfigError {
+        try {
+            dynamic tree = try toml.Read(source)
+            AddTree(tree, layer)
+        } catch (toml.ReadError e) {
+            throw ConfigError.ReadFailed(string(layer), toml.Describe(e))
+        }
+    }
+
+    // A JSON text whose value is an object (okay.dynamic.ParseJson) as layer `layer`.
+    public function AddJson(ref this, string_view source, string_view layer) throws ConfigError {
+        dynamic tree = dynamic()
+        try {
+            tree = try ParseJson(source)
+        } catch (JsonError e) {
+            throw ConfigError.ReadFailed(string(layer), DescribeJsonError(e))
+        }
+        if (!tree.IsMap()) {
+            throw ConfigError.ReadFailed(string(layer), string("the JSON value is not an object"))
+        }
+        AddTree(tree, layer)
+    }
+
+    // An INI text (okay.ini.Read) as layer `layer`: section.key for each key; keys before any section are top level.
+    // Every value is text.
+    public function AddIni(ref this, string_view source, string_view layer) throws ConfigError {
+        try {
+            var settings = try ini.Read(source)
+            Note(layer, kPlain)
+            List<string> sections = settings.Sections()
+            for s in 0..sections.Length() {
+                string_view section = sections.Get(s).AsStr()
+                List<string> keys = settings.Keys(section)
+                for k in 0..keys.Length() {
+                    string key = string(section)
+                    if (section.length > 0) {
+                        key.PushByte('.')
+                    }
+                    key.Append(keys.Get(k).AsStr())
+                    values.Set(key.AsStr(), FromString(settings.Get(section, keys.Get(k).AsStr())))
+                    from.Set(key.AsStr(), FromText(layer))
+                }
+            }
+        } catch (ini.ReadError e) {
+            throw ConfigError.ReadFailed(string(layer), ini.Describe(e))
+        }
+    }
+
+    // The file at `path`, read by its extension (.toml, .ini or .cfg, .json; the case of the extension is ignored),
+    // as the layer named by the path. A missing file is an error unless `optional`, when it is skipped (and listed
+    // as "path (not found)" where a missing key was looked for).
+    public function AddFile(ref this, string_view path, bool optional = false) throws ConfigError {
+        string ext = text.ToLower(fs.Extension(path))
+        string_view e = ext.AsStr()
+        if (e != ".toml" && e != ".ini" && e != ".cfg" && e != ".json") {
+            throw ConfigError.ReadFailed(string(path), string("not a .toml, .ini, .cfg or .json file"))
+        }
+        if (optional && !fs.Exists(path)) {
+            Note(path, kMissingFile)
+            return
+        }
+        string body = string()
+        try {
+            body = try fs.ReadAll(path)
+        } catch (os.IoError err) {
+            throw ConfigError.ReadFailed(string(path), string(os.ErrorText(err)))
+        }
+        if (e == ".toml") {
+            try AddToml(body.AsStr(), path)
+        } else if (e == ".json") {
+            try AddJson(body.AsStr(), path)
+        } else {
+            try AddIni(body.AsStr(), path)
+        }
+    }
+
+    // Every environment variable whose name starts with `prefix` (not empty; compared exactly, case counts), each as
+    // the layer "environment variable NAME": APP_SERVER_PORT is server.port. Values are text. A name that gives an
+    // empty key part (APP__, APP_A_, APP_A___B) is skipped.
+    public function AddEnvironment(ref this, string_view prefix) {
+        if (prefix.length == 0) {
+            return
+        }
+        Note(prefix, kEnvironment)
+        List<string> all = os.EnvList()
+        for k in 0..all.Length() {
+            string_view entry = all.Get(k).AsStr()
+            long eq = text.Find(entry, "=")
+            if (eq <= 0) {
+                continue
+            }
+            string_view name = entry[0..eq as unsigned long]
+            if (name.length <= prefix.length) {
+                continue
+            }
+            if (name[0..prefix.length] != prefix) {
+                continue
+            }
+            string key = KeyFromVariable(name[prefix.length..name.length])
+            if (key.Length() == 0) {
+                continue
+            }
+            string layer = string("environment variable ")
+            layer.Append(name)
+            values.Set(key.AsStr(), FromText(entry[(eq as unsigned long) + 1..entry.length]))
+            from.Set(key.AsStr(), FromString(layer))
+        }
+    }
+
+    // Each `--key=value` of `args` (key dotted, not empty) as the layer "command line"; the other arguments are given
+    // back in order (all of them after a `--`). Pass the arguments without the program's name (os.Args() from [1]).
+    public function AddArguments(ref this, List<string> args) -> List<string> {
+        Note("command line", kArguments)
+        List<string> rest = List<string>()
+        bool done = false
+        for k in 0..args.Length() {
+            string_view a = args.Get(k).AsStr()
+            if (done) {
+                rest.Push(string(a))
+                continue
+            }
+            if (a == "--") {
+                done = true
+                continue
+            }
+            long eq = text.Find(a, "=")
+            if (!text.StartsWith(a, "--") || eq < 3) {
+                rest.Push(string(a))
+                continue
+            }
+            string_view key = a[2..eq as unsigned long]
+            string layer = string("command line --")
+            layer.Append(key)
+            values.Set(key, FromText(a[(eq as unsigned long) + 1..a.length]))
+            from.Set(key, FromString(layer))
+        }
+        return rest
+    }
+
+    // Whether any layer set `key`.
+    public function Has(this, string_view key) -> bool { return values.Has(key) }
+
+    // The layer the value of `key` came from ("defaults", a file's path, "environment variable APP_SERVER_PORT",
+    // "command line --server.port", or the name given to Set); "" when it is not set.
+    public function Source(this, string_view key) -> string_view {
+        if (!from.Has(key)) {
+            return ""
+        }
+        return from.GetKey(key).AsString()
+    }
+
+    // Every key that is set, in the order first set.
+    public function Keys(this) -> List<string> {
+        List<string> out = List<string>()
+        for k in 0..values.Count() {
+            out.Push(string(values.KeyAt(k)))
+        }
+        return out
+    }
+
+    // The value of `key` as text: text as it is, a whole number or a double as its shortest text, a bool as
+    // true/false; `def` when missing or a list or map.
+    public function Get(this, string_view key, string_view def = "") -> string {
+        string out = string()
+        if (!values.Has(key) || !AsText(values.GetKey(key), ref out)) {
+            return string(def)
+        }
+        return out
+    }
+
+    // The value of `key` as a whole number (a long, a double with no fraction, or text such as "8080"); `def` when
+    // missing or not one.
+    public function GetLong(this, string_view key, long def = 0) -> long {
+        long v = 0
+        if (!values.Has(key) || !AsLong(values.GetKey(key), ref v)) {
+            return def
+        }
+        return v
+    }
+
+    // The value of `key` as a double (a number, or text such as "0.5"); `def` when missing or not one.
+    public function GetDouble(this, string_view key, double def = 0.0) -> double {
+        double v = 0.0
+        if (!values.Has(key) || !AsDouble(values.GetKey(key), ref v)) {
+            return def
+        }
+        return v
+    }
+
+    // The value of `key` as a bool (a bool, the whole numbers 0 and 1, or the text true/false, yes/no, on/off, 1/0
+    // in any case); `def` when missing or not one.
+    public function GetBool(this, string_view key, bool def = false) -> bool {
+        bool v = false
+        if (!values.Has(key) || !AsBool(values.GetKey(key), ref v)) {
+            return def
+        }
+        return v
+    }
+
+    // The value of `key` as a list of texts: a list's items (text, numbers and bools as text), or a text split at
+    // commas with the spaces around each item dropped ("" is no items); empty when missing or not one.
+    public function GetList(this, string_view key) -> List<string> {
+        List<string> out = List<string>()
+        if (values.Has(key)) {
+            AsList(values.GetKey(key), ref out)
+        }
+        return out
+    }
+
+    // Where `key` was looked for, for a Missing error.
+    function LookedIn(this, string_view key) -> string {
+        string out = string()
+        for k in 0..layers.Length() {
+            if (k > 0) {
+                out.Append(", ")
+            }
+            Layer l = Layer { name = layers.Get(k).name.Copy(), kind = layers.Get(k).kind }
+            if (l.kind == kEnvironment) {
+                out.Append("environment variable ")
+                out.Append(VariableFromKey(l.name.AsStr(), key).AsStr())
+            } else if (l.kind == kArguments) {
+                out.Append($"command line --{key}=...")
+            } else if (l.kind == kMissingFile) {
+                out.Append($"{l.name.AsStr()} (not found)")
+            } else {
+                out.Append(l.name.AsStr())
+            }
+        }
+        if (layers.Length() == 0) {
+            out.Append("no layers were added")
+        }
+        return out
+    }
+
+    function Need(this, string_view key) throws ConfigError {
+        if (!values.Has(key)) {
+            throw ConfigError.Missing(string(key), LookedIn(key))
+        }
+    }
+
+    function Wrong(this, string_view key, string_view wanted) -> ConfigError {
+        return ConfigError.WrongKind(string(key), string(Source(key)), wanted)
+    }
+
+    // The value of `key` as text (as Get); Missing or WrongKind (a list or a map) when it cannot be.
+    public function Require(this, string_view key) -> string throws ConfigError {
+        try Need(key)
+        string out = string()
+        if (!AsText(values.GetKey(key), ref out)) {
+            throw Wrong(key, "text")
+        }
+        return out
+    }
+
+    // GetLong without a default: Missing or WrongKind.
+    public function RequireLong(this, string_view key) -> long throws ConfigError {
+        try Need(key)
+        long v = 0
+        if (!AsLong(values.GetKey(key), ref v)) {
+            throw Wrong(key, "a whole number")
+        }
+        return v
+    }
+
+    // GetDouble without a default: Missing or WrongKind.
+    public function RequireDouble(this, string_view key) -> double throws ConfigError {
+        try Need(key)
+        double v = 0.0
+        if (!AsDouble(values.GetKey(key), ref v)) {
+            throw Wrong(key, "a number")
+        }
+        return v
+    }
+
+    // GetBool without a default: Missing or WrongKind.
+    public function RequireBool(this, string_view key) -> bool throws ConfigError {
+        try Need(key)
+        bool v = false
+        if (!AsBool(values.GetKey(key), ref v)) {
+            throw Wrong(key, "true or false")
+        }
+        return v
+    }
+
+    // GetList without a default: Missing or WrongKind.
+    public function RequireList(this, string_view key) -> List<string> throws ConfigError {
+        try Need(key)
+        List<string> out = List<string>()
+        if (!AsList(values.GetKey(key), ref out)) {
+            throw Wrong(key, "a list of texts")
+        }
+        return out
+    }
+}
+
+// The key of an environment variable's name after its prefix: lower case, `_` a dot, `__` a `_`. "" when the name
+// gives an empty part (a `_` at either end, or `___`).
+function KeyFromVariable(string_view rest) -> string {
+    string out = string()
+    unsigned long n = rest.length
+    unsigned long i = 0
+    while (i < n) {
+        unsigned char c = rest[i]
+        if (c == '_') {
+            if (i + 1 < n && rest[i + 1] == '_') {
+                out.PushByte('_')
+                i += 2
+                continue
+            }
+            if (out.Length() == 0 || i + 1 >= n || text.EndsWith(out.AsStr(), ".")) {
+                return string()
+            }
+            out.PushByte('.')
+        } else if (c >= 'A' && c <= 'Z') {
+            out.PushByte(c + 32)
+        } else {
+            out.PushByte(c)
+        }
+        i++
+    }
+    return out
+}
+
+// The environment variable that gives `key` with `prefix`: the reverse of KeyFromVariable (server.port is
+// APP_SERVER_PORT, log_level is APP_LOG__LEVEL).
+function VariableFromKey(string_view prefix, string_view key) -> string {
+    string out = string(prefix)
+    for k in 0..key.length {
+        unsigned char c = key[k]
+        if (c == '.') {
+            out.PushByte('_')
+        } else if (c == '_') {
+            out.Append("__")
+        } else if (c >= 'a' && c <= 'z') {
+            out.PushByte(c - 32)
+        } else {
+            out.PushByte(c)
+        }
+    }
+    return out
+}
+
+// ---- reading a value as a kind
+
+function AsText(dynamic v, ref string out) -> bool {
+    if (v.IsString()) {
+        out = string(v.AsString())
+        return true
+    }
+    if (v.IsLong()) {
+        out.AppendI64(v.AsLong())
+        return true
+    }
+    if (v.IsDouble()) {
+        out.AppendF64(v.AsDouble())
+        return true
+    }
+    if (v.IsBool()) {
+        out.Append(if (v.AsBool()) "true" else "false")
+        return true
+    }
+    return false
+}
+
+function AsLong(dynamic v, ref long out) -> bool {
+    if (v.IsLong()) {
+        out = v.AsLong()
+        return true
+    }
+    if (v.IsDouble()) {
+        double r = v.AsDouble()
+        if (r >= -9223372036854775808.0 && r < 9223372036854775808.0 && (r as long) as double == r) {
+            out = r as long
+            return true
+        }
+        return false
+    }
+    if (v.IsString()) {
+        return text.ParseI64(text.Trim(v.AsString()), ref out)
+    }
+    return false
+}
+
+function AsDouble(dynamic v, ref double out) -> bool {
+    if (v.IsNumber()) {
+        out = v.AsDouble()
+        return true
+    }
+    if (v.IsString()) {
+        return text.ParseF64(text.Trim(v.AsString()), ref out)
+    }
+    return false
+}
+
+function AsBool(dynamic v, ref bool out) -> bool {
+    if (v.IsBool()) {
+        out = v.AsBool()
+        return true
+    }
+    if (v.IsLong() && (v.AsLong() == 0 || v.AsLong() == 1)) {
+        out = v.AsLong() == 1
+        return true
+    }
+    if (!v.IsString()) {
+        return false
+    }
+    string low = text.ToLower(text.Trim(v.AsString()))
+    string_view s = low.AsStr()
+    if (s == "true" || s == "yes" || s == "on" || s == "1") {
+        out = true
+        return true
+    }
+    if (s == "false" || s == "no" || s == "off" || s == "0") {
+        out = false
+        return true
+    }
+    return false
+}
+
+function AsList(dynamic v, ref List<string> out) -> bool {
+    if (v.IsList()) {
+        for k in 0..v.Count() {
+            string item = string()
+            if (!AsText(v.Get(k as long), ref item)) {
+                out.Clear()
+                return false
+            }
+            out.Push(item)
+        }
+        return true
+    }
+    if (v.IsString()) {
+        string_view s = v.AsString()
+        if (text.Trim(s).length == 0) {
+            return true
+        }
+        foreach (piece in text.Split(s, ",")) {
+            out.Push(string(text.Trim(piece)))
+        }
+        return true
+    }
+    return false
+}

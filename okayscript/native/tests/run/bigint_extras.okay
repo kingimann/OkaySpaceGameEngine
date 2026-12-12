@@ -1,0 +1,88 @@
+module bigint_extras
+import okay.bigint
+import okay.random
+
+// okay.bigint's additions of 2026-12-12: Karatsuba multiplication (from 48 limbs), PowMod, Sqrt, ToDouble and text in
+// bases 2 to 36. Known values: 2^127 - 1 is prime (a Mersenne prime), so 3^(p-1) mod p = 1 (Fermat);
+// 7^1000 mod (10^30 + 57) and isqrt(2^200 + 12345) were worked out with exact integer arithmetic outside the program;
+// 100! has 158 digits and starts 93326215443944152681; 2^80 = 1208925819614629174706176. Then random numbers of up to
+// 100 limbs (Karatsuba from 48): (a*b)/b == a, the distributive law, and squares of Sqrt bracketing the value.
+
+function Random(ref random.Rng rng, unsigned int limbs) -> bigint.BigInt {
+    bigint.BigInt v = bigint.Zero()
+    bigint.BigInt b = bigint.FromULong(4294967296)
+    for k in 0..limbs {
+        v = v * b + bigint.FromULong(rng.NextUInt32() as unsigned long)
+    }
+    return if (rng.Bool()) -v else v
+}
+
+function Parse(string_view t) -> bigint.BigInt {
+    return bigint.Parse(t) catch bigint.Zero()
+}
+
+function main() {
+    bigint.BigInt one = bigint.FromLong(1)
+    bigint.BigInt two = bigint.FromLong(2)
+    bigint.BigInt p = two.Pow(127) - one
+    print(bigint.FromLong(3).PowMod(p - one, p))
+    print(bigint.FromLong(7).PowMod(bigint.FromLong(1000), Parse("1000000000000000000000000000057")))
+    print(bigint.FromLong(-7).PowMod(bigint.FromLong(3), bigint.FromLong(10)))
+    print(bigint.FromLong(5).PowMod(bigint.Zero(), bigint.FromLong(1)))
+    print((two.Pow(200) + bigint.FromLong(12345)).Sqrt())
+    print(bigint.FromLong(99).Sqrt())
+    print(bigint.Zero().Sqrt())
+    bigint.BigInt f = bigint.FromLong(1)
+    for (long k = 2; k <= 100; k++) {
+        f = f * bigint.FromLong(k)
+    }
+    string ft = f.ToText()
+    print($"{ft.Length()} {ft.Slice(0, 20)}")
+    print(f.ToTextInBase(36).Length())
+    print(two.Pow(80).ToDouble())
+    print(bigint.FromLong(-255).ToTextInBase(16))
+    print(bigint.FromLong(5).ToTextInBase(2))
+    print(two.Pow(64).ToTextInBase(36))
+    try {
+        print(try bigint.ParseInBase("zz", 36))
+        print(try bigint.ParseInBase("-FF", 16))
+        print(try bigint.ParseInBase("+101", 2))
+        bigint.BigInt bad = try bigint.ParseInBase("12", 2)
+        print(bad)
+    } catch (bigint.ParseError e) {
+        print(bigint.Describe(e))
+    }
+    try {
+        bigint.BigInt bad = try bigint.ParseInBase("1", 37)
+        print(bad)
+    } catch (bigint.ParseError e) {
+        print(bigint.Describe(e))
+    }
+    var rng = random.Rng(2026)
+    int bad = 0
+    for round in 0..80 {
+        bigint.BigInt a = Random(ref rng, rng.Below(100) + 1)
+        bigint.BigInt b = Random(ref rng, rng.Below(100) + 1)
+        bigint.BigInt c = Random(ref rng, rng.Below(60) + 1)
+        if (b.IsZero()) {
+            continue
+        }
+        bigint.BigInt ab = a * b
+        if (ab / b != a || ab % b != bigint.Zero()) {
+            bad++
+        }
+        if (a * (b + c) != a * b + a * c) {
+            bad++
+        }
+        bigint.BigInt s = ab.Abs().Sqrt()
+        bigint.BigInt s1 = s + one
+        if (s * s > ab.Abs() || s1 * s1 <= ab.Abs()) {
+            bad++
+        }
+        bigint.BigInt back = bigint.ParseInBase(a.ToTextInBase(7).AsStr(), 7) catch bigint.Zero()
+        if (back != a) {
+            bad++
+        }
+    }
+    print($"random checks failed: {bad}")
+}

@@ -61,4 +61,29 @@ function verdict(name, got, expect, more = () => []) {
   console.log("ok");
 }
 
-module.exports = { openPage, programPage, verdict, ORIGIN, ISOLATED };
+// Start the page's program (programPage's /prog.wasm) and keep what it prints: run() gives null for a program that
+// stays running (okay.web's Run); window.okayOut() gives the output so far. For the okay.web tests.
+async function startProgram(page) {
+  return page.evaluate(async () => {
+    const { loadOkayScript } = await import("/okay_loader.js");
+    let out = "";
+    const prog = await loadOkayScript("/prog.wasm", { output: (fd, bytes) => { out += new TextDecoder().decode(bytes); } });
+    const code = prog.run();
+    window.okayOut = () => out;
+    return { code, out };
+  });
+}
+
+// startProgram, then its first checks: run() must give null (web.Run keeps it running) and main must print what the
+// file `expect` says. The problems found, as texts (empty when fine).
+async function startAndCheck(page, expect) {
+  const fs = require("fs");
+  const started = await startProgram(page);
+  const problems = [];
+  const want = fs.readFileSync(expect, "utf8");
+  if (started.code !== null) problems.push("run() gave " + started.code + ", not null (web.Run keeps it running)");
+  if (started.out !== want) problems.push("main printed:\n" + started.out);
+  return problems;
+}
+
+module.exports = { openPage, programPage, startProgram, startAndCheck, verdict, ORIGIN, ISOLATED };

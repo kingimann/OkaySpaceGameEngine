@@ -1,0 +1,95 @@
+module pdf_flate
+import okay.pdf
+import okay.compress
+
+// okay.pdf with `compress` (ISO 32000-1 7.4.4, FlateDecode): the same document written plain and compressed; every
+// stream of the compressed file has /Filter /FlateDecode, its /Length is its byte count, it decodes (zlib) to the plain
+// file's stream, and startxref still points at the cross-reference table.
+
+function Build(bool flate) -> string {
+    var doc = pdf.Document()
+    doc.compress = flate
+    doc.AddPage()
+    doc.Text(72.0, 700.0, "Hello, compressed world (again and again and again)")
+    doc.Line(72.0, 690.0, 300.0, 690.0)
+    string px = string()
+    for i in 0..48 { px.PushByte((i * 5) as unsigned char) }
+    long img = doc.AddImage(4, 4, px.AsStr(), true)
+    doc.DrawImage(img, 72.0, 500.0, 40.0, 40.0)
+    doc.AddPage()
+    doc.Text(72.0, 700.0, "page two")
+    return doc.Bytes()
+}
+
+// The bytes from `a` to `b` of `s` as a string of their own (pushed one by one: a stream need not be UTF-8).
+function Take(string_view s, unsigned long a, unsigned long b) -> string {
+    string out = string()
+    for i in a..b { out.PushByte(s[i]) }
+    return out
+}
+
+// Each stream's dictionary text (from the last "<<" before it) and data.
+function Streams(string_view f, ref List<string> dicts, ref List<string> datas) {
+    unsigned long i = 0
+    while (i + 7 < f.length) {
+        if (f[i] == 115 && Take(f, i, i + 7) == "stream\n") {
+            unsigned long d = i
+            while (d > 0 && !(f[d] == 60 && f[d - 1] == 60)) { d-- }
+            unsigned long j = i + 7
+            while (j + 10 <= f.length && Take(f, j, j + 10) != "\nendstream") { j++ }
+            dicts.Push(Take(f, d - 1, i))
+            datas.Push(Take(f, i + 7, j))
+            i = j + 10
+        } else {
+            i++
+        }
+    }
+}
+
+function LengthOf(string_view dict) -> long {
+    long at = dict.Find("/Length ")
+    long v = 0
+    unsigned long k = (at + 8) as unsigned long
+    while (k < dict.length && dict[k] >= 48 && dict[k] <= 57) {
+        v = v * 10 + ((dict[k] - 48) as long)
+        k++
+    }
+    return v
+}
+
+function main() {
+    string plain = Build(false)
+    string packed = Build(true)
+    List<string> pd = List<string>()
+    List<string> pdata = List<string>()
+    List<string> cd = List<string>()
+    List<string> cdata = List<string>()
+    Streams(plain.AsStr(), ref pd, ref pdata)
+    Streams(packed.AsStr(), ref cd, ref cdata)
+    print($"streams: {pd.Length()} plain, {cd.Length()} compressed")
+    int good = 0
+    for k in 0..cd.Length() {
+        bool flate = cd.Get(k).AsStr().Find("/Filter /FlateDecode") >= 0
+        bool length = LengthOf(cd.Get(k).AsStr()) == cdata.Get(k).Length() as long
+        bool noFilter = pd.Get(k).AsStr().Find("/Filter") < 0 && LengthOf(pd.Get(k).AsStr()) == pdata.Get(k).Length() as long
+        bool same = false
+        try {
+            string back = try compress.DecompressZlib(cdata.Get(k).AsStr(), 1000000)
+            same = back == pdata.Get(k)
+        } catch (compress.DecompressError e) {
+            print(compress.Describe(e))
+        }
+        if (flate && length && noFilter && same) { good++ }
+    }
+    print($"streams that decode to the plain ones: {good}")
+    // startxref's number is the offset of "xref"
+    string_view f = packed.AsStr()
+    long sx = f.Find("startxref\n")
+    long off = 0
+    unsigned long k = (sx + 10) as unsigned long
+    while (f[k] >= 48 && f[k] <= 57) {
+        off = off * 10 + ((f[k] - 48) as long)
+        k++
+    }
+    print(Take(f, off as unsigned long, (off + 4) as unsigned long))
+}

@@ -1,0 +1,334 @@
+module okay.msgpack
+import okay.math
+import okay.text
+
+// MessagePack to and from `dynamic` values (okay.dynamic), in the same shape as okay.toml and okay.cbor:
+// `msgpack.Read(bytes) -> dynamic throws msgpack.ReadError` and `msgpack.Write(value) -> string throws
+// msgpack.WriteError`. Bytes are held in a string (it may hold any bytes). Written from the MessagePack specification
+// (msgpack/spec.md: the type system and the formats table; all numbers big-endian).
+//
+// Reading takes every format:
+//   nil, false, true          null and the bools
+//   positive and negative fixint, int 8/16/32/64, uint 8/16/32/64
+//                             a long; a uint 64 above a long's range is the nearest double (as dynamic.FromUnsigned)
+//   float 32, float 64        a double
+//   fixstr, str 8/16/32       text; the bytes must be valid UTF-8 (the specification's str is UTF-8)
+//   bin 8/16/32               text holding the bytes (dynamic has no kind for bytes; see Write for the way back)
+//   fixarray, array 16/32     a list
+//   fixmap, map 16/32         a map; keys must be str, bin (taken as text) or integers in a long's range (taken as
+//                             their decimal digits, 1 -> "1"); any other key, and a key given twice (after that
+//                             change), is a ReadError
+//   fixext 1/2/4/8/16, ext 8/16/32
+//                             a ReadError: an extension's bytes mean what its type number says, and dynamic has no
+//                             kind that keeps both (the specification's timestamp, type -1, included)
+//   0xC1                      a ReadError (the specification says it is never used)
+// A ReadError carries the offset of the byte where reading stopped. Against hostile input: a length or count larger
+// than the bytes left is refused before anything is made from it (each item takes at least one byte, a map entry
+// two), arrays and maps nest at most kMaxDepth deep, and bytes left after the one value are an error. No input makes
+// Read panic.
+//
+// Writing uses the format with the fewest bytes for each value, as the specification asks of serializers: the smallest
+// int or uint format for a long (fixint when it fits), float 32 for a double that a float holds exactly (NaN as the
+// float 32 quiet NaN 0x7FC00000, so NaN payloads are not kept) and float 64 otherwise, fixstr / str 8 / 16 / 32 for
+// text that is valid UTF-8, bin 8 / 16 / 32 for other text, and the smallest array and map formats. Map keys keep
+// their order. So Read(Write(v)) gives v back, but text that was a bin holding valid UTF-8 comes back from str.
+// Our own code.
+
+public const long kMaxDepth = 512
+
+// What Read throws: the offset of the byte where reading stopped (from 0) and what was wrong.
+public enum ReadError {
+    Invalid(unsigned long offset, string_view reason)
+}
+
+// "byte N: reason".
+public function Describe(ReadError e) -> string {
+    string out = string()
+    match (e) {
+        Invalid(offset, reason) => {
+            out.Append($"byte {offset}: {reason}")
+        }
+    }
+    return out
+}
+
+// What Write throws: lists and maps nested more than kMaxDepth deep (Read would refuse them), or text, a list or a
+// map with more than 2^32 - 1 bytes or items (no MessagePack format holds it).
+public enum WriteError {
+    TooDeep,
+    TooLong
+}
+
+public function DescribeWriteError(WriteError e) -> string_view {
+    return match (e) {
+        TooDeep => "lists and maps are nested more than 512 deep"
+        TooLong => "text, a list or a map with more than 4294967295 bytes or items"
+    }
+}
+
+// ---- reading
+
+struct Reader {
+    internal string_view src
+    internal unsigned long at
+    internal long depth
+}
+
+function Left(ref Reader r) -> unsigned long {
+    return r.src.length - r.at
+}
+
+// `n` bytes (at most 8) as a big-endian number.
+function Number(ref Reader r, unsigned long n, unsigned long start) -> unsigned long throws ReadError {
+    if (n > Left(ref r)) {
+        throw ReadError.Invalid(start, "the bytes end inside a value")
+    }
+    unsigned long v = 0
+    for k in 0..n {
+        v = (v << 8) | (r.src[r.at + k] as unsigned long)
+    }
+    r.at += n
+    return v
+}
+
+// A signed number of `n` bytes (two's complement).
+function Signed(ref Reader r, unsigned long n, unsigned long start) -> long throws ReadError {
+    unsigned long v = try Number(ref r, n, start)
+    if (n < 8) {
+        unsigned long bits = n * 8
+        if (((v >> (bits - 1)) & 1) == 1) {
+            return (v as long) - ((1 as long) << (bits as long))
+        }
+    }
+    return v as long
+}
+
+// A str (checked to be UTF-8) or a bin of `n` bytes.
+function Bytes(ref Reader r, unsigned long n, bool utf8, unsigned long start) -> dynamic throws ReadError {
+    if (n > Left(ref r)) {
+        throw ReadError.Invalid(start, "a length larger than the bytes left")
+    }
+    string out = string()
+    unsafe {
+        out.AppendBytes(r.src.Data() + r.at, n)  // through the address: the bytes are not trusted to be UTF-8
+    }
+    r.at += n
+    if (utf8 && !IsValidUtf8(out.AsStr())) {
+        throw ReadError.Invalid(start, "a str that is not valid UTF-8")
+    }
+    return FromString(out)
+}
+
+function Array(ref Reader r, unsigned long n, unsigned long start) -> dynamic throws ReadError {
+    if (n > Left(ref r)) {
+        throw ReadError.Invalid(start, "an array count larger than the bytes left")
+    }
+    r.depth++
+    if (r.depth > kMaxDepth) {
+        throw ReadError.Invalid(start, "arrays and maps are nested more than 512 deep")
+    }
+    dynamic list = DynamicList()
+    for k in 0..n {
+        list.Push(try ReadItem(ref r))
+    }
+    r.depth--
+    return list
+}
+
+function Map(ref Reader r, unsigned long n, unsigned long start) -> dynamic throws ReadError {
+    if (n > Left(ref r) / 2) {
+        throw ReadError.Invalid(start, "a map count larger than the bytes left")
+    }
+    r.depth++
+    if (r.depth > kMaxDepth) {
+        throw ReadError.Invalid(start, "arrays and maps are nested more than 512 deep")
+    }
+    dynamic map = DynamicMap()
+    for k in 0..n {
+        unsigned long keyStart = r.at
+        dynamic key = try ReadItem(ref r)
+        string name = string()
+        if (key.IsString()) {
+            name.Append(key.AsString())
+        } else if (key.IsLong()) {
+            name.AppendI64(key.AsLong())
+        } else {
+            throw ReadError.Invalid(keyStart, "a map key that is not a str, a bin or an integer a long holds")
+        }
+        if (map.Has(name.AsStr())) {
+            throw ReadError.Invalid(keyStart, "a map key given twice")
+        }
+        map.Set(name.AsStr(), try ReadItem(ref r))
+    }
+    r.depth--
+    return map
+}
+
+function ReadItem(ref Reader r) -> dynamic throws ReadError {
+    unsigned long start = r.at
+    if (r.at >= r.src.length) {
+        throw ReadError.Invalid(start, "the bytes end where a value should start")
+    }
+    unsigned long b = r.src[r.at] as unsigned long
+    r.at++
+    if (b < 128) {
+        return FromLong(b as long)  // positive fixint
+    }
+    if (b < 144) {
+        return try Map(ref r, b - 128, start)  // fixmap
+    }
+    if (b < 160) {
+        return try Array(ref r, b - 144, start)  // fixarray
+    }
+    if (b < 192) {
+        return try Bytes(ref r, b - 160, true, start)  // fixstr
+    }
+    if (b >= 224) {
+        return FromLong((b as long) - 256)  // negative fixint
+    }
+    switch (b) {
+    case 192: return dynamic()
+    case 194: return FromBool(false)
+    case 195: return FromBool(true)
+    case 196: return try Bytes(ref r, try Number(ref r, 1, start), false, start)
+    case 197: return try Bytes(ref r, try Number(ref r, 2, start), false, start)
+    case 198: return try Bytes(ref r, try Number(ref r, 4, start), false, start)
+    case 202: return FromDouble(math.FromBits((try Number(ref r, 4, start)) as unsigned int) as double)
+    case 203: return FromDouble(math.FromBits(try Number(ref r, 8, start)))
+    case 204: return FromLong((try Number(ref r, 1, start)) as long)
+    case 205: return FromLong((try Number(ref r, 2, start)) as long)
+    case 206: return FromLong((try Number(ref r, 4, start)) as long)
+    case 207: return FromUnsigned(try Number(ref r, 8, start))
+    case 208: return FromLong(try Signed(ref r, 1, start))
+    case 209: return FromLong(try Signed(ref r, 2, start))
+    case 210: return FromLong(try Signed(ref r, 4, start))
+    case 211: return FromLong(try Signed(ref r, 8, start))
+    case 217: return try Bytes(ref r, try Number(ref r, 1, start), true, start)
+    case 218: return try Bytes(ref r, try Number(ref r, 2, start), true, start)
+    case 219: return try Bytes(ref r, try Number(ref r, 4, start), true, start)
+    case 220: return try Array(ref r, try Number(ref r, 2, start), start)
+    case 221: return try Array(ref r, try Number(ref r, 4, start), start)
+    case 222: return try Map(ref r, try Number(ref r, 2, start), start)
+    case 223: return try Map(ref r, try Number(ref r, 4, start), start)
+    case 193: throw ReadError.Invalid(start, "the byte 0xC1, which MessagePack never uses")
+    default: throw ReadError.Invalid(start, "an extension type (ext), which dynamic has no kind for")
+    }
+}
+
+// The one MessagePack value in `bytes` as a dynamic value (see the top of this file). Bytes after it are a ReadError.
+public function Read(string_view bytes) -> dynamic throws ReadError {
+    var r = Reader { src = bytes, at = 0, depth = 0 }
+    dynamic v = try ReadItem(ref r)
+    if (r.at != bytes.length) {
+        throw ReadError.Invalid(r.at, "bytes after the end of the value")
+    }
+    return v
+}
+
+// ---- writing
+
+// The format byte, then `v` in `n` bytes, big-endian.
+function Put(ref string out, unsigned char format, unsigned long v, unsigned long n) {
+    out.PushByte(format)
+    unsigned long k = n
+    while (k > 0) {
+        k--
+        out.PushByte(((v >> (8 * k)) & 255) as unsigned char)
+    }
+}
+
+// A length or count: the fix format when `fixLimit` allows, else the 8-bit (when `eight` is not 0), 16-bit or
+// 32-bit one, which are the formats `eight`, `eight + 1`, `eight + 2` (or `sixteen`, `sixteen + 1`).
+function PutLength(ref string out, unsigned long n, unsigned long fixBase, unsigned long fixLimit, unsigned long eight,
+        unsigned long sixteen) throws WriteError {
+    if (n < fixLimit) {
+        out.PushByte((fixBase + n) as unsigned char)
+    } else if (eight != 0 && n < 256) {
+        Put(ref out, eight as unsigned char, n, 1)
+    } else if (n < 65536) {
+        Put(ref out, sixteen as unsigned char, n, 2)
+    } else if (n <= 4294967295) {
+        Put(ref out, (sixteen + 1) as unsigned char, n, 4)
+    } else {
+        throw WriteError.TooLong
+    }
+}
+
+// Text as a str when it is valid UTF-8, else as a bin.
+function AppendText(ref string out, string_view s) throws WriteError {
+    if (IsValidUtf8(s)) {
+        try PutLength(ref out, s.length, 160, 32, 217, 218)
+    } else {
+        try PutLength(ref out, s.length, 0, 0, 196, 197)
+    }
+    out.Append(s)
+}
+
+function AppendItem(ref string out, dynamic v, long depth) throws WriteError {
+    if (v.IsNull()) {
+        out.PushByte(192)
+    } else if (v.IsBool()) {
+        out.PushByte(if (v.AsBool()) 195 else 194)
+    } else if (v.IsLong()) {
+        long n = v.AsLong()
+        unsigned long u = n as unsigned long
+        if (n >= 0) {
+            if (n < 128) {
+                out.PushByte(n as unsigned char)
+            } else if (n < 256) {
+                Put(ref out, 204, u, 1)
+            } else if (n < 65536) {
+                Put(ref out, 205, u, 2)
+            } else if (n < 4294967296) {
+                Put(ref out, 206, u, 4)
+            } else {
+                Put(ref out, 207, u, 8)
+            }
+        } else if (n >= -32) {
+            out.PushByte((n + 256) as unsigned char)
+        } else if (n >= -128) {
+            Put(ref out, 208, u & 255, 1)
+        } else if (n >= -32768) {
+            Put(ref out, 209, u & 65535, 2)
+        } else if (n >= -2147483648) {
+            Put(ref out, 210, u & 4294967295, 4)
+        } else {
+            Put(ref out, 211, u, 8)
+        }
+    } else if (v.IsDouble()) {
+        double d = v.AsDouble()
+        if (d != d) {
+            Put(ref out, 202, 2143289344, 4)  // 0x7FC00000
+        } else if (math.IsInf(d) || (math.Abs(d) <= 3.4028234663852886e38 && ((d as float) as double) == d)) {
+            Put(ref out, 202, math.Bits(d as float) as unsigned long, 4)
+        } else {
+            Put(ref out, 203, math.Bits(d), 8)
+        }
+    } else if (v.IsString()) {
+        try AppendText(ref out, v.AsString())
+    } else {
+        if (depth >= kMaxDepth) {
+            throw WriteError.TooDeep
+        }
+        if (v.IsList()) {
+            try PutLength(ref out, v.Count(), 144, 16, 0, 220)
+            for k in 0..v.Count() {
+                try AppendItem(ref out, v.Get(k as long), depth + 1)
+            }
+        } else {
+            try PutLength(ref out, v.Count(), 128, 16, 0, 222)
+            for k in 0..v.Count() {
+                string_view key = v.KeyAt(k)
+                try AppendText(ref out, key)
+                try AppendItem(ref out, v.GetKey(key), depth + 1)
+            }
+        }
+    }
+}
+
+// `value` as MessagePack bytes, each value in its smallest format (see the top of this file).
+public function Write(dynamic value) -> string throws WriteError {
+    string out = string()
+    try AppendItem(ref out, value, 0)
+    return out
+}

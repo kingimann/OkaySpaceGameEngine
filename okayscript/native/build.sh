@@ -139,13 +139,43 @@ cli_obj="$B/obj/okayscript_cli_main.o"
 if [[ ! -f "$cli_obj" || "$ROOT/okayscript/cli/main.cpp" -nt "$cli_obj" || "$newest_header" -nt "$cli_obj" ]]; then
   "$CXX" "${FLAGS[@]}" "${INCS[@]}" -Dmain=okayscript_vm_main -c "$ROOT/okayscript/cli/main.cpp" -o "$cli_obj"
 fi
+# okay.math's own compiled code for the script VM (design note 235): src/MathKernels.okay is compiled by this compiler
+# into an object, and src/MathKernels.cpp gives the VM its functions' addresses. So a first okayscript (the bootstrap)
+# is linked with MathKernels.cpp compiled under OKAYSCRIPT_NO_MATH_KERNELS (its scripts' math.Sin stops with a message),
+# writes the object, and the real one is linked with it. Done again only when the object is older than its sources or
+# the compiler's. For --windows the object is a COFF one written by a host (linux) okayscript: OKAYSCRIPT_HOST (CI jobs
+# that have built one pass it), else one built here with the host's g++ (HOST_CXX) into $B/host.
+kernels_src="$ROOT/okayscript/src/MathKernels.okay"
+kernels_obj="$B/obj/okayscript_math_kernels.o"
+if [[ "$WINDOWS" == "1" ]]; then kernels_obj="$B/obj/okayscript_math_kernels_windows.o"; fi   # COFF, not the host's ELF
+mk_obj="$B/obj/okayscript_src_MathKernels.o"
+boot_obj="$B/obj/okayscript_src_MathKernels_bootstrap.o"
+link_objs=()
+for o in "${objs[@]}"; do [[ "$o" == "$mk_obj" ]] || link_objs+=("$o"); done
+newest_input="$(ls -td "$kernels_src" "$ROOT"/okayscript/okay/*.okay "$HERE"/src/* "$CG"/*/*.cpp 2>/dev/null | sed -n 1p)" || true
+if [[ ! -f "$kernels_obj" || "$newest_input" -nt "$kernels_obj" || "$newest_header" -nt "$kernels_obj" ]]; then
+  if [[ "$WINDOWS" == "1" ]]; then
+    host="${OKAYSCRIPT_HOST:-}"
+    if [[ -z "$host" ]]; then
+      OKAYSCRIPT_OUT="$BP/host" CXX="${HOST_CXX:-g++}" bash "$HERE/build.sh" --compiler-only > /dev/null
+      host="$BP/host/okayscript"
+    fi
+    "$host" build "$kernels_src" --emit obj --release --target windows-x64 -o "$kernels_obj"
+  else
+    "$CXX" "${FLAGS[@]}" "${INCS[@]}" -DOKAYSCRIPT_NO_MATH_KERNELS -c "$ROOT/okayscript/src/MathKernels.cpp" -o "$boot_obj"
+    "$CXX" "${FLAGS[@]}" -o "$B/okayscript-bootstrap" "${link_objs[@]}" "$boot_obj" "$cli_obj"
+    "$B/okayscript-bootstrap" build "$kernels_src" --emit obj --release -o "$kernels_obj"
+    rm -f "$B/okayscript-bootstrap" "$boot_obj"
+  fi
+fi
 if [[ "$WINDOWS" == "1" ]]; then
   # One file with no MinGW runtime DLLs next to it (as okayscript/CMakeLists.txt links the VM command line).
-  "$CXX" "${FLAGS[@]}" -static -static-libgcc -static-libstdc++ -s -o "$B/okayscript.exe" "${objs[@]}" "$cli_obj"
+  "$CXX" "${FLAGS[@]}" -static -static-libgcc -static-libstdc++ -s -o "$B/okayscript.exe" "${link_objs[@]}" "$mk_obj" \
+    "$kernels_obj" "$cli_obj"
   echo "built $BP/okayscript.exe"
   exit 0
 fi
-"$CXX" "${FLAGS[@]}" -o "$B/okayscript" "${objs[@]}" "$cli_obj"
+"$CXX" "${FLAGS[@]}" -o "$B/okayscript" "${link_objs[@]}" "$mk_obj" "$kernels_obj" "$cli_obj"
 if [[ "$COMPILER_ONLY" == "1" ]]; then
   echo "built $BP/okayscript"
   exit 0

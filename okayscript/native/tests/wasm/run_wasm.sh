@@ -4,7 +4,7 @@
 # the pre-installed headless Chromium (browser_run.js) and their output compared with what the native programs print.
 #   run_wasm.sh <okayscript> <check_wasm> [name-filter]
 # Also: ir_programs (the back end on hand-written IR, when build.sh built wasm_ir_programs beside check_wasm), the
-# JavaScript interop test (interop/), the okay.web page test (web/), the calls that wait (wait/)
+# JavaScript interop test (interop/), the okay.web page test (web/), hydration (hydrate/), the calls that wait (wait/)
 # TCP sockets (net/), a server run as an Edge Function (edge/), secure random bytes (random/)
 # okay.crypto through Web Crypto (crypto/) and okay.tls through the host's TLS (tls/).
 # The programs: both/agree (output = .out, exit 0), run/ (output = .out, exit = .code or 0; a NAME.out.wasm32 beside it
@@ -132,6 +132,20 @@ if [[ -z "$FILTER" || "web" == *"$FILTER"* ]]; then
     pass=$((pass + 1))
   else
     echo "FAIL wasm web/counter: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
+  fi
+fi
+# hydration (hydrate/, W12): a page made on the server by okay.html (page.okay, built for this machine), hydrated in the
+# browser by the same component module built for wasm32 (client.okay, okay.web.hydrate)
+if [[ -z "$FILTER" || "hydrate" == *"$FILTER"* ]]; then
+  if (cd "$HERE/hydrate" && "$OK" build page.okay -o "$W/hydrate_page" > "$W/build.txt" 2>&1 &&
+      "$W/hydrate_page" > "$W/hydrate_body.html" &&
+      "$OK" build --target wasm32 client.okay -o "$W/hydrate_client.wasm" > "$W/build.txt" 2>&1) &&
+     "$CHECK" "$W/hydrate_client.wasm" > /dev/null &&
+     timeout 300 node "$HERE/hydrate/run_hydrate.js" "$W/hydrate_client.js" "$W/hydrate_client.wasm" \
+       "$W/hydrate_body.html" "$HERE/hydrate/client.expect"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL wasm hydrate: $(head -c 300 "$W/build.txt")"; fail=$((fail + 1))
   fi
 fi
 # the reference web application (examples/okayscript_web/todo) with its own page

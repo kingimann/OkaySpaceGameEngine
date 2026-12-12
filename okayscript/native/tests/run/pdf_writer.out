@@ -1,0 +1,53 @@
+characters not in WinAnsi: 1
+images 0 1, wrong size -1, zero -1
+draw true true missing false
+pages 3
+header true binary true
+ends with %%EOF true
+startxref points at xref true
+xref from 0, 14 entries
+entries that are right: 14
+trailer true
+streams 5, lengths right 5
+pages: /Count true, page objects 3
+page 1:
+BT /F1 12 Tf 72 770 Td (Hello \(PDF\) \\ world) Tj ET
+1 0 0.25 rg
+BT /F6 10.5 Tf 72 750.5 Td (caf\351 ?) Tj ET
+
+page 2:
+2 w
+0 0 1 RG
+10 10 m
+100 10 l
+S
+20 30 40 50 re
+B
+0 0 m
+5 0 l
+6 1 7 2 8 3 c
+h
+f
+
+page 3:
+q 64 0 0 32 10 20 cm /Im1 Do Q
+q 1.5 0 0 3 0 0 cm /Im2 Do Q
+
+info true
+fonts true true true
+image dict true true
+media boxes true true true
+0.5 0 3.1416 -12
+a\(b\)c\\d\012
+D:19700101000000Z
+36.0
+The quick|brown fox|jumps over|the lazy|dog
+abcdefghij|klmnopqrst|uvwxyz ok
+a||b c
+ééé|éé
+64.0 0 true false
+BT /F9 10 Tf 10 100 Td (one) Tj ET
+BT /F9 10 Tf 10 88 Td (two) Tj ET
+BT /F9 10 Tf 10 76 Td (three) Tj ET
+
+empty: true true

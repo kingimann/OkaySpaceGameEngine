@@ -1,0 +1,62 @@
+bmp24: 2x2x3: | 255,0,0 0,255,0 | 0,0,255 255,255,255
+bmp24 written again: 70 bytes, same: true
+bmp24 top-down: 2x2x3: | 0,0,255 255,255,255 | 255,0,0 0,255,0
+bmp8: 2x1x3: | 255,0,0 30,20,10
+bmp8 index 2: BMP: a palette index is past the palette
+bmp32: 130 bytes, header 108, compression 3
+bmp32 back: 2x1x4: | 1,2,3/4 250,251,252/253
+bmp cut: BMP: the pixels are cut short
+bmp header cut: BMP: the header is cut short
+bmp rle: BMP: run-length compression is not read
+bmp width 0: the width and height must be at least 1
+P1: 3x1x1: | 0 255 0
+P4: 3x1x1: | 0 255 0
+P2 maxval 15: 3x1x1: | 0 119 255
+P3: 2x1x3: | 255,0,0 0,0,255
+P5 16-bit: 1x1x1: | 128
+P6 written: 23 bytes, starts P6|2 2|255|
+P6 back: 2x2x3: | 255,0,0 0,255,0 | 0,0,255 255,255,255
+P7 back: 2x1x4: | 1,2,3/4 250,251,252/253
+P5 grey back: 2x1x1: | 7 8
+P2 above maxval: Netpbm: a sample is above maxval
+P2 maxval 0: Netpbm: maxval must be 1 to 65535
+P6 cut: Netpbm: the raster is cut short
+P3 not a number: Netpbm: a number was expected
+P7 no ENDHDR: PAM: the header has no ENDHDR
+tga24: 2x2x3: | 255,0,0 0,255,0 | 0,0,255 255,255,255
+tga rle: 3x1x4: | 30,20,10/40 30,20,10/40 3,2,1/4
+tga map: 2x1x3: | 0,0,255 255,0,0
+tga grey rle: 22 bytes, type 11, packets 129 9 0 200
+tga grey back: 3x1x1: | 9 9 200
+tga rgba back: 2x1x4: | 1,2,3/4 250,251,252/253
+tga rgba rle back: 2x1x4: | 1,2,3/4 250,251,252/253
+tga24 rle back: 2x2x3: | 255,0,0 0,255,0 | 0,0,255 255,255,255
+tga cut: TGA: the pixels are cut short
+tga run too long: TGA: a run goes past the end of the image
+tga type 5: TGA: unknown image type
+png: PNG: the file ends inside a chunk
+flip h 3x2x1: | 3 2 1 | 6 5 4
+flip v 3x2x1: | 4 5 6 | 1 2 3
+rotate 90 2x3x1: | 4 1 | 5 2 | 6 3
+rotate 180 3x2x1: | 6 5 4 | 3 2 1
+rotate 270 2x3x1: | 3 6 | 2 5 | 1 4
+crop 2x2x1: | 2 3 | 5 6
+crop outside 0x0x1:
+nearest x2 4x1x1: | 0 0 255 255
+bilinear x2 4x1x1: | 0 64 191 255
+box 4 to 2 2x1x1: | 50 228
+box 3 to 2 2x1x1: | 30 150
+box 2x2 to 1 1x1x1: | 25
+bilinear 2x2 to 1 1x1x1: | 25
+to 0x0 0x0x1:
+grey of red, green, blue 2x2x1: | 77 149 | 29 255
+rgba of grey 1x1x4: | 77,77,77/255
+premultiplied 1x1x4: | 100,50,25/128
+and back 1x1x4: | 199,100,50/128
+over opaque blue 128,0,127/255; over nothing 255,0,0/128
+paste blended 3x1x3: | 0,0,255 128,0,127 0,0,255
+paste at -1 replacing 3x1x3: | 0,255,0 128,0,127 0,0,255
+fill 3x2x3: | 128,0,0 0,0,0 0,0,0 | 0,0,0 255,0,0 255,0,0
+filtered 1 10 10 2 0 0
+unfiltered true true: 10 20 10 20; filter 5: false
+paeth(10, 20, 15) 15

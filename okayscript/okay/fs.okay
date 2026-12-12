@@ -347,6 +347,43 @@ public function Join(string_view a, string_view b) -> string {
     return out
 }
 
+// `name`, a relative path that came from outside (an entry of a ZIP or tar archive, for example: names joined by '/'),
+// joined to `folder` for writing inside it. False (and `out` empty) when the name could reach outside `folder` or
+// means something else on some system: an empty name, a name that starts with '/' (absolute), any '\' (a separator on
+// Windows), any ':' (a drive such as "C:", or a Windows stream), any 0 byte, or a ".." name anywhere. "." names and
+// empty names ("a//b", a '/' at the end) are left out; a name with nothing else is refused. Text only: a symbolic link
+// already inside `folder` is not looked at (archives here never make links).
+public function JoinInside(string_view folder, string_view name, ref string out) -> bool {
+    out = string("")
+    if (name.length == 0 || name[0] == 47) {
+        return false
+    }
+    for i in 0..name.length {
+        unsigned char c = name[i]
+        if (c == 92 || c == 58 || c == 0) {
+            return false
+        }
+    }
+    string clean = string("")
+    foreach (part in name.Split("/")) {
+        if (part == "..") {
+            return false
+        }
+        if (part.length == 0 || part == ".") {
+            continue
+        }
+        if (clean.Length() > 0) {
+            clean.PushByte(47)
+        }
+        clean.Append(part)
+    }
+    if (clean.Length() == 0) {
+        return false
+    }
+    out = Join(folder, clean.AsStr())
+    return true
+}
+
 // Where the last name of `path` starts (after the last separator; separators at the end are not counted).
 function LastNameAt(string_view path, ref unsigned long end) -> unsigned long {
     end = path.length

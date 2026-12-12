@@ -1,1 +1,1 @@
-okay/math.okay:2564:26: error OS2062: int does not implement math.Floating (float and double), which Gamma needs of `T` (used at bad/math_gamma_of_int.okay:7:16)
+okay/math.okay:2623:26: error OS2062: int does not implement math.Floating (float and double), which Gamma needs of `T` (used at bad/math_gamma_of_int.okay:7:16)

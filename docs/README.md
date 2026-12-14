@@ -122,6 +122,7 @@ How the code is built, how the work is shared, and the replacement work.
 
 **Our own replacements for outside code**
 - [own_code_roadmap.md](status/own_code_roadmap.md): the plan and state for each library.
+- [unity_parity.md](status/unity_parity.md): the Unity parity roadmap (owner rule 19j): every feature compared, its status and the work order.
 - [okayscript_migration.md](status/okayscript_migration.md): the C++ to OkayScript migration tracker.
 - [THIRD_PARTY.md](status/THIRD_PARTY.md): what is ours and what is still outside code or assets.
 - [own_flip_proposal.md](status/own_flip_proposal.md) and [own_stack_rollout.md](status/own_stack_rollout.md): which own parts became the default, and in what order (history now: every flip in them is done except crypto).

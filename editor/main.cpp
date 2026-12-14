@@ -7241,7 +7241,8 @@ void HandleShortcuts(EditorState& ed) {
     }
     if (ctrl && (ImGui::IsKeyPressed(ImGuiKey_Y, false) ||
                  (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)))) {
-        if (TimelineFocused() && TimelineUndo(true)) ConsoleLog("Redo (timeline)");
+        if (projectKeys && g_pb && g_pb->CanRedo()) {}   // the Project panel redoes its own file operation
+        else if (TimelineFocused() && TimelineUndo(true)) ConsoleLog("Redo (timeline)");
         else if (LocalizationFocused() && LocalizationUndo(true)) ConsoleLog("Redo (string table)");
         else if (ContentEditorsFocused()) { if (ContentEditorsUndo(ed, true)) ConsoleLog("Redo (items, loot and recipes)"); }
         else if (WeaponEditorFocused() && WeaponEditorUndo(true)) ConsoleLog("Redo (weapons)");
@@ -7307,7 +7308,7 @@ void HandleShortcuts(EditorState& ed) {
         }
     }
     // Shift+I toggles Isolate mode on the selection.
-    if (!ctrl && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_I, false)) {
+    if (!projectKeys && !ctrl && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_I, false)) {   // (in the Project panel a typed I starts a search)
         g_isolate = g_isolate ? nullptr : ed.selected();
         ConsoleLog(g_isolate ? "Isolating '" + g_isolate->name + "' (Shift+I to exit)"
                              : "Isolation off");
@@ -7336,7 +7337,7 @@ void HandleShortcuts(EditorState& ed) {
         if (SplineDeletePickedPoint(ed)) ConsoleLog("Deleted spline point");   // a picked spline point goes first
         else { ed.DeleteSelected(); ConsoleLog("Deleted selection"); }
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false) && ed.selected()) {
+    if (!projectKeys && ImGui::IsKeyPressed(ImGuiKey_F, false) && ed.selected()) {   // (in the Project panel a typed F starts a search)
         Vec3 pp = ed.selected()->transform->Position();
         ed.camTarget = pp; ed.cameraPos = {pp.x, pp.y};
     }

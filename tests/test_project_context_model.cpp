@@ -300,7 +300,7 @@ int main() {
         std::vector<Item> m = BackgroundMenu(s);
         const std::vector<std::string> want = {"create:folder", "create:script", "create:csharp", "create:visualscript", "create:scene", "create:prefab", "create:dialogue", "create:quest",
                                                "create:behaviortree", "create:sequence", "create:material", "create:data", "create:item", "create:loot", "create:recipe", "create:stdfolders",
-                                               "paste", "undo", "import", "refresh", "selectall", "view:grid", "view:list", "tiles:1", "tiles:2", "tiles:3",
+                                               "paste", "undo", "redo", "import", "refresh", "selectall", "view:grid", "view:list", "tiles:1", "tiles:2", "tiles:3",
                                                "sort:0", "sort:1", "sort:2", "sort:3", "up", "favourite", "copy:name", "copy:rel", "copy:full", "reveal", "open:project", "properties"};
         CHECK(Ids(m) == want);
         CHECK(Tidy(m));
@@ -318,10 +318,15 @@ int main() {
         // nothing copied, nothing to undo
         CHECK(Off(m, "paste") && Why(m, "paste") == "Nothing was copied or cut yet." && Label(m, "paste") == "Paste");
         CHECK(Off(m, "undo") && Label(m, "undo") == "Undo" && Why(m, "undo") == "Nothing to undo in the Project panel.");
+        CHECK(Off(m, "redo") && Label(m, "redo") == "Redo" && Why(m, "redo") == "Nothing to redo in the Project panel.");
         s.hasClipboard = true; s.clipboardCount = 2; s.canUndo = true; s.undoLabel = "Rename Hero.png";
         m = BackgroundMenu(s);
         CHECK(On(m, "paste") && Label(m, "paste") == "Paste 2 Items");
         CHECK(On(m, "undo") && Label(m, "undo") == "Undo Rename Hero.png" && Find(m, "undo")->shortcut == "Ctrl+Z");
+        s.canRedo = true; s.redoLabel = "Delete hero.png";
+        m = BackgroundMenu(s);
+        CHECK(On(m, "redo") && Label(m, "redo") == "Redo Delete hero.png" && Find(m, "redo")->shortcut == "Ctrl+Y");
+        s.canRedo = false; s.redoLabel.clear();
         // at the Assets folder: no Up, no star
         s.atRoot = true;
         m = BackgroundMenu(s);

@@ -1,4 +1,5 @@
 #include "test_framework.hpp"
+#include <cmath>
 #include "ProjectLayout.hpp"
 #include "EditorLayoutMath.hpp"
 #include <algorithm>
@@ -214,10 +215,43 @@ static void layout_breadcrumb_fit() {
     CHECK(BreadcrumbFirstShown({}, 100, 20) == 0);
 }
 
+// Typing in the Project panel (no text box has the keyboard) starts a search; shortcuts and control characters do not.
+static void layout_type_to_search() {
+    CHECK(TypeStartsSearch({'h'}, false, false, false, false));
+    CHECK(TypeStartsSearch({'7'}, false, false, false, false));
+    CHECK(TypeStartsSearch({0xE9u}, false, false, false, false));            // an accented letter
+    CHECK(TypeStartsSearch({0x4E2Du}, false, false, false, false));          // a CJK character
+    CHECK(!TypeStartsSearch({}, false, false, false, false));                // nothing typed
+    CHECK(!TypeStartsSearch({'h'}, true, false, false, false));              // Ctrl+H is a shortcut
+    CHECK(!TypeStartsSearch({'h'}, false, true, false, false));              // Alt
+    CHECK(!TypeStartsSearch({'h'}, false, false, true, false));              // the system key
+    CHECK(!TypeStartsSearch({0x08u, 0x0Du, 0x09u, 0x7Fu, 0x1Bu}, false, false, false, false));   // Backspace, Enter, Tab, Delete, Esc
+    CHECK(!TypeStartsSearch({0x85u}, false, false, false, false));           // a C1 control
+    CHECK(!TypeStartsSearch({0xF700u}, false, false, false, false));         // an arrow key sent as a private-use character
+    CHECK(!TypeStartsSearch({' '}, false, false, false, false));             // a space alone searches for nothing
+    CHECK(TypeStartsSearch({' '}, false, false, false, true));               // but continues a search that has text
+    CHECK(TypeStartsSearch({0x0Du, 'a'}, false, false, false, false));       // one real letter among control characters
+}
+
+// The "Show in Project" highlight: bright at first, gone after kPingSeconds, never outside 0..1.
+static void layout_ping_glow() {
+    CHECK(PingGlow(0.0) > 0.99f);
+    CHECK(PingGlow(-0.1) == 0.0f);
+    CHECK(PingGlow(kPingSeconds) == 0.0f && PingGlow(kPingSeconds + 5.0) == 0.0f);
+    CHECK(PingGlow(std::nan("")) == 0.0f);                                  // a broken clock (NaN)
+    CHECK(PingGlow(kPingSeconds * 0.25) < PingGlow(0.0));                    // dims within a pulse
+    CHECK(PingGlow(kPingSeconds * 0.9) < PingGlow(kPingSeconds * 0.1));      // fades overall
+    for (int i = 0; i <= 100; ++i) {
+        const float g = PingGlow(kPingSeconds * i / 100.0);
+        CHECK(g >= 0.0f && g <= 1.0f);
+    }
+}
+
 int main() {
     layout_columns_value(); layout_divider_clamp(); layout_split_widths(); layout_divider_drag();
     layout_indent_and_arrow(); layout_flatten_closed(); layout_flatten_open_in_place(); layout_flatten_guards();
     layout_keys_up_down(); layout_keys_right_left(); layout_keys_enter(); layout_rows_find_and_parent();
     layout_saved_with_editor_layout(); layout_details_strip_height(); layout_toolbar_row(); layout_breadcrumb_fit();
+    layout_type_to_search(); layout_ping_glow();
     TEST_MAIN_RESULT();
 }

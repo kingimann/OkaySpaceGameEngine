@@ -22,14 +22,19 @@ using namespace okay::fbx;
 
 namespace {
 
-const char* kHeader =
-    "; FBX 7.5.0 project file\n"
-    "FBXHeaderExtension:  {\n\tFBXHeaderVersion: 1003\n\tFBXVersion: 7500\n}\n"
-    "GlobalSettings:  {\n\tVersion: 1000\n\tProperties70:  {\n"
-    "\t\tP: \"UpAxis\", \"int\", \"Integer\", \"\",1\n\t\tP: \"UpAxisSign\", \"int\", \"Integer\", \"\",1\n"
-    "\t\tP: \"FrontAxis\", \"int\", \"Integer\", \"\",2\n\t\tP: \"FrontAxisSign\", \"int\", \"Integer\", \"\",1\n"
-    "\t\tP: \"CoordAxis\", \"int\", \"Integer\", \"\",0\n\t\tP: \"CoordAxisSign\", \"int\", \"Integer\", \"\",1\n"
-    "\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",1\n\t}\n}\n";
+// The file header: FBX 7.5, Y up, Z front, X right, centimetres (the axis and unit records the reader converts from).
+std::string Header() {
+    std::string h = "; FBX 7.5.0 project file\nFBXHeaderExtension:  {\n\tFBXHeaderVersion: 1003\n\tFBXVersion: 7500\n}\n"
+                    "GlobalSettings:  {\n\tVersion: 1000\n\tProperties70:  {\n";
+    const struct { const char* key; int value; } axes[] = {
+        {"UpAxis", 1}, {"UpAxisSign", 1}, {"FrontAxis", 2}, {"FrontAxisSign", 1}, {"CoordAxis", 0}, {"CoordAxisSign", 1}};
+    char line[128];
+    for (const auto& a : axes) {
+        std::snprintf(line, sizeof line, "\t\tP: \"%s\", \"int\", \"Integer\", \"\",%d\n", a.key, a.value);
+        h += line;
+    }
+    return h + "\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",1\n\t}\n}\n";
+}
 
 std::string P(const char* name, const char* type, double a) {
     char b[256]; std::snprintf(b, sizeof b, "\t\t\tP: \"%s\", \"%s\", \"\", \"\",%.17g\n", name, type, a); return b;
@@ -53,13 +58,13 @@ bool Load(const std::string& text, Scene& sc, bool clips = false) {
     if (!ok) std::printf("  load failed: %s\n", err.c_str());
     return ok;
 }
-int NodeNamed(const Scene& sc, const char* n) {
+int FindNodeByName(const Scene& sc, const char* n) {
     for (std::size_t i = 0; i < sc.nodes.size(); ++i) if (sc.nodes[i].name == n) return (int)i;
     return -1;
 }
 // The world matrix's column `c` (where the node's local axis c points, with its length).
 void Col(const Mat& m, int c, double out[3]) { for (int r = 0; r < 3; ++r) out[r] = m.m[r * 4 + c]; }
-bool Near3(const double a[3], double x, double y, double z, double tol = 1e-9) {
+bool VecWithin(const double a[3], double x, double y, double z, double tol = 1e-9) {
     const bool ok = std::fabs(a[0] - x) < tol && std::fabs(a[1] - y) < tol && std::fabs(a[2] - z) < tol;
     if (!ok) std::printf("    got (%.9g %.9g %.9g), want (%.9g %.9g %.9g)\n", a[0], a[1], a[2], x, y, z);
     return ok;
@@ -76,7 +81,7 @@ Mat FromTRS(const SceneNode& n) {
     return m;
 }
 Mat ChainTRS(const Scene& sc, int i) { const SceneNode& n = sc.nodes[(std::size_t)i]; return n.parent < 0 ? FromTRS(n) : Mul(ChainTRS(sc, n.parent), FromTRS(n)); }
-bool SameMat(const Mat& a, const Mat& b, double tol) {
+bool MatWithin(const Mat& a, const Mat& b, double tol) {
     for (int i = 0; i < 12; ++i) if (std::fabs(a.m[i] - b.m[i]) > tol) return false;
     return true;
 }
@@ -92,7 +97,7 @@ const double kDeg = 3.14159265358979323846 / 180.0;
 
 static void rotation_space_follows_rotation_active_and_the_template() {
     // Template: RotationActive 0. Every node is a root (the axis conversion is identity: Y up, Z front, X right).
-    std::string f = kHeader;
+    std::string f = Header();
     f += Templates(P("RotationActive", "bool", 0));
     f += "Objects:  {\n";
     f += Model(10, "PreOff", V3("PreRotation", 0, 0, 90));                                           // template: off
@@ -106,24 +111,24 @@ static void rotation_space_follows_rotation_active_and_the_template() {
     Scene sc;
     CHECK(Load(f, sc));
     double c[3];
-    Col(sc.nodes[(std::size_t)NodeNamed(sc, "PreOff")].world, 0, c);    CHECK(Near3(c, 1, 0, 0));   // not rotated
-    Col(sc.nodes[(std::size_t)NodeNamed(sc, "PreOn")].world, 0, c);     CHECK(Near3(c, 0, 1, 0));   // 90 degrees about Z
-    Col(sc.nodes[(std::size_t)NodeNamed(sc, "LimitOnly")].world, 0, c); CHECK(Near3(c, 1, 0, 0));   // limits only: not rotated
+    Col(sc.nodes[(std::size_t)FindNodeByName(sc, "PreOff")].world, 0, c);    CHECK(VecWithin(c, 1, 0, 0));   // not rotated
+    Col(sc.nodes[(std::size_t)FindNodeByName(sc, "PreOn")].world, 0, c);     CHECK(VecWithin(c, 0, 1, 0));   // 90 degrees about Z
+    Col(sc.nodes[(std::size_t)FindNodeByName(sc, "LimitOnly")].world, 0, c); CHECK(VecWithin(c, 1, 0, 0));   // limits only: not rotated
     const double r[3] = {90, 90, 0};
     const Mat xyz = Euler(r, 0), zyx = Euler(r, 5);
-    CHECK(!SameMat(xyz, zyx, 1e-3));   // (the two orders really differ for these angles)
-    CHECK(SameMat(sc.nodes[(std::size_t)NodeNamed(sc, "OrderOff")].world, xyz, 1e-12));
-    CHECK(SameMat(sc.nodes[(std::size_t)NodeNamed(sc, "OrderOn")].world, zyx, 1e-12));
+    CHECK(!MatWithin(xyz, zyx, 1e-3));   // (the two orders really differ for these angles)
+    CHECK(MatWithin(sc.nodes[(std::size_t)FindNodeByName(sc, "OrderOff")].world, xyz, 1e-12));
+    CHECK(MatWithin(sc.nodes[(std::size_t)FindNodeByName(sc, "OrderOn")].world, zyx, 1e-12));
 }
 
 static void rotation_space_stays_on_when_the_file_says_nothing() {
     // No template and no RotationActive record (our generated fixtures, some old exporters): kept on, as before.
-    std::string f = kHeader;
+    std::string f = Header();
     f += "Objects:  {\n" + Model(10, "Pre", V3("PreRotation", 0, 0, 90)) + "}\nConnections:  {\n\tC: \"OO\",10,0\n}\n";
     Scene sc;
     CHECK(Load(f, sc));
     double c[3];
-    Col(sc.nodes[0].world, 0, c); CHECK(Near3(c, 0, 1, 0));
+    Col(sc.nodes[0].world, 0, c); CHECK(VecWithin(c, 0, 1, 0));
 }
 
 static void inherit_types_rrss_and_rrs() {
@@ -132,7 +137,7 @@ static void inherit_types_rrss_and_rrs() {
     //   Box2 = Rz90 * diag(1, 2.9, 1) * diag(2, 1, 1): x axis (0, 2, 0), y axis (-2.9, 0, 0), z axis (0, 0, 1), at (0, 0, 0.2)
     //   Box3 = Box2 * diag(1/2, 1, 1):                 x axis (0, 1, 0), y axis (-2.9, 0, 0), z axis (0, 0, 1), at (0, 0, 0.4)
     // (with the plain product Box2's x axis would be (0, 2.9 * ... ) sheared, and Box3 would keep Box2's scale 2).
-    std::string f = kHeader;
+    std::string f = Header();
     f += Templates(P("InheritType", "enum", 0));   // the template says RrSs: Box1 states RSrs itself
     f += "Objects:  {\n";
     f += Model(10, "Box1", P("InheritType", "enum", 1) + P3("Lcl Scaling", 1, 2.9, 1));
@@ -141,23 +146,23 @@ static void inherit_types_rrss_and_rrs() {
     f += "}\nConnections:  {\n\tC: \"OO\",10,0\n\tC: \"OO\",11,10\n\tC: \"OO\",12,11\n}\n";
     Scene sc;
     CHECK(Load(f, sc));
-    const int b2 = NodeNamed(sc, "Box2"), b3 = NodeNamed(sc, "Box3");
+    const int b2 = FindNodeByName(sc, "Box2"), b3 = FindNodeByName(sc, "Box3");
     CHECK(b2 >= 0 && b3 >= 0);
     if (b2 < 0 || b3 < 0) return;
     double c[3];
     const Mat& w2 = sc.nodes[(std::size_t)b2].world;
-    Col(w2, 0, c); CHECK(Near3(c, 0, 2, 0));
-    Col(w2, 1, c); CHECK(Near3(c, -2.9, 0, 0));
-    Col(w2, 2, c); CHECK(Near3(c, 0, 0, 1));
-    Col(w2, 3, c); CHECK(Near3(c, 0, 0, 0.2));
+    Col(w2, 0, c); CHECK(VecWithin(c, 0, 2, 0));
+    Col(w2, 1, c); CHECK(VecWithin(c, -2.9, 0, 0));
+    Col(w2, 2, c); CHECK(VecWithin(c, 0, 0, 1));
+    Col(w2, 3, c); CHECK(VecWithin(c, 0, 0, 0.2));
     const Mat& w3 = sc.nodes[(std::size_t)b3].world;
-    Col(w3, 0, c); CHECK(Near3(c, 0, 1, 0));
-    Col(w3, 1, c); CHECK(Near3(c, -2.9, 0, 0));
-    Col(w3, 2, c); CHECK(Near3(c, 0, 0, 1));
-    Col(w3, 3, c); CHECK(Near3(c, 0, 0, 0.4));
+    Col(w3, 0, c); CHECK(VecWithin(c, 0, 1, 0));
+    Col(w3, 1, c); CHECK(VecWithin(c, -2.9, 0, 0));
+    Col(w3, 2, c); CHECK(VecWithin(c, 0, 0, 1));
+    Col(w3, 3, c); CHECK(VecWithin(c, 0, 0, 0.4));
     // What the engine builds from each node's translation / rotation / scale gives the same worlds (no shear here).
-    CHECK(SameMat(ChainTRS(sc, b2), w2, 1e-9));
-    CHECK(SameMat(ChainTRS(sc, b3), w3, 1e-9));
+    CHECK(MatWithin(ChainTRS(sc, b2), w2, 1e-9));
+    CHECK(MatWithin(ChainTRS(sc, b3), w3, 1e-9));
 }
 
 static void bone_idle_clip_with_pre_rotation_and_take_offset() {
@@ -175,7 +180,7 @@ static void bone_idle_clip_with_pre_rotation_and_take_offset() {
                       id, a, kSec, kSec * 3 / 2, kSec * 2, a, b, c);
         return std::string(buf);
     };
-    std::string f = kHeader;
+    std::string f = Header();
     f += Templates(P("RotationActive", "bool", 0));
     f += "Objects:  {\n";
     f += Model(10, "Hips", "");
@@ -199,7 +204,7 @@ static void bone_idle_clip_with_pre_rotation_and_take_offset() {
     if (sc.clips.empty()) return;
     const Clip& clip = sc.clips[0];
     CHECK(std::fabs(clip.duration - 1.0) < 1e-9);
-    const int spine = NodeNamed(sc, "Spine");
+    const int spine = FindNodeByName(sc, "Spine");
     const NodeAnim* na = nullptr;
     for (const NodeAnim& n : clip.nodes) if (n.node == spine) na = &n;
     CHECK(na != nullptr);
@@ -221,7 +226,7 @@ static void bone_idle_clip_with_pre_rotation_and_take_offset() {
         const Key3* kt = nullptr;
         for (const Key3& kk : na->translation) if (std::fabs(kk.time - t) < 1e-9) kt = &kk;
         CHECK(kt != nullptr);
-        if (kt) CHECK(Near3(kt->v, 0, t == 0.5 ? 0.12 : 0.10, 0, 1e-9));
+        if (kt) CHECK(VecWithin(kt->v, 0, t == 0.5 ? 0.12 : 0.10, 0, 1e-9));
     }
     // Between the keys the played rotation stays within the key tolerance of the curve: at 0.25 s, 2 degrees.
     // (Linear playback between the clip's keys; the clip adds keys where needed.)

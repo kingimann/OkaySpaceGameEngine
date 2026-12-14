@@ -51,5 +51,38 @@ int main() {
     c.nodes[0].clip.RemoveTrack("position.y");
     CHECK(std::fabs(c.nodes[0].clip.Length() - 1.0f) < 1e-5f);                          // span survives
 
+    // A node named like the model's top object (a file "Box001.fbx" whose top node is "Box001": the import names the
+    // top object after the file) is posed by the clip, not the top object: the top object keeps its own transform (where
+    // it was placed, the import's size fix) and the node moves. Before, the name lookup found the top object first.
+    {
+        Scene scene; scene.physicsEnabled = false;
+        GameObject* top = scene.CreateGameObject("Box001");
+        GameObject* inner = scene.CreateGameObject("Box001");
+        inner->transform->SetParent(top->transform, false);
+        top->transform->localScale = Vec3{0.5f, 0.5f, 0.5f};
+        auto* ma = top->AddComponent<ModelAnimator>();
+        ModelAnimator::Clip mc; mc.name = "move";
+        ModelAnimator::NodeClip nc{"Box001", AnimationClip{}};
+        nc.clip.smoothKeys = false;
+        nc.clip.AddKey("position.x", 0.0f, 0.0f); nc.clip.AddKey("position.x", 1.0f, 2.0f);
+        mc.nodes.push_back(nc);
+        ma->clips.push_back(mc);
+        ma->ApplyPose(0, 0.5f);
+        CHECK(std::fabs(inner->transform->localPosition.x - 1.0f) < 1e-4f);   // the node moved
+        CHECK(std::fabs(top->transform->localPosition.x) < 1e-6f);            // the top object did not
+        CHECK(std::fabs(top->transform->localScale.x - 0.5f) < 1e-6f);        // and kept its scale
+        // A track naming only the top object still drives it (clips made on the object itself).
+        ModelAnimator::Clip own; own.name = "own";
+        ModelAnimator::NodeClip onc{"Box001", AnimationClip{}};
+        inner->name = "Inner";
+        ma->InvalidateBindings();
+        onc.clip.smoothKeys = false;
+        onc.clip.AddKey("position.y", 0.0f, 0.0f); onc.clip.AddKey("position.y", 1.0f, 4.0f);
+        own.nodes.push_back(onc);
+        ma->clips.push_back(own);
+        ma->ApplyPose(1, 0.5f);
+        CHECK(std::fabs(top->transform->localPosition.y - 2.0f) < 1e-4f);
+    }
+
     TEST_MAIN_RESULT();
 }

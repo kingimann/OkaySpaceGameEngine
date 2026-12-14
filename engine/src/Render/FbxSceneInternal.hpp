@@ -921,7 +921,11 @@ struct Builder {
     }
 
     // ---- nodes ---------------------------------------------------------------
-    struct XProps { double t[3], r[3], s[3], pre[3], post[3], roff[3], rp[3], soff[3], sp[3], gt[3], gr[3], gs[3]; int order; };
+    /// `inherit`: the node's InheritType (0 RrSs, 1 RSrs, 2 Rrs), see InheritFix. RotationActive is applied when read: a node
+    /// whose RotationActive is 0 gets no pre / post rotation and the XYZ order (ReadXProps).
+    struct XProps { double t[3], r[3], s[3], pre[3], post[3], roff[3], rp[3], soff[3], sp[3], gt[3], gr[3], gs[3]; int order; int inherit = 1;
+        /// Set by Builder::Run from the parent's rest pose when the inherit type changes the matrix (InheritFix): -1 none.
+        int inhMode = -1; double inhA[3] = {1, 1, 1}, inhB[3] = {1, 1, 1}; };
     std::vector<XProps> xp;
 
     /// Pre-rotation and inverse post-rotation, which animation never changes: computed once per node when a clip is
@@ -986,7 +990,42 @@ struct Builder {
         return m;
     }
 
+    /// The Properties70 of the file's "Model" property template (Definitions > ObjectType "Model" > PropertyTemplate), or null.
+    /// A model's property that the model itself does not list takes the template's value: that is what a template is for.
+    const Elem* ModelTemplate() const {
+        const Elem* defs = doc.root.Find("Definitions");
+        if (!defs) return nullptr;
+        for (const Elem& ot : defs->children) {
+            if (ot.name != "ObjectType" || ot.props.empty() || ot.props[0].type != 'S' || ot.props[0].s() != "Model") continue;
+            for (const Elem& pt : ot.children)
+                if (pt.name == "PropertyTemplate") if (const Elem* p70 = pt.Find("Properties70")) return p70;
+        }
+        return nullptr;
+    }
+
+    /// The FBX inherit types (FbxTransform::EInheritType; how a parent's scale reaches a child), applied to the child's local
+    /// matrix L = T * (pivots) * Rtot * S, where Rtot = PreRotation * R * PostRotation^-1, so that parent * L' is the world:
+    ///   RSrs (1): the plain product, L' = L.
+    ///   RrSs (0): the parent's world scale Sp is applied after the child's rotation: world linear = Rp * Rtot * Sp * S, so
+    ///             L' linear = Sp^-1 * Rtot * Sp * S (inhA = 1 / Sp, inhB = Sp).
+    ///   Rrs  (2): the parent's own Lcl Scaling Spl does not reach the child (Maya's segment scale compensation): L' linear =
+    ///             Spl^-1 * Rtot * S (inhA = 1 / Spl); the child's translation is still scaled.
+    /// The translation (and the pivots' part of it) is left as it is. Checked against ufbx's synthetic_geometry_transform_
+    /// inherit_mode file and the OBJ beside it. The scales are the parent's rest pose (an animated parent scale is not followed).
+    /// A local matrix with shear (RrSs under a non-uniform parent scale and a rotation that is not a multiple of 90 degrees)
+    /// keeps only its nearest translation / rotation / scale in the engine's transform.
+    static Mat InheritFix(const Mat& L, const XProps& x, const FixedRot& f, const Mat& R) {
+        if (x.inhMode < 0) return L;
+        const Mat rot = Mul(Mul(f.pre, R), f.postInv);
+        Mat r = L;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                r.m[i * 4 + j] = x.inhA[i] * rot.m[i * 4 + j] * (x.inhMode == 0 ? x.inhB[j] : 1.0) * x.s[j];
+        return r;
+    }
+
     bool Nodes() {
+        const Elem* modelTemplate = ModelTemplate();
         std::vector<std::size_t> models;
         for (std::size_t i = 0; i < objs.size(); ++i) if (objs[i].cls == "Model") models.push_back(i);
         if (models.size() > opt.limits.maxNodes) return Fail("too many nodes");
@@ -1053,7 +1092,7 @@ struct Builder {
             if (n.parent >= (int)i) n.parent = -1;           // (cycle promoted) keep parents before children
             if (n.parent < 0) sc.roots.push_back((int)i); else sc.nodes[(std::size_t)n.parent].children.push_back((int)i);
             XProps& x = xp[i];
-            ReadXProps(o.props, x);
+            ReadXProps(o.props, x, modelTemplate);
         }
         // a first pass for world matrices happens in Finish()
         return true;
@@ -1061,15 +1100,16 @@ struct Builder {
 
     /// The transform properties of a model in one pass over its P records. The same values as one Props lookup per
     /// name: for each name, the last record with at least one number wins.
-    static void ReadXProps(const Props& p, XProps& x) {
-        enum { kT, kR, kS, kPre, kPost, kRoff, kRp, kSoff, kSp, kGt, kGr, kGs, kOrder, kCount };
+    /// The model's own records win over the template's (`tmpl`, the Model property template, may be null).
+    static void ReadXProps(const Props& p, XProps& x, const Elem* tmpl = nullptr) {
+        enum { kT, kR, kS, kPre, kPost, kRoff, kRp, kSoff, kSp, kGt, kGr, kGs, kOrder, kActive, kInherit, kLimitOnly, kCount };
         static const char* const names[kCount] = {"Lcl Translation", "Lcl Rotation", "Lcl Scaling", "PreRotation", "PostRotation",
             "RotationOffset", "RotationPivot", "ScalingOffset", "ScalingPivot", "GeometricTranslation", "GeometricRotation",
-            "GeometricScaling", "RotationOrder"};
+            "GeometricScaling", "RotationOrder", "RotationActive", "InheritType", "RotationSpaceForLimitOnly"};
         static const std::string_view views[kCount] = {names[0], names[1], names[2], names[3], names[4], names[5], names[6],
-            names[7], names[8], names[9], names[10], names[11], names[12]};
+            names[7], names[8], names[9], names[10], names[11], names[12], names[13], names[14], names[15]};
         const Elem* hit[kCount] = {};
-        if (p.p70) for (const Elem& e : p.p70->children) {
+        for (const Elem* list : {tmpl, p.p70}) if (list) for (const Elem& e : list->children) {
             if (e.props.size() < 5 || e.name != "P" || e.props[0].type != 'S') continue;
             const std::string_view n = e.props[0].s();
             int which = -1;
@@ -1089,6 +1129,20 @@ struct Builder {
         vec3(kSoff, x.soff, 0); vec3(kSp, x.sp, 0);
         vec3(kGt, x.gt, 0); vec3(kGr, x.gr, 0); vec3(kGs, x.gs, 1);
         double ord; x.order = SafeInt(Props::Numbers(hit[kOrder], &ord, 1) == 1 ? ord : 0);
+        double inh; x.inherit = Props::Numbers(hit[kInherit], &inh, 1) == 1 ? std::clamp(SafeInt(inh), 0, 2) : 1;
+        // The "rotation space" (rotation order, pre- and post-rotation) applies only while RotationActive is 1 and
+        // RotationSpaceForLimitOnly is 0; otherwise the node rotates by Lcl Rotation alone, in XYZ order. Checked on real
+        // files: in casegen_rotation_space / casegen_rotation_order (ufbx's data set; the Model template says RotationActive 0)
+        // nodes with a PreRotation, PostRotation or RotationOrder of their own and RotationActive 0 (from the template), or
+        // RotationActive 1 with RotationSpaceForLimitOnly 1, come out unrotated / in XYZ order in the OBJ written beside them.
+        // A file that says nothing at all (no record and no template, as our generated fixtures) keeps them on, as before.
+        double act, lim;
+        const bool inactive = Props::Numbers(hit[kActive], &act, 1) == 1 && act == 0;
+        const bool limitOnly = Props::Numbers(hit[kLimitOnly], &lim, 1) == 1 && lim != 0;
+        if (inactive || limitOnly) {
+            for (int i = 0; i < 3; ++i) { x.pre[i] = 0; x.post[i] = 0; }
+            x.order = 0;
+        }
     }
 
     void SetLocal(std::size_t i, const Mat& rawLocal) {
@@ -1336,8 +1390,32 @@ struct Builder {
         Settings();
         Textures(); Materials();
         if (!Nodes()) return false;
+        std::vector<Mat> rawWorld(sc.nodes.size());   // world matrices before the unit / axis conversion (for InheritFix)
         for (std::size_t i = 0; i < sc.nodes.size(); ++i) {
-            SetLocal(i, LocalMatrix(xp[i]));
+            XProps& xi = xp[i];
+            const int par = sc.nodes[i].parent;
+            if (par >= 0 && xi.inherit != 1) {
+                double a[3] = {1, 1, 1}, b[3] = {1, 1, 1};
+                bool change = false;
+                if (xi.inherit == 2) {
+                    const XProps& px = xp[(std::size_t)par];
+                    for (int k = 0; k < 3; ++k) if (std::fabs(px.s[k]) > 1e-12 && px.s[k] != 1.0) { a[k] = 1.0 / px.s[k]; change = true; }
+                } else {   // RrSs: only a non-uniform parent scale changes anything
+                    double t[3], q[4], sp[3];
+                    Decompose(rawWorld[(std::size_t)par], t, q, sp);
+                    const double lo = std::min({std::fabs(sp[0]), std::fabs(sp[1]), std::fabs(sp[2])});
+                    const double hi = std::max({std::fabs(sp[0]), std::fabs(sp[1]), std::fabs(sp[2])});
+                    if (lo > 1e-12 && hi - lo > 1e-9 * hi) {
+                        change = true;
+                        for (int k = 0; k < 3; ++k) { a[k] = 1.0 / std::fabs(sp[k]); b[k] = std::fabs(sp[k]); }
+                    }
+                }
+                if (change) { xi.inhMode = xi.inherit; for (int k = 0; k < 3; ++k) { xi.inhA[k] = a[k]; xi.inhB[k] = b[k]; } }
+            }
+            const FixedRot fr = FixedRotations(xi);
+            const Mat raw = InheritFix(LocalMatrix(xi, fr), xi, fr, Euler(xi.r, xi.order));
+            rawWorld[i] = par >= 0 ? Mul(rawWorld[(std::size_t)par], raw) : raw;
+            SetLocal(i, raw);
             SceneNode& n = sc.nodes[i];
             n.world = n.parent >= 0 ? Mul(sc.nodes[(std::size_t)n.parent].world, n.local) : n.local;
             const XProps& x = xp[i];

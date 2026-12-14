@@ -3181,7 +3181,7 @@ void TestHistoryAndStop(Driver& d, const TempDir& tmp) {
     }
     // A command a command runs is not recorded twice (automation.batch runs its steps through the table)
     const std::size_t before = reg.History(1000).size();
-    CHECK(as("mcp", ph, "automation.batch", R"({"atomic":false,"steps":[{"command":"scene.info"},{"command":"scene.info"}]})").ok);
+    CHECK(as("mcp", d.host, "automation.batch", R"({"atomic":false,"steps":[{"command":"scene.info"},{"command":"scene.info"}]})").ok);
     CHECK(reg.History(1000).size() == before + 1 || reg.History(1000).size() == 1000);
 
     // The emergency stop: changes refused from every caller, looking still works, undo still works, a running job cancelled

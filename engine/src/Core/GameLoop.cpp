@@ -2,6 +2,7 @@
 #include "okay/Core/Clock.hpp"
 #include "okay/Core/FrameRecord.hpp"
 #include "okay/Core/Game.hpp"
+#include "okay/Core/Jobs.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Random.hpp"
 
@@ -303,6 +304,12 @@ bool GameLoop::BeginFrame(double realDeltaSeconds) {
     if (m_opt.tickClocks)
         ClockSet::Global().Tick(Time::DeltaTime(), Time::UnscaledDeltaTime(), stepFrame ? false : Game::Paused());
     ++m_frames;
+
+    // 6b. Work handed to the main thread (JobSystem::RunOnMainThread: a finished background load, an event raised on a
+    //     worker) runs now, before this frame's steps and updates, so they see it. Only the engine's job system, once the
+    //     program installed it (SetEngineJobs), and only on its main thread. Nothing pumped it before (LC-78).
+    if (JobSystem* js = RunningEngineJobs())
+        if (js->IsMainThread()) js->PumpMainThread();
 
     // 7. Fixed steps on the scaled time (frozen while paused, slower in slow motion).
     m_stepSeconds = m_opt.fixedStep > 0.0f && std::isfinite(m_opt.fixedStep) ? m_opt.fixedStep : Time::FixedDeltaTime();

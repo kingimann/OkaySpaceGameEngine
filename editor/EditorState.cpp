@@ -4,6 +4,7 @@
 #include "okay/Input/PadRemap.hpp"
 #include "okay/Net/NetworkManager.hpp"
 #include "EditorState.hpp"
+#include "okay/Core/EventBus.hpp"
 #include "okay/Modeling/MeshAsset.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
@@ -1174,6 +1175,7 @@ EditorState::NewProjectResult EditorState::CreateProject(const std::string& root
 
 void EditorState::Play() {
     if (m_playing || !m_levels.empty()) return;   // a prefab is open: there is no game to run (PlayBlockedReason says why)
+    EngineBus().Publish(PlaySession{PlaySession::Phase::Entering});   // listeners reset what a session must start without (LC-49)
     SyncHistory();   // close the open undo step: what Play changes is thrown away and never recorded
     // SyncHistory() above left m_known equal to the scene's text right now (it serializes the scene to find out what
     // changed), so the snapshot is that text: serializing a second time cost as much again on a big scene.
@@ -1230,11 +1232,13 @@ void EditorState::Play() {
     // visual-script breakpoint is set, so a breakpoint in On Start can freeze it;
     // starting here, inside the Play button's handler, it couldn't.
     m_playing = true;
+    EngineBus().Publish(PlaySession{PlaySession::Phase::Entered});
 }
 
 void EditorState::Stop() {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (!m_playing) return;
+    EngineBus().Publish(PlaySession{PlaySession::Phase::Stopping});   // the session's objects still exist
     if (onObjectsRebuilt) onObjectsRebuilt();   // the deserialize below rebuilds every object (#732)
     m_playing = false;
     m_scene.UseFixedStepPhysics(false);
@@ -1256,6 +1260,7 @@ void EditorState::Stop() {
     if (okay::FirstPersonHands::RestoreApplied(m_scene)) dirty = true;   // Apply during Play
     Select(nullptr);   // Deserialize freed every object; clear m_multi too (no dangling ptrs)
     InputRuntime::Reset();   // the local players belonged to the session that ended
+    EngineBus().Publish(PlaySession{PlaySession::Phase::Stopped});   // script services reset here (LC-49)
 }
 
 void EditorState::Tick(float dt) {

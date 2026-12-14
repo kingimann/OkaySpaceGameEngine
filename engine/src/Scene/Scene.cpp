@@ -207,6 +207,7 @@ void Scene::Clear() {
     if (m_busy > 0) { m_clearPending = true; return; }   // objects are in use right now: the end of the frame does it
     DestroyAllLive();   // OnDestroy for what the old scene still had running
     vs::ForgetSceneVariables(this);   // a fresh scene (another level loaded) starts with none
+    m_scriptStore.reset();            // ... and so do Okay.Store's values "for this scene" (set_global's stay; lifecycle soak)
     NextScriptVM::ForgetSceneStatics(this);   // ... and script statics start again
     ActionList::ForgetScene(this);    // action-list variables too — they belong to this scene
     std::vector<std::function<void(bool)>> abandoned;   // callbacks of loads this Clear cancels

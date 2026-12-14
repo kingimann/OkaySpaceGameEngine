@@ -301,6 +301,15 @@ struct GameQuit {
     bool accepted = true;
 };
 
+/// The editor's Play mode starts or ends (EditorState::Play and Stop publish it on the main thread). In order:
+/// Entering (before the session is set up), Entered (the game is about to run its first frame), Stopping (the
+/// session's objects still exist), Stopped (the edit scene is back). Script services reset on Entering and Stopped
+/// (okayapi, OkayApi_Services.cpp), so nothing one session stored or listened for reaches edit mode or the next one.
+struct PlaySession {
+    enum class Phase { Entering, Entered, Stopping, Stopped };
+    Phase phase = Phase::Entering;
+};
+
 /// The bus Game publishes on. One per process. Not thread safe.
 inline EventBus& EngineBus() {
     static EventBus bus;
